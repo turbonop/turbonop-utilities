@@ -4,18 +4,21 @@
 //! its symbols the model's. The numbers are `SizeBench`'s: padding is counted
 //! apart, and a function has its exception data.
 
+use std::cell::OnceCell;
+
 use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
 use turbonop_program_model::Model;
-use turbonop_program_model::symbols::Symbol;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
-use crate::builder::{self, Architecture, Extent, Format, Image, Input, Part, Place};
-use crate::charging::{Code, charge};
+use crate::builder::{
+    self, Architecture, Extent, Format, Image, Input, Loaded, Name, Part, Piece, Place,
+};
 use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
-use crate::rangemap::{DualMap, Entry, Label, Labels, RangeMap};
+use crate::rangemap::{Label, Labels};
 use crate::sources::{Inputs, Maps, Source, object_name};
 
 pub const HEADERS: &str = "[PE Headers]";
@@ -36,6 +39,11 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
         pe,
         arch: image.arch(),
         inputs,
+        is_managed: pe
+            .data_directory(directory::COM_DESCRIPTOR)
+            .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0),
+        described: OnceCell::new(),
+        linkage: OnceCell::new(),
     };
     let len = pe.data().len() as u64;
     let crates = inputs.crates.unwrap_or(&unread);
@@ -47,9 +55,25 @@ struct PeFile<'a, 'd> {
     pe: &'a ImageFile<'d>,
     arch: Arch,
     inputs: Inputs<'a>,
+    /// Whether it is a .NET assembly: its symbols are IL and metadata, and
+    /// its crates its namespaces.
+    is_managed: bool,
+    /// See [`described`].
+    described: OnceCell<turbonop_hash::Map<u64, u64>>,
+    /// The linker's name of each symbol that has one, by address.
+    linkage: OnceCell<turbonop_hash::Map<u64, &'a str>>,
 }
 
 impl PeFile<'_, '_> {
+    /// The namespace of what a managed image has at `at`.
+    fn namespace(&self, at: u64) -> Option<String> {
+        let model = self.inputs.model.filter(|_| self.is_managed)?;
+        let i = model.pieces.partition_point(|p| p.range.addr <= at);
+        let p = model.pieces.get(i.checked_sub(1)?)?;
+        let p = (at < p.range.end()).then_some(p)?;
+        turbonop_program_model::clr::namespace_of(model, p.compiland).map(str::to_string)
+    }
+
     /// The headers, the sections, and what the headers locate outside them.
     fn parts(&self, add: &mut dyn FnMut(&str, Extent)) {
         let pe = self.pe;
@@ -166,15 +190,41 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         matches!(self.arch, Arch::X64 | Arch::Arm64)
     }
 
+    /// The headers' structures, then the model's symbols.
+    fn symbols(&self) -> Vec<builder::Symbol<'_>> {
+        let headers = header_structures(self.pe).map(|(start, end, name)| builder::Symbol {
+            name: Name::Shown(name.into()),
+            place: Place::File(start, end),
+            address: None,
+            is_function: false,
+            strong: false,
+        });
+        // (A managed image's functions are IL: no native code to read.)
+        let is_function = |s: &Symbol| {
+            !self.is_managed
+                && s.size.file > 0
+                && matches!(
+                    s.kind,
+                    SymbolKind::Function | SymbolKind::PrimaryBlock | SymbolKind::SeparatedBlock
+                )
+        };
+        let symbols = self.inputs.symbols.unwrap_or_default().iter();
+        let symbols = symbols
+            .filter(|s| !s.folded && s.size.vm.max(s.size.file) > 0)
+            .map(|s| {
+                let size = s.size.vm.max(s.size.file);
+                builder::Symbol {
+                    name: Name::Shown(shown_name(s).into()),
+                    place: Place::Memory(s.addr, s.addr.saturating_add(size)),
+                    address: Some(s.addr),
+                    is_function: is_function(s),
+                    strong: false,
+                }
+            });
+        headers.into_iter().chain(symbols).collect()
+    }
+
     /// (What its debug information says is in the model.)
-    fn is_relocated(&self) -> bool {
-        false
-    }
-
-    fn symbols(&self) -> Vec<builder::Symbol<'d>> {
-        Vec::new()
-    }
-
     fn dwarf(&self, _offset: u64, _moved: u64) -> Vec<DwarfInput<'_>> {
         Vec::new()
     }
@@ -183,16 +233,29 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         let mut out = Vec::new();
         let model = self.inputs.model;
         match source {
-            Source::SourceFiles => {
+            Source::SourceFiles | Source::Inlines => {
                 let lines = self.inputs.lines?;
                 // (Spans may overlap: the first to cover a byte has it.)
                 let mut end = 0u64;
-                let ids: Vec<_> = lines.files.iter().map(|f| labels.intern(f)).collect();
+                let mut ids: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
+                let mut label = |file: u32, line: u32| {
+                    let name = lines.files.get(file as usize)?;
+                    // (All of a file's lines are one, for the source files.)
+                    let with_line = source == Source::Inlines;
+                    let key = (file, if with_line { line } else { 0 });
+                    Some(*ids.entry(key).or_insert_with(|| {
+                        if with_line {
+                            labels.intern(&format!("{name}:{line}"))
+                        } else {
+                            labels.intern(name)
+                        }
+                    }))
+                };
                 for s in &lines.spans {
                     let start = s.addr.max(end);
                     let stop = s.addr.saturating_add(s.size);
                     if stop > start {
-                        if let Some(&l) = ids.get(s.file as usize) {
+                        if let Some(l) = label(s.file, s.line) {
                             out.push((Place::Memory(start, stop), l));
                         }
                         end = stop;
@@ -233,75 +296,39 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         Some(out)
     }
 
-    fn symbols_into(
+    /// What `source` calls the symbol of the model at `address`.
+    fn name_for(
         &self,
         source: Source,
         crates: &Crates,
-        labels: &mut Labels,
-        map: &mut DualMap,
-        base: &DualMap,
-    ) -> bool {
-        let (pe, inputs) = (self.pe, &self.inputs);
-        pe_header_symbols(pe, labels, map, base);
-        let kept: Vec<_> = inputs
-            .symbols
-            .unwrap_or_default()
-            .iter()
-            .filter(|s| !s.folded && s.size.vm.max(s.size.file) > 0)
-            .collect();
-        // A function's exception data (`[pdata] f`, `[unwind]
-        // f`, its C++ EH tables) is charged to the function, as
-        // ELF's unwind entries are; the sections source still
-        // tells them apart.
-        let names: Vec<&str> = kept
-            .iter()
-            .map(|s| {
-                s.kind
-                    .prefix()
-                    .and_then(|p| s.name.strip_prefix(p))
-                    .and_then(|n| n.strip_prefix(' '))
-                    .unwrap_or(&s.name)
+        shown: &str,
+        address: Option<u64>,
+    ) -> Option<String> {
+        let at = address?;
+        if source == Source::RawSymbols {
+            let linkage = self.inputs.linkage?;
+            let symbols = self.inputs.symbols.unwrap_or_default();
+            let names = self.linkage.get_or_init(|| linkage.of(symbols));
+            return names.get(&at).map(|n| (*n).to_string());
+        }
+        self.namespace(at)
+            .filter(|_| source == Source::Crates)
+            .or_else(|| {
+                // (Exception data is its function's, wherever it is.)
+                let functions = self.described.get_or_init(|| described(self.pe));
+                let at = functions.get(&at).copied().unwrap_or(at);
+                crates.label(source, shown, None, Some(at))
             })
-            .collect();
-        // (A managed image's symbols are IL and metadata: its
-        // crates are its namespaces, and it has no native code to
-        // read for references.)
-        let managed = pe
-            .data_directory(directory::COM_DESCRIPTOR)
-            .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0);
-        let namespace = |at: u64| {
-            let model = inputs.model.filter(|_| managed)?;
-            let i = model.pieces.partition_point(|p| p.range.addr <= at);
-            let p = model.pieces.get(i.checked_sub(1)?)?;
-            let p = (at < p.range.end()).then_some(p)?;
-            turbonop_program_model::clr::namespace_of(model, p.compiland).map(str::to_string)
+    }
+
+    /// The model's pieces.
+    fn pieces(&self, source: Source, crates: &Crates, labels: &mut Labels) -> Vec<Piece> {
+        let Some(model) = self.inputs.model else {
+            return Vec::new();
         };
-        let ls = if source.is_crates() {
-            // (Unwind data is its function's, wherever it is.)
-            let mut functions = turbonop_hash::Map::default();
-            for e in pe.runtime_functions() {
-                let function = u64::from(e.function.begin().0);
-                functions.entry(u64::from(e.rva.0)).or_insert(function);
-                if let RuntimeFunction::X64 { unwind, .. } = e.function {
-                    functions.entry(u64::from(unwind.0)).or_insert(function);
-                }
-            }
-            let of = |(s, name): (&&Symbol, &&str)| {
-                let at = functions.get(&s.addr).copied().unwrap_or(s.addr);
-                namespace(s.addr)
-                    .filter(|_| source == Source::Crates)
-                    .or_else(|| crates.label(source, name, None, Some(at)))
-                    .unwrap_or_else(|| (*name).to_string())
-            };
-            let whose: Vec<String> = kept.iter().zip(&names).map(of).collect();
-            let whose: Vec<&str> = whose.iter().map(String::as_str).collect();
-            labels.intern_many(&whose)
-        } else {
-            labels.intern_many(&names)
-        };
-        // An object's piece: its crate's; or, unread, a Rust
-        // object's by its name (another object's has a dot).
-        let named = |object: &str, at: u64| {
+        // An object's piece: its crate's; or, unread, a Rust object's by its
+        // name (another object's has a dot).
+        let whose = |object: &str, at: u64| {
             if !source.is_crates() {
                 return None;
             }
@@ -313,28 +340,95 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
                 .then(|| object.to_string())
             })
         };
-        // The objects' pieces, laid out while the code is read for
-        // references (which they don't depend on).
-        let objects = std::thread::scope(|scope| {
-            let objects = inputs
-                .model
-                .map(|m| scope.spawn(|| object_overlay(m, labels, base, &named)));
-            for (s, l) in kept.iter().zip(ls) {
-                let size = s.size.vm.max(s.size.file);
-                map.add_vm(s.addr, s.addr.saturating_add(size), l, base);
-            }
-            if let Some(symbols) = inputs.symbols
-                && !managed
-            {
-                pe_references(pe, symbols, inputs.model, map, base);
-            }
-            objects.map(|h| h.join().unwrap_or_default())
-        });
-        if let Some((vm, file)) = objects {
-            map.fill_from_entries(&vm, &file);
-        }
-        true
+        // What nothing names is `[.rdata of turbonop_powerpc]` (a Rust
+        // object's crate), `[.data of foo.obj]` (another's file name).
+        let mut named: turbonop_hash::Map<(u32, u32), Option<Label>> =
+            turbonop_hash::Map::default();
+        let pieces = model.pieces.iter().filter(|p| p.range.len > 0);
+        pieces
+            .map(|p| {
+                let rest = *named.entry((p.section, p.compiland)).or_insert_with(|| {
+                    let section = model.sections.get(p.section as usize)?;
+                    let compiland = model.compilands.get(p.compiland as usize)?;
+                    if compiland.name.is_empty() {
+                        return None;
+                    }
+                    let object = object_name(&compiland.name);
+                    let name = whose(object, p.range.addr)
+                        .unwrap_or_else(|| format!("[{} of {object}]", section.name));
+                    Some(labels.intern(&name))
+                });
+                Piece {
+                    start: p.range.addr,
+                    end: p.range.end(),
+                    object: p.compiland,
+                    rest,
+                }
+            })
+            .collect()
     }
+
+    fn image_base(&self) -> Option<u64> {
+        // (Addresses are RVAs: the image starts at 0.)
+        Some(0)
+    }
+
+    fn is_position_independent(&self) -> bool {
+        // (See `disasm::code_mode`.)
+        self.pe.optional_header().image_base().get() > u64::from(u32::MAX)
+    }
+
+    fn loaded(&self) -> Vec<Loaded> {
+        let sections = self.pe.sections().iter();
+        sections
+            .map(|s| {
+                let start = u64::from(s.virtual_address.get());
+                Loaded {
+                    start,
+                    end: start + u64::from(s.virtual_size.get()),
+                    is_pointers: false,
+                }
+            })
+            .collect()
+    }
+
+    fn bytes(&self, start: u64, end: u64) -> Option<&'d [u8]> {
+        let at = u32::try_from(start).ok()?;
+        // (The rest may be zero-filled.)
+        let in_file = self.pe.sections().iter().find_map(|s| {
+            let into = at.checked_sub(s.virtual_address.get())?;
+            let size = s.size_of_raw_data.get().min(s.virtual_size.get());
+            size.checked_sub(into).filter(|&left| left > 0)
+        })?;
+        let size = u32::try_from(end.checked_sub(start)?).ok()?.min(in_file);
+        self.pe.bytes_at_rva(turbonop_core::Rva(at), size).ok()
+    }
+}
+
+/// Whose each function's exception data is: the function each unwind entry,
+/// and the information it leads to, is about.
+fn described(pe: &ImageFile<'_>) -> turbonop_hash::Map<u64, u64> {
+    let mut functions = turbonop_hash::Map::default();
+    for e in pe.runtime_functions() {
+        let function = u64::from(e.function.begin().0);
+        functions.entry(u64::from(e.rva.0)).or_insert(function);
+        if let RuntimeFunction::X64 { unwind, .. } = e.function {
+            functions.entry(u64::from(unwind.0)).or_insert(function);
+        }
+    }
+    functions
+}
+
+/// A symbol's name, without what it is to the function that it is named for
+/// (`[pdata] f`, `[unwind] f`, its C++ exception tables): the function has
+/// its exception data, as ELF's have their unwind entries. The sections
+/// source still tells them apart.
+fn shown_name(s: &Symbol) -> &str {
+    s.kind
+        .prefix()
+        .and_then(|p| s.name.strip_prefix(p))
+        .and_then(|n| n.strip_prefix(' '))
+        .unwrap_or(&s.name)
 }
 
 /// Each of a model's pieces, and the library it is from (`[no library]`, if
@@ -364,30 +458,19 @@ pub(crate) fn library_pieces(model: &Model, labels: &mut Labels) -> Vec<(Place, 
         .collect()
 }
 
-/// Header structures, for the symbols source.
-fn pe_header_symbols(pe: &ImageFile<'_>, labels: &mut Labels, out: &mut DualMap, base: &DualMap) {
-    let data_len = pe.data().len() as u64;
+/// The headers' structures: where each is in the file, and its name.
+fn header_structures(pe: &ImageFile<'_>) -> [(u64, u64, &'static str); 5] {
     let nt = pe.file_header_offset().saturating_sub(4);
     let optional = pe.file_header_offset() + 20;
-    let optional_size = u64::from(pe.file_header().size_of_optional_header.get());
-    let directories = pe.data_directories().len() as u64 * 8;
-    let mut add = |start: u64, end: u64, name: &str| {
-        let end = end.min(data_len);
-        if start < end {
-            let l = labels.intern(name);
-            out.add_file(start, end, l, base);
-        }
-    };
-    add(0, 64, "[DOS Header]");
-    add(64, nt, "[DOS Stub]");
-    add(nt, optional, "[PE File Header]");
-    let dirs_start = (optional + optional_size).saturating_sub(directories);
-    add(optional, dirs_start, "[PE Optional Header]");
-    add(
-        dirs_start,
-        optional + optional_size,
-        "[PE Data Directories]",
-    );
+    let end = optional + u64::from(pe.file_header().size_of_optional_header.get());
+    let directories = end.saturating_sub(pe.data_directories().len() as u64 * 8);
+    [
+        (0, 64, "[DOS Header]"),
+        (64, nt, "[DOS Stub]"),
+        (nt, optional, "[PE File Header]"),
+        (optional, directories, "[PE Optional Header]"),
+        (directories, end, "[PE Data Directories]"),
+    ]
 }
 
 /// What a source calls a part of the image it doesn't name: a section,
@@ -398,212 +481,4 @@ fn fallback(name: &str) -> String {
     } else {
         format!("[section {name}]")
     }
-}
-
-/// bloaty's `DisassembleFindReferences` for a PE image: data that no
-/// symbol labels, which functions' code refers to (string literals, jump
-/// tables, constants a PDB leaves unnamed), to the first function that
-/// refers to it. x64 (RIP-relative operands) and ARM64 (ADRP pairs, ADR,
-/// literal loads) code; x86's references are absolute addresses, which
-/// the base relocations say better (as ELF's x86 is left).
-fn pe_references(
-    pe: &ImageFile<'_>,
-    symbols: &[Symbol],
-    model: Option<&Model>,
-    map: &mut DualMap,
-    base: &DualMap,
-) {
-    use turbonop_coff::Machine;
-    use turbonop_program_model::symbols::SymbolKind;
-    let arch = match pe.machine() {
-        Machine::AMD64 => Arch::X64,
-        Machine::ARM64 => Arch::Arm64,
-        _ => return,
-    };
-    let loaded: Vec<(u64, u64)> = pe
-        .sections()
-        .iter()
-        .map(|s| {
-            let at = u64::from(s.virtual_address.get());
-            (at, at + u64::from(s.virtual_size.get()))
-        })
-        .collect();
-    let functions: Vec<(u64, &[u8])> = symbols
-        .iter()
-        .filter(|s| {
-            !s.folded
-                && s.size.file > 0
-                && matches!(
-                    s.kind,
-                    SymbolKind::Function | SymbolKind::PrimaryBlock | SymbolKind::SeparatedBlock
-                )
-        })
-        .filter_map(|s| {
-            let rva = u32::try_from(s.addr).ok()?;
-            let size = u32::try_from(s.size.file).ok()?;
-            Some((s.addr, pe.bytes_at_rva(turbonop_core::Rva(rva), size).ok()?))
-        })
-        .collect();
-    // The objects' contributions (sorted by start: the model's are).
-    let pieces: Vec<&turbonop_program_model::Piece> = model
-        .map(|m| m.pieces.iter().filter(|p| p.range.len > 0).collect())
-        .unwrap_or_default();
-    let compiland = |at: u64| {
-        let i = pieces.partition_point(|p| p.range.addr <= at);
-        let p = pieces.get(i.checked_sub(1)?)?;
-        (at < p.range.end()).then_some(p.compiland)
-    };
-    let labeled = &map.vm;
-    let code = Code {
-        arch,
-        // (See `disasm::code_mode`.)
-        position_independent: pe.optional_header().image_base().get() > u64::from(u32::MAX),
-        // (Addresses are RVAs: the image starts at 0.)
-        image_base: Some(0),
-    };
-    // What a symbol labels isn't charged (most references); nor another
-    // object's data, which is that object's, not a referrer's (an identical
-    // constant folded into it, say, or a table it exports).
-    let refs = code.references(&functions, |r| {
-        labeled.get(r.to).is_none()
-            && compiland(r.to).is_none_or(|to| compiland(r.from) == Some(to))
-    });
-    let bounds: Vec<(u64, u64)> = pieces
-        .iter()
-        .map(|p| (p.range.addr, p.range.end()))
-        .collect();
-    charge(map, base, &refs, &loaded, &bounds);
-}
-
-/// The base's ranges as [`Part::Fallback`] names them, but for the objects'
-/// pieces, which are the objects': `[.rdata of turbonop_powerpc]` (a Rust
-/// object's crate), `[.data of foo.obj]` (another's file name), not the
-/// section's; in memory and in the file (each disjoint, in order), for
-/// [`DualMap::fill_from_entries`] (what no symbol nor reference has).
-/// `named`: another label for an object's piece at an address.
-fn object_overlay(
-    model: &Model,
-    labels: &mut Labels,
-    base: &DualMap,
-    named: &(dyn Fn(&str, u64) -> Option<String> + Sync),
-) -> (Vec<Entry>, Vec<Entry>) {
-    let mut cache: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
-    let mut pieces: Vec<Entry> = Vec::with_capacity(model.pieces.len());
-    let mut done = 0u64;
-    for p in &model.pieces {
-        let (Some(section), Some(compiland)) = (
-            model.sections.get(p.section as usize),
-            model.compilands.get(p.compiland as usize),
-        ) else {
-            continue;
-        };
-        let (start, end) = (p.range.addr.max(done), p.range.end());
-        if start >= end || compiland.name.is_empty() {
-            continue;
-        }
-        done = end;
-        let label = *cache.entry((p.section, p.compiland)).or_insert_with(|| {
-            let object = object_name(&compiland.name);
-            let name = named(object, p.range.addr)
-                .unwrap_or_else(|| format!("[{} of {object}]", section.name));
-            labels.intern(&name)
-        });
-        pieces.push(Entry {
-            start,
-            end,
-            label,
-            other: None,
-        });
-    }
-    let mut fallbacks = turbonop_hash::Map::default();
-    let mut fallback_of = |l: Label| {
-        *fallbacks.entry(l).or_insert_with(|| {
-            let name = fallback(labels.name(l));
-            labels.intern(&name)
-        })
-    };
-    // In memory: the pieces where the base has the image, translated to
-    // the file where it is there; the rest, the base's fallbacks.
-    let (vm, placed) = overlay(&base.vm, &pieces, true, &mut fallback_of);
-    // In the file: the same pieces, where they are there.
-    let mut in_file: Vec<Entry> = placed
-        .iter()
-        .filter_map(|e| {
-            let o = e.other?;
-            Some(Entry {
-                start: o,
-                end: o.wrapping_add(e.end - e.start),
-                label: e.label,
-                other: Some(e.start),
-            })
-        })
-        .collect();
-    in_file.sort_by_key(|e| e.start);
-    let mut reach = 0;
-    in_file.retain(|e| {
-        let keep = e.start >= reach;
-        reach = reach.max(e.end);
-        keep
-    });
-    let (file, _) = overlay(&base.file, &in_file, false, &mut fallback_of);
-    (vm, file)
-}
-
-/// `base`'s ranges, with `pieces` (disjoint, in order) where they lie in
-/// them, and `fallback` of `base`'s labels elsewhere: disjoint, in order.
-/// `translate`: a piece's place in the other domain is the base's there.
-/// Also the parts of the pieces placed (with their places there).
-fn overlay(
-    base: &RangeMap,
-    pieces: &[Entry],
-    translate: bool,
-    fallback: &mut impl FnMut(Label) -> Label,
-) -> (Vec<Entry>, Vec<Entry>) {
-    let mut out = Vec::with_capacity(pieces.len() * 2 + base.len());
-    let mut placed = Vec::with_capacity(pieces.len());
-    let mut i = 0usize;
-    for b in base.iter() {
-        let other_at = |at: u64| b.other.map(|o| o.wrapping_add(at - b.start));
-        let mut cur = b.start;
-        let mut label = None;
-        let mut gap = |out: &mut Vec<Entry>, from: u64, to: u64| {
-            if from < to {
-                let l = *label.get_or_insert_with(|| fallback(b.label));
-                out.push(Entry {
-                    start: from,
-                    end: to,
-                    label: l,
-                    other: other_at(from),
-                });
-            }
-        };
-        while i < pieces.len() && pieces[i].end <= cur {
-            i += 1;
-        }
-        while let Some(p) = pieces.get(i).filter(|p| p.start < b.end) {
-            let start = p.start.max(cur);
-            let end = p.end.min(b.end);
-            gap(&mut out, cur, start);
-            let other = if translate {
-                other_at(start)
-            } else {
-                p.other.map(|o| o.wrapping_add(start - p.start))
-            };
-            let e = Entry {
-                start,
-                end,
-                label: p.label,
-                other,
-            };
-            out.push(e);
-            placed.push(e);
-            cur = end;
-            if p.end > b.end {
-                break;
-            }
-            i += 1;
-        }
-        gap(&mut out, cur, b.end);
-    }
-    (out, placed)
 }

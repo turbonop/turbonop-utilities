@@ -294,7 +294,7 @@ fn ltcg_symbols<'d>(l: &LtcgObject<'_>, out: &mut Vec<Symbol<'d>>) {
 /// Something `name` has at `place`.
 fn symbol<'d>(name: &str, place: Place) -> Symbol<'d> {
     Symbol {
-        name: Name::Shown(name.to_string()),
+        name: Name::Shown(name.to_string().into()),
         place,
         address: None,
         is_function: false,
@@ -467,14 +467,17 @@ impl<'d> Image<'d> for CoffFile<'d> {
         out
     }
 
-    /// As the symbols' names say.
-    fn crate_of(
+    /// The crates are as the symbols' names say.
+    fn name_for(
         &self,
         source: Source,
         crates: &Crates,
         shown: &str,
         _: Option<u64>,
     ) -> Option<String> {
+        if !source.is_crates() {
+            return None;
+        }
         let mut name = String::new();
         let rust = turbonop_demangle::rust::demangle_into(shown, &mut name);
         let name = if rust { &name } else { shown };

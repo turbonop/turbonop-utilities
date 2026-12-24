@@ -189,3 +189,59 @@ fn compile_units_are_the_linkers_objects() {
         assert!(missed <= may_miss, "{name}: {missed} bytes of no unit");
     }
 }
+
+/// Each function's exception data is the object's that GNU ld's map says it
+/// is from, in the program's model and in `compileunits`: all of it but what
+/// functions share (`.eh_frame`'s two CIEs, 56 bytes).
+#[test]
+fn exception_data_is_the_linkers_objects() {
+    let path = testdata("linkopts/gnu-bfd-eh");
+    let text = std::fs::read_to_string(testdata("linkopts/gnu-bfd-eh.map")).unwrap();
+    let link = turbonop_linkmap::unix::parse(&text).unwrap();
+    let opened = turbonop_program::Opened::open(&path, None).unwrap();
+    let program = opened.program().unwrap();
+    let model = program.model().unwrap();
+    let maps = maps_of(
+        &Files::of(&path),
+        &[Source::CompileUnits],
+        false,
+        Default::default(),
+    )
+    .unwrap();
+    let units = maps.counted(0, true);
+    // The object that the map has `address` from.
+    let object = |address: u64| {
+        let at = |p: &&turbonop_linkmap::unix::Piece| {
+            p.address <= address && address < p.address + p.size
+        };
+        link.files[link.pieces.iter().find(at).unwrap().file].clone()
+    };
+    let named = |name: &str| {
+        let is = |s: &turbonop_program_model::Section| s.name == name;
+        u32::try_from(model.sections.iter().position(is).unwrap()).unwrap()
+    };
+    // Each compiland's object, by its code.
+    let code = named(".text");
+    let of_code: Vec<(u32, String)> = model
+        .pieces
+        .iter()
+        .filter(|p| p.section == code)
+        .map(|p| (p.compiland, object(p.range.addr)))
+        .collect();
+    for (section, size) in [(".eh_frame", 0x158 - 56), (".gcc_except_table", 0x18)] {
+        let section = named(section);
+        let mut found = 0;
+        for p in model.pieces.iter().filter(|p| p.section == section) {
+            let from = object(p.range.addr);
+            assert_eq!(object(p.range.end() - 1), from);
+            let own = of_code.iter().filter(|c| c.0 == p.compiland);
+            assert!(own.clone().count() > 0 && own.clone().all(|c| c.1 == from));
+            let unit = units.get(p.range.addr).unwrap();
+            assert!(unit.end >= p.range.end());
+            let compiland = &model.compilands[p.compiland as usize];
+            assert_eq!(maps.labels.name(unit.label), compiland.name);
+            found += p.range.len;
+        }
+        assert_eq!(found, size);
+    }
+}

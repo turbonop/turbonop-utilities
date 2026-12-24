@@ -3,9 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use turbonop_debuginfo::SymbolKind;
 use turbonop_mmap::Mmap;
 use turbonop_program::maps::Files;
+use turbonop_program_model::linkage::LinkageNames;
 use turbonop_size::rangemap::Label;
 use turbonop_size::sources::Source;
 
@@ -30,8 +30,8 @@ pub struct MangledName {
 
 /// The mangled names of an image's symbols. For ELF, Mach-O, and
 /// WebAssembly, the `symbols` and `rawsymbols` sources' labels where they
-/// start together; for a PE image, the decorated public symbol at each
-/// function's or datum's address.
+/// start together; for a PE image, what the linker calls what is at each
+/// function's or datum's address ([`LinkageNames`]).
 ///
 /// # Errors
 ///
@@ -46,17 +46,18 @@ pub fn mangled_names(session: &Session, images: &Images<'_>) -> Result<Noted<Man
     if data.starts_with(b"MZ") {
         let opened = session.open(path, images.image.debug)?;
         let program = opened.program()?;
-        let mut decorated: HashMap<u64, String> = HashMap::new();
-        for s in program.debug.symbols().into_iter().flatten() {
-            if s.kind == SymbolKind::Public && s.name.starts_with(['?', '_', '@']) {
-                decorated.entry(s.addr).or_insert(s.name);
-            }
-        }
-        for s in program.symbols()? {
-            if let Some(mangled) = decorated.get(&s.addr).filter(|d| **d != s.name) {
+        let symbols = program.symbols()?;
+        let linkage = LinkageNames::read(&program.image, &program.debug);
+        let mangled = linkage.of(symbols);
+        // (An exception table's name says what it is of: no name of its own.)
+        let own = symbols
+            .iter()
+            .filter(|s| !s.folded && s.kind.prefix().is_none());
+        for s in own {
+            if let Some(mangled) = mangled.get(&s.addr).filter(|m| **m != s.name) {
                 names.push(MangledName {
                     name: s.name.clone(),
-                    mangled: mangled.clone(),
+                    mangled: (*mangled).to_string(),
                 });
             }
         }

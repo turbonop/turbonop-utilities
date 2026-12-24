@@ -13,14 +13,16 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use turbonop_hash::Map as HashMap;
-use turbonop_image::Arch;
+use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_listing::disasm::Reference;
+use turbonop_program_model::frames;
 
 use crate::charging::{self, LeaveOut, Named};
 use crate::crates::Crates;
 use crate::dwarf_units::{self, DwarfInput};
 use crate::naming;
 use crate::rangemap::{DualMap, Label, Labels, Starts};
+use crate::remainder;
 use crate::sources::{Maps, Source, UNMAPPED};
 
 /// The parts a format divides its files and their memory into.
@@ -138,7 +140,7 @@ pub(crate) enum Name<'d> {
     /// As the symbol table has it.
     Raw(Cow<'d, [u8]>),
     /// As it is shown, whatever the source.
-    Shown(String),
+    Shown(Cow<'d, str>),
     /// As the symbol so numbered (an earlier one) is.
     Same(usize),
     /// It names nothing (an assembler's label for a section's start).
@@ -182,6 +184,19 @@ impl Entry {
     }
 }
 
+/// Gives `add` what in the linked ELF or Mach-O image `data` describes a
+/// function by itself (see [`frames::descriptions`]).
+pub(crate) fn descriptions(data: &[u8], add: &mut dyn FnMut(Entry)) {
+    let Ok(image) = AnyImage::parse(data) else {
+        return;
+    };
+    for d in frames::descriptions(&image) {
+        if let Some(at) = image.address_to_offset(d.address) {
+            add(Entry::new(At::Memory(d.function), at, d.size));
+        }
+    }
+}
+
 /// Memory whose data code refers to.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Loaded {
@@ -190,6 +205,18 @@ pub(crate) struct Loaded {
     /// The linker's table of addresses: every line's that uses one of them,
     /// so no line's.
     pub is_pointers: bool,
+}
+
+/// An object's part of an image's memory.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Piece {
+    pub start: u64,
+    pub end: u64,
+    /// Which object's it is, by a number of its own.
+    pub object: u32,
+    /// What its bytes that nothing names are called; `None`: as its
+    /// section's are.
+    pub rest: Option<Label>,
 }
 
 /// What each source needs of an image.
@@ -201,6 +228,12 @@ pub(crate) trait Image<'d> {
 
     /// Whether its addresses are 64 bits.
     fn is_wide(&self) -> bool;
+
+    /// Where it is loaded, at the addresses it is known by here, if its code
+    /// has offsets from there (see `turbonop_listing::disasm`).
+    fn image_base(&self) -> Option<u64> {
+        None
+    }
 
     /// Whether it can be loaded anywhere (see `turbonop_isa_code::Mode`).
     fn is_position_independent(&self) -> bool {
@@ -214,19 +247,13 @@ pub(crate) trait Image<'d> {
 
     /// What it names: where two are at one address, the first is that
     /// byte's.
-    fn symbols(&self) -> Vec<Symbol<'d>>;
+    fn symbols(&self) -> Vec<Symbol<'_>>;
 
-    /// `source`, one that names symbols, written by the image itself, for one
-    /// that names more than [`Image::symbols`] does; whether it is.
-    fn symbols_into(
-        &self,
-        _source: Source,
-        _crates: &Crates,
-        _labels: &mut Labels,
-        _map: &mut DualMap,
-        _base: &DualMap,
-    ) -> bool {
-        false
+    /// What its debug information says each object contributed, in order of
+    /// their starts, for `source`, one that names symbols. Empty: nothing
+    /// says.
+    fn pieces(&self, _source: Source, _crates: &Crates, _labels: &mut Labels) -> Vec<Piece> {
+        Vec::new()
     }
 
     /// Whether it is linked, and its symbol table has been removed (what is
@@ -243,7 +270,7 @@ pub(crate) trait Image<'d> {
 
     /// What its separate debug file names, if it has one with a symbol
     /// table: for a stripped image.
-    fn debug_symbols(&self) -> Option<Vec<Symbol<'d>>> {
+    fn debug_symbols(&self) -> Option<Vec<Symbol<'_>>> {
         None
     }
 
@@ -252,9 +279,9 @@ pub(crate) trait Image<'d> {
         name
     }
 
-    /// The crate (for `source`) of a symbol whose name is only known as it is
-    /// shown, if it has one.
-    fn crate_of(
+    /// What `source` (the crates, or the mangled names) calls a symbol whose
+    /// name is only known as it is shown, if anything else.
+    fn name_for(
         &self,
         _source: Source,
         _crates: &Crates,
@@ -304,15 +331,15 @@ pub(crate) trait Image<'d> {
 /// An input, and what more than one step asks of it.
 struct Asked<'a, 'd> {
     input: Input<'a, 'd>,
-    symbols: OnceCell<Vec<Symbol<'d>>>,
+    symbols: OnceCell<Vec<Symbol<'a>>>,
 }
 
-impl<'d> Asked<'_, 'd> {
+impl<'a> Asked<'a, '_> {
     /// What names the input's memory: its debug file's symbols, if it is
     /// stripped, then its own.
-    fn symbols(&self) -> &[Symbol<'d>] {
+    fn symbols(&self) -> &[Symbol<'a>] {
         self.symbols.get_or_init(|| {
-            let image = &self.input.image;
+            let image = self.input.image;
             let own = image.symbols();
             if !image.is_stripped() {
                 return own;
@@ -505,9 +532,24 @@ impl<'d> Builder<'_, 'd> {
             | Source::FullSymbols
             | Source::Crates
             | Source::CrateOrigins => {
-                self.symbols_into(source, map);
-                self.references_into(map, LeaveOut::Nothing);
-                self.entries_into(map, true);
+                let named = self.named(source);
+                let pieces = self.pieces(source);
+                let under = (!pieces.is_empty()).then(|| self.fallback());
+                // The objects' pieces are laid out while the code is read for
+                // references (which they don't depend on).
+                std::thread::scope(|scope| {
+                    let rest = under
+                        .as_ref()
+                        .map(|under| scope.spawn(|| remainder::lay_out(under, &pieces)));
+                    for (input, place, label) in named {
+                        self.place_into(map, &self.inputs[input], place, label);
+                    }
+                    self.references_into(map, LeaveOut::Nothing, &pieces);
+                    self.entries_into(map, true);
+                    if let Some((vm, file)) = rest.and_then(|r| r.join().ok()) {
+                        map.fill_from_entries(&vm, &file);
+                    }
+                });
             }
             _ if self.stated_into(source, map) => {}
             Source::CompileUnits => {
@@ -526,7 +568,7 @@ impl<'d> Builder<'_, 'd> {
                         }
                     }
                 }
-                self.references_into(map, LeaveOut::Strong);
+                self.references_into(map, LeaveOut::Strong, &[]);
                 self.vtables_into(map);
                 // (Last, so that the data only references give a unit
                 // brings its entries along.)
@@ -543,7 +585,7 @@ impl<'d> Builder<'_, 'd> {
                         }
                     }
                 }
-                self.references_into(map, LeaveOut::Named);
+                self.references_into(map, LeaveOut::Named, &[]);
                 // (A symbol's entry, or an unwind entry, describes a
                 // function: no line of it, but all of one file.)
                 if source == Source::SourceFiles {
@@ -569,22 +611,60 @@ impl<'d> Builder<'_, 'd> {
         any
     }
 
-    /// Each symbol's bytes, to it.
-    fn symbols_into(&mut self, source: Source, map: &mut DualMap) {
+    /// What names each byte of the base that `source`'s map has nothing for.
+    fn fallback(&mut self) -> DualMap {
+        let mut map = DualMap::default();
+        for part in [Part::Fallback, Part::Unsegmented] {
+            part_into(
+                self.format,
+                part,
+                &mut self.labels,
+                &mut map,
+                None,
+                self.len,
+            );
+        }
+        let unmapped = self.labels.intern(UNMAPPED);
+        map.file.add(0, self.len, unmapped);
+        map
+    }
+
+    /// What the images' objects contributed (see [`Image::pieces`]), at the
+    /// maps' addresses, in order.
+    fn pieces(&mut self, source: Source) -> Vec<Piece> {
+        let mut out: Vec<Piece> = Vec::new();
+        for i in &self.inputs {
+            let pieces = i.input.image.pieces(source, self.crates, &mut self.labels);
+            // (Each input's objects are its own.)
+            let before = out.iter().map(|p| p.object.saturating_add(1)).max();
+            out.extend(pieces.into_iter().map(|p| Piece {
+                start: i.address(p.start),
+                end: i.address(p.end),
+                object: p.object.saturating_add(before.unwrap_or(0)),
+                rest: p.rest,
+            }));
+        }
+        if self.inputs.len() > 1 {
+            out.sort_by_key(|p| p.start);
+        }
+        out
+    }
+
+    /// Each symbol's place, and what `source` calls it, in the order they
+    /// have them: with the number of the input that it is in.
+    fn named(&mut self, source: Source) -> Vec<(usize, Place, Label)> {
+        let mut out = Vec::new();
         // (The crates are one image's, at its addresses.)
         let alone = self.inputs.len() == 1;
-        for i in &self.inputs {
-            let image = &i.input.image;
-            if image.symbols_into(source, self.crates, &mut self.labels, map, &self.base) {
-                continue;
-            }
+        for (input, i) in self.inputs.iter().enumerate() {
+            let image = i.input.image;
             // Stripped, with no debug file: what the image still shows.
             if image.is_stripped() && image.debug_symbols().is_none() {
                 for (start, end, name) in crate::stripped::labels(image.data(), source, self.crates)
                 {
                     self.inferred = true;
                     let l = self.labels.intern(&name);
-                    map.add_vm(i.address(start), i.address(end), l, &self.base);
+                    out.push((input, Place::Memory(start, end), l));
                 }
             }
             self.inferred |= image.is_inferred();
@@ -605,26 +685,36 @@ impl<'d> Builder<'_, 'd> {
             }
             let shown = naming::shown(&raw, source, self.crates);
             let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
-            let shown = self.labels.intern_many(&shown);
+            let raw = self.labels.intern_many(&shown);
+            let names = symbols.iter().filter_map(|s| match &s.name {
+                Name::Shown(name) => Some((name, s.address)),
+                _ => None,
+            });
+            let whose: Vec<Cow<'_, str>> = names
+                .map(|(name, address)| {
+                    (source.is_crates() || source == Source::RawSymbols)
+                        .then(|| image.name_for(source, self.crates, name, address))
+                        .flatten()
+                        .map_or(Cow::Borrowed(&**name), Cow::Owned)
+                })
+                .collect();
+            let whose: Vec<&str> = whose.iter().map(|w| &**w).collect();
+            let mut shown = self.labels.intern_many(&whose).into_iter();
             let mut given: Vec<Option<Label>> = Vec::with_capacity(symbols.len());
             for (n, s) in symbols.iter().enumerate() {
                 let label = match &s.name {
-                    Name::Raw(_) => shown.get(place[n]).copied(),
-                    Name::Shown(name) => {
-                        let whose = source
-                            .is_crates()
-                            .then(|| image.crate_of(source, self.crates, name, s.address))
-                            .flatten();
-                        Some(self.labels.intern(whose.as_ref().unwrap_or(name)))
-                    }
+                    Name::Raw(_) => raw.get(place[n]).copied(),
+                    Name::Shown(_) => shown.next(),
                     Name::Same(as_) => given.get(*as_).copied().flatten(),
                     Name::None => None,
                 };
                 given.push(label);
-                let Some(label) = label else { continue };
-                self.place_into(map, i, s.place, label);
+                if let Some(label) = label {
+                    out.push((input, s.place, label));
+                }
             }
         }
+        out
     }
 
     /// Tables' entries, to whoever has what they describe. `of_symbols`: a
@@ -649,8 +739,19 @@ impl<'d> Builder<'_, 'd> {
 
     /// Data that nothing in `map` labels yet, referred to by code, to whoever
     /// has the code (the function, its compile unit, or its line), but for
-    /// what `but` leaves out.
-    fn references_into(&self, map: &mut DualMap, but: LeaveOut) {
+    /// what `but` leaves out, and never from one of `pieces` to another
+    /// object's: that data is that object's, not a referrer's (an identical
+    /// constant folded into it, say, or a table it exports).
+    fn references_into(&self, map: &mut DualMap, but: LeaveOut, pieces: &[Piece]) {
+        if map.vm.is_empty() {
+            return;
+        }
+        let object = |at: u64| {
+            let i = pieces.partition_point(|p| p.start <= at);
+            let p = pieces.get(i.checked_sub(1)?)?;
+            (at < p.end).then_some(p.object)
+        };
+        let objects: Vec<(u64, u64)> = pieces.iter().map(|p| (p.start, p.end)).collect();
         for i in self.inputs.iter().filter(|i| i.input.is_relocated()) {
             let image = &i.input.image;
             // (x86's references are absolute addresses, which the
@@ -670,12 +771,15 @@ impl<'d> Builder<'_, 'd> {
             let code = charging::Code {
                 arch: image.arch(),
                 position_independent: image.is_position_independent(),
-                image_base: None,
+                image_base: image.image_base(),
             };
             let (vm, moved) = (&map.vm, i.input.moved);
-            let mut refs =
-                code.references(&functions, |r| vm.get(r.to.saturating_add(moved)).is_none());
-            let mut pieces = if but == LeaveOut::Nothing {
+            let mut refs = code.references(&functions, |r| {
+                let to = r.to.saturating_add(moved);
+                vm.get(to).is_none()
+                    && object(to).is_none_or(|o| object(r.from.saturating_add(moved)) == Some(o))
+            });
+            let mut left_out = if but == LeaveOut::Nothing {
                 Vec::new()
             } else {
                 charging::leave_out(&mut refs, but.ranges(&i.named()))
@@ -684,7 +788,7 @@ impl<'d> Builder<'_, 'd> {
             for Reference { from, to } in &mut refs {
                 (*from, *to) = (i.address(*from), i.address(*to));
             }
-            for (start, end) in &mut pieces {
+            for (start, end) in &mut left_out {
                 (*start, *end) = (i.address(*start), i.address(*end));
             }
             let loaded: Vec<(u64, u64)> = image
@@ -693,7 +797,12 @@ impl<'d> Builder<'_, 'd> {
                 .filter(|l| !(l.is_pointers && but == LeaveOut::Named))
                 .map(|l| (i.address(l.start), i.address(l.end)))
                 .collect();
-            charging::charge(map, &self.base, &refs, &loaded, &pieces);
+            let bounds = if but == LeaveOut::Nothing {
+                &objects
+            } else {
+                &left_out
+            };
+            charging::charge(map, &self.base, &refs, &loaded, bounds);
         }
     }
 

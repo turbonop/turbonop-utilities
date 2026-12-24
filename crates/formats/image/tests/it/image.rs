@@ -414,3 +414,28 @@ fn macho_object_sections_name_their_segments() {
     // (An object's one segment is unnamed; its sections say theirs.)
     assert!(image.sections().iter().all(|s| !s.segment.is_empty()));
 }
+
+/// A `/bigobj` object is read as the regular one of the same source is.
+#[test]
+fn a_bigobj_object() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/coff/");
+    let read = |name: &str| std::fs::read(format!("{dir}{name}")).unwrap();
+    let (regular, big) = (read("objects.obj"), read("objects-big.obj"));
+    let (regular, big) = (AnyImage::parse(&regular), AnyImage::parse(&big));
+    let (regular, big) = (regular.unwrap(), big.unwrap());
+    assert!(big.coff_object().unwrap().is_bigobj());
+    assert_eq!((big.format(), big.kind()), (Format::Coff, FileType::Object));
+    assert_eq!(big.arch(), Arch::X64);
+    let functions = |image: &AnyImage<'_>| {
+        let mut names: Vec<Vec<u8>> = image
+            .symbols()
+            .iter()
+            .filter(|s| s.kind == turbonop_image::SymbolKind::Function)
+            .map(|s| s.name.to_vec())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert!(!functions(&big).is_empty());
+    assert_eq!(functions(&big), functions(&regular));
+}

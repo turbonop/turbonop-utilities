@@ -356,6 +356,10 @@ impl<'data> AnyImage<'data> {
         if turbonop_wasm::is_wasm(data) {
             return Module::parse(data).map(|m| AnyImage::Wasm(WasmModule::new(m)));
         }
+        // (But a `/bigobj` one: its header's class ID.)
+        if turbonop_coff::file_kind(data) == Some(turbonop_coff::FileKind::BigObj) {
+            return ObjectFile::parse(data).map(|o| AnyImage::CoffObject(CoffObject::new(o)));
+        }
         // A COFF object has no magic number, only a machine type. Accept
         // only machine types we know, so that arbitrary data is not taken
         // for an object.

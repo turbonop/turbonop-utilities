@@ -93,9 +93,9 @@ fn parses_object() {
     assert_eq!(pe.section_name(&pe.sections()[1]), b".text$mn");
     let symbols = pe.symbols().unwrap().unwrap();
     assert_eq!(symbols.iter().count(), 3);
-    let comdat = symbols.comdat_symbol(2).unwrap();
+    let comdat = symbols.comdat_symbols(2)[2].unwrap();
     assert_eq!(symbols.name(&comdat), Some(&b"verylongcomdatname"[..]));
-    assert!(symbols.comdat_symbol(1).is_none());
+    assert!(symbols.comdat_symbols(2)[1].is_none());
 }
 
 /// A `/bigobj` object: one section, and symbols of 20 bytes, including a
@@ -160,7 +160,7 @@ fn parses_bigobj() {
     assert_eq!(def.checksum, 0xABCD);
     assert_eq!(def.selection, ComdatSelection::ASSOCIATIVE);
     assert_eq!(def.number, 0x0001_0002);
-    let comdat = symbols.comdat_symbol(1).unwrap();
+    let comdat = symbols.comdat_symbols(2)[1].unwrap();
     assert_eq!(symbols.name(&comdat), Some(&b"comdat"[..]));
     assert_eq!(comdat.index, 2);
     assert!(all[1].section_definition().is_none());

@@ -97,8 +97,9 @@ impl fmt::Display for Error {
             Error::NotAMap { path, why } => write!(f, "{}: {why}", path.display()),
             Error::NoDebug { path, what, tried } if tried.is_empty() => write!(
                 f,
-                "{}: the image has no debug information and names no {what}; give one with --debug",
-                path.display()
+                "{}: the image has no debug information and names no {}; give one with --debug",
+                path.display(),
+                if *what == "PDB" { what } else { "file of it" },
             ),
             Error::NoDebug { path, what, tried } => write!(
                 f,

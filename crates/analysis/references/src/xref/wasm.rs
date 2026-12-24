@@ -45,17 +45,22 @@ pub fn wasm(
             address.insert(p.index, at - code_at);
         }
     }
-    for p in &pieces {
+    // (Read on every core; each function's references are then added, in
+    // order.)
+    let found = turbonop_par::map_balanced(&pieces, 64, |p| {
+        let mut out: Vec<(u64, u64, Edge)> = Vec::new();
         let (Some((at, body)), Some(&from)) = (m.body(p), address.get(&p.index)) else {
-            continue;
+            return out;
         };
         let Ok(locals) = code::locals(body) else {
-            continue;
+            return out;
         };
         let Some(instructions) = body.get(locals.code_start..) else {
-            continue;
+            return out;
         };
         let first = at - code_at + locals.code_start as u64;
+        // (From the instruction, in the calling function.)
+        let from = |pc: u64| b.node_at(pc).map_or(from, |_| pc);
         for (off, inst) in code::instructions(instructions) {
             let Ok(i) = inst else { break };
             let pc = first + off as u64;
@@ -75,11 +80,7 @@ pub fn wasm(
                 && !b.nodes()[n as usize].code
             {
                 // (That address: unlabeled data is split there.)
-                if b.node_at(pc).is_some() {
-                    b.edge_at(pc, to, Edge::Address);
-                } else {
-                    b.edge_at(from, to, Edge::Address);
-                }
+                out.push((from(pc), to, Edge::Address));
                 continue;
             }
             let code::Imm::Index(f) = imm else { continue };
@@ -92,14 +93,13 @@ pub fn wasm(
                 _ => continue,
             };
             if let Some(&to) = address.get(&f) {
-                // (From the instruction, in the calling function.)
-                if b.node_at(pc).is_some() {
-                    b.edge_at(pc, to, kind);
-                } else {
-                    b.edge_at(from, to, kind);
-                }
+                out.push((from(pc), to, kind));
             }
         }
+        out
+    });
+    for (from, to, kind) in found.into_iter().flatten() {
+        b.edge_at(from, to, kind);
     }
     let mut roots: Vec<(u32, Root)> = Vec::new();
     for e in m.exports() {

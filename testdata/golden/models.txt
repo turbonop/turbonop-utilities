@@ -141,6 +141,11 @@ clr/Sample.dll size:sourcefiles 135 0x4800 0x43dc 757e4963db4c1b18
 clr/Sample.dll size:archs 11 0x4800 0x43dc bbe80341a6d0246d
 clr/Sample.dll size:crates 573 0x4800 0x43dc f269321f6a0c1ba9
 clr/Sample.dll size:crateorigins 535 0x4800 0x43dc e2195cf960dd77f0
+coff/objects-big.obj sections 31 0x2cd 0x2d5 962cc31b18048955
+coff/objects-big.obj groups 0 0x0 0x0 cbf29ce484222325
+coff/objects-big.obj compilands 1 0x0 0x0 7bc9fbb3888773de
+coff/objects-big.obj pieces 31 0x2cd 0x2d5 1df110aa2734e268
+coff/objects-big.obj symbols 27 0x295 0x29d f4f9db19ff08b5c6
 coff/objects-zi.obj sections 31 0x2cc 0x2d4 7f1b2649d153857d
 coff/objects-zi.obj groups 0 0x0 0x0 cbf29ce484222325
 coff/objects-zi.obj compilands 1 0x0 0x0 7b0c19dc3eb5a294

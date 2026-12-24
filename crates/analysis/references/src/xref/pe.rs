@@ -20,11 +20,8 @@ pub fn pe(
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
         return Err(Error::Machine(coff.machine().short_name().to_string()));
     }
-    let executable = |addr: u64| {
-        model.sections.iter().any(|s| {
-            s.code() && addr >= s.addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))
-        })
-    };
+    let code = Loaded::of(model.sections.iter().filter(|s| s.code()));
+    let executable = |addr: u64| code.holds(addr);
 
     let mut nodes = symbol_nodes(symbols, &executable);
     let names = symbols.iter().map(|s| (s.name.as_str(), s.addr));

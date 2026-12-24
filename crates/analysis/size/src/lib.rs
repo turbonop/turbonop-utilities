@@ -19,11 +19,14 @@ pub mod dwarf_units;
 pub mod elf;
 pub mod rust_names;
 
+mod builder;
 mod charging;
 pub mod macho;
+mod naming;
 pub mod objects;
 #[cfg(test)]
 mod oracle;
+mod pe;
 pub mod rangemap;
 pub mod relocations;
 pub mod report;

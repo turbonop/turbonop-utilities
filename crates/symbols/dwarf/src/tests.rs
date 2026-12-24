@@ -670,3 +670,166 @@ fn location_lists_dwarf4_and_5() {
         assert!(u.location_list(0).is_none());
     }
 }
+
+/// The bytes of a value of `form` (its offset or address `wide` bytes).
+fn value_of(endian: Endian, version: u16, wide: usize, form: u16) -> Vec<u8> {
+    let mut v = W::new(endian);
+    match form {
+        DW_FORM_FLAG_PRESENT | DW_FORM_IMPLICIT_CONST => {}
+        DW_FORM_DATA1 | DW_FORM_FLAG | DW_FORM_REF1 | DW_FORM_STRX1 | DW_FORM_ADDRX1 => {
+            v.u(0x91, 1);
+        }
+        DW_FORM_DATA2 | DW_FORM_REF2 | DW_FORM_STRX2 | DW_FORM_ADDRX2 => {
+            v.u(0x9192, 2);
+        }
+        DW_FORM_STRX3 | DW_FORM_ADDRX3 => {
+            v.u(0x0091_9293, 3);
+        }
+        DW_FORM_DATA4 | DW_FORM_REF4 | DW_FORM_REF_SUP4 | DW_FORM_STRX4 | DW_FORM_ADDRX4 => {
+            v.u(0x9192_9394, 4);
+        }
+        DW_FORM_ADDR | DW_FORM_DATA8 | DW_FORM_REF8 | DW_FORM_REF_SIG8 | DW_FORM_REF_SUP8 => {
+            v.u(0x9192_9394_9596_9798, 8);
+        }
+        DW_FORM_DATA16 => {
+            v.u(1, 8).u(2, 8);
+        }
+        DW_FORM_REF_ADDR if version <= 2 => {
+            v.u(0x9192, 8);
+        }
+        DW_FORM_REF_ADDR | DW_FORM_STRP | DW_FORM_LINE_STRP | DW_FORM_STRP_SUP
+        | DW_FORM_GNU_STRP_ALT | DW_FORM_SEC_OFFSET | DW_FORM_GNU_REF_ALT => {
+            v.u(0x9192, wide);
+        }
+        DW_FORM_BLOCK1 => {
+            v.u(3, 1).bytes(b"abc");
+        }
+        DW_FORM_BLOCK2 => {
+            v.u(3, 2).bytes(b"abc");
+        }
+        DW_FORM_BLOCK4 => {
+            v.u(3, 4).bytes(b"abc");
+        }
+        DW_FORM_BLOCK | DW_FORM_EXPRLOC => {
+            v.uleb(3).bytes(b"abc");
+        }
+        DW_FORM_STRING => {
+            v.bytes(b"name\0");
+        }
+        DW_FORM_INDIRECT => {
+            v.uleb(u64::from(DW_FORM_DATA2)).u(0x9192, 2);
+        }
+        // The LEB128 forms.
+        _ => {
+            v.uleb(0x1234);
+        }
+    }
+    v.out
+}
+
+/// The DIEs of `s`'s only unit with the tag `tag`: scanned for, and picked
+/// from all of them.
+fn scanned_and_picked(s: Sections<'_>, tag: u16) -> (Vec<Die<'_>>, Vec<Die<'_>>) {
+    let u = Unit::iter(s, UnitSection::Info, 0).next().unwrap();
+    let t = Abbrevs::parse(s.abbrev, 0, s.endian).unwrap();
+    let mut picked = Vec::new();
+    let mut r = u.dies();
+    loop {
+        let offset = {
+            r.skip_nulls();
+            r.position()
+        };
+        let Some(a) = r.next(&t) else { break };
+        let mut attrs = Vec::new();
+        if r.attrs(&u, a, &mut attrs).is_none() {
+            break;
+        }
+        if a.tag == tag {
+            picked.push(Die {
+                offset,
+                tag,
+                children: a.children,
+                attrs,
+                next: r.position(),
+            });
+        }
+    }
+    (u.scan(&t, |a| a.tag == tag).collect(), picked)
+}
+
+#[test]
+fn a_scan_finds_what_reading_every_die_does() {
+    const GNU: [u16; 4] = [
+        DW_FORM_GNU_ADDR_INDEX,
+        DW_FORM_GNU_STR_INDEX,
+        DW_FORM_GNU_REF_ALT,
+        DW_FORM_GNU_STRP_ALT,
+    ];
+    let forms: Vec<u16> = (1..=0x2C).filter(|f| *f != 2).chain(GNU).collect();
+    for (endian, dwarf64, version) in [
+        (Endian::Little, false, 2),
+        (Endian::Big, true, 2),
+        (Endian::Little, true, 4),
+        (Endian::Big, false, 4),
+        (Endian::Little, false, 5),
+        (Endian::Big, true, 5),
+    ] {
+        for &form in &forms {
+            // A type with the form among others (stepped over), and a
+            // variable with it (read); `spare`: more abbreviations than the
+            // unit has bytes (as when many units share a table).
+            for spare in [0, 200] {
+                let mut ab = W::new(endian);
+                let spec = |ab: &mut W, f: u16| {
+                    ab.uleb(u64::from(DW_AT_NAME)).uleb(u64::from(f));
+                    if f == DW_FORM_IMPLICIT_CONST {
+                        ab.uleb(5);
+                    }
+                };
+                let base = [DW_FORM_DATA2, form, DW_FORM_DATA1, form, DW_FORM_FLAG];
+                ab.uleb(1).uleb(u64::from(DW_TAG_BASE_TYPE)).u(1, 1);
+                base.iter().for_each(|&f| spec(&mut ab, f));
+                ab.uleb(0).uleb(0);
+                ab.uleb(2).uleb(u64::from(DW_TAG_VARIABLE)).u(0, 1);
+                [form, DW_FORM_DATA1].iter().for_each(|&f| spec(&mut ab, f));
+                ab.uleb(0).uleb(0);
+                for n in 0..spare {
+                    ab.uleb(3 + n).uleb(u64::from(DW_TAG_BASE_TYPE)).u(0, 1);
+                    ab.uleb(0).uleb(0);
+                }
+                ab.uleb(0);
+                let wide = if dwarf64 { 8 } else { 4 };
+                let mut d = W::new(endian);
+                for _ in 0..3 {
+                    d.uleb(1);
+                    for f in base {
+                        d.bytes(&value_of(endian, version, wide, f));
+                    }
+                    d.uleb(2).bytes(&value_of(endian, version, wide, form));
+                    d.u(7, 1).u(0, 1);
+                }
+                // Whole, and cut anywhere.
+                for len in 0..=d.out.len() {
+                    let info = unit(endian, version, dwarf64, &d.out[..len]);
+                    let mut s = Sections::new(endian);
+                    s.info = &info;
+                    s.abbrev = &ab.out;
+                    let (scanned, picked) = scanned_and_picked(s, DW_TAG_VARIABLE);
+                    assert_eq!(scanned, picked, "{form:#x} v{version} {len}");
+                    if len == d.out.len() {
+                        assert_eq!(scanned.len(), 3, "{form:#x} v{version}");
+                    }
+                }
+                // An abbreviation there isn't ends it.
+                let mut info = unit(endian, version, dwarf64, &d.out);
+                let last = info.len() - 1;
+                info[last] = 0x7F;
+                let mut s = Sections::new(endian);
+                s.info = &info;
+                s.abbrev = &ab.out;
+                let (scanned, picked) = scanned_and_picked(s, DW_TAG_VARIABLE);
+                assert_eq!((scanned.len(), scanned), (3, picked));
+            }
+        }
+    }
+}

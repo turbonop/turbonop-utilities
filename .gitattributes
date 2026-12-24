@@ -31,3 +31,7 @@ testdata/elf/model/* -text
 testdata/macho/model/* -text
 # The fuzzer's fixed findings, replayed as they are.
 testdata/fuzz/** -text
+# Compared byte for byte with what the deltas make.
+testdata/msdelta/*.source -text
+testdata/msdelta/*.target -text
+testdata/msdelta/*.delta -text

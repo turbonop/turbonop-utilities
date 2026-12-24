@@ -482,6 +482,21 @@ fn pdb_program(data: &[u8], s: &Scratch) {
     hexcavator(&["diff", &whole, &pdb]);
 }
 
+fn is_msdelta(_: &Path, d: &[u8]) -> bool {
+    starts(d, turbonop_msdelta::MAGIC) || starts(d, turbonop_msdelta::MANIFEST_MAGIC)
+}
+
+fn msdelta(data: &[u8], _: &Scratch) {
+    // (Any source will do: what matters is where the copies reach.)
+    let source: Vec<u8> = (0..20_000u32).map(|i| (i % 251) as u8).collect();
+    let delta = data
+        .strip_prefix(turbonop_msdelta::MANIFEST_MAGIC)
+        .unwrap_or(data);
+    if let Ok(d) = turbonop_msdelta::Delta::parse(delta) {
+        let _ = (d.apply(&source, 1 << 22), d.apply(&[], 1 << 22));
+    }
+}
+
 fn is_xz(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\xFD7zXZ\0")
 }
@@ -2703,6 +2718,12 @@ pub const TARGETS: &[Target] = &[
         about: "turbonop-link: a program relinked from damaged incremental state and a damaged PDB",
         seeds: is_never,
         run: link::relink,
+    },
+    Target {
+        name: "msdelta",
+        about: "Windows' binary deltas (PA30) and compressed manifests (DCM), applied to a small source",
+        seeds: is_msdelta,
+        run: msdelta,
     },
     Target {
         name: "xz",

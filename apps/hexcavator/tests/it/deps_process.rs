@@ -382,3 +382,26 @@ fn text() {
         "{out}"
     );
 }
+
+/// Shadow stacks are an x64 processor's: no ARM64 program has them, nor an
+/// x64 one on ARM64 Windows, where it is emulated.
+#[test]
+fn pe_shadow_stacks_by_processor() {
+    let g = graph_in(&testdata("run/windows-arm64"), "run.exe", ".", &[]);
+    assert_eq!(verdict(&g, "shadow-stacks"), "no");
+    let why = of(&g, "shadow-stacks")["why"].as_str().unwrap();
+    assert!(why.contains("x64 processors'"), "{why}");
+
+    let windows = Copy::of("pe/windows", "arm64-system");
+    // (Its `ntdll.dll` says which the system's processor is.)
+    std::fs::copy(
+        testdata("run/windows-arm64").join("plugin.dll"),
+        windows.0.join("System32/ntdll.dll"),
+    )
+    .unwrap();
+    let system = windows.0.to_str().unwrap();
+    let g = graph_in(&testdata("process/pe"), "main.exe", system, &[]);
+    assert_eq!(verdict(&g, "shadow-stacks"), "no");
+    let why = of(&g, "shadow-stacks")["why"].as_str().unwrap();
+    assert!(why.contains("runs x64 programs without them"), "{why}");
+}

@@ -18,9 +18,11 @@ turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true
 turbonop-mmap.workspace = true
+turbonop-msdelta.workspace = true
 turbonop-par.workspace = true
 turbonop-coff.workspace = true
 turbonop-pe-image.workspace = true
+turbonop-windows-settings.workspace = true
 
 [lints]
 workspace = true

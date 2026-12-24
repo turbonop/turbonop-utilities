@@ -1123,9 +1123,11 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
+ "turbonop-msdelta",
  "turbonop-par",
  "turbonop-pe-image",
  "turbonop-wasm",
+ "turbonop-windows-settings",
 ]
 
 [[package]]
@@ -1406,6 +1408,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-mips",
  "turbonop-moduledef",
+ "turbonop-msdelta",
  "turbonop-msil",
  "turbonop-mz",
  "turbonop-ne",
@@ -1827,6 +1830,14 @@ dependencies = [
  "turbonop-coff-object",
  "turbonop-global-alloc",
  "turbonop-pe-image",
+]
+
+[[package]]
+name = "turbonop-msdelta"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
 ]
 
 [[package]]
@@ -2352,6 +2363,13 @@ dependencies = [
  "turbonop-image",
  "turbonop-mmap",
  "turbonop-unwind",
+]
+
+[[package]]
+name = "turbonop-windows-settings"
+version = "0.0.7"
+dependencies = [
+ "turbonop-global-alloc",
 ]
 
 [[package]]

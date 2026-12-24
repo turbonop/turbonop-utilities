@@ -36,6 +36,9 @@ mod versions;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use turbonop_coff::Machine;
+use turbonop_pe_image::ImageFile;
+
 use crate::search::{Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 use assembly::{Assembly, Identity, Reference, Spelling, dotted};
@@ -177,6 +180,31 @@ fn made_for(assembly: &Assembly) -> Option<Result<FrameworkVersion, ()>> {
     }
 }
 
+/// The directory .NET is installed in on a system that isn't Windows, as its
+/// packages install it.
+fn usual_directory() -> Option<PathBuf> {
+    let mut usual = [
+        "/usr/share/dotnet",
+        "/usr/lib/dotnet",
+        "/usr/local/share/dotnet",
+    ]
+    .into_iter()
+    .map(PathBuf::from);
+    usual.find(|d| cfg!(unix) && d.is_dir())
+}
+
+/// The machine that the .NET of a system that isn't Windows is for, by one
+/// of its runtimes: what a program for any processor runs as there.
+pub(crate) fn installed_machine(options: &crate::Options) -> Option<Machine> {
+    let dotnet = options.dotnet.clone().or_else(usual_directory)?;
+    let data = host::runtimes(&dotnet).into_iter().find_map(|directory| {
+        let core = directory.join(CORE_LIBRARY);
+        turbonop_mmap::Mmap::open_named(&core).ok()
+    })?;
+    let machine = ImageFile::parse(&data).ok()?.machine();
+    Some(turbonop_clr::r2r::target_of(machine).0)
+}
+
 /// The directory .NET is installed in, for programs of `arch`: the one
 /// given, or by the system's own.
 fn dotnet_directory(ctx: &Ctx<'_>, arch: &str) -> Option<PathBuf> {
@@ -184,15 +212,7 @@ fn dotnet_directory(ctx: &Ctx<'_>, arch: &str) -> Option<PathBuf> {
         return Some(given.clone());
     }
     let Some(windows) = &ctx.sysroot else {
-        // (Elsewhere, as its packages install it.)
-        let mut usual = [
-            "/usr/share/dotnet",
-            "/usr/lib/dotnet",
-            "/usr/local/share/dotnet",
-        ]
-        .into_iter()
-        .map(PathBuf::from);
-        return usual.find(|d| cfg!(unix) && d.is_dir());
+        return usual_directory();
     };
     let drive = windows.parent()?;
     let programs = |name: &str| drive.join(name).join("dotnet");
@@ -651,6 +671,7 @@ fn assembly(ctx: &mut Ctx<'_>, wanted: &Identity) -> Resolved {
     let file = is_relative_name(name).then(|| directory.join(format!("{name}.dll")));
     match &ctx.dotnet.runtime {
         Runtime::Core(host) => {
+            let unsearched = host.frameworks.iter().any(|f| f.looked_in.is_none());
             let found = host.assemblies.get(&name.to_lowercase());
             let Some(found) = found else {
                 if host.manifest.is_some() && file.as_ref().is_some_and(|f| f.is_file()) {
@@ -660,6 +681,10 @@ fn assembly(ctx: &mut Ctx<'_>, wanted: &Identity) -> Resolved {
                         ctx.dotnet.name
                     );
                     ctx.note(text);
+                }
+                // (A framework that wasn't looked for may have it.)
+                if unsearched {
+                    return Resolved::Other(Status::Unsearched);
                 }
                 return Resolved::Other(Status::Missing {
                     tried: file.into_iter().collect(),
@@ -678,13 +703,21 @@ fn assembly(ctx: &mut Ctx<'_>, wanted: &Identity) -> Resolved {
             if let Some(why) = found.unknown {
                 return Resolved::Other(Status::Unknown { why });
             }
-            open(
+            let unsearched = framework.looked_in.is_none();
+            let found = open(
                 ctx,
                 found.places,
                 Some((&found.wanted, |own, w| {
                     w.token.is_none() || (own.version == w.version && own.token == w.token)
                 })),
-            )
+            );
+            match found {
+                // (Its runtime, or the global assembly cache, may have it.)
+                Resolved::Other(Status::Missing { .. }) if unsearched => {
+                    Resolved::Other(Status::Unsearched)
+                }
+                found => found,
+            }
         }
         Runtime::None | Runtime::Unknown => {
             let places = file.into_iter().map(|f| (f, Found::AppDir)).collect();

@@ -270,6 +270,13 @@ fn find(dotnet: Option<&Path>, wanted: Wanted) -> Framework {
     }
 }
 
+/// The directories of the runtimes that `dotnet` has.
+pub(crate) fn runtimes(dotnet: &Path) -> Vec<PathBuf> {
+    let all = dotnet.join("shared").join(RUNTIME_FRAMEWORK);
+    let versions = directory(&all).into_iter();
+    versions.map(|version| all.join(version)).collect()
+}
+
 /// The names in the directory `path`, in order.
 fn directory(path: &Path) -> Vec<String> {
     if !turbonop_mmap::is_local_path(path) {

@@ -584,6 +584,36 @@ test("a report's link has all its files", () => {
   assert.deepStrictEqual([to.kind, reports.report(to.what)], ["report", what]);
 });
 
+test("a report's link has how it is shown", async () => {
+  answers.size = reportAnswers({});
+  const file = process.platform === "win32" ? "c:\\b\\a.exe" : "/b/a.exe";
+  await pages.openPage("report", { file });
+  await last().says({ command: "regroup", sources: ["sections", "symbols"] });
+  await last().says({ command: "filter", filter: "^a & b%" });
+  await last().says({ command: "stripped", on: true });
+  await last().turn(true);
+  await made.commands["hexcavator.copyLink"]();
+  last().dispose();
+  // (Another page has since been grouped otherwise.)
+  await pages.openPage("report", { file });
+  await last().says({ command: "regroup", sources: ["symbols"] });
+  last().dispose();
+  const u = new URL(made.copied);
+  await made.uris.handleUri({ path: u.pathname, query: decodeURIComponent(u.search.slice(1)) });
+  const [r] = last().of("report");
+  assert.deepStrictEqual([r.levels, r.filter, r.stripped], [["sections", "symbols"], "^a & b%", true]);
+  last().dispose();
+  // What makes no sense of it is left out.
+  for (const query of ["by=nonesuch&stripped=yes", "by=&filter="]) {
+    await made.uris.handleUri({ path: "/open", query: `file=${file}&page=report&${query}` });
+    const [plain] = last().of("report");
+    assert.deepStrictEqual([plain.levels, plain.filter, plain.stripped], [["symbols"], "", false]);
+    last().dispose();
+  }
+  assert.deepStrictEqual(made.errors, []);
+  globalState.update("hexcavator.symbolsView", undefined);
+});
+
 test("a link that isn't one of ours opens nothing, and is told why", async () => {
   const local = process.platform === "win32" ? "c:/a.exe" : "/a.exe";
   const count = made.panels.length;

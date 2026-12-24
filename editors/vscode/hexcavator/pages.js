@@ -1076,7 +1076,8 @@ function resourcesPage(visit) {
 /** Copies a link to what the active page shows: it opens in VS Code, from anywhere. */
 async function copyLink() {
   const now = activePage && activePage.now;
-  const link = now && lib.linkTo(now.kind, now.what);
+  const { shown } = activePage ? activePage.visit.does : {};
+  const link = now && lib.linkTo(now.kind, shown ? shown() : now.what);
   if (!link) {
     vscode.window.showInformationMessage(now ? "Hexcavator has no links to this page: Copy Command Line, in its pane, has what it shows." : "Open a page of Hexcavator's to copy a link to.");
     return;

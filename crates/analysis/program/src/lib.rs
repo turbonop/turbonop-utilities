@@ -866,16 +866,22 @@ impl Program<'_> {
         let model = self.model()?;
         let symbols = self.symbols()?;
         let build = || {
-            xref::build(&self.image, &self.debug, model, symbols).map_err(|why| match why {
-                xref::Error::Debug(error) => Error::format(self.debug_path)(error),
-                why => Error::References {
-                    path: self.path.to_path_buf(),
-                    why,
-                },
-            })
+            xref::build(&self.image, &self.debug, model, symbols)
+                .map_err(|why| self.no_references(why))
         };
         let x = cache::remember(&self.files(), self.slice, "references", build)?;
         Ok(self.references.get_or_init(|| x))
+    }
+
+    /// Why its references can't be read.
+    fn no_references(&self, why: xref::Error) -> Error {
+        match why {
+            xref::Error::Debug(error) => Error::format(self.debug_path)(error),
+            why => Error::References {
+                path: self.path.to_path_buf(),
+                why,
+            },
+        }
     }
 
     /// Where its code is from in the source: kept (see [`cache`]), or read.

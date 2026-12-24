@@ -45,6 +45,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
 use turbonop_pe_image::relocation::base_relocation_type;
+pub use turbonop_xref::NEAR;
 use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
 
 use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};

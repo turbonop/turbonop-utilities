@@ -61,7 +61,12 @@ pub(super) fn disassembly(
         .filter(|s| !s.folded && s.size.file > 0)
         .collect();
     // The name as given, else the one that answers to it.
-    let target = candidates.iter().find(|s| s.name == function).copied();
+    let start = turbonop_program::data::address_of(function)
+        .and_then(|a| a.checked_sub(image.image_base()));
+    let target = candidates
+        .iter()
+        .find(|s| s.name == function || start == Some(s.addr))
+        .copied();
     let target = match target {
         Some(t) => t,
         None => {

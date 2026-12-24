@@ -503,6 +503,11 @@ fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
         .collect()
 }
 
+/// What refers to the node `n`.
+pub(crate) fn referrers(x: &Xref, n: u32) -> Vec<Reference> {
+    named(x, x.graph.referrers(n))
+}
+
 fn references(x: &Xref, n: u32) -> References {
     References {
         node: node(x, n),

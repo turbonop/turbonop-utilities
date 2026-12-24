@@ -819,6 +819,7 @@ pub fn function<'d>(
     let mut names = Vec::new();
     let mut found = None;
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
+    let asked = crate::stripped::address(name);
     let mut short = String::new();
     for (s, end) in extents(&image) {
         let raw = String::from_utf8_lossy(s.name);
@@ -837,7 +838,8 @@ pub fn function<'d>(
                     != 0
         });
         if found.is_none() && code {
-            if raw.strip_prefix('_') == Some(name)
+            if asked == Some(s.n_value)
+                || raw.strip_prefix('_') == Some(name)
                 || crate::elf::names_symbol(&mut demangler, &raw, name)
             {
                 found = Some((s, end, shown.clone()));

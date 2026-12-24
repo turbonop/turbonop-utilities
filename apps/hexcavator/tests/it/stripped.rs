@@ -800,3 +800,81 @@ fn identical_functions_are_told_by_their_code() {
         assert!(text.contains("No debug information: only"), "{format}");
     }
 }
+
+/// A stripped image's data is read by address: its bytes, the text and the
+/// addresses in them, and what refers to it; and its code, by an address
+/// anywhere in a function.
+#[test]
+fn data_and_code_by_address() {
+    let dir = Stripped::new("addresses");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let name = format!("four-formats/shop.{format}");
+        let (whole, bare) = (testdata(&name), dir.image(&name));
+        let data = |image: &Path, what: &str| -> Value {
+            let args = ["data", "--json", image.to_str().unwrap(), what];
+            serde_json::from_str(&run(&args).0).unwrap()
+        };
+        let address = |v: &Value| v["address"].as_str().unwrap().to_string();
+        // A pointer to text: the image's relocations say it is one; a
+        // module has none.
+        let greeting = data(&whole, "shop::greeting");
+        let found = data(&bare, &address(&greeting));
+        assert_eq!(found["kind"], "unnamed", "{format}: {found}");
+        assert_eq!(address(&found), address(&greeting));
+        assert!(found["value"].is_null());
+        let bytes = greeting["bytes"].as_str().unwrap();
+        assert!(found["bytes"].as_str().unwrap().starts_with(bytes));
+        let pointer = &found["pointers"][0];
+        assert_eq!(pointer["offset"], 0, "{format}: {found}");
+        // (A Mach-O image's section of literals names it.)
+        let there = match format {
+            "macho" => pointer["name"].as_str().unwrap(),
+            _ => pointer["text"].as_str().unwrap(),
+        };
+        assert!(there.contains("welcome to the shop"), "{format}");
+        assert_eq!(pointer["likely"] == true, format == "wasm", "{format}");
+        // The text: all of it, and no more; and what points to it.
+        let text = data(&bare, pointer["target"].as_str().unwrap());
+        assert_eq!(text["size"], 20, "{format}: {text}");
+        assert_eq!(text["text"][0]["text"], "welcome to the shop");
+        let referrers = text["at"]["referrers"].as_array().unwrap();
+        assert_eq!(referrers.len(), 1, "{format}: {text}");
+        assert_eq!(referrers[0]["edge"], "points to");
+        // Data that code refers to; not what refers to what is beside it.
+        let table = address(&data(&whole, "shop::stock"));
+        let users = |image: &Path, at: &str| {
+            let found = data(image, at);
+            let all = found["at"]["referrers"].as_array().unwrap().clone();
+            all.into_iter().filter(|r| r["edge"] == "refers to").count()
+        };
+        // (With its symbol, what refers to any of it; without, to its start.)
+        let (known, found) = (users(&whole, &table), users(&bare, &table));
+        assert!(found > 0 && found <= known, "{format}: {found} of {known}");
+        let inside = u64::from_str_radix(&table[2..], 16).unwrap() + 0x80;
+        assert_eq!(users(&bare, &format!("{inside:#x}")), 0, "{format}");
+        // With symbols, an address inside a datum is the datum's.
+        let around = data(&whole, &format!("{inside:#x}"));
+        assert_eq!(around["name"], "shop::stock");
+        assert_eq!(around["at"]["offset"], 0x80);
+        assert!(!around["value"].is_null());
+        // Code, by an address within it.
+        let (about, _) = run(&["about", whole.to_str().unwrap(), "shop::total"]);
+        let start = about.split_once("function at 0x").unwrap().1;
+        let start = u64::from_str_radix(start.split_once(':').unwrap().0, 16).unwrap();
+        let listing = |image: &Path, at: &str| {
+            let (out, _) = run(&["disasm", "--json", image.to_str().unwrap(), at]);
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let within = format!("{:#x}", start + 8);
+        let (named, found) = (listing(&whole, "shop::total"), listing(&bare, &within));
+        assert_eq!(named["address"], found["address"], "{format}");
+        assert_eq!(named["size"], found["size"], "{format}");
+        assert_eq!(listing(&whole, &within)["name"], named["name"], "{format}");
+        // Where nothing is, that is said.
+        for command in ["data", "disasm"] {
+            let (_, err, status) = answer(&[command, bare.to_str().unwrap(), "0x7ffffff0"]);
+            assert_eq!(status, Some(3), "{format}: {err}");
+            assert!(err.contains("0x7ffffff0"), "{format}: {err}");
+        }
+    }
+}

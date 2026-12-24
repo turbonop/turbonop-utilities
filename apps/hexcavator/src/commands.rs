@@ -489,7 +489,13 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "disasm",
         group: Group::Contents,
-        operands: &[IMAGE, operand("function", "the function's name")],
+        operands: &[
+            IMAGE,
+            operand(
+                "function|0xaddress",
+                "the function's name, or an address in it",
+            ),
+        ],
         summary: "a function's instructions, or two functions' compared",
         about: crate::disasm::ABOUT,
         options: crate::disasm::OPTIONS,
@@ -499,8 +505,11 @@ static COMMANDS: &[Command] = &[
     Command {
         name: "data",
         group: Group::Contents,
-        operands: &[IMAGE, NAME],
-        summary: "a datum's bytes, and its value read as its type",
+        operands: &[
+            IMAGE,
+            operand("name|0xaddress", "a variable's name, or an address"),
+        ],
+        summary: "a datum's bytes and value, by its name or an address",
         about: crate::data::ABOUT,
         options: crate::data::OPTIONS,
         compares: false,

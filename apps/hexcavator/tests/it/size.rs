@@ -281,7 +281,11 @@ fn sources_in_every_format_s_terms() {
         let args = [&["size", "--list-sources"], more].concat();
         let (ok, out, err) = hexcavator(&args.iter().map(AsRef::as_ref).collect::<Vec<_>>());
         assert!(ok, "{err}");
-        assert!(out.lines().all(|l| l.chars().count() <= 80), "{out}");
+        let json = more.contains(&"--json");
+        assert!(
+            json || out.lines().all(|l| l.chars().count() <= 80),
+            "{out}"
+        );
         out
     };
     let all = list(&[]);

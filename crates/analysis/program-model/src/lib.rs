@@ -43,6 +43,7 @@ pub mod table;
 pub mod templates;
 #[cfg(test)]
 mod testimage;
+pub mod text;
 pub mod toolchain;
 
 use std::collections::BTreeMap;

@@ -11,6 +11,7 @@ DOM and checks what was drawn.
 import html
 import json
 import re
+import shutil
 import os
 import subprocess
 import sys
@@ -1713,6 +1714,19 @@ def data_checks(exe, shot):
     # Pointing at a member lights its bytes.
     dom = render(None, html_page=data_page(message, "var r = document.querySelector('tr[data-key=\"/0\"]'); r.dispatchEvent(new MouseEvent('mouseenter'));"))
     assert dom.count(" hot") >= 12, "a member's bytes lit"
+    # What is at an address nothing names (an image away from its PDB): the
+    # text its pointers hold the address of, links to it, and what refers to
+    # it.
+    with tempfile.TemporaryDirectory() as away:
+        bare = shutil.copy(os.path.join(repo, "testdata", "four-formats", "shop.exe"), away)
+        unnamed = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "-json", bare, "0x140003100")}
+        text = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "-json", bare, "0x140002438")}
+    dom = html.unescape(render(None, shot=shot("data-unnamed"), html_page=data_page(unnamed, "document.querySelector('.hexpane a.target').click();")))
+    assert "Nothing names what is here" in dom and "What refers to it (" in dom, "data nothing names"
+    assert '"welcome to the shop"' in dom, "the text a pointer is to"
+    assert '"name":"0x140002438"' in dom, "a pointer opens what is at its address"
+    dom = html.unescape(render(None, html_page=data_page(text)))
+    assert "Text (1, recognized)" in dom and "points to" in dom, "text, and what points to it"
     # A long one: a million elements' bytes, and thousands of its values;
     # closed values are found, and opened; and the rest of it can be asked for.
     script = LONG + """

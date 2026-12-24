@@ -94,10 +94,65 @@
   let treeList = null;
   let hexRows = null;
 
+  /** What refers to a datum asked for by its address. */
+  function referrers(box, at) {
+    const all = at.referrers;
+    if (at.referrersUnknown || !all.length) {
+      box.append(el("p", { class: "note" }, at.referrersUnknown ? `What refers to it isn't known: ${at.referrersUnknown}` : "Nothing found refers to it."));
+      return;
+    }
+    const list = el("div", {});
+    new RowList(list, list, {
+      count: () => all.length,
+      row: (i) => el("div", { class: "prow" }, all[i].name.startsWith("[") ? all[i].name : targetLink(all[i].name), el("span", { class: "muted" }, " " + all[i].edge)),
+      text: (i) => `${all[i].name}\t${all[i].edge}`,
+      height: 19,
+      scroller: box,
+      header: false,
+    });
+    box.append(el("div", { class: "ptrs" }, el("h3", {}, `What refers to it (${all.length.toLocaleString()})`), list));
+  }
+
+  /** A link to what is at an address no symbol names. */
+  function addressLink(address) {
+    return el(
+      "a",
+      {
+        class: "target",
+        href: "#",
+        title: `Open what is at ${address}`,
+        onclick: (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          post({ command: "inspect", name: address, hint: "data" });
+        },
+      },
+      address
+    );
+  }
+
   function renderTree(box) {
     const root = data().value;
     if (!root) {
-      box.append(el("p", { class: "note" }, "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
+      const { at, text } = data();
+      const why = data().kind === "unnamed" ? "Nothing names what is here: its bytes, and what is recognized in them." : null;
+      box.append(el("p", { class: "note" }, why || "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
+      if (at) {
+        referrers(box, at);
+      }
+      if (text && text.length) {
+        const row = (t) => `+${t.offset.toString(16).padEnd(6)} ${JSON.stringify(t.text)}${t.encoding === "UTF-8" ? "" : ` (${t.encoding})`}`;
+        const list = el("div", {});
+        new RowList(list, list, {
+          count: () => text.length,
+          row: (i) => el("div", { class: "prow", title: text[i].text }, row(text[i])),
+          text: (i) => row(text[i]),
+          height: 19,
+          scroller: box,
+          header: false,
+        });
+        box.append(el("div", { class: "ptrs" }, el("h3", {}, `Text (${text.length.toLocaleString()}, recognized)`), list));
+      }
       return;
     }
     const rows = flatten(root);
@@ -275,12 +330,12 @@
     box.append(hexBox);
     const ps = data().pointers || [];
     if (ps.length) {
-      const pointer = (p) => el("div", { class: "prow" }, el("span", { class: "muted" }, "+" + p.offset.toString(16).padEnd(6)), " ", el("span", { class: "num" }, p.target), " ", p.name ? targetLink(p.name) : el("span", { class: "muted" }, "(no symbol)"));
+      const pointer = (p) => el("div", { class: "prow" }, el("span", { class: "muted" }, "+" + p.offset.toString(16).padEnd(6)), " ", p.name || !Number(p.target) ? el("span", { class: "num" }, p.target) : addressLink(p.target), " ", p.name ? targetLink(p.name) : el("span", { class: "muted" }, p.text ? JSON.stringify(p.text) : "(no symbol)"));
       const list = el("div", {});
       new RowList(list, list, {
         count: () => ps.length,
         row: (i) => pointer(ps[i]),
-        text: (i) => `+${ps[i].offset.toString(16)}\t${ps[i].target}\t${ps[i].name || ""}`,
+        text: (i) => `+${ps[i].offset.toString(16)}\t${ps[i].target}\t${ps[i].name || ps[i].text || ""}`,
         height: 19,
         scroller: box,
         header: false,
@@ -289,7 +344,7 @@
         el(
           "div",
           { class: "ptrs" },
-          el("h3", {}, `Pointers (${ps.length.toLocaleString()}, from base relocations)`),
+          el("h3", {}, `Pointers (${ps.length.toLocaleString()}, ${ps[0].likely ? "likely: words that are addresses in the image, which doesn't record them" : "from base relocations"})`),
           list
         )
       );

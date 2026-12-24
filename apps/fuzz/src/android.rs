@@ -60,11 +60,10 @@ fn formats(data: &[u8]) {
     if let Some(t) = &table {
         let _ = t.render();
     }
-    for document in [Document::parse(data), Document::parse_proto(data)] {
-        if let Ok(d) = document {
-            let _ = d.render();
-            let _ = Manifest::of(&d, table.as_ref());
-        }
+    let documents = [Document::parse(data), Document::parse_proto(data)];
+    for d in documents.iter().flatten() {
+        let _ = d.render();
+        let _ = Manifest::of(d, table.as_ref());
     }
 }
 

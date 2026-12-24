@@ -123,9 +123,9 @@ impl<'d> StringPool<'d> {
             } else {
                 ((first & 0x7FFF) << 16 | usize::from(unit(1)?), 2)
             };
-            let bytes = rest.get(2 * start..2 * (start + len))?;
-            let units = bytes.chunks_exact(2);
-            let units = units.map(|b| u16::from_le_bytes([b[0], b[1]]));
+            let bytes = rest.get(2 * start..)?.get(..len.checked_mul(2)?)?;
+            let (units, _) = bytes.as_chunks::<2>();
+            let units = units.iter().map(|b| u16::from_le_bytes(*b));
             Some(
                 char::decode_utf16(units)
                     .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))

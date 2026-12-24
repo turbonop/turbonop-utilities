@@ -33,6 +33,8 @@
 //!   tools/android/build.py) as `aapt2 dump xmltree` and `aapt2 dump
 //!   resources` do, line for line; and compares the manifest's facts with
 //!   `aapt2 dump badging`'s.
+//!   Once by hand too, of the resource table of Android 16's platform
+//!   (291,700 lines) and a sample of its compiled XML: the same.
 //! - `apksigner`: the same, for the schemes and the certificates' digests.
 //! - What `aapt2` doesn't write by default (sparse and compact entries,
 //!   every value type, every qualifier): built in the tests a byte at a

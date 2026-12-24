@@ -249,7 +249,7 @@ fn one(out: &mut Vec<String>, value: u8, names: &[&str]) {
         return;
     };
     match names.get(at) {
-        Some(name) if name.is_empty() => {}
+        Some(&"") => {}
         Some(name) => out.push((*name).to_string()),
         None => out.push(format!("[unknown {value}]")),
     }

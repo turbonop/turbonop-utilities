@@ -4,7 +4,6 @@ use turbonop_global_alloc as _;
 
 mod hostile;
 mod oracle;
-mod sdk;
 
 fn testdata(name: &str) -> std::path::PathBuf {
     std::path::Path::new(concat!(

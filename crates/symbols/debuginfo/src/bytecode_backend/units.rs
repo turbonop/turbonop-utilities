@@ -171,8 +171,11 @@ impl Found {
                 Some(origin) => format!("{origin}!/{why}"),
                 None => why,
             }));
-        all.parts.extend(c.parts.into_iter().map(|mut p| {
+        all.parts.extend(c.parts.into_iter().filter_map(|mut p| {
             (p.addr, p.size) = place.run(p.addr, p.size);
+            if p.size == 0 {
+                return None;
+            }
             p.owner = match p.owner {
                 Owner::Class(i) => Owner::Class(i + classes),
                 Owner::Code(i) => Owner::Code(i + methods),
@@ -180,9 +183,8 @@ impl Found {
                 Owner::Field(i) => Owner::Field(i + fields),
                 Owner::Other(i) => others[i as usize],
             };
-            p
+            Some(p)
         }));
-        all.parts.retain(|p| p.size > 0);
     }
 
     /// The bytes of `unit`, unpacked if need be; `file` is the file itself.

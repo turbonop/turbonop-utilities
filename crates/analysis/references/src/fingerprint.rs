@@ -276,7 +276,9 @@ fn items(
         .then(|| crate::clr::Assembly::of(image))
         .flatten();
     let bytecode = match x.linker {
-        crate::xref::Linker::Bytecode => turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data()).ok(),
+        crate::xref::Linker::Bytecode => {
+            turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data()).ok()
+        }
         _ => None,
     };
     // (Each node's fingerprint is its own: on every core, a few at a time.

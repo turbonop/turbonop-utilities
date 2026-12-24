@@ -47,8 +47,7 @@ impl BytecodeKind {
         let archive = Jar::parse(data).ok()?;
         let is_jar = archive.archive().entries().iter().any(|e| {
             let name = e.name();
-            name.eq_ignore_ascii_case(turbonop_java::jar::MANIFEST_NAME)
-                || name.ends_with(".class")
+            name.eq_ignore_ascii_case(turbonop_java::jar::MANIFEST_NAME) || name.ends_with(".class")
         });
         // (An APK has a manifest too, if it is signed the old way: its code
         // is DEX files, which this doesn't read out of it.)
@@ -251,8 +250,7 @@ impl<'data> ImageView<'data> for BytecodeFile<'data> {
     }
 
     fn sections(&self) -> &[Section<'data>] {
-        self.sections
-            .get_or_init(|| sections(self.data, self.kind))
+        self.sections.get_or_init(|| sections(self.data, self.kind))
     }
 
     fn section_alignment(&self) -> Option<u64> {

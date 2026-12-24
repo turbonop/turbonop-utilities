@@ -132,8 +132,10 @@ pub(super) fn contents_of_jar(jar: &Jar<'_>) -> Contents {
                 zip(&mut c, d.start, d.end - d.start);
             }
         }
-        let central =
-            CENTRAL_HEADER_SIZE + entry.raw_name.len() + entry.extra.len() + entry.raw_comment.len();
+        let central = CENTRAL_HEADER_SIZE
+            + entry.raw_name.len()
+            + entry.extra.len()
+            + entry.raw_comment.len();
         let at = entry.central_offset;
         zip(&mut c, at, central as u64);
         c
@@ -421,8 +423,9 @@ pub(super) fn body(data: &[u8], method: &Method) -> Option<Body> {
         handlers: handlers.collect(),
         lines: lines(code),
         frame: format!(
-            "{} slots of parameters and locals; at most {} on the stack",
-            code.max_locals, code.max_stack
+            "{} of parameters and locals; at most {} on the stack",
+            super::counted(u32::from(code.max_locals), "slot"),
+            code.max_stack
         ),
         start: code.code_offset,
         locals: locals(cp, code, &method.descriptor, is_static),

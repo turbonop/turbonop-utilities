@@ -105,6 +105,15 @@ test("variables named in instructions, as windbg does", () => {
   for (const text of ["ldloc.2", "ldc.i4.1", "ldc.i4.s 1"]) {
     assert.deepStrictEqual(d.annotate(text, 0x50n, il), [], text);
   }
+  // Java's, whose number is the slot's; and Dalvik's registers, not what a
+  // string or a name has like one.
+  for (const [text, note] of [["aload_1", ["argument 1 = a", "local 1 = b"]], ["istore 1", ["argument 1 = a", "local 1 = b"]], ["iinc 1, 2", ["argument 1 = a", "local 1 = b"]], ["iconst_1", []], ["bipush 1", []]]) {
+    assert.deepStrictEqual(d.annotate(text, 0x50n, il, "jvm"), note, text);
+  }
+  const dalvik = [{ name: "n", size: 0, fields: [], pointee: [], ranges: [range("0x42", "0x78", { register: "v1" })] }];
+  assert.deepStrictEqual(d.annotate("add-int/2addr v1, v2", 0x50n, dalvik, "dalvik"), ["v1 = n"]);
+  assert.deepStrictEqual(d.annotate('const-string v3, "v1 s1" // string@0001', 0x50n, dalvik, "dalvik"), []);
+  assert.deepStrictEqual(d.annotate("sget v3, La/s1;.d1:I // field@0001", 0x50n, dalvik, "dalvik"), []);
   assert.strictEqual(d.displacement("-", "10h"), -16);
   assert.strictEqual(d.displacement("+", "#-0x10"), -16);
   assert.strictEqual(d.displacement("+", "zz"), null);

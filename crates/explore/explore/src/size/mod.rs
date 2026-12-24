@@ -25,7 +25,7 @@ use std::sync::Arc;
 use regex::Regex;
 use turbonop_image::{AnyImage, Format, ImageView as _};
 use turbonop_mmap::Mmap;
-use turbonop_program::maps::{Files, libraries_note, maps_of, source_map_for};
+use turbonop_program::maps::{Files, libraries_note, maps_of, shares_note, source_map_for};
 use turbonop_size::custom::CustomSource;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{Maps, Source};
@@ -202,6 +202,8 @@ impl<'a> Reader<'a> {
             let path = files.image.display();
             self.notes.push(format!("{path}: {note}"));
         }
+        self.notes
+            .extend(shares_note(&files, &sources, self.session.slice()));
         if maps.inferred {
             self.notes.push(turbonop_program::inferred_note(
                 files.image,

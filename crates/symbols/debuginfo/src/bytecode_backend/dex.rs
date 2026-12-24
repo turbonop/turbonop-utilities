@@ -47,12 +47,7 @@ pub(super) fn contents(all: &[Dex<'_>], data: &[u8]) -> Contents {
 
 /// What no item has, from `start` to `end`: zeros up to the next item's
 /// alignment, or what nothing refers to.
-fn rest(
-    data: &[u8],
-    kinds: &[(u64, MapItemType)],
-    start: u64,
-    end: u64,
-) -> Vec<(u64, u64, Other)> {
+fn rest(data: &[u8], kinds: &[(u64, MapItemType)], start: u64, end: u64) -> Vec<(u64, u64, Other)> {
     let other = |name: String| Other {
         name,
         group: DEX_GROUP,
@@ -328,9 +323,8 @@ fn add_class(
             let simple = found
                 .and_then(|r| dex.string(r.name_idx).ok())
                 .unwrap_or_else(|| "?".into());
-            let proto = found.map_or_else(|| "()?".into(), |r| {
-                prototype(dex, u32::from(r.proto_idx))
-            });
+            let proto =
+                found.map_or_else(|| "()?".into(), |r| prototype(dex, u32::from(r.proto_idx)));
             let i = index(c.methods.len());
             methods.insert(m.method_idx, i);
             let mut method = Method {
@@ -386,7 +380,15 @@ fn add_class(
     if class.annotations_off != 0 {
         let of_method = |m: u32| methods.get(&m).map_or(owner, |&i| Owner::Method(i));
         let of_field = |f: u32| fields.get(&f).map_or(owner, |&i| Owner::Field(i));
-        annotations(c, data, class.annotations_off, owner, &of_method, &of_field, seen)?;
+        annotations(
+            c,
+            data,
+            class.annotations_off,
+            owner,
+            &of_method,
+            &of_field,
+            seen,
+        )?;
     }
     Ok(())
 }
@@ -592,8 +594,10 @@ pub(super) fn body(dex: &Dex<'_>, method: &Method) -> Option<Body> {
         handlers,
         lines,
         frame: format!(
-            "{} registers: {} of parameters; {} for calls' arguments",
-            code.registers_size, code.ins_size, code.outs_size
+            "{}: {} of parameters; {} for calls' arguments",
+            super::counted(u32::from(code.registers_size), "register"),
+            code.ins_size,
+            code.outs_size
         ),
         start: method.code,
         locals,
@@ -646,7 +650,11 @@ pub(super) fn references(
         let h = dex.method_handle(h).ok()?;
         let is_field = turbonop_dex::MethodHandleKind::from_u16(h.kind)?.is_field();
         let at = u32::from(h.field_or_method_idx);
-        if is_field { to_field(at) } else { to_method(at) }
+        if is_field {
+            to_field(at)
+        } else {
+            to_method(at)
+        }
     };
     let mut out = Vec::new();
     for i in insn::decode(code.insns).flatten() {

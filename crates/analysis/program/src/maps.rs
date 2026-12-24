@@ -129,6 +129,21 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
     turbonop_program_model::libraries::note(&model.libraries_known(), program.image.format())
 }
 
+/// What is to be said of the sizes `sources` give of the parts of a file of
+/// bytecode's classes, if anything is: that a JAR's are shares of what its
+/// classes are compressed to, and what couldn't be read.
+pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Option<String> {
+    // (A class's own size, and its package's, are what they are.)
+    let of_parts =
+        |s: &Source| s.is_symbols() || matches!(s, Source::Inlines | Source::SourceFiles);
+    if !sources.iter().any(of_parts) {
+        return None;
+    }
+    let data = Mmap::open(files.image).ok()?;
+    turbonop_image::BytecodeKind::of(&data)?;
+    Opened::open_with(files.image, None, slice).ok()?.unread()
+}
+
 /// Labels `maps`' `libraries` of an ELF, Mach-O, or WebAssembly file without
 /// its linker's map: an archive's bytes are its own, an object's in none, and
 /// an image's as it and its debug information say (see

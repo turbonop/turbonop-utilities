@@ -60,7 +60,7 @@ pub struct Class {
     /// in.
     unit: u32,
     /// The release it is for, in a multi-release JAR.
-    release: Option<u32>,
+    pub release: Option<u32>,
 }
 
 /// A method a class declares.
@@ -307,6 +307,11 @@ fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
+/// `1 slot`, `2 slots`.
+fn counted(n: u32, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 /// A type's descriptor as Java writes the type.
 fn java_type(descriptor: &str) -> String {
     turbonop_dex::names::descriptor_to_java(descriptor)
@@ -528,11 +533,17 @@ impl<'data> BytecodeInfo<'data> {
 
     /// What it holds.
     pub fn contents(&self) -> &Contents {
-        self.contents.get_or_init(|| match &self.source {
+        if let Some(known) = self.contents.get() {
+            return known;
+        }
+        // (Read on every core, so not within the lock: a thread that waits
+        // for its part may take up another task, which may ask for this.)
+        let read = match &self.source {
             Source::Dex(all) => dex::contents(all, self.data),
             Source::Class(data) => class::contents_of_class(data),
             Source::Jar(jar) => class::contents_of_jar(jar),
-        })
+        };
+        self.contents.get_or_init(|| read)
     }
 
     /// Whether the sizes of its methods and fields are shares of their

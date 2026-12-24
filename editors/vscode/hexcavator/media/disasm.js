@@ -132,7 +132,7 @@ function fieldAt(fields, offset) {
  * "ecx = s.count" (a field in a register), "[rsp+40h] = buf.len" (a
  * variable in memory), "[rbp+4] = p->b" (through a pointer variable).
  */
-function annotate(text, address, variables) {
+function annotate(text, address, variables, isa) {
   const notes = [];
   const add = (n) => !notes.includes(n) && notes.push(n);
   const live = (v) => (v.ranges || []).filter((r) => covers(r, address));
@@ -155,6 +155,21 @@ function annotate(text, address, variables) {
   if (slot) {
     const place = `${slot[1] === "arg" ? "argument" : "local"} ${slot[2]}`;
     variables.filter((v) => live(v).some((r) => r.register === place)).forEach((v) => add(`${place} = ${v.name}`));
+    return notes;
+  }
+  // Java's, by number alike; parameters come first.
+  const java = isa === "jvm" && /^\s*(?:wide )?(?:[ailfd](?:load|store)|iinc|ret)[_ ](\d+)/.exec(String(text));
+  if (isa === "jvm") {
+    const places = java ? [`argument ${java[1]}`, `local ${java[1]}`] : [];
+    for (const place of places) {
+      variables.filter((v) => live(v).some((r) => r.register === place)).forEach((v) => add(`${place} = ${v.name}`));
+    }
+    return notes;
+  }
+  if (isa === "dalvik") {
+    for (const register of new Set(String(text).replace(/"(?:[^"\\]|\\.)*"/g, "").match(/\bv\d+\b/g) || [])) {
+      variables.filter((v) => live(v).some((r) => r.register === register)).forEach((v) => add(`${register} = ${v.name}`));
+    }
     return notes;
   }
   const ops = String(text).replace(/^\S+\s*/, "");

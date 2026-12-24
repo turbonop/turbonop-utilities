@@ -67,6 +67,9 @@ pub(crate) struct Side<'p, 'd> {
     pub data: &'d [u8],
     /// Its DWARF, if it has any.
     pub dwarf: Option<&'p turbonop_debuginfo::dwarf_backend::DwarfInfo<'d>>,
+    /// What it says of itself, if it is a file of Java's or Android's
+    /// bytecode.
+    pub bytecode: Option<&'p turbonop_debuginfo::bytecode_backend::BytecodeInfo<'d>>,
     /// The names both images have (to describe addresses alike).
     pub names: Names,
     /// Every name this image has.
@@ -139,6 +142,7 @@ impl<'p, 'd> Side<'p, 'd> {
             dwarf: program
                 .and_then(|p| p.debug.dwarf())
                 .filter(|d| !d.is_none() && !d.units().is_empty()),
+            bytecode: program.and_then(|p| p.debug.bytecode()),
             lengths: crate::runtime::function_lengths(image),
             contrib_starts: all
                 .contribution_starts()

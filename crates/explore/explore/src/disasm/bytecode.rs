@@ -294,7 +294,11 @@ fn text(
     let decoded = decoded.map_or(0, |i| i.offset.saturating_add(i.size));
     let rest = body.bytes.len().saturating_sub(decoded as usize);
     if rest > 0 {
-        let _ = writeln!(out, "  {:>4}: ({rest} bytes that don't decode)", label(decoded));
+        let _ = writeln!(
+            out,
+            "  {:>4}: ({rest} bytes that don't decode)",
+            label(decoded)
+        );
     }
     out
 }

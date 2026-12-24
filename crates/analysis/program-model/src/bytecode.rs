@@ -28,9 +28,10 @@ pub fn symbols(info: &BytecodeInfo<'_>) -> Vec<Symbol> {
         // (What is its owner's and side by side is one: the parts of a
         // class's declaration.)
         let of = Some((p.owner, p.is_zip));
-        if let Some(last) = out.last_mut().filter(|s| {
-            before == of && s.addr + s.size.file == p.addr
-        }) {
+        if let Some(last) = out
+            .last_mut()
+            .filter(|s| before == of && s.addr + s.size.file == p.addr)
+        {
             last.size = Size::new(last.size.file + p.size, last.size.vm + p.size);
             continue;
         }

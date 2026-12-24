@@ -70,11 +70,12 @@ the command line; 3, it couldn't be done).
   assembly can't have, or its runtime decides (a layout, virtual function
   tables, inlining), is said, not shown as none. `hexcavator diff` compares
   methods by what their tokens name, not by the rows a build gave them.
-- Java class files, JARs, and Android DEX files in every command and page but
-  `dump`: methods, fields, and the metadata of each, by class and package, with
+- Java class files, JARs, and Android DEX files in every command and page:
+  methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,
   source lines, and locals' names; references as instructions name them; and
-  comparison by what methods do, not by their numbers. In a JAR, what the archive
+  comparison by what methods do, not by their numbers. `hexcavator dump` writes
+  them as `javap` and `dexdump` do, and lists an archive's entries. In a JAR, what the archive
   spends on each entry is apart, and the sizes of a compressed class's methods
   are said to be shares of its size, not measurements.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and

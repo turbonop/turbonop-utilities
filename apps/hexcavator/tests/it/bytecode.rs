@@ -184,6 +184,41 @@ fn a_jar_s_shares_are_said_to_be_shares() {
     }
 }
 
+/// Class files, DEX files, and JARs say of themselves what their lines do;
+/// and have no DWARF to dump.
+#[test]
+fn info_s_members() {
+    let file = |image: &str| json("info", &[image])["files"][0].clone();
+    let class = file(testdata!("java/main/fixture/Color.class"));
+    let of = &class["classFile"];
+    assert_eq!(of["name"], "fixture.Color");
+    assert_eq!(of["kind"], "enum");
+    assert_eq!(of["base"], "java.lang.Enum");
+    assert_eq!(of["interfaces"][0], "fixture.Iface");
+    assert_eq!(of["classFileVersion"]["major"], 65);
+    assert_eq!(of["classFileVersion"]["java"], "21");
+    assert_eq!(
+        (&of["fieldCount"], &of["methodCount"]),
+        (&5.into(), &7.into())
+    );
+    let container = file(CONTAINER);
+    let header = &container["dex"][0];
+    assert_eq!(header["formatVersion"], "041");
+    assert_eq!(header["isAdler32Valid"], true);
+    assert_eq!(header["isSha1Valid"], true);
+    let jar = file(MULTI_RELEASE);
+    assert_eq!(jar["archive"]["entryCount"], 12);
+    assert_eq!(jar["jar"]["releases"][0], 17);
+    assert_eq!(jar["jar"]["newestVersion"]["java"], "17");
+    assert_eq!(jar["package"], Value::Null);
+    for image in ALL {
+        let file = file(image);
+        assert_eq!(file["debug"]["kind"], "metadata", "{image}");
+        let commands = file["commands"].as_array().unwrap();
+        assert!(!commands.contains(&"dump dwarf".into()), "{image}");
+    }
+}
+
 /// A package says what it is, and which size is which.
 #[test]
 fn info_of_a_package() {

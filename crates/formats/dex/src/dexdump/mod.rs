@@ -1,24 +1,44 @@
-//! A file dumped as `dexdump -a -d -f -h` dumps it (its plain layout),
-//! from turbonop-dex: the file header, each class's header, annotations,
-//! fields (static values included) and methods (code, disassembly,
-//! catches, positions, locals), then the method handles and call sites.
+//! A DEX file as `dexdump` writes it (its plain layout): the file header,
+//! each class's header, annotations, fields (static values included), and
+//! methods (code, disassembly, catches, positions, locals), then the method
+//! handles and call sites.
+//!
+//! What can't be read is left out, or is `?`, as it is there.
 
-#![allow(
-    dead_code,
-    clippy::cast_possible_wrap,
-    clippy::cast_possible_truncation
-)]
+mod code;
 
 use std::io::Write as _;
 
-use turbonop_dex::annotations::{self, AnnotationsDirectory};
-use turbonop_dex::debug::DebugInfoItem;
-use turbonop_dex::names::{AccessFor, access_flags_text};
-use turbonop_dex::text::{self, Style};
-use turbonop_dex::value::EncodedValue;
-use turbonop_dex::{ClassDef, CodeItem, Dex, EncodedField, EncodedMethod, MethodHandleKind, insn};
+use crate::annotations::{self, AnnotationsDirectory};
+use crate::names::{AccessFor, access_flags_text};
+use crate::text::{self, Style};
+use crate::value::EncodedValue;
+use crate::{ClassDef, Dex, EncodedField, EncodedMethod, MethodHandleKind};
 
 const S: Style = Style::Dexdump;
+
+/// What to write besides the classes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The annotations (`-a`).
+    pub annotations: bool,
+    /// The methods' instructions (`-d`).
+    pub disassembly: bool,
+    /// The file header (`-f`).
+    pub file_header: bool,
+    /// Each class's header, and each method's index (`-h`).
+    pub class_headers: bool,
+}
+
+impl Options {
+    /// All of it: `dexdump -a -d -f -h`.
+    pub const ALL: Self = Self {
+        annotations: true,
+        disassembly: true,
+        file_header: true,
+        class_headers: true,
+    };
+}
 
 /// A string's bytes, or what printf writes for a null pointer.
 fn string(dex: &Dex<'_>, idx: u32) -> Vec<u8> {
@@ -29,48 +49,6 @@ fn string(dex: &Dex<'_>, idx: u32) -> Vec<u8> {
 fn descriptor(dex: &Dex<'_>, idx: u32) -> Vec<u8> {
     dex.type_descriptor(idx)
         .map_or_else(|_| b"(null)".to_vec(), <[u8]>::to_vec)
-}
-
-/// dexdump's `descriptorToDot`: `Ljava/lang/String;` as
-/// `java.lang.String`, `[I` as `int[]`.
-fn descriptor_to_dot(d: &[u8]) -> Vec<u8> {
-    let mut len = d.len();
-    let mut off = 0;
-    while len > 1 && d[off] == b'[' {
-        off += 1;
-        len -= 1;
-    }
-    let depth = off;
-    let mut out: Vec<u8>;
-    if len == 1 {
-        out = match d[off] {
-            b'B' => "byte",
-            b'C' => "char",
-            b'D' => "double",
-            b'F' => "float",
-            b'I' => "int",
-            b'J' => "long",
-            b'S' => "short",
-            b'V' => "void",
-            b'Z' => "boolean",
-            _ => "UNKNOWN",
-        }
-        .as_bytes()
-        .to_vec();
-    } else {
-        if len >= 2 && d[off] == b'L' && d[off + len - 1] == b';' {
-            len -= 2;
-            off += 1;
-        }
-        out = d[off..off + len]
-            .iter()
-            .map(|&c| if c == b'/' { b'.' } else { c })
-            .collect();
-    }
-    for _ in 0..depth {
-        out.extend_from_slice(b"[]");
-    }
-    out
 }
 
 fn file_header(dex: &Dex<'_>, out: &mut Vec<u8>) {
@@ -96,34 +74,35 @@ fn file_header(dex: &Dex<'_>, out: &mut Vec<u8>) {
         s[0], s[1], s[18], s[19]
     );
     if let Some(c) = h.container_size {
-        let _ = writeln!(out, "container_size      : {}", c as i32);
+        let _ = writeln!(out, "container_size      : {}", c.cast_signed());
     }
-    let _ = writeln!(out, "file_size           : {}", h.file_size as i32);
-    let _ = writeln!(out, "header_size         : {}", h.header_size as i32);
+    let _ = writeln!(out, "file_size           : {}", h.file_size.cast_signed());
+    let _ = writeln!(out, "header_size         : {}", h.header_size.cast_signed());
     if let Some(o) = h.header_offset {
-        let _ = writeln!(out, "header_off          : {} (0x{o:06x})", o as i32);
+        let _ = writeln!(out, "header_off          : {} (0x{o:06x})", o.cast_signed());
     }
-    let _ = writeln!(out, "link_size           : {}", h.link_size as i32);
+    let _ = writeln!(out, "link_size           : {}", h.link_size.cast_signed());
     let pair = |out: &mut Vec<u8>, name: &str, size: u32, off: u32| {
         let _ = writeln!(
             out,
             "{name}_size{:pad$}: {}",
             "",
-            size as i32,
+            size.cast_signed(),
             pad = 15 - name.len()
         );
         let _ = writeln!(
             out,
             "{name}_off{:pad$}: {} (0x{off:06x})",
             "",
-            off as i32,
+            off.cast_signed(),
             pad = 16 - name.len()
         );
     };
     let _ = writeln!(
         out,
         "link_off            : {} (0x{:06x})",
-        h.link_off as i32, h.link_off
+        h.link_off.cast_signed(),
+        h.link_off
     );
     pair(out, "string_ids", h.string_ids_size, h.string_ids_off);
     pair(out, "type_ids", h.type_ids_size, h.type_ids_off);
@@ -142,24 +121,32 @@ fn class_header(dex: &Dex<'_>, i: u32, c: &ClassDef, out: &mut Vec<u8>) {
     let _ = writeln!(
         out,
         "access_flags        : {} (0x{:04x})",
-        c.access_flags as i32, c.access_flags
+        c.access_flags.cast_signed(),
+        c.access_flags
     );
     let _ = writeln!(out, "superclass_idx      : {}", c.superclass_idx & 0xFFFF);
     let _ = writeln!(
         out,
         "interfaces_off      : {} (0x{:06x})",
-        c.interfaces_off as i32, c.interfaces_off
+        c.interfaces_off.cast_signed(),
+        c.interfaces_off
     );
-    let _ = writeln!(out, "source_file_idx     : {}", c.source_file_idx as i32);
+    let _ = writeln!(
+        out,
+        "source_file_idx     : {}",
+        c.source_file_idx.cast_signed()
+    );
     let _ = writeln!(
         out,
         "annotations_off     : {} (0x{:06x})",
-        c.annotations_off as i32, c.annotations_off
+        c.annotations_off.cast_signed(),
+        c.annotations_off
     );
     let _ = writeln!(
         out,
         "class_data_off      : {} (0x{:06x})",
-        c.class_data_off as i32, c.class_data_off
+        c.class_data_off.cast_signed(),
+        c.class_data_off
     );
     let _ = writeln!(out, "static_fields_size  : {}", cd.static_fields.len());
     let _ = writeln!(out, "instance_fields_size: {}", cd.instance_fields.len());
@@ -252,7 +239,7 @@ fn hiddenapi_line(flags: Option<u32>, out: &mut Vec<u8>) {
             8..=14 => 1,
             v => v,
         };
-        let names = turbonop_dex::hiddenapi::flag_names(value | (f & 0x30)).to_uppercase();
+        let names = crate::hiddenapi::flag_names(value | (f & 0x30)).to_uppercase();
         let _ = writeln!(out, "      hiddenapi     : 0x{f:04x} ({names})");
     }
 }
@@ -292,128 +279,14 @@ fn field(
     }
 }
 
-fn code(dex: &Dex<'_>, m: &EncodedMethod, item: &CodeItem<'_>, out: &mut Vec<u8>) {
-    let _ = writeln!(out, "      registers     : {}", item.registers_size);
-    let _ = writeln!(out, "      ins           : {}", item.ins_size);
-    let _ = writeln!(out, "      outs          : {}", item.outs_size);
-    let _ = writeln!(
-        out,
-        "      insns size    : {} 16-bit code units",
-        item.insns_size()
-    );
-    // The disassembly.
-    let id = dex.method(m.method_idx).ok();
-    let base = item.offset;
-    let _ = write!(
-        out,
-        "{base:06x}:                                        |[{base:06x}] "
-    );
-    if let Some(id) = id {
-        out.extend_from_slice(&descriptor_to_dot(&descriptor(
-            dex,
-            u32::from(id.class_idx),
-        )));
-        out.push(b'.');
-        out.extend_from_slice(&string(dex, id.name_idx));
-        out.push(b':');
-        text::proto_signature(dex, u32::from(id.proto_idx), S, out);
-    }
-    out.push(b'\n');
-    for insn in insn::decode(item.insns) {
-        let Ok(insn) = insn else {
-            break;
-        };
-        let _ = write!(out, "{:06x}:", base + 0x10 + insn.address * 2);
-        for i in 0..8 {
-            if i < insn.width {
-                if i == 7 {
-                    out.extend_from_slice(b" ... ");
-                } else {
-                    let at = (insn.address + i) as usize * 2;
-                    let _ = write!(out, " {:02x}{:02x}", item.insns[at], item.insns[at + 1]);
-                }
-            } else {
-                out.extend_from_slice(b"     ");
-            }
-        }
-        let _ = write!(out, "|{:04x}: ", insn.address);
-        out.extend_from_slice(&text::instruction(dex, &insn, S));
-        out.push(b'\n');
-    }
-    // Catches.
-    if item.tries.is_empty() {
-        out.extend_from_slice(b"      catches       : (none)\n");
-    } else {
-        let _ = writeln!(out, "      catches       : {}", item.tries.len());
-        for t in &item.tries {
-            let _ = writeln!(
-                out,
-                "        0x{:04x} - 0x{:04x}",
-                t.start_addr,
-                t.start_addr.wrapping_add(u32::from(t.insn_count))
-            );
-            if let Some(h) = item.handler(t.handler_off) {
-                for &(ty, addr) in &h.handlers {
-                    out.extend_from_slice(b"          ");
-                    out.extend_from_slice(&descriptor(dex, ty));
-                    let _ = writeln!(out, " -> 0x{addr:04x}");
-                }
-                if let Some(addr) = h.catch_all {
-                    let _ = writeln!(out, "          <any> -> 0x{addr:04x}");
-                }
-            }
-        }
-    }
-    // Positions and locals.
-    out.extend_from_slice(b"      positions     :\n");
-    let debug = (item.debug_info_off != 0)
-        .then(|| DebugInfoItem::parse(dex.data(), item.debug_info_off).ok())
-        .flatten();
-    if let Some(d) = &debug {
-        for p in d.positions() {
-            let _ = writeln!(out, "        0x{:04x} line={}", p.address, p.line as i32);
-        }
-    }
-    out.extend_from_slice(b"      locals        :\n");
-    if let Some(d) = &debug {
-        let is_static = m.access_flags & turbonop_dex::names::acc::STATIC != 0;
-        let (locals, _) = d.locals(
-            dex,
-            m.method_idx,
-            is_static,
-            item.registers_size,
-            item.ins_size,
-            item.insns_size(),
-        );
-        for l in locals {
-            let _ = write!(
-                out,
-                "        0x{:04x} - 0x{:04x} reg={} ",
-                l.start, l.end, l.reg
-            );
-            if l.is_this {
-                out.extend_from_slice(b"this");
-            } else {
-                match l.name_idx {
-                    Some(n) => out.extend_from_slice(&string(dex, n)),
-                    None => out.extend_from_slice(b"(null)"),
-                }
-            }
-            out.push(b' ');
-            match l.type_idx {
-                Some(t) => out.extend_from_slice(&descriptor(dex, t)),
-                None => out.extend_from_slice(b"(null)"),
-            }
-            if let Some(s) = l.signature_idx {
-                out.push(b' ');
-                out.extend_from_slice(&string(dex, s));
-            }
-            out.push(b'\n');
-        }
-    }
-}
-
-fn method(dex: &Dex<'_>, i: usize, m: &EncodedMethod, hidden: Option<u32>, out: &mut Vec<u8>) {
+fn method(
+    dex: &Dex<'_>,
+    i: usize,
+    m: &EncodedMethod,
+    hidden: Option<u32>,
+    options: &Options,
+    out: &mut Vec<u8>,
+) {
     let id = dex.method(m.method_idx).ok();
     let _ = write!(out, "    #{i}              : (in ");
     out.extend_from_slice(
@@ -432,22 +305,35 @@ fn method(dex: &Dex<'_>, i: usize, m: &EncodedMethod, hidden: Option<u32>, out: 
         m.access_flags,
         access_flags_text(m.access_flags, AccessFor::Method)
     );
-    let _ = writeln!(out, "      method_idx    : {}", m.method_idx);
+    if options.class_headers {
+        let _ = writeln!(out, "      method_idx    : {}", m.method_idx);
+    }
     hiddenapi_line(hidden, out);
     match (m.code_off != 0).then(|| dex.code_item(m.code_off)) {
         None => out.extend_from_slice(b"      code          : (none)\n"),
         Some(Ok(item)) => {
             out.extend_from_slice(b"      code          -\n");
-            code(dex, m, &item, out);
+            code::code(dex, m, &item, options.disassembly, out);
         }
         Some(Err(_)) => out.extend_from_slice(b"      code          -\n"),
     }
-    out.push(b'\n');
+    if options.disassembly {
+        out.push(b'\n');
+    }
 }
 
-fn class(dex: &Dex<'_>, i: u32, c: &ClassDef, out: &mut Vec<u8>) {
-    class_header(dex, i, c, out);
-    class_annotations(dex, i, c, out);
+/// Writes the class whose definition is the `i`th to `out`.
+pub fn class(dex: &Dex<'_>, i: u32, options: &Options, out: &mut Vec<u8>) {
+    let Ok(c) = &dex.class_def(i) else {
+        let _ = writeln!(out, "Class #{i}: unreadable\n");
+        return;
+    };
+    if options.class_headers {
+        class_header(dex, i, c, out);
+    }
+    if options.annotations {
+        class_annotations(dex, i, c, out);
+    }
     let _ = writeln!(out, "Class #{i}            -");
     out.extend_from_slice(b"  Class descriptor  : '");
     out.extend_from_slice(&descriptor(dex, c.class_idx));
@@ -489,16 +375,20 @@ fn class(dex: &Dex<'_>, i: u32, c: &ClassDef, out: &mut Vec<u8>) {
     }
     out.extend_from_slice(b"  Direct methods    -\n");
     for (j, m) in cd.direct_methods.iter().enumerate() {
-        method(dex, j, m, flag(k), out);
+        method(dex, j, m, flag(k), options, out);
         k += 1;
     }
     out.extend_from_slice(b"  Virtual methods   -\n");
     for (j, m) in cd.virtual_methods.iter().enumerate() {
-        method(dex, j, m, flag(k), out);
+        method(dex, j, m, flag(k), options, out);
         k += 1;
     }
-    let _ = write!(out, "  source_file_idx   : {} (", c.source_file_idx as i32);
-    if c.source_file_idx == turbonop_dex::NO_INDEX {
+    let _ = write!(
+        out,
+        "  source_file_idx   : {} (",
+        c.source_file_idx.cast_signed()
+    );
+    if c.source_file_idx == crate::NO_INDEX {
         out.extend_from_slice(b"unknown");
     } else {
         out.extend_from_slice(&string(dex, c.source_file_idx));
@@ -522,12 +412,12 @@ fn method_handle(dex: &Dex<'_>, i: u32, out: &mut Vec<u8>) {
                     | MethodHandleKind::InvokeStatic
             );
             if kind.is_field() {
-                let f = dex.field(idx).unwrap();
+                let Ok(f) = dex.field(idx) else { return };
                 class = descriptor(dex, u32::from(f.class_idx));
                 member = string(dex, f.name_idx);
                 member_type = descriptor(dex, u32::from(f.type_idx));
             } else {
-                let m = dex.method(idx).unwrap();
+                let Ok(m) = dex.method(idx) else { return };
                 class = descriptor(dex, u32::from(m.class_idx));
                 member = string(dex, m.name_idx);
                 member_type = Vec::new();
@@ -576,7 +466,7 @@ fn call_site(dex: &Dex<'_>, i: u32, out: &mut Vec<u8>) {
     let _ = writeln!(
         out,
         "Call site #{i}: // offset {}",
-        dex.call_site_offset(i).unwrap()
+        dex.call_site_offset(i).unwrap_or(0)
     );
     let _ = writeln!(
         out,
@@ -590,7 +480,10 @@ fn call_site(dex: &Dex<'_>, i: u32, out: &mut Vec<u8>) {
     out.extend_from_slice(b" (MethodType)\n");
     for (j, v) in values.iter().enumerate().skip(3) {
         let (value, ty): (Vec<u8>, &str) = match v {
-            EncodedValue::Byte(x) => (format!("{}", i32::from(*x) as u32).into_bytes(), "byte"),
+            EncodedValue::Byte(x) => (
+                format!("{}", i32::from(*x).cast_unsigned()).into_bytes(),
+                "byte",
+            ),
             EncodedValue::Short(x) => (format!("{x}").into_bytes(), "short"),
             EncodedValue::Char(x) => (format!("{x}").into_bytes(), "char"),
             EncodedValue::Int(x) => (format!("{x}").into_bytes(), "int"),
@@ -626,62 +519,52 @@ fn call_site(dex: &Dex<'_>, i: u32, out: &mut Vec<u8>) {
     }
 }
 
-/// `data` (named `name`) as `dexdump -a -d -f -h` dumps it.
-pub fn dump(name: &str, data: &[u8]) -> Vec<u8> {
+/// Writes what is before the classes of `dex`, the `index`th of `count` in
+/// the file `name`: which it is, and its header.
+pub fn start(name: &str, dex: &Dex<'_>, index: usize, count: usize, options: &Options) -> Vec<u8> {
     let mut out = Vec::new();
-    let _ = writeln!(out, "Processing '{name}'...");
-    let all = Dex::parse_all(data).unwrap();
-    let n = all.len();
-    for (k, dex) in all.iter().enumerate() {
-        let _ = write!(out, "Opened '{name}");
-        if n > 1 {
-            if k == 0 {
-                out.extend_from_slice(b":classes.dex");
-            } else {
-                let _ = write!(out, ":classes{}.dex", k + 1);
-            }
+    let _ = write!(out, "Opened '{name}");
+    if count > 1 {
+        if index == 0 {
+            out.extend_from_slice(b":classes.dex");
+        } else {
+            let _ = write!(out, ":classes{}.dex", index + 1);
         }
-        let _ = writeln!(out, "', DEX version '{}'", dex.header().version_str());
+    }
+    let _ = writeln!(out, "', DEX version '{}'", dex.header().version_str());
+    if options.file_header {
         file_header(dex, &mut out);
-        for i in 0..dex.class_def_count() {
-            let c = dex.class_def(i).unwrap();
-            class(dex, i, &c, &mut out);
-        }
-        for i in 0..dex.method_handle_count() {
-            method_handle(dex, i, &mut out);
-        }
-        for i in 0..dex.call_site_count() {
-            call_site(dex, i, &mut out);
-        }
     }
     out
 }
 
-/// Where `ours` first differs from `theirs`: the line, both versions, and
-/// some context.
-pub fn first_difference(ours: &[u8], theirs: &[u8]) -> Option<String> {
-    let a: Vec<&[u8]> = ours.split(|&b| b == b'\n').collect();
-    let b: Vec<&[u8]> = theirs.split(|&b| b == b'\n').collect();
-    for i in 0..a.len().max(b.len()) {
-        let (x, y) = (a.get(i), b.get(i));
-        if x != y {
-            let show = |l: Option<&&[u8]>| {
-                l.map_or("<end>".to_string(), |l| {
-                    String::from_utf8_lossy(l).into_owned()
-                })
-            };
-            let context: Vec<String> = b[i.saturating_sub(5)..i.min(b.len())]
-                .iter()
-                .map(|l| String::from_utf8_lossy(l).into_owned())
-                .collect();
-            return Some(format!(
-                "line {}:\n ours:   {}\n theirs: {}\n after:\n{}",
-                i + 1,
-                show(x),
-                show(y),
-                context.join("\n")
-            ));
-        }
+/// Writes what is after the classes of `dex`: its method handles, and its
+/// call sites.
+pub fn end(dex: &Dex<'_>) -> Vec<u8> {
+    let mut out = Vec::new();
+    for i in 0..dex.method_handle_count() {
+        method_handle(dex, i, &mut out);
     }
-    None
+    for i in 0..dex.call_site_count() {
+        call_site(dex, i, &mut out);
+    }
+    out
+}
+
+/// `data` (named `name`), whole.
+///
+/// # Errors
+///
+/// If it isn't a DEX file, or its header is damaged.
+pub fn render(name: &str, data: &[u8], options: &Options) -> turbonop_core::Result<Vec<u8>> {
+    let all = Dex::parse_all(data)?;
+    let mut out = format!("Processing '{name}'...\n").into_bytes();
+    for (k, dex) in all.iter().enumerate() {
+        out.extend(start(name, dex, k, all.len(), options));
+        for i in 0..dex.class_def_count() {
+            class(dex, i, options, &mut out);
+        }
+        out.extend(end(dex));
+    }
+    Ok(out)
 }

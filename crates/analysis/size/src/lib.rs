@@ -17,6 +17,7 @@ pub mod custom;
 pub mod describe;
 pub mod dwarf_units;
 pub mod elf;
+pub mod rust_builds;
 pub mod rust_names;
 
 mod builder;

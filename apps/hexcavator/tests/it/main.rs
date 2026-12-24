@@ -14,6 +14,7 @@ mod bytecode;
 mod data;
 mod debugmap;
 mod deps;
+mod deps_dotnet;
 mod deps_dynamic;
 mod deps_graphs;
 mod deps_process;

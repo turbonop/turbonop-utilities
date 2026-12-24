@@ -31,7 +31,7 @@ pub enum Found {
     LoaderDir,
     /// A directory given.
     SearchDir,
-    /// A directory of the search order given ([`Options::order`]).
+    /// A directory of the search order given ([`crate::Options::order`]).
     OrderDir,
     /// A directory `DYLD_FRAMEWORK_PATH` or `DYLD_LIBRARY_PATH` names.
     Environment,
@@ -184,7 +184,7 @@ pub enum Status {
     /// later).
     SharedCache,
     /// A system library, not searched for: no system root for its format
-    /// on this host (see [`Options::sysroot`]).
+    /// on this host (see [`crate::Options::sysroot`]).
     Unsearched,
     /// A side-by-side assembly a manifest names, found: its directory.
     Assembly { dir: PathBuf },
@@ -272,7 +272,7 @@ pub enum DepKind {
     /// `LC_LOAD_UPWARD_DYLIB`.
     UpwardDylib,
     /// Loaded by name as the program runs (`LoadLibrary`, `dlopen`; see
-    /// [`run_time`]), or found so.
+    /// [`crate::run_time`]), or found so.
     RunTime,
     /// The .NET framework a program has.
     Framework,
@@ -503,7 +503,7 @@ pub struct Module {
     /// How deep it is (the root is 0; its first loader's depth plus one).
     pub depth: usize,
     /// Whether what it loads was read. (Not, of a system library, unless
-    /// asked for, or an ELF one: see [`Options::system`].)
+    /// asked for, or an ELF one: see [`crate::Options::system`].)
     pub followed: bool,
     /// Whether it is the system's (see [`Found::is_system`]; a Mach-O
     /// library in `/usr/lib` or `/System`, or the shared cache).
@@ -572,7 +572,7 @@ pub struct Graph {
     pub searched: Vec<order::Searched>,
     /// What its process gets and needs, by all its modules' marks.
     pub process: process::Process,
-    /// The exports of the module asked for ([`Options::exports_of`]), if it
+    /// The exports of the module asked for ([`crate::Options::exports_of`]), if it
     /// is one, and was read.
     pub exports: Option<Exports>,
 }

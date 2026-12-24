@@ -145,9 +145,7 @@ fn check_module(ctx: &mut Ctx<'_>, m: usize, these: impl Fn(DepKind) -> bool, fo
         for (at, i) in imports.iter_mut().enumerate() {
             i.status = match kind {
                 DepKind::Reference => dotnet::look_up_type(ctx, target, i),
-                DepKind::PlatformInvoke => {
-                    dotnet::look_up_function(ctx, (m, &name, at), target, i)
-                },
+                DepKind::PlatformInvoke => dotnet::look_up_function(ctx, (m, &name, at), target, i),
                 _ => lookup(ctx, target, i, forwarder),
             };
         }

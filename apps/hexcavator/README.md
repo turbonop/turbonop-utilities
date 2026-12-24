@@ -253,8 +253,8 @@ hexcavator deps --program app.exe plugin.dll    # a library, as that program loa
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
 
-Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone (but
-for `--run`).
+Like Dependency Walker, for PE, ELF, Mach-O, and .NET, from the files alone
+(but for `--run`).
 First, whether it loads; then what its process gets by the marks of every
 module it starts with: one library can turn shadow stacks off for all of
 them, or make their stack executable, or need a newer processor or system.
@@ -272,7 +272,11 @@ symbols with their versions; Mach-O binds, re-exports followed). System
 libraries are leaves unless `--system`. What the code loads by name as it
 runs, and the symbols it looks up (`--dynamic`), are shown as far as its
 calls' arguments can be followed, each with how it is known, and are never
-counted as missing. `tools/deps` builds the test's
+counted as missing. Of a .NET program: the shared frameworks it gets and the
+runtime's own files, the assemblies it refers to (by its `.runtimeconfig.json`
+and `.deps.json`, or .NET Framework's configuration files, global assembly
+cache, and probing) with their versions and types checked, and the native
+libraries its P/Invokes name. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 `--run` is the one option of Hexcavator's that runs what it is given, with your

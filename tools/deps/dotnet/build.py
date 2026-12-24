@@ -17,6 +17,8 @@ types a C# program needs (corlib.cs, facade.cs). None of these programs runs.
   Lib-signed-1.dll, Lib-signed-2.dll: a program for .NET Framework, one for
   x86, one that refers to a library with a public key (tools/clr/sample.pub;
   no one has signed them), and the library's versions.
+- app.runtimeconfig.json, app.deps.json, signed.exe.config: what may stand
+  beside those programs (the fuzzer's seeds).
 - nat.dll, nat32.dll: the native library; needs.dll, one that needs inner.dll;
   host.exe: a native host's stand-in.
 """
@@ -83,10 +85,64 @@ def native(name, source, *flags, target="x86_64", libraries=()):
     shutil.copy(made, os.path.join(OUT, name))
 
 
+CONFIGURATIONS = {
+    "app.runtimeconfig.json": """{
+  "runtimeOptions": {
+    "tfm": "net8.0",
+    "rollForward": "Minor", // The same as without.
+    "frameworks": [
+      { "name": "Microsoft.NETCore.App", "version": "8.0.0" },
+      { "name": "Other.Framework", "version": "8.0.0-rc.1", "rollForward": "LatestPatch" }
+    ],
+    "additionalProbingPaths": [ "packages" ]
+  }
+}
+""",
+    "app.deps.json": """{
+  "runtimeTarget": { "name": ".NETCoreApp,Version=v8.0", "signature": "" },
+  "targets": {
+    ".NETCoreApp,Version=v8.0": {
+      "app/1.0.0": { "dependencies": { "Lib": "2.0.0" }, "runtime": { "app.dll": {} } },
+      "Lib/2.0.0": {
+        "runtime": { "lib/net8.0/Lib.dll": { "assemblyVersion": "2.0.0.0", "fileVersion": "2.0.0.0" } },
+        "runtimeTargets": {
+          "runtimes/win-x64/native/nat.dll": { "rid": "win-x64", "assetType": "native", "fileVersion": "0.0.0.0" }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "app/1.0.0": { "type": "project", "serviceable": false, "sha512": "" },
+    "Lib/2.0.0": { "type": "package", "serviceable": true, "sha512": "", "path": "lib/2.0.0" }
+  }
+}
+""",
+    "signed.exe.config": """<?xml version="1.0"?>
+<configuration>
+  <startup><supportedRuntime version="v4.0"/></startup>
+  <runtime>
+    <assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">
+      <publisherPolicy apply="no"/>
+      <probing privatePath="bin;more"/>
+      <dependentAssembly>
+        <assemblyIdentity name="Lib" publicKeyToken="3c2bcf978d667749" culture="neutral"/>
+        <bindingRedirect oldVersion="0.0.0.0-2.0.0.0" newVersion="1.0.0.0"/>
+        <codeBase version="1.0.0.0" href="one/Lib.dll"/>
+      </dependentAssembly>
+    </assemblyBinding>
+  </runtime>
+</configuration>
+""",
+}
+
+
 def main():
     for d in (WORK, OUT):
         shutil.rmtree(d, ignore_errors=True)
         os.makedirs(d)
+    for name, text in CONFIGURATIONS.items():
+        with open(os.path.join(OUT, name), "w", newline="\n") as f:
+            f.write(text)
     core = assembly("System.Private.CoreLib.dll", ["corlib.cs"], version="8.0.0.0")
     assembly("System.Runtime.dll", ["facade.cs"], [core], version="8.0.0.0")
     assembly("netstandard.dll", ["facade.cs"], [core], version="2.1.0.0")

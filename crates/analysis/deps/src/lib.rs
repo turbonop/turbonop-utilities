@@ -24,6 +24,12 @@
 //!   `@rpath` (the loading image's run paths, then its loaders'); a
 //!   universal file's slice for the root's architecture; system libraries
 //!   that live only in the dyld shared cache.
+//! - .NET: the assemblies an assembly refers to, by the program's
+//!   `.runtimeconfig.json` and `.deps.json` and the shared frameworks they
+//!   name, or by .NET Framework's configuration files, global assembly
+//!   cache, and probing; the runtime's own files; and the native libraries
+//!   its methods are declared to be in, by the runtime's search, then
+//!   Windows'.
 //!
 //! Imports are checked against exports: a PE image's functions (by name or
 //! ordinal, following forwarders), an ELF object's undefined symbols (with
@@ -31,13 +37,6 @@
 //! image's binds against the export tries of the libraries they name, an
 //! assembly's types against those of the assembly it refers to (following
 //! type forwarders).
-//!
-//! - .NET: the assemblies an assembly refers to, by the program's
-//!   `.runtimeconfig.json` and `.deps.json` and the shared frameworks they
-//!   name, or by .NET Framework's configuration files, global assembly
-//!   cache, and probing; the runtime's own files; and the native libraries
-//!   its methods are declared to be in, by the runtime's search, then
-//!   Windows'.
 //!
 //! What modules load by name as they run (`LoadLibrary`, `dlopen`) is added
 //! by [`analyze_running`], given what finds the names ([`run_time`]).

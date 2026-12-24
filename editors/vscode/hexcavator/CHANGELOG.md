@@ -68,7 +68,8 @@ the command line; 3, it couldn't be done).
   names from a portable PDB, beside the assembly or in it; IL by block, by
   source line, and as a graph; references as IL's tokens name them. What an
   assembly can't have, or its runtime decides (a layout, virtual function
-  tables, inlining), is said, not shown as none.
+  tables, inlining), is said, not shown as none. `hexcavator diff` compares
+  methods by what their tokens name, not by the rows a build gave them.
 - `hexcavator size --list-sources` says what each data source is in each format,
   and which have it; after a file, in its own. `-d inlines` reads a PE image's
   source lines from its PDB.

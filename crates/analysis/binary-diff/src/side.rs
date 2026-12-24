@@ -5,6 +5,7 @@ use std::borrow::Cow;
 
 use turbonop_image::{AnyImage, Arch, Format, ImageView, PointerSlot, SectionFlags};
 use turbonop_program::Program;
+use turbonop_references::clr::Assembly;
 
 use crate::names::Names;
 
@@ -103,6 +104,9 @@ pub(crate) struct Side<'p, 'd> {
     /// A WebAssembly module's table of functions: each place in it (what a
     /// pointer to a function holds), and the function's address.
     pub table: Vec<(u64, u64)>,
+    /// A .NET assembly's methods, whose IL refers to things by its
+    /// metadata's rows.
+    pub assembly: Option<Assembly<'d>>,
 }
 
 impl<'p, 'd> Side<'p, 'd> {
@@ -155,6 +159,7 @@ impl<'p, 'd> Side<'p, 'd> {
                 table
             },
             pointer,
+            assembly: Assembly::of(image),
             through_stubs: equivalent,
             tls: crate::runtime::tls_template(image).map(|t| (t.address, t.size)),
             ends: turbonop_hash::Map::default(),

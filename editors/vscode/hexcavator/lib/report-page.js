@@ -330,18 +330,18 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
 async function exportReport(what, view, saveAs) {
   const size = (...format) => reports.reportArgs(what, view, format);
   const report = [
-    { label: "CSV", description: "hexcavator size -csv", args: () => size("-csv"), prints: true, ext: "csv" },
-    { label: "TSV", description: "hexcavator size -tsv", args: () => size("-tsv"), prints: true, ext: "tsv" },
-    { label: "JSON", description: "hexcavator size -json", args: () => size("-json"), prints: true, ext: "json" },
-    { label: "Excel workbook", description: "hexcavator size -xlsx", args: (target) => size("-xlsx", target), ext: "xlsx" },
+    { label: "CSV", description: "hexcavator size --csv", args: () => size("--csv"), prints: true, ext: "csv" },
+    { label: "TSV", description: "hexcavator size --tsv", args: () => size("--tsv"), prints: true, ext: "tsv" },
+    { label: "JSON", description: "hexcavator size --json", args: () => size("--json"), prints: true, ext: "json" },
+    { label: "Excel workbook", description: "hexcavator size --xlsx", args: (target) => size("--xlsx", target), ext: "xlsx" },
     { label: "Text, as Bloaty prints it", description: "hexcavator size", args: () => size(), prints: true, ext: "txt" },
-    { label: "Text, with every range each source labels", description: "hexcavator size -raw-map", args: () => size("-raw-map"), prints: true, ext: "txt" },
+    { label: "Text, with every range each source labels", description: "hexcavator size --raw-map", args: () => size("--raw-map"), prints: true, ext: "txt" },
   ];
   // (Of one build: its sections, objects, symbols, and inlined copies.)
   const { file } = what;
   const all = [
-    { label: "All tables, as an Excel workbook", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "xlsx", file], ext: "xlsx", of: "tables" },
-    { label: "All tables, as SQL for SQLite", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "sql", file], ext: "sql", of: "tables" },
+    { label: "All tables, as an Excel workbook", description: "hexcavator export", args: (target) => ["export", "-o", target, "--format", "xlsx", file], ext: "xlsx", of: "tables" },
+    { label: "All tables, as SQL for SQLite", description: "hexcavator export", args: (target) => ["export", "-o", target, "--format", "sql", file], ext: "sql", of: "tables" },
   ];
   const choice = await vscode.window.showQuickPick(what.base ? report : [...report, ...all], { title: "Export the report as" });
   if (choice) {

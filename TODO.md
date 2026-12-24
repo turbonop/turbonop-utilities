@@ -618,9 +618,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     types (which its metadata has as sizes alone).
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
-  - **`diff` of IL by what its tokens name**, as `about <image> <name> -- <base>` compares
-    it: by bytes, a method differs if the metadata's rows were renumbered,
-    and is the same if a token's row became another's.
   - **What an assembly loads**: its P/Invokes' libraries (ImplMap), and the
     assemblies it refers to, in `deps` (which says it doesn't follow them).
   - **Compilands whose names differ only in case** (`a` and `A`, which

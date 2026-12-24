@@ -7,6 +7,7 @@ use turbonop_hash::Map as HashMap;
 
 use super::*;
 use crate::rangemap::sweep;
+use crate::sources::UNMAPPED;
 use turbonop_archive::{Archive, MemberKind};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -98,29 +99,10 @@ fn segments_sections_and_tables() {
                 continue;
             }
             assert_eq!(get(&seg_vm, &name), s.vmsize, "{f} {name}");
-            if s.name != b"__TEXT" {
-                assert_eq!(get(&seg_file, &name), s.filesize, "{f} {name}");
-            }
+            assert_eq!(get(&seg_file, &name), s.filesize, "{f} {name}");
         }
-        // The Mach header and the load commands before __TEXT's claim the
-        // headers; __TEXT has the rest of its pages.
-        let text = m
-            .segments()
-            .iter()
-            .find(|s| s.name == b"__TEXT")
-            .unwrap()
-            .command;
-        let before: u64 = m
-            .load_commands()
-            .iter()
-            .take_while(|c| c.index < text)
-            .map(|c| u64::from(c.size))
-            .sum();
-        assert_eq!(
-            get(&seg_file, MACHO_HEADERS),
-            m.header().size + before,
-            "{f}"
-        );
+        // The headers are in __TEXT, all of them.
+        assert_eq!(get(&seg_file, MACHO_HEADERS), 0, "{f}");
         let (sec_vm, sec_file) = totals(&maps, 1);
         for s in m.sections() {
             let name = format!(
@@ -202,6 +184,25 @@ fn universal_files_by_arch() {
 /// Each image of a universal file is charged as if it were alone, whichever
 /// is at its own addresses (they are the same in both); around them there are
 /// the header and what aligns them.
+/// All of an image's memory is its architecture's, zero fill too: as an
+/// ELF file's is.
+#[test]
+fn an_images_memory_is_its_architectures() {
+    for (name, archs) in [
+        ("program-arm64", &["arm64"][..]),
+        ("program-universal", &["arm64", "x86_64"]),
+        ("libprogram-universal.a", &["arm64", "x86_64"]),
+    ] {
+        let data = fixture(name);
+        let maps = maps(&data, name, &[Source::Archs]).unwrap();
+        let (memory, _) = totals(&maps, 0);
+        let mut named: Vec<&str> = memory.keys().map(String::as_str).collect();
+        named.sort_unstable();
+        assert_eq!(named, archs, "{name}");
+        assert_eq!(memory.values().sum::<u64>(), maps.base.vm.total(), "{name}");
+    }
+}
+
 #[test]
 fn universal_files_are_their_images() {
     let data = fixture("program-universal");
@@ -684,5 +685,109 @@ fn referenced_data_goes_to_the_first_referrer() {
                 assert!(!owners.iter().any(|o| o == "_shared_second"));
             }
         }
+    }
+}
+
+/// Each program stripped, with what it was as its debug file: every byte of
+/// its memory is whose it was.
+#[test]
+fn a_debug_files_symbols_are_as_good_as_its_own() {
+    for name in [
+        "program-arm64",
+        "program-x86_64",
+        "refs-arm64",
+        "refs-x86_64",
+        "../vtables/itanium.macho",
+    ] {
+        let whole = fixture(name);
+        let m = MachO::parse(&whole).unwrap();
+        // (Its symbol table made one of no symbols: `nsyms`.)
+        let symtab = m
+            .load_commands()
+            .iter()
+            .find(|c| c.cmd == LoadCommandType::SYMTAB)
+            .unwrap();
+        let at = symtab.offset as usize + 12;
+        let mut stripped = whole.clone();
+        stripped[at..at + 4].fill(0);
+        let sources = [Source::Symbols, Source::CompileUnits, Source::Inlines];
+        let of = |data: &[u8], debug| -> Vec<Vec<(u64, u64, String)>> {
+            let maps = maps_with_debug(
+                data,
+                "s",
+                &sources,
+                debug,
+                &Crates::default(),
+                SliceChoice::default(),
+            )
+            .unwrap();
+            assert!(!maps.inferred, "{name}");
+            // (The symbol table is mapped too, in the link-edit segment.)
+            let named = |(_, map): &(Source, crate::rangemap::DualMap)| {
+                map.vm
+                    .iter()
+                    .map(|e| (e.start, e.end, maps.labels.name(e.label).to_string()))
+                    .filter(|(start, _, _)| *start < linkedit(&m))
+                    .collect()
+            };
+            maps.sources.iter().map(named).collect()
+        };
+        let (expected, got) = (of(&whole, None), of(&stripped, Some(&whole)));
+        for ((source, expected), got) in sources.iter().zip(&expected).zip(&got) {
+            assert_eq!(expected, got, "{name} {source:?}");
+        }
+    }
+}
+
+/// Where the link-edit segment is in memory.
+fn linkedit(m: &MachO<'_>) -> u64 {
+    let segment = m.segments().iter().find(|s| s.name == b"__LINKEDIT");
+    segment.map_or(u64::MAX, |s| s.vmaddr)
+}
+
+/// The headers are loaded with the segment they are in, the ones before that
+/// segment's own command too.
+#[test]
+fn headers_are_the_same_in_memory() {
+    for name in ["program-arm64", "refs-x86_64", "libsecond-arm64.dylib"] {
+        let data = fixture(name);
+        let maps = maps(&data, name, SOURCES).unwrap();
+        for (k, (source, map)) in maps.sources.iter().enumerate() {
+            let (memory, file) = totals(&maps, k);
+            assert_eq!(
+                get(&memory, MACHO_HEADERS),
+                get(&file, MACHO_HEADERS),
+                "{name} {source:?}"
+            );
+            let first = map.file.get(0).unwrap();
+            let text = map.vm.get(first.other.unwrap()).unwrap();
+            assert_eq!(first.label, text.label, "{name} {source:?}");
+            if *source == Source::Segments {
+                assert_eq!(maps.labels.name(first.label), "__TEXT", "{name}");
+            }
+        }
+    }
+}
+
+/// A dSYM has its image's sections, but not their contents: they have none
+/// of its bytes, whatever offset they give.
+#[test]
+fn a_dsyms_sections_have_no_bytes() {
+    let data = fixture("../four-formats/shop.macho.dwarf");
+    let maps = maps(&data, "d", &[Source::Sections, Source::Symbols]).unwrap();
+    let (memory, file) = totals(&maps, 0);
+    assert!(get(&memory, "__TEXT,__text") > 0);
+    assert_eq!(get(&file, "__TEXT,__text"), 0);
+    assert!(get(&file, "__DWARF,__debug_info") > 0);
+    // (Its symbol table's entries are the symbols' all the same.)
+    let m = MachO::parse(&data).unwrap();
+    let entries = m.symtab().unwrap().symoff.into()..;
+    let (_, map) = &maps.sources[1];
+    for e in map.file.iter() {
+        let name = maps.labels.name(e.label);
+        assert!(
+            name.starts_with('[') || entries.contains(&e.start),
+            "{name}"
+        );
     }
 }

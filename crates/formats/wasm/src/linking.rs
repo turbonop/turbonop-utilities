@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use crate::{Module, Reader, SECTION_CUSTOM, SECTION_IMPORT, Section, limits};
+use crate::{Module, Reader, SECTION_CUSTOM, SECTION_IMPORT, Section, limits, value_type};
 
 /// The symbol table's subsection.
 const WASM_SYMBOL_TABLE: u8 = 8;
@@ -69,6 +69,8 @@ pub struct Import<'d> {
     pub field: &'d [u8],
     /// Its kind: 0 a function, 1 a table, 2 a memory, 3 a global, 4 a tag.
     pub kind: u8,
+    /// A function's type.
+    pub type_index: Option<u32>,
 }
 
 /// A relocation of a `reloc.*` section.
@@ -156,11 +158,15 @@ impl<'d> Module<'d> {
             let (Some(module), Some(field), Some(kind)) = (r.name(), r.name(), r.u8()) else {
                 break;
             };
+            let mut type_index = None;
             let ok = match kind {
-                0 => r.u32().is_some(),
-                1 => r.u8().is_some() && limits(&mut r),
+                0 => {
+                    type_index = r.u32();
+                    type_index.is_some()
+                }
+                1 => value_type(&mut r).is_some() && limits(&mut r),
                 2 => limits(&mut r),
-                3 => r.u8().is_some() && r.u8().is_some(),
+                3 => value_type(&mut r).is_some() && r.u8().is_some(),
                 4 => r.u8().is_some() && r.u32().is_some(),
                 _ => false,
             };
@@ -171,6 +177,7 @@ impl<'d> Module<'d> {
                 module,
                 field,
                 kind,
+                type_index,
             });
         }
         out

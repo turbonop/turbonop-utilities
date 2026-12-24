@@ -34,6 +34,13 @@ use crate::symbols::{Symbol, SymbolKind};
 /// At most this many directory tables are walked.
 const MAX_DIRECTORIES: usize = 0x10_0000;
 
+/// How long the names shown may be, together: so many bytes, and so many
+/// more for each of the file's. (Each resource repeats its type's, its
+/// name's, and its language's, which a damaged file's entries can all share:
+/// a long one, many times over.) The walk ends there.
+const MAX_TEXT: usize = 4 << 20;
+const MAX_TEXT_OF_EACH_BYTE: usize = 16;
+
 /// SizeBench's name for a predefined resource type.
 fn type_name(id: u16) -> Option<&'static str> {
     Some(match id {
@@ -88,6 +95,10 @@ struct Walker<'a, 'data> {
     directories: HashSet<u32>,
     out: Vec<Symbol>,
     resources: Vec<Resource>,
+    /// The bytes of the names in `out` and `resources`, and the most there
+    /// may be.
+    text: usize,
+    most_text: usize,
 }
 
 impl Walker<'_, '_> {
@@ -95,6 +106,7 @@ impl Walker<'_, '_> {
         if !self.seen.insert(u64::from(rva)) {
             return;
         }
+        self.text = self.text.saturating_add(name.len());
         self.out.push(Symbol {
             addr: u64::from(rva),
             size: Size::new(size, size),
@@ -148,12 +160,17 @@ impl Walker<'_, '_> {
 
         let (mut type_entry, mut name_entry) = (type_entry, name_entry);
         for entry in dir.iter() {
-            if let Some(ResourceName::Name { rva, units }) = entry.name {
+            if self.text > self.most_text {
+                return;
+            }
+            if let Some(name @ ResourceName::Name { rva, units }) = entry.name
+                && !self.seen.contains(&u64::from(rva.get()))
+            {
                 self.add(
                     SymbolKind::RsrcString,
                     rva.get(),
                     2 + 2 * units.len() as u64,
-                    format!("[rsrc string] \"{}\"", entry.name.unwrap().text()),
+                    format!("[rsrc string] \"{}\"", name.text()),
                 );
             }
             match entry.target {
@@ -182,6 +199,8 @@ impl Walker<'_, '_> {
                         ),
                     );
                     if let Some(d) = self.pe.resource_data_entry(at) {
+                        let text = type_name.len() + resource_name.len() + language.len();
+                        self.text = self.text.saturating_add(text);
                         self.resources.push(Resource {
                             kind,
                             type_name: type_name.clone(),
@@ -350,6 +369,8 @@ pub fn symbols(pe: &ImageFile<'_>) -> Vec<Symbol> {
         directories: HashSet::default(),
         out: Vec::new(),
         resources: Vec::new(),
+        text: 0,
+        most_text: MAX_TEXT.saturating_add(pe.data().len().saturating_mul(MAX_TEXT_OF_EACH_BYTE)),
     };
     w.walk(root.rva, 0, None, None);
     w.data_symbols();

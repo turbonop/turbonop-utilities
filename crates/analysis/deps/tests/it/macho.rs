@@ -2,7 +2,7 @@
 //! macOS): where a name leads, which of a universal file's images is taken,
 //! and what can't be told.
 
-use turbonop_deps::{Graph, Options, Status};
+use turbonop_deps::{DepKind, Graph, Options, Severity, Status};
 
 use crate::tree::{Tree, loads};
 
@@ -148,5 +148,102 @@ fn fallbacks() {
         t.put("app/lib/liba.dylib", &[&format!("root{name}")]);
         let g = analyze(&t, "app/main", None);
         assert_eq!(t.place(loads(&g, 0, name)), format!("root{name}"));
+    }
+}
+
+/// dyld's variables, as its manual has them: a directory before the install
+/// name, one after it, and libraries inserted.
+#[test]
+fn environment() {
+    let t = tree();
+    std::fs::create_dir_all(t.path("root")).unwrap();
+    let framework = "/o/A.framework/A";
+    t.write("app/main", &renamed(&t, "app/main", NAME, framework))
+        .put(
+            "app/lib/liba.dylib",
+            &[
+                "root/first/A.framework/A",
+                "root/second/A",
+                "root/o/A.framework/A",
+                "root/last/A.framework/A",
+                "root/more/A",
+            ],
+        );
+    let options = |variables: &[(&str, &str)]| Options {
+        sysroot: Some(t.path("root")),
+        environment: variables
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect(),
+        ..Options::default()
+    };
+    let all = options(&[
+        ("DYLD_LIBRARY_PATH", "/none:/second"),
+        ("DYLD_FRAMEWORK_PATH", "/first"),
+        ("DYLD_FALLBACK_LIBRARY_PATH", "/more"),
+        ("DYLD_FALLBACK_FRAMEWORK_PATH", "/last"),
+    ]);
+    for place in [
+        "root/first/A.framework/A",
+        "root/second/A",
+        "root/o/A.framework/A",
+        "root/last/A.framework/A",
+        "root/more/A",
+    ] {
+        let g = t.analyze("app/main", &all);
+        assert_eq!(t.place(loads(&g, 0, framework)), place);
+        std::fs::remove_file(t.path(place)).unwrap();
+    }
+    let g = t.analyze("app/main", &all);
+    assert_eq!(t.place(loads(&g, 0, framework)), "Missing");
+    assert_eq!(g.searched[0].step.unwrap().name(), "environment");
+    // Inserted: loaded first, and what it stands before is as it was.
+    t.put("app/lib/libb.dylib", &["root/in.dylib"]);
+    let g = t.analyze(
+        "app/main",
+        &options(&[("DYLD_INSERT_LIBRARIES", "/in.dylib")]),
+    );
+    let first = &g.modules[0].deps[0];
+    assert_eq!(
+        (first.name.as_str(), first.kind),
+        ("/in.dylib", DepKind::Preload)
+    );
+    assert!(
+        g.notes
+            .iter()
+            .any(|n| n.contains("System Integrity Protection"))
+    );
+}
+
+/// A library older than the one a program was linked with.
+#[test]
+fn compatibility_versions() {
+    let t = tree();
+    let version = |image: &mut Vec<u8>, name: &str, version: u32| {
+        // (A dylib command: its name is after its versions.)
+        let at = image
+            .windows(name.len())
+            .position(|w| w == name.as_bytes())
+            .unwrap();
+        image[at - 4..at].copy_from_slice(&version.to_le_bytes());
+    };
+    let mut program = t.fixture("app/main");
+    version(&mut program, NAME, 0x2_0103);
+    t.write("app/main", &program);
+    let mut library = t.fixture("app/lib/liba.dylib");
+    for (has, refused) in [
+        (0x2_0102, true),
+        (0x2_0103, false),
+        (0x3_0000, false),
+        (0, false),
+    ] {
+        version(&mut library, NAME, has);
+        t.write("app/lib/liba.dylib", &library);
+        let g = analyze(&t, "app/main", None);
+        let said = g
+            .problems
+            .iter()
+            .any(|p| p.message.contains("2.1.3") && p.severity == Severity::Warning);
+        assert_eq!(said, refused, "{has:#x}: {:?}", g.problems);
     }
 }

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use turbonop_hash::Map as HashMap;
 
 use super::*;
-use crate::rangemap::sweep;
+use crate::rangemap::{DualMap, sweep};
 use turbonop_elf::{SectionType, SegmentType, SymbolType, section_flags, segment_flags};
 use turbonop_elf_image::ImageFile;
 
@@ -443,6 +443,20 @@ fn archives() {
 
 /// An archive's own structures are the input file's, and its
 /// architecture's, as its members are.
+/// Outside an archive all is the file's, what of its memory is not in it
+/// too: zero fill, and a core dump's pages that weren't written.
+#[test]
+fn a_file_alone_is_its_own_member() {
+    for name in ["elf/program-x86_64-linux-gnu", "coredump/crash-x86_64.core"] {
+        let data = fixture(&format!("../{name}"));
+        let maps = maps(&data, "the file", &[Source::ArMembers, Source::InputFiles]).unwrap();
+        let (members, inputs) = (totals(&maps, 0), totals(&maps, 1));
+        assert_eq!(members, inputs, "{name}");
+        assert_eq!(members.0.len(), 1);
+        assert!(get(&members.1, "the file") > 0);
+    }
+}
+
 #[test]
 fn an_archive_is_one_input_file() {
     let data = fixture("program.a");
@@ -1140,4 +1154,71 @@ fn rust_symbols() {
             );
         }
     }
+}
+
+/// Each program stripped, with what it was as its debug file: every byte of
+/// its memory is whose it was. (Its symbols' sizes, the data its functions
+/// refer to, and its classes' vtables are told by the debug file's symbols.)
+#[test]
+fn a_debug_files_symbols_are_as_good_as_its_own() {
+    let mut checked = 0;
+    for name in FILES
+        .iter()
+        .copied()
+        .chain(["../vtables/itanium.elf", "../four-formats/shop.elf"])
+    {
+        let whole = fixture(name);
+        let Ok(elf) = Elf::parse(&whole) else {
+            continue;
+        };
+        if elf.header().kind == FileType::Relocatable {
+            continue;
+        }
+        let Some(symtab) = elf
+            .sections()
+            .iter()
+            .find(|s| s.kind == SectionType::SYMTAB)
+        else {
+            continue;
+        };
+        // (Its symbol table's section made one of notes: `sh_type`.)
+        let (headers, size) = elf.section_headers_range();
+        let entry = size as usize / elf.sections().len();
+        let at = headers as usize + symtab.index * entry + 4;
+        let mut stripped = whole.clone();
+        let note = 7u32;
+        stripped[at..at + 4].copy_from_slice(&match elf.endian() {
+            turbonop_core::Endian::Little => note.to_le_bytes(),
+            turbonop_core::Endian::Big => note.to_be_bytes(),
+        });
+        let sources = [
+            Source::Symbols,
+            Source::CompileUnits,
+            Source::Inlines,
+            Source::SourceFiles,
+        ];
+        let crates = Crates::default();
+        let of = |data: &[u8], debug| {
+            let maps = maps_with_debug(data, "s", &sources, debug, &crates).unwrap();
+            assert!(!maps.inferred, "{name}");
+            memory(&maps)
+        };
+        let (expected, got) = (of(&whole, None), of(&stripped, Some(&whole)));
+        for ((source, expected), got) in sources.iter().zip(&expected).zip(&got) {
+            assert_eq!(expected, got, "{name} {source:?}");
+        }
+        checked += 1;
+    }
+    assert!(checked > 8, "{checked}");
+}
+
+/// Whose each of the maps' sources says each range of memory is.
+fn memory(maps: &Maps) -> Vec<Vec<(u64, u64, String)>> {
+    let named = |(_, map): &(Source, DualMap)| {
+        map.vm
+            .iter()
+            .map(|e| (e.start, e.end, maps.labels.name(e.label).to_string()))
+            .collect()
+    };
+    maps.sources.iter().map(named).collect()
 }

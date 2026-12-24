@@ -32,9 +32,11 @@ mod line;
 pub mod names;
 pub mod ops;
 pub mod registers;
+mod scan;
 pub mod spelling;
 
 pub use line::{FileEntry, LineProgram, Row, line_header, line_program};
+pub use scan::Scan;
 
 use consts::*;
 
@@ -284,17 +286,20 @@ impl Abbrevs {
     }
 
     pub fn get(&self, code: u64) -> Option<&Abbrev> {
+        self.place(code).map(|(_, a)| a)
+    }
+
+    /// The abbreviation `code` names, and its place in the table.
+    fn place(&self, code: u64) -> Option<(usize, &Abbrev)> {
         // (Compilers number a table's abbreviations 1, 2, ... in order: the
         // code is then its place, without a search.)
-        if let Some(a) = usize::try_from(code)
-            .ok()
-            .and_then(|c| c.checked_sub(1))
-            .and_then(|i| self.list.get(i))
+        if let Some(i) = usize::try_from(code).ok().and_then(|c| c.checked_sub(1))
+            && let Some(a) = self.list.get(i)
             && a.code == code
         {
-            return Some(a);
+            return Some((i, a));
         }
-        self.by_code.get(&code).map(|&i| &self.list[i])
+        self.by_code.get(&code).map(|&i| (i, &self.list[i]))
     }
 
     /// Its abbreviations, in the order the table lists them.

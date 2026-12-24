@@ -160,7 +160,7 @@ class Page {
   /** What its state keeps of it, to restore it by, and to draw its history. */
   memory() {
     const title = (v) => v && KINDS[v.kind].title(v.what);
-    return { visits: this.visits, at: this.at, back: title(this.visits[this.at - 1]), forward: title(this.visits[this.at + 1]), kind: this.now.kind };
+    return { visit: this.visit.id, visits: this.visits, at: this.at, back: title(this.visits[this.at - 1]), forward: title(this.visits[this.at + 1]), kind: this.now.kind };
   }
 
   /** Follows a link: shows another thing in place, after what it shows. */
@@ -187,7 +187,7 @@ class Page {
     this.forget();
     this.visits[this.at] = { kind: this.now.kind, what };
     openPages.set(keyOf(this.now.kind, what), this);
-    this.panel.webview.postMessage({ kind: "visits", page: this.memory() });
+    this.visit.post({ kind: "visits", page: this.memory() });
   }
 
   forget() {
@@ -219,13 +219,22 @@ class Page {
   }
 }
 
-/** One thing a page shows. What it says after the page has left it is dropped. */
+/** How many visits there have been. */
+let visits = 0;
+
+/**
+ * One thing a page shows. What it says after the page has left it is
+ * dropped; what it says before the page listens waits until it does.
+ */
 class Visit {
   constructor(page, kind, what, options) {
+    this.id = ++visits;
     this.page = page;
     this.what = what;
     this.options = options;
     this.running = new Set();
+    /** What the page is to be told once it listens; null: it does. @type {object[] | null} */
+    this.unheard = [];
     this.wasRead = false;
     this.stale = false;
     this.does = KINDS[kind].open(this);
@@ -246,9 +255,30 @@ class Visit {
   }
 
   post(m) {
-    if (this.current) {
+    if (!this.current) {
+      return;
+    }
+    if (this.unheard) {
+      this.unheard.push(m);
+    } else {
       this.page.panel.webview.postMessage(m);
     }
+  }
+
+  /**
+   * The page listens. (VS Code can lose what is posted before, as its first
+   * webview starts.) If it did already, it was loaded again (its tab moved
+   * to another window, say), and has nothing: it is told all again.
+   */
+  listens() {
+    const unheard = this.unheard;
+    this.unheard = null;
+    if (unheard) {
+      unheard.forEach((m) => this.post(m));
+      return undefined;
+    }
+    this.post({ kind: "visits", page: this.page.memory() });
+    return this.does.load(false);
   }
 
   /**
@@ -341,6 +371,12 @@ class Visit {
       return;
     }
     switch (m.command) {
+      case "listening":
+        // (An earlier visit's page may say so late.)
+        if (m.visit === this.id) {
+          await this.listens();
+        }
+        break;
       case "cancel":
         this.running.forEach((r) => r.cancel());
         break;
@@ -845,6 +881,11 @@ function buildPage(visit) {
   };
 }
 
+/** A search order as its file's lines: the steps of `graph`'s, each on its own. */
+function searchLines(graph) {
+  return (graph.searched || []).map((s) => (s.step === null ? `directory ${s.directories[0]}` : s.step));
+}
+
 /**
  * Dependencies: what the binary loads, where its loader finds each library,
  * and what's missing (hexcavator deps; with -system, system libraries' own too;
@@ -852,27 +893,66 @@ function buildPage(visit) {
  */
 function depsPage(visit) {
   const { file } = visit.what;
+  // What the page asks for: system libraries' own, what is loaded by name
+  // as the program runs (`dynamic`; `follow`, and what that loads), what
+  // files say of themselves, and the search order, if not the loader's (`search`, its
+  // lines; or `order`, a file of them, till its answer says its lines).
   let asked = null;
-  const options = () => [...(asked.system ? ["-system"] : [])];
-  const load = () =>
-    visit.show(async () => ({ kind: "deps", file, graph: await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...options(), ...(asked.facts ? ["-modules"] : []), file]) }));
+  const options = (a) => [...(a.system ? ["-system"] : []), ...(a.follow ? ["--follow-dynamic"] : a.dynamic ? ["--dynamic"] : []), ...(a.order ? ["--order", a.order] : (a.search || []).flatMap((line) => ["--search", line]))];
+  const load = (as) =>
+    visit.show(async () => {
+      const graph = await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...options(as), ...(as.facts ? ["-modules"] : []), file]);
+      const search = as.order ? searchLines(graph) : as.search;
+      asked = { ...as, order: undefined, search };
+      return { kind: "deps", file, graph, search };
+    });
   const ask = (m) => {
-    asked = { system: !!m.system, facts: !!m.facts };
-    return load();
+    const search = Array.isArray(m.search) && m.search.length && m.search.every((line) => isName(line) && !/[\r\n]/.test(line)) ? m.search : null;
+    asked = { system: !!m.system, dynamic: !!m.dynamic, follow: !!m.dynamic && !!m.follow, facts: !!m.facts, search };
+    return load(asked);
   };
+  const pick = async (title, more) => ((await vscode.window.showOpenDialog({ title, canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(file)), ...more })) || [])[0];
+  const beside = (extension) => path.join(path.dirname(file), `${path.basename(file).replace(/\.json$/i, "")}.${extension}`);
   return {
     // (Read once the page says whether system libraries' are wanted.)
-    load: async () => (asked === null ? undefined : load()),
+    load: async () => (asked === null ? undefined : load(asked)),
     on: {
       ready: ask,
       refresh: ask,
+      // The search order: a directory to add, a file of one read and written.
+      pickDirectory: async () => {
+        const picked = await pick("A directory to search", { canSelectFiles: false, canSelectFolders: true });
+        if (picked) {
+          visit.post({ kind: "directory", path: picked.fsPath });
+        }
+      },
+      loadOrder: async () => {
+        const picked = asked && (await pick("Search in the order a file gives"));
+        if (picked) {
+          await load({ ...asked, order: picked.fsPath });
+        }
+      },
+      saveOrder: async () => asked && saveAs({ label: "Search order", ext: "txt", args: (to) => ["deps", ...options(asked), "--save-order", to, file] }, beside("order.txt")),
+      // The graph: whole, to open on another machine; its modules as CSV.
+      saveGraph: async () => asked && saveAs({ label: "Dependency graph", ext: "json", args: (to) => ["deps", ...options(asked), "--save", to, file] }, beside("deps.json")),
+      saveCsv: async () => asked && saveAs({ label: "CSV", ext: "csv", prints: true, args: () => ["deps", ...options(asked), "--csv", file] }, beside("deps.csv")),
+      // Another build, or a saved graph, to compare with: what differs.
+      compare: async () => {
+        const picked = asked && (await pick(`Compare what ${path.basename(file)} loads with another program, or a saved graph (the one before)`));
+        if (picked) {
+          await visit.show(async () => ({
+            kind: "compared",
+            comparison: await visit.run(`Comparing with ${path.basename(picked.fsPath)}…`, ["deps", "-json", ...options(asked), file, "--", picked.fsPath]),
+          }));
+        }
+      },
       // (What a library exports, and which modules use each.)
       exports: async (m) => {
         if (!asked || !isName(m.path) || !Number.isSafeInteger(m.module)) {
           return;
         }
         try {
-          const found = lib.parsed(await deps.runHexc(["deps", "-json", ...options(), "-exports", m.path, file]));
+          const found = lib.parsed(await deps.runHexc(["deps", "-json", ...options(asked), "-exports", m.path, file]));
           visit.post({ kind: "exports", module: m.module, exports: found.exports });
         } catch (e) {
           visit.post({ kind: "exports", module: m.module, failed: String((e && e.message) || e) });

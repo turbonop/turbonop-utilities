@@ -21,6 +21,7 @@ const made = { copied: null, saveAs: null, open: [], saved: [], wrote: [], uris:
 
 function panel(viewType, title, viewColumn) {
   const [message, state, dispose] = [event(), event(), event()];
+  let html = "";
   const p = {
     viewType,
     title,
@@ -29,7 +30,21 @@ function panel(viewType, title, viewColumn) {
     active: true,
     revealed: 0,
     posted: [],
-    webview: { cspSource: "self:", html: "", asWebviewUri: (u) => u.fsPath, postMessage: (m) => p.posted.push(m), onDidReceiveMessage: message.on },
+    webview: {
+      cspSource: "self:",
+      asWebviewUri: (u) => u.fsPath,
+      postMessage: (m) => p.posted.push(m),
+      onDidReceiveMessage: message.on,
+      get html() {
+        return html;
+      },
+      set html(text) {
+        html = text;
+        if (!made.starting) {
+          p.listens();
+        }
+      },
+    },
     onDidChangeViewState: state.on,
     onDidDispose: dispose.on,
     reveal: () => p.revealed++,
@@ -39,6 +54,7 @@ function panel(viewType, title, viewColumn) {
     },
     // (What VS Code or the page does.)
     says: (m) => message.fire(m),
+    listens: () => p.says({ command: "listening", visit: p.remembers().page.visit }),
     turn(on) {
       p.visible = p.active = on;
       return state.fire({ webviewPanel: p });
@@ -217,15 +233,78 @@ test("Dependencies: asked as the page wants them, and a library's exports", asyn
   await p.says({ command: "refresh", system: true, facts: true });
   await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
   await p.says({ command: "exports", module: 2 });
+  // (What is loaded by name; and what that loads, which is nothing without.)
+  await p.says({ command: "refresh", dynamic: true });
+  await p.says({ command: "refresh", dynamic: true, follow: true });
+  await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
+  await p.says({ command: "refresh", follow: true });
   assert.deepStrictEqual(of(), [
     ["deps", "-json", "/b/a.exe"],
     ["deps", "-json", "-system", "-modules", "/b/a.exe"],
     ["deps", "-json", "-system", "-exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "-json", "--dynamic", "/b/a.exe"],
+    ["deps", "-json", "--follow-dynamic", "/b/a.exe"],
+    ["deps", "-json", "--follow-dynamic", "-exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "-json", "/b/a.exe"],
   ]);
-  assert.deepStrictEqual(p.of("exports"), [{ kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] }]);
+  const exported = { kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] };
+  assert.deepStrictEqual(p.of("exports"), [exported, exported]);
   answers.deps = () => Promise.reject(new Error("gone"));
   await p.says({ command: "exports", module: 3, path: "/b/c.dll" });
-  assert.deepStrictEqual(p.of("exports")[1], { kind: "exports", module: 3, failed: "gone" });
+  assert.deepStrictEqual(p.of("exports")[2], { kind: "exports", module: 3, failed: "gone" });
+  p.dispose();
+});
+
+test("Dependencies: another search order, saved graphs, and a comparison", async () => {
+  const loaders = [
+    { step: "program", what: "the program's directory", directories: ["/b"] },
+    { step: "system", what: "the system directory", directories: ["/s"] },
+  ];
+  const own = [{ step: null, what: "a directory", directories: ["/mine"] }, loaders[0]];
+  answers.deps = (args) => (args.includes("--") ? { differs: true } : { modules: [], searched: args.includes("--order") ? own : loaders });
+  asked.length = 0;
+  await pages.openPage("deps", { file: "/b/a.exe" });
+  const p = last();
+  const of = () => asked.splice(0).filter((a) => a[0] === "deps");
+  await p.says({ command: "ready", system: false, facts: false });
+  assert.strictEqual(p.of("deps")[0].search, null);
+  // An order of the page's; what isn't one isn't asked.
+  await p.says({ command: "refresh", search: ["directory /x", "default"] });
+  await p.says({ command: "refresh", search: ["directory /x\ndefault"] });
+  assert.deepStrictEqual(of(), [
+    ["deps", "-json", "/b/a.exe"],
+    ["deps", "-json", "--search", "directory /x", "--search", "default", "/b/a.exe"],
+    ["deps", "-json", "/b/a.exe"],
+  ]);
+  // A file's, which the page then has the lines of.
+  made.open = ["/o/order.txt"];
+  await p.says({ command: "loadOrder" });
+  assert.deepStrictEqual(p.of("deps").pop().search, ["directory /mine", "program"]);
+  await p.says({ command: "pickDirectory" });
+  assert.deepStrictEqual(p.of("directory"), [{ kind: "directory", path: "/o/order.txt" }]);
+  made.open = ["/b/old.json"];
+  await p.says({ command: "compare" });
+  assert.deepStrictEqual(p.of("compared"), [{ kind: "compared", comparison: { differs: true } }]);
+  made.saveAs = "/o/out";
+  await p.says({ command: "saveOrder" });
+  await p.says({ command: "saveGraph" });
+  const searched = ["--search", "directory /mine", "--search", "program"];
+  assert.deepStrictEqual(of(), [
+    ["deps", "-json", "--order", "/o/order.txt", "/b/a.exe"],
+    ["deps", "-json", ...searched, "/b/a.exe", "--", "/b/old.json"],
+    ["deps", ...searched, "--save-order", "/o/out", "/b/a.exe"],
+    ["deps", ...searched, "--save", "/o/out", "/b/a.exe"],
+  ]);
+  made.open = [];
+  made.saveAs = undefined;
+  // An order that can't be read: the page keeps the one it had.
+  answers.deps = (args) => (args.includes("--order") ? Promise.reject(new Error("line 1: what?")) : { modules: [], searched: own });
+  made.open = ["/o/bad.txt"];
+  await p.says({ command: "loadOrder" });
+  await p.says({ command: "exports", module: 1, path: "/b/b.dll" });
+  assert.deepStrictEqual(of().pop(), ["deps", "-json", ...searched, "-exports", "/b/b.dll", "/b/a.exe"]);
+  made.open = [];
+  made.errors.length = 0;
   p.dispose();
 });
 
@@ -673,6 +752,25 @@ test("more files, and what is given for them: the same page, with Back", async (
   assert.ok(!tablesAsked().pop().some((a) => a.startsWith("-map")));
   await p.says({ command: "back" });
   assert.ok(tablesAsked().pop().includes("-map=/b/a.map"));
+  p.dispose();
+});
+
+test("nothing is said before the page listens, and all of it again if it is loaded again", async () => {
+  made.starting = true;
+  await pages.openPage("build", { file: "/b/late.exe" });
+  const p = last();
+  assert.deepStrictEqual(p.posted, []);
+  // (Not this page's word: that of what was there before it.)
+  await p.says({ command: "listening", visit: 0 });
+  assert.deepStrictEqual(p.posted, []);
+  await p.listens();
+  const all = p.posted.map((m) => m.kind);
+  assert.strictEqual(all[0], "loading");
+  assert.ok(all.length > 1, all.join());
+  p.posted.length = 0;
+  await p.listens();
+  assert.deepStrictEqual(p.posted.map((m) => m.kind), ["visits", ...all]);
+  made.starting = false;
   p.dispose();
 });
 

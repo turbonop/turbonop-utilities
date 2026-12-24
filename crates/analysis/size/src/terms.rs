@@ -128,13 +128,13 @@ mod tests {
             for (format, said) in FORMATS.into_iter().zip(all) {
                 let said = said.unwrap_or_else(|why| why);
                 assert!(!said.is_empty() && !said.ends_with('.'));
-                if format != Format::Pe {
+                if format == Format::Pe {
+                    assert!(!said.contains("DWARF"), "{source:?}: {said}");
+                } else {
                     for theirs in ["PDB", "COFF", "compiland", ".lib"] {
                         let of_another = said.contains(theirs);
                         assert!(!of_another, "{source:?} in {format:?}: {said}");
                     }
-                } else {
-                    assert!(!said.contains("DWARF"), "{source:?}: {said}");
                 }
             }
             // (Its description is of them all.)

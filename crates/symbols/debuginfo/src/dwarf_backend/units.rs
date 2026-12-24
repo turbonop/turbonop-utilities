@@ -5,6 +5,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use turbonop_dwarf::{Abbrev, Die, Unit};
+
 use super::{DwarfInfo, UnitMeta, Walk, Walked, is_scope};
 
 /// The fewest bytes of units worth more than one thread.
@@ -115,6 +117,26 @@ impl DwarfInfo<'_> {
         self.by_unit(threads, |m| {
             let mut out = T::default();
             self.walk_unit(m, &mut |w| f(&mut out, w));
+            out
+        })
+    }
+
+    /// What `f` gives each unit's DIEs of a `wanted` abbreviation to add to,
+    /// for every unit, one after another: faster than a [`DwarfInfo::walk`]
+    /// for who wants few of the DIEs, and not what encloses them.
+    pub(super) fn scan<T: Default + Send>(
+        &self,
+        threads: Threads,
+        wanted: impl Fn(&Abbrev) -> bool + Sync,
+        f: impl Fn(&mut T, &Unit<'_>, &UnitMeta, &Die<'_>) + Sync,
+    ) -> Vec<T> {
+        self.by_unit(threads, |m| {
+            let mut out = T::default();
+            if let Some((unit, abbrevs)) = self.unit(m) {
+                for die in unit.scan(abbrevs, &wanted) {
+                    f(&mut out, &unit, m, &die);
+                }
+            }
             out
         })
     }

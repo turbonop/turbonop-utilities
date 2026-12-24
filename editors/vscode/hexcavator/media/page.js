@@ -91,6 +91,14 @@
     nav.replaceChildren(button("back", "←", page.back, "Back (Alt+Left)"), button("forward", "→", page.forward, "Forward (Alt+Right)"));
   }
 
+  // Every script of the page has run, and listens: the extension's pages.js
+  // tells it nothing before.
+  window.addEventListener("load", () => {
+    if (page && api) {
+      api.postMessage({ command: "listening", visit: page.visit });
+    }
+  });
+
   window.addEventListener("message", (e) => {
     if (e.data && e.data.kind === "visits") {
       e.stopImmediatePropagation();

@@ -210,6 +210,7 @@ impl Program<'_> {
         if self.image.kind() != FileType::Linked || !matches!(width, 4 | 8) {
             return Ok(Vec::new());
         }
+        let size: usize = if width == 4 { 4 } else { 8 };
         let base = self.image.pointer_base();
         let big = self.image.endian() == turbonop_core::Endian::Big;
         let sections = &self.model()?.sections;
@@ -218,7 +219,7 @@ impl Program<'_> {
             .ok()
             .and_then(|s| bytes.get(s..))
             .unwrap_or_default()
-            .chunks_exact(width as usize);
+            .chunks_exact(size);
         let mut out = Vec::new();
         for (i, word) in words.enumerate() {
             let fold = |v: u64, x: &u8| v << 8 | u64::from(*x);

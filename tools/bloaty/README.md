@@ -25,10 +25,10 @@ and fails:
 ## What differs, and which is right
 
 The oracle is not the spec: a number that differs from bloaty's must be the
-more accurate one, and shown to be. On 2026-12-23, over all 401 ELF, Mach-O,
-and WebAssembly fixtures and nine sources, 1,611 reports label every byte
-alike, 1,233 don't, and bloaty refuses 765; no byte's difference is
-unexplained. (Half of the 1,233 are a few bytes of the kind `start`.) Entries
+more accurate one, and shown to be. On 2026-12-23, over all 452 ELF, Mach-O,
+and WebAssembly fixtures and nine sources, 1,748 reports label every byte
+alike, 1,445 don't, and bloaty refuses 875; no byte's difference is
+unexplained. (Almost half of the 1,445 have a few bytes of the kind `start`.) Entries
 of ELF's tables are checked one by one; the other kinds are told by where the
 bytes are and what the labels say, and rest on the evidence given here. The kinds, by the names `bytes.py` has
 for them, and what shows hexcavator's answer is right, apart from both tools:
@@ -43,6 +43,9 @@ for them, and what shows hexcavator's answer is right, apart from both tools:
 | `dwarf` | misses variables at indexed addresses (`DW_OP_addrx`), and DWARF 5's per-unit tables; reads other strings as units' names on some 32-bit files | has them; a split unit goes by its `.dwo` file's name | the linker's map: of 7,964 bytes of two objects (AArch64, DWARF 5), bloaty gives 1,304 to their unit, hexcavator 7,956 |
 | `vtables` | a vtable is given to a unit that uses it (clang describes it in each) | to the unit of the class's own out-of-line virtual functions, as the C++ ABI has it, or to none | the linkers' maps, `compile_units_are_the_linkers_objects`: no byte is given to a wrong unit |
 | `Mach-O symbols` | a zero-fill symbol runs on into the file; `__mh_execute_header` has the headers | a symbol ends where its section does; that one is in no section | the section headers; `symbols_run_to_the_next` |
+| `Mach-O headers` | in the file, the header and load commands up to the first segment loaded are `[Mach-O Headers]`; in memory, the segment's | the segment that loads them has them in both, as ELF's does; the `sections` source still says `[Mach-O Headers]` | the segment's own file offset, 0; `headers_are_the_same_in_memory` |
+| `dSYM` | a dSYM's `__TEXT` and `__DATA` sections have the bytes at their file offsets, which are the program's, not its | they have none: their segments have no bytes in the file | the segment commands' file sizes, 0; `a_dsyms_sections_have_no_bytes` |
+| `one file` | an ELF segment's zero-filled memory that no section has is the segment's in `armembers` | the whole file is the one member, in memory too | `a_file_alone_is_its_own_member` |
 | `Mach-O objects` | sections are `,__text`; symbols at address 0 are dropped; `ltmp0` is a symbol | named by their own segments; kept; it is the assembler's label for a section | the section and symbol tables; `objects_segments_and_labels`, `symbols_at_zero_in_objects` |
 | `Mach-O archives` | every member is `[AR Non-ELF Member File]` | read | `llvm-ar tv`; `static_libraries` |
 | `universal` | one image's memory hides another's at the same addresses, and has its symbols; 8 bytes of the header are labeled | each image is as it is alone | each image by itself; `universal_files_are_their_images` |
@@ -56,7 +59,10 @@ Where hexcavator was the less accurate, or neither was right, it was changed
 offset table to their sections, as bloaty does, since each describes a
 function and not a line; an archive's own structures are its input file's;
 and the vtables, dropped functions, thread-local variables, universal files, and sections' first
-bytes above.
+bytes above. Later that day the sources were written once for every format,
+which changed three numbers: Mach-O's headers, a dSYM's sections, and the
+memory of a file that is no library, all above; and all of a Mach-O image's
+memory is now its architecture's in `archs`, zero-filled or not.
 
 **Where bloaty refuses** (not counted as differences): `armembers` on
 Mach-O and WebAssembly, DWARF sources on objects and on ten ELF files ("short

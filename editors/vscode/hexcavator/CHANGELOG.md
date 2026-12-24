@@ -79,7 +79,12 @@ the command line; 3, it couldn't be done).
 - **Dependencies**: whether the binary loads, first; every library once, with
   its version, link time, checksum, and sizes; what a library exports beside
   what is imported from it; and what the process gets by all its modules'
-  marks (shadow stacks, and the rest), with the ones that prevent it.
+  marks (shadow stacks, and the rest), with the ones that prevent it. The
+  search order can be changed, to see what would load; the graph saved, and
+  opened on another machine without the libraries; and compared with another
+  build's or another machine's; and what the code loads by name as it runs
+  (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads
@@ -92,6 +97,10 @@ the command line; 3, it couldn't be done).
 
 ### Fixed
 
+- The first page opened could stay at "Running hexcavator…" for good. A page
+  whose tab moves to another window is drawn again there.
+- The page of a function's code calls it what the other pages do (`run(int)`,
+  not `_run`), in ELF, Mach-O, and WebAssembly files.
 - Zero-filled data (`.bss`) takes no bytes in the file, in ELF, Mach-O, and
   WebAssembly as in PE.
 - Sizes agree with Bloaty's on the real programs compared, but where the

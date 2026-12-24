@@ -7,12 +7,14 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::deps::{hexcavator, id, testdata};
+#[cfg(any(windows, target_os = "linux"))]
+use crate::deps::id;
+use crate::deps::{hexcavator, testdata};
 
 /// The program for this machine, if there is one: a copy, which can be run
 /// whatever the checkout kept of its mode.
+#[cfg(any(windows, target_os = "linux"))]
 struct Program {
-    #[cfg(any(windows, target_os = "linux"))]
     directory: std::path::PathBuf,
     path: String,
 }
@@ -57,6 +59,7 @@ impl Drop for Program {
 }
 
 /// Long: other work may leave a program little of the machine.
+#[cfg(any(windows, target_os = "linux"))]
 const LONG: [&str; 3] = ["--run", "--time-limit", "120"];
 
 #[cfg(any(windows, target_os = "linux"))]

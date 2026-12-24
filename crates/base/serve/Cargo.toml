@@ -1,0 +1,19 @@
+[package]
+name = "turbonop-serve"
+description = "The plumbing of a program that answers requests on its standard input and output: lines of JSON for an editor, and the Model Context Protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

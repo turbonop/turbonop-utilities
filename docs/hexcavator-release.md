@@ -286,12 +286,10 @@ symbols as JSON (6 s, 447 MB).
 
 - `Result<_, String>` replaced by typed errors.
 - One symbol-server client (one CRC-32, one parser of addresses: done).
-- One crate for the plumbing of `serve` and `mcp` (requests read, matched to
-  their answers, run at once, and cancelled; MCP's messages), which
-  Hexcavator, Procupine, Dump Analyzer, and Stackrabbit each have their own
-  of. Each stays an executable of its own, with its own commands;
-  Stackrabbit's `serve` stays binary, and shares only MCP's part. After
-  the parity work.
+- [x] One crate for the plumbing of `serve` and `mcp` (`turbonop-serve`),
+  which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
+  stays an executable of its own, with its own commands; Stackrabbit's
+  `serve` stays binary, and shares only MCP's part.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures (done); the extension tested in VS Code
   itself.

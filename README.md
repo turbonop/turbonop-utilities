@@ -37,6 +37,7 @@ Each tool is released on its own, with tags named for it
 |---|---|
 | `crates/base/core` (`turbonop-core`) | Endian types, `Pod` overlays, bounds-checked readers, typed addresses, a bump arena |
 | `crates/base/mmap` (`turbonop-mmap`) | Read-only file mapping (Win32 / POSIX `mmap`) |
+| `crates/base/serve` (`turbonop-serve`) | The plumbing of a program that answers requests on its standard input and output: lines of JSON for an editor, run at once and cancelled, and the Model Context Protocol for any set of tools |
 | `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, BSD, and Darwin dialects, and thin archives: members, long names, symbol tables, written as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write them, their indexes computed from the members' object views (members opened as models and replaced) |
 | `crates/formats/bitcode` (`turbonop-bitcode`) | LLVM bitcode's container: any bitstream, read and written, `llvm-bcanalyzer`'s dump, LLVM's record codes, the identification, string, and LTO symbol tables, and bitcode as an object on `turbonop-object`'s view |
 | `crates/formats/bitcode-embedded` (`turbonop-bitcode-embedded`) | LLVM bitcode where it's kept: objects' and images' sections (ELF, Mach-O, COFF, WebAssembly), universal files' slices, archives' members |

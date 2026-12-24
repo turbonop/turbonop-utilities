@@ -250,6 +250,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-paths",
  "turbonop-program",
+ "turbonop-serve",
  "turbonop-target",
  "turbonop-x86",
 ]
@@ -386,6 +387,7 @@ dependencies = [
  "turbonop-program-model",
  "turbonop-query",
  "turbonop-references",
+ "turbonop-serve",
  "turbonop-signature",
  "turbonop-size",
  "turbonop-zip",
@@ -606,6 +608,7 @@ dependencies = [
  "serde_json",
  "turbonop-global-alloc",
  "turbonop-process",
+ "turbonop-serve",
 ]
 
 [[package]]
@@ -862,6 +865,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
+ "turbonop-serve",
  "turbonop-symbolize",
  "turbonop-trace",
  "turbonop-trace-analysis",
@@ -2060,6 +2064,15 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-tablegen",
+]
+
+[[package]]
+name = "turbonop-serve"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "serde_json",
+ "turbonop-global-alloc",
 ]
 
 [[package]]

@@ -30,6 +30,15 @@ impl Session {
         }
     }
 
+    /// This one, whose answer isn't wanted once `flag` is set.
+    #[must_use]
+    pub fn cancelled_by(self, flag: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelled: flag,
+            ..self
+        }
+    }
+
     /// The image of a universal file it reads.
     pub fn slice(&self) -> SliceChoice {
         self.slice
@@ -95,10 +104,5 @@ impl Canceller {
     /// Says that the answer isn't wanted.
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Relaxed);
-    }
-
-    /// Whether it cancels the session `other` does.
-    pub fn same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
     }
 }

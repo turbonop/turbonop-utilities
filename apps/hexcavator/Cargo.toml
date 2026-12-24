@@ -55,6 +55,7 @@ turbonop-query.workspace = true
 turbonop-program.workspace = true
 turbonop-dump.workspace = true
 turbonop-explore.workspace = true
+turbonop-serve.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

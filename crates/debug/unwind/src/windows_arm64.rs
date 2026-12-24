@@ -50,8 +50,7 @@
 //! Not yet checked against `RtlVirtualUnwind` (`tests/windows_arm64_rtl.rs` does
 //! that, on an ARM64 machine). Unverified details: what the establisher
 //! frame is (here, the caller's SP); the machine frame's layout (SP, then
-//! PC); the ARM64EC context's register mapping; and how signed return
-//! addresses are stripped. SVE (`alloc_z`, `save_zreg`, `save_preg`) and
+//! PC); and the ARM64EC context's register mapping. SVE (`alloc_z`, `save_zreg`, `save_preg`) and
 //! kernel trap frames are unsupported.
 
 use alloc::vec::Vec;
@@ -1048,13 +1047,16 @@ fn restore_ec_context(context: &mut Context, memory: &dyn Memory, frame: &mut Fr
     Ok(())
 }
 
-/// A return address without its pointer authentication code: bits 48 and
-/// up copy bit 55 (set for kernel addresses).
+/// A return address without its pointer authentication code: bits 47 and
+/// up copy bit 55 (set for kernel addresses). Windows' user addresses have
+/// 47 bits, and the code begins at bit 47 (seen on Windows 11); its kernel's
+/// begin at `0xFFFF_8000_0000_0000`.
 fn strip(address: u64) -> u64 {
+    const CODE: u64 = !0 << 47;
     if address & (1 << 55) != 0 {
-        address | 0xFFFF_0000_0000_0000
+        address | CODE
     } else {
-        address & 0x0000_FFFF_FFFF_FFFF
+        address & !CODE
     }
 }
 

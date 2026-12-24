@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-dump"
-description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; DWARF as llvm-dwarfdump does; PDBs; Visual C++ LTCG objects"
+description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; class files, DEX files, and the archives they ship in as javap, dexdump, and aapt2 do; DWARF as llvm-dwarfdump does; PDBs; Visual C++ LTCG objects"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

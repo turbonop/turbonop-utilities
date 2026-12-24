@@ -19,6 +19,12 @@ pub enum Format {
     Elf,
     MachO,
     Wasm,
+    /// Android's Dalvik bytecode.
+    Dex,
+    /// A Java class.
+    Class,
+    /// A Java archive.
+    Jar,
     /// Archives (static and import libraries).
     Archive,
     Other,
@@ -106,6 +112,9 @@ impl Facts {
             Some(turbonop_image::Format::Elf) => Format::Elf,
             Some(turbonop_image::Format::MachO) => Format::MachO,
             Some(turbonop_image::Format::Wasm) => Format::Wasm,
+            Some(turbonop_image::Format::Dex) => Format::Dex,
+            Some(turbonop_image::Format::Class) => Format::Class,
+            Some(turbonop_image::Format::Jar) => Format::Jar,
             None if coff => Format::Pe,
             None => Format::Other,
         };

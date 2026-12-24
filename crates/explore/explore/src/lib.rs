@@ -134,6 +134,9 @@ fn format_word(format: turbonop_image::Format) -> &'static str {
         Format::Elf => "elf",
         Format::MachO => "macho",
         Format::Wasm => "wasm",
+        Format::Dex => "dex",
+        Format::Class => "class",
+        Format::Jar => "jar",
     }
 }
 

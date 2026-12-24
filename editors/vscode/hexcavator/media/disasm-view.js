@@ -33,6 +33,19 @@
 
   const REG = /^(?:[re]?[abcd]x|[abcd][lh]|[re]?(?:si|di|sp|bp|ip)|sil|dil|spl|bpl|r(?:[89]|1[0-5])[dwb]?|[xyz]mm(?:[12]?\d|3[01])|k[0-7]|[cdefgs]s|st\(\d\)|[wx](?:[12]?\d|30)|[wx]zr|w?sp|[qdshbv](?:[12]?\d|3[01])|lr|fp|nzcv)$/i;
 
+  /** Whether `word` is a register of the listing's instruction set. */
+  function isRegister(word) {
+    switch (listing().isa) {
+      case "cil":
+      case "jvm":
+        return false;
+      case "dalvik":
+        return /^v\d+$/.test(word);
+      default:
+        return REG.test(word);
+    }
+  }
+
   /** An instruction's text, colored, its labels and its call's callee links. */
   function instruction(line) {
     // (A WebAssembly one's is indented by the blocks it is in.)
@@ -74,7 +87,7 @@
       }
       if (/^L\d+$/.test(p) && labelBlock(p) !== null) {
         out.push(el("a", { class: "lbl", href: "#", onclick: (e) => { e.preventDefault(); goToLabel(p); } }, p));
-      } else if (listing().isa !== "cil" && REG.test(p)) {
+      } else if (isRegister(p)) {
         out.push(regSpan(p));
       } else if (/^#?-?(?:0x[0-9a-fA-F]+|[0-9][0-9a-fA-F]*h|\d+)$/.test(p)) {
         out.push(el("span", { class: "num" }, p));
@@ -228,7 +241,7 @@
     if (!state.vars || !Array.isArray(vars) || !vars.length) {
       return [];
     }
-    return annotate(line.text, BigInt(line.address), vars);
+    return annotate(line.text, BigInt(line.address), vars, listing().isa);
   }
 
   const varText = (line) => {

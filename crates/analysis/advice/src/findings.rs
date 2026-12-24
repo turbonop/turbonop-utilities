@@ -65,6 +65,10 @@ pub fn duplicate_data(
     if debug.clr().is_some() {
         return duplicate_field_data(image, symbols);
     }
+    // (Bytecode's symbols of data are declarations.)
+    if debug.bytecode().is_some() {
+        return Vec::new();
+    }
     // Candidates by (name, size).
     let mut groups: BTreeMap<(&str, u64, u64), Vec<&Symbol>> = BTreeMap::new();
     let code = Code::of(image);
@@ -582,9 +586,9 @@ impl Known {
         let recorded = debug.recorded();
         // (A .NET type's or method's instances are made as it runs, and so
         // are its tables of virtual functions.)
-        if debug.clr().is_some() {
+        if debug.clr().is_some() || debug.bytecode().is_some() {
             return Self {
-                duplicates: recorded.functions,
+                duplicates: recorded.functions && debug.bytecode().is_none(),
                 families: false,
                 virtuals: false,
             };
@@ -614,7 +618,7 @@ pub fn find(
 ) -> Findings {
     let word = u64::from(image.arch().pointer_size().unwrap_or(8));
     // (Three analyses, independent: at once.)
-    let is_managed = debug.clr().is_some();
+    let is_managed = debug.clr().is_some() || debug.bytecode().is_some();
     let virtuals = || match debug.program_classes() {
         _ if is_managed => Vec::new(),
         Ok(classes) => {

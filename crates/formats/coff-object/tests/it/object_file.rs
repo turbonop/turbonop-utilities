@@ -196,3 +196,15 @@ fn symbol_tables_keep_what_fits() {
     let def = s.section_definition().unwrap();
     assert_eq!(def.number, 0);
 }
+
+/// An object has no magic number: other files' first bytes read as a header.
+#[test]
+fn another_file_is_not_detected_as_an_object() {
+    let data = object();
+    assert!(ObjectFile::detect(&data).is_some());
+    // A ZIP archive's local header: 1,027 sections of "machine" 0x4b50.
+    let mut zip = vec![0; 0x10000];
+    zip[..4].copy_from_slice(b"PK\x03\x04");
+    assert_eq!(ObjectFile::parse(&zip).unwrap().sections().len(), 1027);
+    assert!(ObjectFile::detect(&zip).is_none());
+}

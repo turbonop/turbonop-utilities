@@ -7,7 +7,15 @@ use turbonop_image::Format;
 use crate::sources::Source;
 
 /// The formats told apart (a COFF object's sources are a PE image's).
-pub const FORMATS: [Format; 4] = [Format::Pe, Format::Elf, Format::MachO, Format::Wasm];
+pub const FORMATS: [Format; 7] = [
+    Format::Pe,
+    Format::Elf,
+    Format::MachO,
+    Format::Wasm,
+    Format::Dex,
+    Format::Class,
+    Format::Jar,
+];
 
 /// A format, as [`in_format`]'s text calls it.
 pub fn format_name(format: Format) -> &'static str {
@@ -16,6 +24,9 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Elf => "ELF",
         Format::MachO => "Mach-O",
         Format::Wasm => "WebAssembly",
+        Format::Dex => "DEX",
+        Format::Class => "Java class",
+        Format::Jar => "JAR",
     }
 }
 
@@ -26,8 +37,10 @@ pub fn format_name(format: Format) -> &'static str {
 /// Why such a file has none (its bytes are labeled by section then), if it
 /// can't have any.
 pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'static str> {
-    use Format::{Coff, Elf, MachO, Pe, Wasm};
+    use Format::{Class, Coff, Dex, Elf, Jar, MachO, Pe, Wasm};
     Ok(match (source, format) {
+        (_, Dex | Class | Jar) => return in_bytecode(source, format),
+
         (Source::Sections, Pe | Coff) => "sections (.text, .rdata)",
         (Source::Sections, Elf) => "sections (.text, .rodata), if it has section headers",
         (Source::Sections, MachO) => "sections, with their segments (__TEXT,__text)",
@@ -113,6 +126,31 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
              namespace"
         }
         (Source::CrateOrigins, _) => "where a Rust symbol's crate is from, by its sources' path",
+    })
+}
+
+/// [`in_format`], of a DEX file, a Java class, or a JAR.
+fn in_bytecode(source: Source, format: Format) -> Result<&'static str, &'static str> {
+    Ok(match (source, format) {
+        (Source::Sections, Format::Dex) => "the items of its map (code_item, string_data_item)",
+        (Source::Sections, Format::Class) => "the class file's parts (constant_pool, methods)",
+        (Source::Sections, _) => "its entries, and the central directory that lists them",
+        (Source::Segments, _) => return Err("no segments: its sections"),
+        (Source::Groups, _) => return Err("none: a compiler of bytecode records no such groups"),
+        (Source::Symbols, Format::Jar) => {
+            "methods, fields, and the metadata of each; a compressed class's size shared out over \
+             them by their sizes uncompressed, not measured"
+        }
+        (Source::Symbols, _) => "methods, fields, and the metadata of each",
+        (Source::RawSymbols | Source::FullSymbols, _) => "the same as symbols",
+        (Source::CompileUnits | Source::ArMembers, _) => "classes",
+        (Source::Libraries | Source::Crates, _) => "its classes' packages",
+        (Source::CrateOrigins, _) => return Err("none: it has no Rust"),
+        (Source::InputFiles, _) => "the file's name: which of several it is",
+        (Source::Archs, Format::Dex) => "the virtual machine its code is for: Dalvik's",
+        (Source::Archs, _) => "the virtual machine its code is for: Java's",
+        (Source::Inlines, _) => "file:line of each span of bytecode, from its line tables",
+        (Source::SourceFiles, _) => "the file each method's bytecode is from, as its class says",
     })
 }
 

@@ -145,8 +145,9 @@ impl Layout {
                 .map(|v| VariantPart::of(debug, v))
                 .collect(),
             owns: None,
-            notes: (!(l.placed && l.sized) && debug.clr().is_some())
-                .then(|| managed::LAYOUTS.to_string())
+            notes: (managed::LAYOUTS.of(debug))
+                .filter(|_| !(l.placed && l.sized))
+                .map(str::to_string)
                 .into_iter()
                 .collect(),
         }

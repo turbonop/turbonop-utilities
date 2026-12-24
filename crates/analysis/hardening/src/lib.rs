@@ -102,6 +102,14 @@ pub fn check(image: &AnyImage<'_>) -> (&'static str, Vec<Check>) {
         ),
         AnyImage::MachOObject(o) => ("macho", macho::macho_checks(image, o.file().macho(), None)),
         AnyImage::Wasm(m) => ("wasm", wasm::wasm_checks(m.file())),
+        AnyImage::Bytecode(_) => (
+            "bytecode",
+            vec![c(
+                "image",
+                State::Info,
+                "bytecode: the virtual machine that runs it checks its accesses, and compiles it",
+            )],
+        ),
     };
     if !matches!(image, AnyImage::CoffObject(_)) && evidence::is_rust(image) {
         checks.push(evidence::overflow_checks(image));

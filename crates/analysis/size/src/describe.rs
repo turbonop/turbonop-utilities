@@ -20,7 +20,49 @@ pub fn section(format: Format, name: &str) -> Option<&'static str> {
         Format::Elf => elf_section(name),
         Format::MachO => macho_section(name),
         Format::Wasm => wasm_section(name),
+        Format::Dex => dex_section(name),
+        Format::Class | Format::Jar => java_section(name),
     }
+}
+
+/// The items of a DEX file's map.
+fn dex_section(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "header_item" => "what the file is, and where its tables are",
+        "string_id_item" => "where each string is",
+        "type_id_item" => "the types named, by their strings",
+        "proto_id_item" => "the methods' parameters and results",
+        "field_id_item" => "the fields named, the file's own and others'",
+        "method_id_item" => "the methods named, the file's own and others'",
+        "class_def_item" => "the classes defined here",
+        "call_site_id_item" => "the call sites of invoke-custom",
+        "method_handle_item" => "the method handles that call sites use",
+        "map_list" => "the list of these parts",
+        "type_list" => "lists of parameters' types, and of interfaces",
+        "class_data_item" => "each class's fields and methods",
+        "code_item" => "the methods' bytecode",
+        "string_data_item" => "the strings' text",
+        "debug_info_item" => "the methods' source lines and variables",
+        "encoded_array_item" => "static fields' first values",
+        name if name.starts_with("annotation") => "annotations, and whose they are",
+        "hiddenapi_class_data_item" => "which members apps may use",
+        _ => return None,
+    })
+}
+
+/// The parts of a class file, and of a JAR.
+fn java_section(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "header" => "the format's version",
+        "constant_pool" => "the names, strings, and references that the rest uses",
+        "declaration" => "the class's name, superclass, and interfaces",
+        "fields" => "the fields",
+        "methods" => "the methods, with their bytecode",
+        "attributes" => "the class's attributes",
+        "entries" => "the files in the archive, compressed or not",
+        "central directory" => "the list of the archive's files",
+        _ => return None,
+    })
 }
 
 /// What the COFF group `name` (`.text$mn`) holds, if known.

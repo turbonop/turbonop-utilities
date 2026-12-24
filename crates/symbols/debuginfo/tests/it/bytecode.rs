@@ -1,0 +1,350 @@
+//! Files of Java's and Android's bytecode, against their own tables and
+//! what javap and dexdump say of them (`testdata/java`, `testdata/dex`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use turbonop_debuginfo::DebugInfo;
+use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Control, Owner};
+use turbonop_dex::Dex;
+use turbonop_java::ClassFile;
+use turbonop_java::jar::Jar;
+
+fn testdata(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../testdata")
+        .join(name)
+}
+
+/// The fixtures under `folder` whose extension is `extension`, by path.
+fn fixtures(folder: &str, extension: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![testdata(folder)];
+    while let Some(folder) = folders.pop() {
+        for e in std::fs::read_dir(folder).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|e| e == extension) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    assert!(!found.is_empty(), "{folder} has no .{extension}");
+    found
+}
+
+fn all() -> Vec<PathBuf> {
+    let mut all = fixtures("dex", "dex");
+    all.extend(fixtures("java", "class"));
+    all.extend(fixtures("java", "jar"));
+    all
+}
+
+/// That the parts of `info` are every byte of a file of `len`, each once.
+fn assert_whole(info: &BytecodeInfo<'_>, len: usize, what: &str) {
+    let mut at = 0;
+    for p in &info.contents().parts {
+        assert_eq!(p.addr, at, "{what}");
+        assert!(p.size > 0, "{what}: {at:#x}");
+        at += p.size;
+    }
+    assert_eq!(at, len as u64, "{what}");
+}
+
+#[test]
+fn every_byte_is_one_part_s() {
+    for path in all() {
+        let data = std::fs::read(&path).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let name = path.display().to_string();
+        assert_whole(&info, data.len(), &name);
+        assert_eq!(info.contents().unread, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// The sizes of a DEX file's classes and methods are those its own reader
+/// adds up from its tables.
+#[test]
+fn a_dex_file_s_classes_are_their_sizes() {
+    for path in fixtures("dex", "dex") {
+        let data = std::fs::read(&path).unwrap();
+        let all = Dex::parse_all(&data).unwrap();
+        // (A container's second file's classes come after the first's.)
+        let expected: Vec<_> = all
+            .iter()
+            .flat_map(turbonop_dex::size::class_sizes)
+            .collect();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let contents = info.contents();
+        assert_eq!(contents.classes.len(), expected.len());
+        let mut sizes = vec![0; expected.len()];
+        let mut code = 0;
+        for p in &contents.parts {
+            if let Some(c) = contents.class_of(p.owner) {
+                sizes[c as usize] += p.size;
+            }
+            if matches!(p.owner, Owner::Code(_)) {
+                code += p.size;
+            }
+        }
+        let mut expected_code = 0;
+        for ((class, size), expected) in contents.classes.iter().zip(sizes).zip(expected) {
+            let expected = expected.unwrap();
+            assert_eq!(size, expected.total(), "{}: {}", path.display(), class.name);
+            let of_code = expected.methods.iter().map(|m| u64::from(m.code));
+            expected_code += of_code.sum::<u64>();
+        }
+        assert_eq!(code, expected_code, "{}", path.display());
+    }
+}
+
+/// A class file's fields and methods are where, and as large as, it says.
+#[test]
+fn a_class_s_members_are_their_sizes() {
+    for path in fixtures("java", "class") {
+        let data = std::fs::read(&path).unwrap();
+        let class = ClassFile::parse(&data).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let contents = info.contents();
+        let ours: Vec<(u64, u64)> = contents.methods.iter().map(|m| (m.addr, m.size)).collect();
+        let theirs: Vec<(u64, u64)> = class.methods.iter().map(|m| (m.offset, m.size)).collect();
+        assert_eq!(ours, theirs, "{}", path.display());
+        let ours: Vec<(u64, u64)> = contents.fields.iter().map(|f| (f.addr, f.size)).collect();
+        let theirs: Vec<(u64, u64)> = class.fields.iter().map(|m| (m.offset, m.size)).collect();
+        assert_eq!(ours, theirs, "{}", path.display());
+        assert!(!info.is_apportioned());
+    }
+}
+
+/// A JAR's classes are what the archive spends on each: its compressed data,
+/// and its headers.
+#[test]
+fn a_jar_s_classes_are_their_entries() {
+    for path in fixtures("java", "jar") {
+        let data = std::fs::read(&path).unwrap();
+        let jar = Jar::parse(&data).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        assert!(info.is_apportioned());
+        let contents = info.contents();
+        let mut sizes: BTreeMap<(String, Option<u32>), (u64, u64)> = BTreeMap::new();
+        for p in &contents.parts {
+            if let Some(c) = contents.class_of(p.owner) {
+                let c = &contents.classes[c as usize];
+                let of = sizes.entry((c.internal.clone(), c.release)).or_default();
+                *if p.is_zip { &mut of.1 } else { &mut of.0 } += p.size;
+            }
+        }
+        assert_eq!(sizes.len(), jar.classes().len(), "{}", path.display());
+        for c in jar.classes() {
+            let expected = (c.compressed_size, c.overhead);
+            let of = &sizes[&(c.class_name.clone(), c.release)];
+            assert_eq!(*of, expected, "{}: {}", path.display(), c.class_name);
+        }
+    }
+}
+
+/// Every method's instructions are dexdump's, each at its address.
+#[test]
+fn a_dex_file_s_instructions_are_dexdump_s() {
+    for path in fixtures("dex", "dex") {
+        let data = std::fs::read(&path).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let dump = std::fs::read(format!("{}.txt", path.display())).unwrap();
+        let dump = String::from_utf8_lossy(&dump);
+        // `0019ba: 3902 0400          |0001: if-nez v2, 0005 // +0004`
+        let mut theirs: BTreeMap<u64, &str> = BTreeMap::new();
+        for line in dump.lines() {
+            let Some((at, rest)) = line.split_once(": ") else {
+                continue;
+            };
+            let Some((_, text)) = rest.split_once('|') else {
+                continue;
+            };
+            let Some((_, text)) = text.split_once(": ") else {
+                continue;
+            };
+            if let Ok(at) = u64::from_str_radix(at, 16) {
+                theirs.insert(at, text);
+            }
+        }
+        let mut checked = 0;
+        for m in &info.contents().methods {
+            let Some(body) = info.body(m) else { continue };
+            for i in &body.instructions {
+                let at = body.start + u64::from(i.offset);
+                let what = format!("{}: {} at {at:#x}", path.display(), m.name);
+                let Some(text) = theirs.get(&at) else {
+                    panic!("{what}: dexdump has none");
+                };
+                checked += 1;
+                // (Strings that aren't UTF-8 are read otherwise, and a
+                // table's data, and what a container's offsets are from.)
+                if i.text.contains('"') || i.control == Control::Data {
+                    continue;
+                }
+                assert!(text.starts_with(&i.text), "{what}: {text} | {}", i.text);
+                let is_switch = matches!(i.control, Control::Switch { .. });
+                // (The handmade files' jumps are to nowhere.)
+                let is_within = |t: &&u32| (**t as usize) < body.bytes.len();
+                for t in i.targets.iter().filter(is_within).filter(|_| !is_switch) {
+                    let t = format!("{:04x}", t / 2);
+                    assert!(text.contains(&t), "{what}: {text} to {t}");
+                }
+            }
+        }
+        // (Where dexdump names two methods of one code, it has it twice.)
+        assert_eq!(checked, theirs.len(), "{}", path.display());
+    }
+}
+
+/// Every method's instructions are javap's: each one's place, name, and
+/// where it goes.
+#[test]
+fn a_class_s_instructions_are_javap_s() {
+    let mut checked = 0;
+    for path in fixtures("java", "class") {
+        let data = std::fs::read(&path).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let dump = std::fs::read_to_string(format!("{}.javap.txt", path.display())).unwrap();
+        // `        16: invokedynamic #15,  0        // InvokeDynamic ...`
+        let mut theirs: Vec<(u32, String)> = Vec::new();
+        let mut in_code = false;
+        for line in dump.lines() {
+            match line.trim() {
+                "Code:" => in_code = true,
+                l if l.ends_with("Table:") || l.is_empty() => in_code = false,
+                l if in_code => {
+                    if let Some((at, text)) = l.split_once(": ")
+                        && let Ok(at) = at.parse()
+                        && text.starts_with(|c: char| c.is_ascii_lowercase())
+                    {
+                        theirs.push((at, text.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut theirs = theirs.into_iter();
+        for m in &info.contents().methods {
+            let Some(body) = info.body(m) else { continue };
+            for i in &body.instructions {
+                let what = format!("{}: {} at {}", path.display(), m.name, i.offset);
+                let (at, text) = theirs.next().unwrap_or_else(|| panic!("{what}"));
+                assert_eq!(at, i.offset, "{what}");
+                let name = |t: &str| t.split_whitespace().next().unwrap_or_default().to_string();
+                assert_eq!(name(&text), name(&i.text), "{what}");
+                if matches!(i.control, Control::Jump | Control::Branch) {
+                    let to = text.split_whitespace().nth(1).map(str::parse);
+                    assert_eq!(to, Some(Ok(i.targets[0])), "{what}");
+                }
+                checked += 1;
+            }
+        }
+        assert_eq!(theirs.next(), None, "{}", path.display());
+    }
+    assert!(checked > 1000, "{checked}");
+}
+
+/// A method's lines are of all of its instructions, from the first that has
+/// one to the last.
+#[test]
+fn lines_are_of_every_instruction_after_the_first() {
+    for path in [
+        testdata("dex/Sample-035.dex"),
+        testdata("java/main/fixture/Everything.class"),
+    ] {
+        let data = std::fs::read(&path).unwrap();
+        let debug = DebugInfo::parse(&data).unwrap();
+        let info = debug.bytecode().unwrap();
+        let lines = debug.source_lines().unwrap();
+        let mut checked = 0;
+        for m in &info.contents().methods {
+            let Some(body) = info.body(m) else { continue };
+            let Some(first) = body.lines.first() else {
+                continue;
+            };
+            let (start, end) = (m.code, m.code + u64::from(m.code_size));
+            let mut at = start + u64::from(first.offset);
+            for s in lines
+                .spans
+                .iter()
+                .filter(|s| (start..end).contains(&s.addr))
+            {
+                assert_eq!(s.addr, at, "{}", m.name);
+                at += s.size;
+            }
+            assert_eq!(at, end, "{}", m.name);
+            checked += 1;
+        }
+        assert!(checked > 10, "{}", path.display());
+    }
+}
+
+/// What each method calls, and the fields it uses.
+#[test]
+fn references_are_to_what_is_named_or_inherited() {
+    let data = std::fs::read(testdata("dex/Sample-035.dex")).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    let contents = info.contents();
+    let method = |name: &str| contents.methods.iter().find(|m| m.name == name).unwrap();
+    let references = info.references();
+    let exceptions = method("dex.sample.Sample.exceptions(java.lang.String)");
+    let calls: Vec<&str> = references
+        .iter()
+        .filter(|r| r.call && r.to == exceptions.addr)
+        .filter_map(|r| info.method_at(r.from))
+        .map(|m| m.name.as_str())
+        .collect();
+    assert_eq!(calls, ["dex.sample.Sample.main(java.lang.String[])"]);
+    let counter = contents
+        .fields
+        .iter()
+        .find(|f| f.name == "dex.sample.Sample.counter")
+        .unwrap();
+    // (dexdump shows its two pairs of a read and a write.)
+    let uses = references
+        .iter()
+        .filter(|r| r.to == counter.addr && !r.call)
+        .filter(|r| {
+            info.method_at(r.from)
+                .is_some_and(|m| m.addr == exceptions.addr)
+        });
+    assert_eq!(uses.count(), 4);
+}
+
+/// Damaged files are read as far as they can be, each byte still one part's,
+/// or refused.
+#[test]
+fn damaged_files_are_no_worse_than_unread() {
+    let read = |data: &[u8], what: &str| {
+        let Ok(info) = BytecodeInfo::parse(data) else {
+            return;
+        };
+        assert_whole(&info, data.len(), what);
+        for m in &info.contents().methods {
+            info.body(m);
+        }
+        info.references();
+    };
+    let small = [
+        "dex/Sample-041.dex",
+        "dex/Handmade-container.dex",
+        "java/main/fixture/Color.class",
+        "java/mr.jar",
+    ];
+    for name in small {
+        let data = std::fs::read(testdata(name)).unwrap();
+        // (Shorter, and with one byte of it another: some hundreds of each.)
+        let step = (data.len() / 300).max(1);
+        for at in (0..data.len()).step_by(step) {
+            read(&data[..at], &format!("{name} cut at {at:#x}"));
+            for value in [0, 0xff, data[at] ^ 1, data[at] ^ 0x80] {
+                let mut damaged = data.clone();
+                damaged[at] = value;
+                read(&damaged, &format!("{name} with {value:#x} at {at:#x}"));
+            }
+        }
+    }
+}

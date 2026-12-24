@@ -845,6 +845,15 @@
             "filenamePattern": "*.wasm"
           },
           {
+            "filenamePattern": "*.class"
+          },
+          {
+            "filenamePattern": "*.jar"
+          },
+          {
+            "filenamePattern": "*.dex"
+          },
+          {
             "filenamePattern": "*.so.*"
           },
           {

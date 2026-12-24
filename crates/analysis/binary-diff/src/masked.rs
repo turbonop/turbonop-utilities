@@ -88,7 +88,13 @@ fn read(s: &Side<'_, '_>, wasm: Option<&Wasm<'_>>, at: u64, code: &[u8]) -> (Ite
 
 /// What the function at `at` does, whatever it refers to: a hash.
 pub(crate) fn own(s: &Side<'_, '_>, wasm: Option<&Wasm<'_>>, at: u64, code: &[u8]) -> u64 {
-    read(s, wasm, at, code).0.local
+    let of_bytecode = s
+        .bytecode
+        .and_then(|info| turbonop_references::bytecode::code(info, at));
+    match of_bytecode {
+        Some(item) => item.local,
+        None => read(s, wasm, at, code).0.local,
+    }
 }
 
 /// Compares the copies `x` (in `a`, at `ra`) and `y` (in `b`, at `rb`) of a

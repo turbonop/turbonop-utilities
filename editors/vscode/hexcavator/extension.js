@@ -18,7 +18,7 @@ let sidebar = null;
 
 // Binaries hexcavator reads: PE images and COFF objects and libraries, ELF and
 // Mach-O files and archives, and WebAssembly modules.
-const EXTENSIONS = ["exe", "dll", "sys", "efi", "obj", "lib", "so", "o", "a", "ko", "elf", "axf", "out", "dylib", "bundle", "wasm"];
+const EXTENSIONS = ["exe", "dll", "sys", "efi", "obj", "lib", "so", "o", "a", "ko", "elf", "axf", "out", "dylib", "bundle", "wasm", "class", "jar", "dex"];
 const BINARIES = { Binaries: EXTENSIONS, "All files": ["*"] };
 
 /** The server, for the configured hexcavator (restarted when that changes). */

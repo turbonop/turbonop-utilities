@@ -21,6 +21,7 @@ pub mod rust_builds;
 pub mod rust_names;
 
 mod builder;
+mod bytecode;
 mod charging;
 pub mod libraries;
 pub mod macho;

@@ -25,6 +25,7 @@
 //!   block), and the initializer groups, whose entries the CRT calls
 //!   between bounds it names, not entry by entry.
 
+mod bytecode;
 mod clr;
 mod elf;
 mod error;
@@ -34,6 +35,7 @@ mod wasm;
 
 pub use error::Error;
 
+pub use bytecode::bytecode;
 pub use clr::clr;
 pub use elf::elf;
 pub use macho::macho;
@@ -101,6 +103,9 @@ pub enum Linker {
     /// A .NET compiler: it writes every member of an assembly, and no
     /// linker chooses among them.
     Managed,
+    /// A compiler of bytecode (Java's, Android's): it writes every member
+    /// of a class.
+    Bytecode,
 }
 
 /// Why what a file's roots reach doesn't say what is used.
@@ -115,6 +120,8 @@ pub enum Unknown {
     NoRoots,
     /// A .NET assembly: it can be used by name as it runs.
     Managed,
+    /// Bytecode: a virtual machine finds it by name as it runs.
+    Bytecode,
 }
 
 impl std::fmt::Display for Unknown {
@@ -127,6 +134,9 @@ impl std::fmt::Display for Unknown {
             Unknown::NoRoots => "it has no entry point, exports, or initializers to start from",
             Unknown::Managed => {
                 "it is a .NET assembly: reflection, the runtime, and overrides use methods no instruction names"
+            }
+            Unknown::Bytecode => {
+                "it is bytecode: reflection, the virtual machine, and overrides use methods no instruction names"
             }
         })
     }
@@ -794,6 +804,9 @@ pub fn build(
 ) -> Result<Xref, Error> {
     if debug.clr().is_some() {
         return clr(image, debug, symbols);
+    }
+    if debug.bytecode().is_some() {
+        return bytecode(image, debug, symbols);
     }
     let mut x = if image.coff().is_some() {
         pe(image, debug, model, symbols, unnamed)?

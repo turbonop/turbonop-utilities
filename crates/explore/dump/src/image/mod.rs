@@ -387,11 +387,9 @@ fn dump_file(
     if turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data) {
         return ltcg_header(out, options, data).map(Ok);
     }
-    match ObjectFile::parse(data) {
-        Ok(file) if file.machine().name().is_some() => {
-            pe::dump(out, options, path, Dumped::Object(&file), summary).map(Ok)
-        }
-        Ok(_) | Err(_) => Ok(Err(Error::Unrecognized {
+    match ObjectFile::detect(data) {
+        Some(file) => pe::dump(out, options, path, Dumped::Object(&file), summary).map(Ok),
+        None => Ok(Err(Error::Unrecognized {
             file: path.to_string(),
         })),
     }

@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 
 use turbonop_core::Arch;
+use turbonop_debuginfo::bytecode_backend::BytecodeInfo;
 
 use turbonop_references::clr::Compared as Il;
 
@@ -513,6 +514,15 @@ impl Images<'_, '_, '_, '_, '_> {
             });
             return (same, size, None);
         }
+        if let Some(same) = bytecode_alike(self.code, a, ra, b, rb) {
+            let (x, y) = (a.bytes(ra, sa), b.bytes(rb, sb));
+            let same = match same {
+                true if x == y => Same::Identical,
+                true => Same::Moved,
+                false => Same::Different(first(&x, &y)),
+            };
+            return (same, size, None);
+        }
         // (Comparing for equivalence, a copy longer only by padding, an
         // extent found from the next name past an incremental link's
         // slack, is as long as the other.)
@@ -566,6 +576,29 @@ impl Images<'_, '_, '_, '_, '_> {
         };
         (same, size, None)
     }
+}
+
+/// Whether two methods, or fields, of files of bytecode are the same: by
+/// what their instructions name, or what they are declared to be, not by its
+/// number in each file's tables. `None`, of anything else.
+fn bytecode_alike(
+    code: bool,
+    a: &Side<'_, '_>,
+    ra: u64,
+    b: &Side<'_, '_>,
+    rb: u64,
+) -> Option<bool> {
+    let (x, y) = (a.bytecode?, b.bytecode?);
+    if code {
+        let of = |info, at| turbonop_references::bytecode::code(info, at);
+        return Some(of(x, ra)?.local == of(y, rb)?.local);
+    }
+    let field = |info: &BytecodeInfo<'_>, at: u64| {
+        let all = &info.contents().fields;
+        let i = all.binary_search_by_key(&at, |f| f.addr).ok()?;
+        Some((all[i].descriptor.clone(), all[i].access))
+    };
+    Some(field(x, ra)? == field(y, rb)?)
 }
 
 /// Where two copies first differ.

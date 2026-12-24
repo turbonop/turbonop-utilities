@@ -86,7 +86,7 @@ pub fn ranges(data: &[u8]) -> Vec<(u64, u64)> {
         if let Ok(p) = ImageFile::parse(data) {
             pe(p.coff(), 0, false, &mut out);
         }
-    } else if let Ok(p) = ObjectFile::parse(data) {
+    } else if let Some(p) = ObjectFile::detect(data) {
         pe(p.coff(), 0, true, &mut out);
     }
     merged(out)

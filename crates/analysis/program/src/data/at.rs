@@ -213,6 +213,7 @@ impl Program<'_> {
         // (Nor does a .NET assembly's data hold any: its IL names it by
         // tokens, and the runtime decides where it is.)
         if self.debug.clr().is_some()
+            || self.debug.bytecode().is_some()
             || self.image.kind() != FileType::Linked
             || !matches!(width, 4 | 8)
         {

@@ -28,7 +28,8 @@
 //! Addresses are `u64`s in the file's own address space, in the form its
 //! native tools use: RVAs (relative to the image base) for PE images,
 //! virtual addresses for ELF and Mach-O, and offsets into the code
-//! section's contents for WebAssembly (as DWARF has them). COFF and ELF
+//! section's contents for WebAssembly (as DWARF has them), and offsets into
+//! the file for Java's and Android's bytecode. COFF and ELF
 //! objects have no address space: their sections are laid out as a linker
 //! would (see [`Section::address`]). Mach-O objects lay their sections out in
 //! one.
@@ -78,6 +79,7 @@ extern crate alloc;
 extern crate std;
 
 mod arch;
+mod bytecode;
 mod common;
 mod elf;
 mod imports;
@@ -99,6 +101,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
 pub use arch::{Arch, Hybrid};
+pub use bytecode::{BytecodeFile, BytecodeKind};
 pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
 pub use macho::{MachOImage, MachOObject};
@@ -131,6 +134,12 @@ pub enum Format {
     MachO,
     /// A WebAssembly module.
     Wasm,
+    /// An Android DEX file.
+    Dex,
+    /// A Java class file.
+    Class,
+    /// A JAR.
+    Jar,
 }
 
 impl Format {
@@ -143,6 +152,9 @@ impl Format {
             Format::Elf => "ELF",
             Format::MachO => "Mach-O",
             Format::Wasm => "WebAssembly",
+            Format::Dex => "DEX",
+            Format::Class => "Java class",
+            Format::Jar => "JAR",
         }
     }
 }
@@ -246,6 +258,8 @@ pub enum AnyImage<'data> {
     MachOObject(MachOObject<'data>),
     /// A WebAssembly module.
     Wasm(WasmModule<'data>),
+    /// A file of Java's or Android's bytecode.
+    Bytecode(BytecodeFile<'data>),
 }
 
 /// `$body` with `$v` each kind's view.
@@ -259,6 +273,7 @@ macro_rules! dispatch {
             AnyImage::MachO($v) => $body,
             AnyImage::MachOObject($v) => $body,
             AnyImage::Wasm($v) => $body,
+            AnyImage::Bytecode($v) => $body,
         }
     };
 }
@@ -328,6 +343,10 @@ impl<'data> AnyImage<'data> {
         }
         if turbonop_macho::is_macho(data) {
             return Self::macho_file(MachO::parse(data)?);
+        }
+        // (Before a universal file, whose magic number a class file has.)
+        if let Some(kind) = BytecodeKind::of(data) {
+            return BytecodeFile::parse(data, kind).map(AnyImage::Bytecode);
         }
         if turbonop_macho::is_fat(data) {
             // One of its images: the one chosen.
@@ -454,6 +473,14 @@ impl<'data> AnyImage<'data> {
     pub fn macho_object(&self) -> Option<&turbonop_macho_object::ObjectFile<'data>> {
         match self {
             AnyImage::MachOObject(o) => Some(o.file()),
+            _ => None,
+        }
+    }
+
+    /// The file of Java's or Android's bytecode, if this is one.
+    pub fn bytecode(&self) -> Option<&BytecodeFile<'data>> {
+        match self {
+            AnyImage::Bytecode(b) => Some(b),
             _ => None,
         }
     }

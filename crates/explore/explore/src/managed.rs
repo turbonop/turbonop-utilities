@@ -1,38 +1,101 @@
-//! What a question about native code comes to for a .NET assembly, whose
-//! methods are IL: the runtime compiles them, and makes the tables a native
-//! compiler and linker would have, as it runs. (An empty answer is then
-//! said with why.)
+//! What a question about native code comes to for code that a virtual
+//! machine runs: a .NET assembly's IL, Java's bytecode, Android's. The
+//! runtime compiles it, and makes the tables a native compiler and linker
+//! would have, as it runs. (An empty answer is then said with why.)
 
+use turbonop_debuginfo::DebugInfo;
 use turbonop_program::Program;
 
-pub(crate) const VTABLES: &str =
-    "a .NET assembly has no virtual function tables: the runtime makes them as it loads its types";
-pub(crate) const INLINES: &str = "nothing is inlined in IL: the runtime's compiler inlines methods as it runs, and the assembly doesn't say which";
-pub(crate) const ANNOTATIONS: &str =
-    "a .NET assembly has no annotations: they are a native compiler's (__annotation)";
-pub(crate) const INITIALIZERS: &str = "a .NET assembly's type initializers (its .cctor methods) run when the runtime first needs their types: nothing in it says in what order, or whether they do";
-pub(crate) const FINDINGS: &str = "generic types' and methods' instances, and virtual function tables, are made as a .NET assembly runs: neither takes any of its bytes";
-pub(crate) const RECOMMENDATIONS: &str = "a .NET compiler writes every member of an assembly, and no linker drops or folds any: only duplicate field data is looked for (what trimming would remove isn't measured)";
-pub(crate) const RELOCATIONS: &str = "a .NET assembly's relocations are its native entry stub's: its IL refers to everything by its place in the metadata, which nothing patches";
-pub(crate) const IDENTICAL: &str =
-    "no linker folds a .NET assembly's methods: those with the same IL aren't looked for";
-pub(crate) const TEMPLATES: &str =
-    "generic methods are instantiated as a .NET assembly runs: it holds one copy of each";
-pub(crate) const LAYOUTS: &str = "the runtime decides where a .NET type's fields are, and so its size, unless its layout is explicit: only what is declared is known of the others";
-pub(crate) const LOADS: &str = "a .NET assembly: the native libraries its methods are declared to be in (P/Invoke), and what its IL loads by name, aren't followed";
-pub(crate) const RUST: &str = "a .NET assembly: it has no Rust";
+/// Why a question has no answer.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Why {
+    /// Of a .NET assembly.
+    dotnet: &'static str,
+    /// Of a class file, a JAR, or a DEX file.
+    bytecode: &'static str,
+}
 
-pub(crate) const GENERICS: &str = "a .NET assembly: this answers of Rust's generic functions, and it has none (a .NET one is instantiated as the program runs)";
+impl Why {
+    /// It, of a file of Java's or Android's bytecode, or a .NET assembly.
+    pub(crate) fn of_bytecode(self, is_bytecode: bool) -> &'static str {
+        match is_bytecode {
+            true => self.bytecode,
+            false => self.dotnet,
+        }
+    }
 
-/// `notes`, and `why` if `program` is a .NET assembly.
-pub(crate) fn with(mut notes: Vec<String>, program: &Program<'_>, why: &str) -> Vec<String> {
+    /// It, if `debug` is a virtual machine's program's.
+    pub(crate) fn of(self, debug: &DebugInfo<'_>) -> Option<&'static str> {
+        if debug.clr().is_some() {
+            Some(self.dotnet)
+        } else {
+            debug.bytecode().map(|_| self.bytecode)
+        }
+    }
+}
+
+pub(crate) const VTABLES: Why = Why {
+    dotnet: "a .NET assembly has no virtual function tables: the runtime makes them as it loads its types",
+    bytecode: "bytecode has no virtual function tables: the virtual machine makes them as it loads its classes",
+};
+pub(crate) const INLINES: Why = Why {
+    dotnet: "nothing is inlined in IL: the runtime's compiler inlines methods as it runs, and the assembly doesn't say which",
+    bytecode: "bytecode doesn't say what was inlined in it (R8 can; a virtual machine's compiler does as it runs)",
+};
+pub(crate) const ANNOTATIONS: Why = Why {
+    dotnet: "a .NET assembly has no annotations: they are a native compiler's (__annotation)",
+    bytecode: "bytecode has no annotations of this kind: they are a native compiler's (__annotation), not Java's",
+};
+pub(crate) const INITIALIZERS: Why = Why {
+    dotnet: "a .NET assembly's type initializers (its .cctor methods) run when the runtime first needs their types: nothing in it says in what order, or whether they do",
+    bytecode: "a class's initializer (its <clinit>) runs when the virtual machine first needs the class: nothing in the file says in what order, or whether they do",
+};
+pub(crate) const FINDINGS: Why = Why {
+    dotnet: "generic types' and methods' instances, and virtual function tables, are made as a .NET assembly runs: neither takes any of its bytes",
+    bytecode: "bytecode has no templates' instances, virtual function tables, or data the size of a variable: there is none of these to find",
+};
+pub(crate) const RECOMMENDATIONS: Why = Why {
+    dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: only duplicate field data is looked for (what trimming would remove isn't measured)",
+    bytecode: "nothing is recommended for bytecode: the recommendations are of native compilers' and linkers' options (what R8 or ProGuard would remove isn't measured)",
+};
+pub(crate) const RELOCATIONS: Why = Why {
+    dotnet: "a .NET assembly's relocations are its native entry stub's: its IL refers to everything by its place in the metadata, which nothing patches",
+    bytecode: "bytecode has no relocations: it refers to everything by its place in a table, which nothing patches",
+};
+pub(crate) const IDENTICAL: Why = Why {
+    dotnet: "no linker folds a .NET assembly's methods: those with the same IL aren't looked for",
+    bytecode: "no linker folds bytecode's methods: those with the same instructions aren't looked for",
+};
+pub(crate) const TEMPLATES: Why = Why {
+    dotnet: "generic methods are instantiated as a .NET assembly runs: it holds one copy of each",
+    bytecode: "Java's generic methods aren't instantiated: the file holds one copy of each",
+};
+pub(crate) const LAYOUTS: Why = Why {
+    dotnet: "the runtime decides where a .NET type's fields are, and so its size, unless its layout is explicit: only what is declared is known of the others",
+    bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
+};
+pub(crate) const LOADS: Why = Why {
+    dotnet: "a .NET assembly: the native libraries its methods are declared to be in (P/Invoke), and what its IL loads by name, aren't followed",
+    bytecode: "a file of bytecode: the native libraries it loads by name aren't followed",
+};
+pub(crate) const RUST: Why = Why {
+    dotnet: "a .NET assembly: it has no Rust",
+    bytecode: "a file of bytecode: it has no Rust",
+};
+pub(crate) const GENERICS: Why = Why {
+    dotnet: "a .NET assembly: this answers of Rust's generic functions, and it has none (a .NET one is instantiated as the program runs)",
+    bytecode: "a file of bytecode: this answers of Rust's generic functions, and it has none (Java's aren't instantiated)",
+};
+
+/// `notes`, and `why` if `program` is a virtual machine's.
+pub(crate) fn with(mut notes: Vec<String>, program: &Program<'_>, why: Why) -> Vec<String> {
     notes.extend(note(program, why));
     notes
 }
 
-/// `why`, if `program` is a .NET assembly.
-pub(crate) fn note(program: &Program<'_>, why: &str) -> Option<String> {
-    program.debug.clr().map(|_| {
+/// `why`, if `program` is a virtual machine's.
+pub(crate) fn note(program: &Program<'_>, why: Why) -> Option<String> {
+    why.of(&program.debug).map(|why| {
         let path = program.path.display();
         format!("{path}: {why}")
     })

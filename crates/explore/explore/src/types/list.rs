@@ -66,12 +66,13 @@ pub(super) fn total(sizes: impl Iterator<Item = u64>) -> u64 {
 /// What is to be said if `all` has no types because `debug` records none, or
 /// if it doesn't record how they are laid out.
 fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
+    let layouts = crate::managed::LAYOUTS.of(debug).map(str::to_string);
+    if debug.bytecode().is_some() {
+        return layouts;
+    }
     (all.is_empty() && !debug.recorded().types)
         .then(|| "The debug information records no types: the program's aren't known.".to_string())
-        .or_else(|| {
-            let unknown = debug.clr().is_some() && all.iter().any(|l| !(l.placed && l.sized));
-            unknown.then(|| crate::managed::LAYOUTS.to_string())
-        })
+        .or_else(|| layouts.filter(|_| all.iter().any(|l| !(l.placed && l.sized))))
 }
 
 /// Which types a list has.

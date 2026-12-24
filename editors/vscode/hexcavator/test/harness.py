@@ -618,6 +618,7 @@ def main():
     resources_checks(exe, shot)
     relocations_checks(exe, shot)
     managed_checks(exe, shot)
+    bytecode_checks(exe, shot)
     long_table_checks(shot)
     long_symbols_checks(shot)
     diff_checks(exe, shot)
@@ -1285,6 +1286,38 @@ document.getElementById('posted').textContent = b[0].className + (below ? ' abov
     init = hexcavator(exe, "init", "--json", "--calls", image)
     dom = render(None, html_page=init_page({"kind": "init", "file": image, "data": init}, {}))
     assert "type initializers" in text(dom), "the Initialization page"
+
+
+def bytecode_checks(exe, shot):
+    """The pages of a DEX file, a Java class, and a JAR: every byte drawn, a
+    method's bytecode in each mode, and what a page can't answer said."""
+    text = lambda dom: html.unescape(re.sub("<[^>]+>", " ", without_scripts(dom)))
+    dex = os.path.join(REPO, "testdata", "dex", "Sample-035.dex")
+    class_file = os.path.join(REPO, "testdata", "java", "main", "fixture", "Everything.class")
+    jar = os.path.join(REPO, "testdata", "java", "fixtures.jar")
+    for image, shown in ((dex, "code_item"), (class_file, "constant_pool"), (jar, "central directory")):
+        report = hexcavator(exe, "size", "-d", "sections,symbols", "--json", image)
+        dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
+        assert shown in text(dom), f"the Symbols page of {image}"
+        relocations = hexcavator(exe, "relocations", "--json", image)
+        dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
+        assert "bytecode has no relocations" in text(dom), "the Relocations page"
+    methods = (
+        (dex, "dex.sample.Sample.exceptions(java.lang.String)", "invoke-static", "v4 = "),
+        (class_file, "fixture.Everything.<init>(int)", "invokespecial", "argument 1 = "),
+    )
+    for image, name, instruction, variable in methods:
+        listing = hexcavator(exe, "disasm", "--json", image, name)
+        for mode in ("raw", "blocks", "source", "graph"):
+            message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
+            dom = render(None, shot=shot(f"bytecode-{listing['isa']}-{mode}"), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+            assert instruction in text(dom), f"{name}: {mode}"
+            if mode == "graph":
+                assert dom.count('class="gnode') == len(listing["blocks"]), "a node per block"
+            if mode == "raw":
+                assert variable in text(dom), f"{name}: a variable named"
+            if image == dex and mode != "graph":
+                assert "catch java.lang.NumberFormatException" in text(dom), "its handlers"
 
 
 def init_checks(exe, shot):

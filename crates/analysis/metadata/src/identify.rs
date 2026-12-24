@@ -122,7 +122,7 @@ fn describe_bitstream(data: &[u8]) -> Option<String> {
 
 /// A COFF object (or a /bigobj one, or an import object), if `data` is.
 fn describe_coff(data: &[u8]) -> Option<String> {
-    if let Ok(object) = turbonop_coff_object::ObjectFile::parse(data) {
+    if let Some(object) = turbonop_coff_object::ObjectFile::detect(data) {
         let kind = if object.is_bigobj() {
             "COFF object (bigobj)"
         } else {

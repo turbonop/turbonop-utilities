@@ -1,6 +1,7 @@
 //! A function's instructions, in any format; two functions' compared; and
 //! where a function is defined.
 
+pub(crate) mod bytecode;
 pub(crate) mod clr;
 mod form;
 mod pe;
@@ -82,7 +83,8 @@ pub enum Found {
 pub struct Disassembly {
     /// The function's name.
     pub name: String,
-    /// Its instruction set (`x86-64`, `arm64`, `wasm`, `cil`).
+    /// Its instruction set (`x86-64`, `arm64`, `wasm`, `cil`, `jvm`,
+    /// `dalvik`).
     pub isa: &'static str,
     /// They.
     #[serde(flatten)]
@@ -456,6 +458,9 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     }
     if turbonop_program_model::clr::is_managed(&data) {
         return clr::disassembly(session, request, &data, labels, sources);
+    }
+    if bytecode::is_bytecode(&data) {
+        return bytecode::disassembly(session, request, labels, sources);
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);

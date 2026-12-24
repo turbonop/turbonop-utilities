@@ -64,6 +64,9 @@ fn every_byte_is_charged_once() {
         "mingw",
         "clr",
         "arm32",
+        "dex",
+        "java",
+        "java/main/fixture",
     ] {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(testdata(folder))
             .unwrap()

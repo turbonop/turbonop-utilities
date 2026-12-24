@@ -70,7 +70,7 @@ pub fn is_input(data: &[u8]) -> bool {
         || turbonop_coff_object::ltcg::LtcgObject::is_ltcg(data)
         || (!other
             && !data.starts_with(b"MZ")
-            && turbonop_coff_object::ObjectFile::parse(data).is_ok())
+            && turbonop_coff_object::ObjectFile::detect(data).is_some())
 }
 
 /// The image section an object section becomes: its name before `$`

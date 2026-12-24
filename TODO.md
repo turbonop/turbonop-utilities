@@ -644,19 +644,26 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **C++/CLI mixed images**: the v-table fixups' native thunks, native
     method bodies (code type native, not IL), field-kind stand-alone
     signatures; and edit-and-continue deltas (ENCLog, ENCMap applied).
-- **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs;
-  `hexcavator info` describes them.) Left:
-  - **`size`**: a JAR by package, class, and method (the class files'
-    parts from `ClassFile::layout` and `Member::size`, each entry's
-    compressed size and ZIP overhead from `Jar::classes`, the compression
-    shared out over a class's parts), the constant pool's entries to the
-    members that use them, resources and `META-INF` as their own groups;
-    findings (duplicate classes across versions, unused versions, big
-    constant pools, debug attributes a release build could drop).
-  - **`dump`, `symbols`, disassembly**: classes as `javap::render` writes
-    them, members as symbols, bytecode in the disassembly views; `info
-    -json`'s fields; JMODs (`turbonop-zip` reads them already) and the
-    runtime image (`lib/modules`, jimage: its own format).
+- **Java and Android alike.** Class files, JARs, and DEX files are a kind of
+  `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
+  command that opens a program answers of them, or says why it can't. Left,
+  of them all:
+  - **A call's operand as a link** to the method's listing in the extension
+    (a listing's instruction doesn't say which method of the file it calls;
+    `refs` does).
+  - **What a method overrides**: `refs` has the method an instruction names,
+    or the one it is inherited from, and not what overrides it.
+  - **The native libraries bytecode loads** (`System.loadLibrary`), in
+    `deps`.
+- **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
+  Left:
+  - **`size`**: the constant pool's entries charged to the members that use
+    them (it is the class's now); findings (duplicate classes across
+    versions, unused versions, big constant pools, debug attributes a
+    release build could drop).
+  - **`dump`**: classes as `javap::render` writes them; `info --json`'s
+    fields; JMODs (`turbonop-zip` reads them already) and the runtime image
+    (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7
     block (turbonop-signature has the cryptography).
@@ -665,19 +672,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (turbonop-cil).
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
-  - **The extension's pages** for all of it.
-- **Android DEX files.** (`turbonop-dex` reads them; `hexcavator info`
-  describes them.) Left:
+- **Android DEX files.** (`turbonop-dex` reads them.) Left:
   - **APKs and AABs**: the `classes*.dex` in them (the archive is
     `turbonop-zip`'s to read); and their resources and native libraries, as a container's members for `size`.
-  - **`size`**: classes, methods, and packages as compilands (the
-    numbers are `size::class_sizes`'), with what belongs to no class:
-    ids, string data, the map, padding; shared annotation and debug
-    items are counted for the first class that refers to them.
-  - **`dump`, `symbols`, disassembly**: classes and methods as symbols
-    (`names` for Java's spellings), bytecode from `insn` and `text`;
-    `info -json`'s fields.
-  - **The extension's pages** for all of it.
+  - **`dump`**, and `info --json`'s fields.
+  - **The strings and ids each class alone uses**, charged to it (they are
+    their tables' now).
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.

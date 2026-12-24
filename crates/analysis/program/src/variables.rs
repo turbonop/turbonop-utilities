@@ -132,6 +132,10 @@ impl Program<'_> {
                                 base: "cfa".to_string(),
                                 offset,
                             },
+                            // (Dalvik's slots are its registers.)
+                            Place::Slot { slot, .. } if arch == Arch::Dalvik => {
+                                Where::Register(format!("v{slot}"))
+                            }
                             Place::Slot { slot, param } => Where::Slot { slot, param },
                             // (Places other debug formats will add.)
                             _ => return None,

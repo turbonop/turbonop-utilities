@@ -275,6 +275,10 @@ fn items(
     let managed = (x.linker == crate::xref::Linker::Managed)
         .then(|| crate::clr::Assembly::of(image))
         .flatten();
+    let bytecode = match x.linker {
+        crate::xref::Linker::Bytecode => turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data()).ok(),
+        _ => None,
+    };
     // (Each node's fingerprint is its own: on every core, a few at a time.
     // Nodes are by address, and code, whose cost is nearly all of it, is
     // together: an equal share each would be one thread's work.)
@@ -324,6 +328,13 @@ fn items(
         // (Never as the processor's its header names: it is IL.)
         if x.linker == crate::xref::Linker::Managed && node.code {
             let item = managed.as_ref().and_then(|m| m.code(node.start, graph));
+            return item
+                .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
+        }
+        if x.linker == crate::xref::Linker::Bytecode && node.code {
+            let item = bytecode
+                .as_ref()
+                .and_then(|b| crate::bytecode::code(b, node.start));
             return item
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
         }

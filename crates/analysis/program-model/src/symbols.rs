@@ -90,6 +90,18 @@ pub enum SymbolKind {
     ClrMetadata,
     /// A .NET manifest resource embedded in the image.
     ClrResource,
+    /// What a file of Java's or Android's bytecode has of a class, method,
+    /// or field besides its code and declaration's own bytes (named
+    /// `[metadata] <member>`, charged to it): a class's definition and
+    /// constant pool, annotations, debug information.
+    BytecodeMetadata,
+    /// What no class of such a file owns: a DEX file's ids and strings.
+    BytecodeTable,
+    /// What a JAR spends on an entry besides its data (`[ZIP] <class>`),
+    /// or on itself.
+    ZipEntry,
+    /// A file in a JAR that is no class.
+    JarResource,
     /// A function no symbol names, found by what the image keeps when it
     /// is stripped (see [`crate::inferred`]): called `sub_` and its address.
     Inferred,
@@ -134,6 +146,10 @@ impl SymbolKind {
             K::RsrcStringTables => "resource-string-tables",
             K::ClrMetadata => "clr-metadata",
             K::ClrResource => "clr-resource",
+            K::BytecodeMetadata => "bytecode-metadata",
+            K::BytecodeTable => "bytecode-table",
+            K::ZipEntry => "zip-entry",
+            K::JarResource => "jar-resource",
             K::Inferred => "inferred",
         }
     }
@@ -172,15 +188,19 @@ impl SymbolKind {
             SymbolKind::RsrcGroupIcon => "RsrcGroupIconDataSymbol",
             SymbolKind::RsrcGroupCursor => "RsrcGroupCursorDataSymbol",
             SymbolKind::RsrcStringTables => "RsrcGroupStringTablesDataSymbol",
-            // (SizeBench reads no managed code: names of their kind.)
+            // (SizeBench reads no bytecode: names of their kind.)
             SymbolKind::ClrMetadata => "ClrMetadataSymbol",
             SymbolKind::ClrResource => "ClrResourceSymbol",
+            SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
+            SymbolKind::BytecodeTable => "BytecodeTableSymbol",
+            SymbolKind::ZipEntry => "ZipEntrySymbol",
+            SymbolKind::JarResource => "JarResourceSymbol",
             SymbolKind::Inferred => "InferredFunctionSymbol",
         }
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 34] = [
+    pub const ALL: [SymbolKind; 38] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -214,6 +234,10 @@ impl SymbolKind {
         SymbolKind::RsrcStringTables,
         SymbolKind::ClrMetadata,
         SymbolKind::ClrResource,
+        SymbolKind::BytecodeMetadata,
+        SymbolKind::BytecodeTable,
+        SymbolKind::ZipEntry,
+        SymbolKind::JarResource,
         SymbolKind::Inferred,
     ];
 
@@ -232,7 +256,8 @@ impl SymbolKind {
             SymbolKind::HandlerMap => "[handlerMap]",
             SymbolKind::IpToStateMap => "[ip2state]",
             SymbolKind::SegmentMap => "[seg2ip2state]",
-            SymbolKind::ClrMetadata => "[metadata]",
+            SymbolKind::ClrMetadata | SymbolKind::BytecodeMetadata => "[metadata]",
+            SymbolKind::ZipEntry => "[ZIP]",
             _ => return None,
         })
     }
@@ -271,6 +296,9 @@ struct Candidate<'a> {
 pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
     if debug.clr().is_some() {
         return Ok(crate::clr::model(image)?.1);
+    }
+    if let Some(bytecode) = debug.bytecode() {
+        return Ok(crate::bytecode::symbols(bytecode));
     }
     let mut symbols = debug.symbols()?;
     size_vtables(image, &mut symbols);

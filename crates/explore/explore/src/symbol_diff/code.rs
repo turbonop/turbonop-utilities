@@ -250,6 +250,10 @@ fn listing(
         let name = name.unwrap_or_else(|| blocks[0].name.clone());
         return whole(turbonop_size::wasm::listing(data, &name));
     }
+    if program.debug.bytecode().is_some() {
+        let name = &blocks[0].name;
+        return whole(crate::disasm::bytecode::unplaced(&program.debug, name));
+    }
     if turbonop_program_model::clr::is_managed(data) {
         return whole(crate::disasm::clr::unplaced(data, &blocks[0].name));
     }

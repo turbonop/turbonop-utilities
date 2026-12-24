@@ -561,6 +561,9 @@ impl Opened {
     /// has of IL.
     pub fn unread(&self) -> Option<String> {
         let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
+        if image.bytecode().is_some() {
+            return self.unread_bytecode();
+        }
         let metadata = ClrInfo::of_image(managed_pe(&image)?).ok()?;
         let cli = metadata.image()?;
         let native = cli.header().flags & turbonop_clr::header::flags::ILONLY == 0
@@ -578,6 +581,31 @@ impl Opened {
                 self.debug_path.display()
             )
         })
+    }
+
+    /// What is to be known of a file of bytecode's sizes: that a JAR's are
+    /// shares, and what of it couldn't be read.
+    fn unread_bytecode(&self) -> Option<String> {
+        let debug = self.debug.parse(self.slice).ok()?;
+        let info = debug.bytecode()?;
+        let mut out = Vec::new();
+        if info.is_apportioned() {
+            out.push(
+                "a class is compressed whole: the sizes of its methods, fields, and lines are \
+                 its compressed size shared out by their sizes uncompressed, not measured"
+                    .to_string(),
+            );
+        }
+        let unread = &info.contents().unread;
+        if let Some(first) = unread.first() {
+            let more = match unread.len() - 1 {
+                0 => String::new(),
+                more => format!(" (and {more} more)"),
+            };
+            out.push(format!("not read: {first}{more}"));
+        }
+        let path = self.path.display();
+        (!out.is_empty()).then(|| format!("{path}: {}", out.join("; ")))
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a

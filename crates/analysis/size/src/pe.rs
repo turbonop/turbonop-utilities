@@ -32,7 +32,10 @@ pub const DEBUG_DATA: &str = "[PE Debug Data]";
 /// information get only their fallback labels without it.
 pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
     let Some(pe) = image.pe() else {
-        return Maps::default();
+        return match image {
+            AnyImage::Bytecode(file) => crate::bytecode::maps(file, inputs, sources),
+            _ => Maps::default(),
+        };
     };
     let unread = Crates::default();
     let file = PeFile {
@@ -230,70 +233,7 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
     }
 
     fn stated(&self, source: Source, labels: &mut Labels) -> Option<Vec<(Place, Label)>> {
-        let mut out = Vec::new();
-        let model = self.inputs.model;
-        match source {
-            Source::SourceFiles | Source::Inlines => {
-                let lines = self.inputs.lines?;
-                // (Spans may overlap: the first to cover a byte has it.)
-                let mut end = 0u64;
-                let mut ids: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
-                let mut label = |file: u32, line: u32| {
-                    let name = lines.files.get(file as usize)?;
-                    // (All of a file's lines are one, for the source files.)
-                    let with_line = source == Source::Inlines;
-                    let key = (file, if with_line { line } else { 0 });
-                    Some(*ids.entry(key).or_insert_with(|| {
-                        if with_line {
-                            labels.intern(&format!("{name}:{line}"))
-                        } else {
-                            labels.intern(name)
-                        }
-                    }))
-                };
-                for s in &lines.spans {
-                    let start = s.addr.max(end);
-                    let stop = s.addr.saturating_add(s.size);
-                    if stop > start {
-                        if let Some(l) = label(s.file, s.line) {
-                            out.push((Place::Memory(start, stop), l));
-                        }
-                        end = stop;
-                    }
-                }
-            }
-            Source::Groups => {
-                for g in model.iter().flat_map(|m| &m.groups) {
-                    let place = Place::Memory(g.addr, g.addr.saturating_add(g.extent()));
-                    out.push((place, labels.intern(&g.name)));
-                }
-            }
-            Source::CompileUnits | Source::ArMembers => {
-                let Some(model) = model else {
-                    return Some(out);
-                };
-                let mut name = |name: &str| {
-                    labels.intern(if name.is_empty() {
-                        "[unknown compiland]"
-                    } else {
-                        name
-                    })
-                };
-                let names: Vec<Label> = model.compilands.iter().map(|c| name(&c.name)).collect();
-                for p in &model.pieces {
-                    if let Some(&l) = names.get(p.compiland as usize) {
-                        out.push((Place::Memory(p.range.addr, p.range.end()), l));
-                    }
-                }
-            }
-            Source::Libraries => {
-                for (place, l) in model.iter().flat_map(|m| library_pieces(m, labels)) {
-                    out.push((place, l));
-                }
-            }
-            _ => return None,
-        }
-        Some(out)
+        stated(&self.inputs, source, labels)
     }
 
     /// What `source` calls the symbol of the model at `address`.
@@ -405,6 +345,79 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
     }
 }
 
+/// What `inputs` say outright of each part of memory for `source`: `None`,
+/// if it is a source that symbols answer.
+pub(crate) fn stated(
+    inputs: &Inputs<'_>,
+    source: Source,
+    labels: &mut Labels,
+) -> Option<Vec<(Place, Label)>> {
+    let mut out = Vec::new();
+    let model = inputs.model;
+    match source {
+        Source::SourceFiles | Source::Inlines => {
+            let lines = inputs.lines?;
+            // (Spans may overlap: the first to cover a byte has it.)
+            let mut end = 0u64;
+            let mut ids: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
+            let mut label = |file: u32, line: u32| {
+                let name = lines.files.get(file as usize)?;
+                // (All of a file's lines are one, for the source files.)
+                let with_line = source == Source::Inlines;
+                let key = (file, if with_line { line } else { 0 });
+                Some(*ids.entry(key).or_insert_with(|| {
+                    if with_line {
+                        labels.intern(&format!("{name}:{line}"))
+                    } else {
+                        labels.intern(name)
+                    }
+                }))
+            };
+            for s in &lines.spans {
+                let start = s.addr.max(end);
+                let stop = s.addr.saturating_add(s.size);
+                if stop > start {
+                    if let Some(l) = label(s.file, s.line) {
+                        out.push((Place::Memory(start, stop), l));
+                    }
+                    end = stop;
+                }
+            }
+        }
+        Source::Groups => {
+            for g in model.iter().flat_map(|m| &m.groups) {
+                let place = Place::Memory(g.addr, g.addr.saturating_add(g.extent()));
+                out.push((place, labels.intern(&g.name)));
+            }
+        }
+        Source::CompileUnits | Source::ArMembers => {
+            let Some(model) = model else {
+                return Some(out);
+            };
+            let mut name = |name: &str| {
+                labels.intern(if name.is_empty() {
+                    "[unknown compiland]"
+                } else {
+                    name
+                })
+            };
+            let names: Vec<Label> = model.compilands.iter().map(|c| name(&c.name)).collect();
+            for p in &model.pieces {
+                if let Some(&l) = names.get(p.compiland as usize) {
+                    out.push((Place::Memory(p.range.addr, p.range.end()), l));
+                }
+            }
+        }
+        Source::Libraries => {
+            for (place, l) in model.iter().flat_map(|m| library_pieces(m, labels)) {
+                out.push((place, l));
+            }
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// Whose each function's exception data is: the function each unwind entry,
 /// and the information it leads to, is about.
 fn described(pe: &ImageFile<'_>) -> turbonop_hash::Map<u64, u64> {
@@ -423,7 +436,7 @@ fn described(pe: &ImageFile<'_>) -> turbonop_hash::Map<u64, u64> {
 /// (`[pdata] f`, `[unwind] f`, its C++ exception tables): the function has
 /// its exception data, as ELF's have their unwind entries. The sections
 /// source still tells them apart.
-fn shown_name(s: &Symbol) -> &str {
+pub(crate) fn shown_name(s: &Symbol) -> &str {
     s.kind
         .prefix()
         .and_then(|p| s.name.strip_prefix(p))

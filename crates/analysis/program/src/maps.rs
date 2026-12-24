@@ -120,7 +120,8 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
         .ok()?;
     let program = opened.program().ok()?;
     let linked = program.image.kind() == turbonop_image::FileType::Linked;
-    let managed = turbonop_program_model::clr::is_managed(opened.data());
+    let managed = turbonop_program_model::clr::is_managed(opened.data())
+        || program.image.bytecode().is_some();
     if !linked || managed {
         return None;
     }

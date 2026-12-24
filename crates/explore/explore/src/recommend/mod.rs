@@ -214,7 +214,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Err(e) => return Err(e),
         }
         gathered
-    } else if program.debug.clr().is_some() {
+    } else if program.debug.clr().is_some() || program.debug.bytecode().is_some() {
         gather::of_an_assembly(session, &program)?
     } else {
         gather::recommendations(session, &program)?

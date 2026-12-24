@@ -115,6 +115,27 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
         return all;
     }
     all.extend(["dump", "size"]);
+    // (Its loader, protections, and types' layouts are its virtual
+    // machine's to say.)
+    if matches!(facts.format, Format::Dex | Format::Class | Format::Jar) {
+        all.extend([
+            "diff",
+            "symbols",
+            "about",
+            "disasm",
+            "data",
+            "refs",
+            "why",
+            "part",
+            "at",
+            "export",
+            "symbolize",
+            "batch",
+            "sourcefiles",
+            "budget",
+        ]);
+        return all;
+    }
     let linked = facts.kind == Kind::Linked;
     // (A debug file is read as an object is.)
     let object = match facts.kind {

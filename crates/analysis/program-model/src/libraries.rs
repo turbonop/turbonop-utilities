@@ -237,6 +237,8 @@ pub fn note(objects: &[Known], format: Format) -> Option<String> {
                 "the module doesn't say, but the linker's map does (-Wl,-Map=<file>, given to \
                  size as --map)"
             }
+            // (A class's is its package, which its name says.)
+            Format::Dex | Format::Class | Format::Jar => return None,
         };
         out.push(format!("{whose}: {says}"));
     }

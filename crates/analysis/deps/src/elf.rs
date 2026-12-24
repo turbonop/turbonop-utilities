@@ -195,7 +195,7 @@ pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
         // (A WASI command, by its _start.)
         Format::Wasm => crate::wasm::is_command(ctx, m),
         // (Not loaded.)
-        Format::Coff => false,
+        Format::Coff | Format::Dex | Format::Class | Format::Jar => false,
     }
 }
 

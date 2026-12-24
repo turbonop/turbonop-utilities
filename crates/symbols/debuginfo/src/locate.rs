@@ -6,7 +6,7 @@
 //! What it reads of each is kept for the next lookup, so many addresses in
 //! one module or unit cost about one read of it.
 
-use crate::{DebugInfo, clr_backend, dwarf_backend, pdb_locate};
+use crate::{DebugInfo, bytecode_backend, clr_backend, dwarf_backend, pdb_locate};
 
 /// One function the code at an address is part of: the function itself,
 /// or a copy of a function inlined there.
@@ -41,6 +41,7 @@ enum Inner<'a, 'data> {
     Pdb(Box<pdb_locate::PdbLocator<'a, 'data>>),
     Dwarf(dwarf_backend::frames::DwarfLocator<'a, 'data>),
     Clr(&'a clr_backend::ClrInfo<'data>),
+    Bytecode(&'a bytecode_backend::BytecodeInfo<'data>),
 }
 
 impl<'a, 'data> Locator<'a, 'data> {
@@ -49,6 +50,7 @@ impl<'a, 'data> Locator<'a, 'data> {
             DebugInfo::Pdb(p) => Inner::Pdb(Box::new(pdb_locate::PdbLocator::new(p))),
             DebugInfo::Dwarf(d) => Inner::Dwarf(dwarf_backend::frames::DwarfLocator::new(d)),
             DebugInfo::Clr(c) => Inner::Clr(c),
+            DebugInfo::Bytecode(b) => Inner::Bytecode(b),
         };
         Self { inner }
     }
@@ -62,6 +64,7 @@ impl<'a, 'data> Locator<'a, 'data> {
             Inner::Pdb(p) => p.frames(addr),
             Inner::Dwarf(d) => d.frames(addr),
             Inner::Clr(c) => c.frames(addr),
+            Inner::Bytecode(b) => b.frames(addr),
         }
     }
 }

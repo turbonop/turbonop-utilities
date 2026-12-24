@@ -3,19 +3,22 @@
 //! - [`describe`]: its format and architecture, in a phrase;
 //! - [`details`]: what it says of itself, a line each;
 //! - [`Facts`]: what a program needs to know before it asks more of it;
-//! - [`Package`]: what an Android package says of itself;
+//! - [`Bytecode`]: what a class file, a DEX file, or an archive of them says
+//!   of itself; and [`Package`], what an Android package does;
 //! - [`resources`]: its resources, notes, and custom sections, decoded.
 
+mod bytecode;
 mod facts;
 mod identify;
 mod package;
 pub mod resources;
 mod summary;
 
+pub use bytecode::{ArchiveContents, Bytecode, Class, ClassVersion, DexHeader, JarContents};
 pub use facts::{Debug, DebugKind, Facts, Format, Kind};
 pub use identify::describe;
 pub use package::{Abi, DexFile, Package, Signature, SignerCertificate};
-pub use summary::details;
+pub use summary::{details, details_and_bytecode};
 
 #[cfg(test)]
 use turbonop_global_alloc as _;

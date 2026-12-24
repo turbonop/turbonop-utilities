@@ -24,6 +24,10 @@
 //! one of them is left, the slot is one of them, and which one the image
 //! doesn't say.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use turbonop_hash::{Map, Set};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
@@ -80,18 +84,19 @@ pub struct Slot {
     /// The address it holds (in the image's convention: an RVA for PE); 0
     /// for none (an import's, or a method that a Rust object can't have).
     pub target: u64,
-    /// The names of what is there: of the table's own class first (`own`
-    /// of them), then the rest.
-    pub names: Vec<String>,
-    /// How many of `names` are of the table's class.
-    pub own: usize,
+    /// Every name of what is there. (The slots that hold one address share
+    /// them: a program can have thousands of functions with nothing in
+    /// them, folded into one, in thousands of slots.)
+    pub names: Arc<[String]>,
+    /// Those of them of the table's class.
+    pub own: Arc<[String]>,
 }
 
 impl Slot {
     /// The one name the slot certainly has, if the image says.
     pub fn name(&self) -> Option<&str> {
-        match (self.own, self.names.len()) {
-            (1, _) | (0, 1) => self.names.first().map(String::as_str),
+        match (&*self.own, &*self.names) {
+            ([name], _) | ([], [name]) => Some(name),
             _ => None,
         }
     }
@@ -117,10 +122,10 @@ pub fn class_of(name: &str) -> Option<(String, Option<String>)> {
     Some((class, base))
 }
 
-/// Whether `name` (a function's, demangled) is a member of `class`.
+/// Whether `name` (a function's, demangled) is a member of the class whose
+/// name, and `::`, `class` is.
 fn is_member(name: &str, class: &str) -> bool {
-    let want = format!("{class}::");
-    name.match_indices(&want).any(|(i, _)| {
+    name.match_indices(class).any(|(i, _)| {
         // Preceded by a space, a backtick, or nothing: `A::B::f`, not
         // `XA::B::f`; and not a template argument's (`<A::B::f>`).
         let before = name[..i].chars().last();
@@ -159,53 +164,71 @@ fn in_code(sections: &[(String, Span)], addr: u64) -> bool {
     section_of(sections, addr).is_some_and(|(_, s)| s.executable)
 }
 
+/// Names, by the address of what has them.
+type Names = Map<u64, Arc<[String]>>;
+
 /// Every symbol (folded ones too), by address.
-struct At<'a>(Vec<(u64, &'a Symbol)>);
+struct At<'a> {
+    symbols: Vec<(u64, &'a Symbol)>,
+    /// The names of the code at the addresses asked for so far.
+    names: RefCell<Names>,
+    /// The last class asked for, and its names among those.
+    own: RefCell<(String, Names)>,
+}
 
 impl<'a> At<'a> {
     fn new(symbols: &'a [Symbol]) -> Self {
         let mut at: Vec<(u64, &Symbol)> = symbols.iter().map(|s| (s.addr, s)).collect();
         at.sort_by_key(|(a, s)| (*a, s.folded));
-        Self(at)
+        Self {
+            symbols: at,
+            names: RefCell::default(),
+            own: RefCell::default(),
+        }
     }
 
     /// Those at `addr`.
     fn symbols(&self, addr: u64) -> impl Iterator<Item = &'a Symbol> {
-        let first = self.0.partition_point(|(a, _)| *a < addr);
-        self.0[first..]
+        let first = self.symbols.partition_point(|(a, _)| *a < addr);
+        self.symbols[first..]
             .iter()
             .take_while(move |(a, _)| *a == addr)
             .map(|(_, s)| *s)
     }
 
-    /// The names of the code at `target`: those of `class` first, and how
-    /// many they are.
-    fn names(&self, target: u64, class: &str) -> (Vec<String>, usize) {
-        let mut own = Vec::new();
-        let mut other = Vec::new();
-        for s in self.symbols(target) {
-            if !matches!(
-                s.kind,
-                SymbolKind::Function
-                    | SymbolKind::PrimaryBlock
-                    | SymbolKind::Thunk
-                    | SymbolKind::Public
-                    | SymbolKind::Inferred
-            ) {
-                continue;
-            }
-            let list = if is_member(&s.name, class) {
-                &mut own
-            } else {
-                &mut other
-            };
-            if !list.contains(&s.name) {
-                list.push(s.name.clone());
-            }
+    /// The names of the code at `target`, and those of them of `class`.
+    fn names(&self, target: u64, class: &str) -> (Arc<[String]>, Arc<[String]>) {
+        let mut known = self.names.borrow_mut();
+        let names = known.entry(target).or_insert_with(|| self.code(target));
+        let mut own = self.own.borrow_mut();
+        if own.0.strip_suffix("::") != Some(class) {
+            *own = (format!("{class}::"), Map::default());
         }
-        let n = own.len();
-        own.extend(other);
-        (own, n)
+        let (class, known) = &mut *own;
+        let own = known.entry(target).or_insert_with(|| {
+            let own = names.iter().filter(|n| is_member(n, class));
+            own.cloned().collect()
+        });
+        (names.clone(), own.clone())
+    }
+
+    /// The names of the code at `target`, each once.
+    fn code(&self, target: u64) -> Arc<[String]> {
+        let mut seen = Set::default();
+        self.symbols(target)
+            .filter(|s| {
+                matches!(
+                    s.kind,
+                    SymbolKind::Function
+                        | SymbolKind::PrimaryBlock
+                        | SymbolKind::Thunk
+                        | SymbolKind::Public
+                        | SymbolKind::Inferred
+                )
+            })
+            .filter(|s| seen.insert(s.name.as_str()))
+            .map(|s| s.name.clone())
+            .collect()
     }
 }
 
@@ -329,7 +352,6 @@ fn find(
                 break;
             }
             expect += w;
-            // Its names: the table's class's first.
             let (names, own) = at.names(target, &class);
             // An inferred table ends where another begins: a COM object's
             // `QueryInterface` is always its table's first slot.
@@ -656,10 +678,10 @@ mod tests {
     #[test]
     fn members_by_their_qualified_names() {
         let f = "public: virtual long __cdecl CC2::XObjHandler10::Init(struct IUnknown *)";
-        assert!(is_member(f, "CC2::XObjHandler10"));
-        assert!(!is_member(f, "XObjHandler10"));
-        assert!(!is_member(f, "CC2::XObjHandler1"));
-        assert!(!is_member("void f<A::B>(void)", "A"));
+        assert!(is_member(f, "CC2::XObjHandler10::"));
+        assert!(!is_member(f, "XObjHandler10::"));
+        assert!(!is_member(f, "CC2::XObjHandler1::"));
+        assert!(!is_member("void f<A::B>(void)", "A::"));
     }
 
     /// A stripped PDB's table: no size, so its slots are those that follow
@@ -733,10 +755,13 @@ mod tests {
                 Some("long helper(void)"),
             ]
         );
-        // The folded slot: C's two names first, then D's.
-        assert_eq!(c.slots[2].own, 2);
+        // The folded slot: C's two names, and D's.
+        assert_eq!(c.slots[2].own.len(), 2);
         assert_eq!(c.slots[2].names.len(), 3);
         assert_eq!(c.slots[2].offset, 0x10);
+        // (Shared, not copied: a program can have thousands of names for
+        // one function, in thousands of slots.)
+        assert!(Arc::ptr_eq(&c.slots[2].names, &t[1].slots[0].names));
         // D's table: the folded slot is D's, by its class.
         assert_eq!(t[1].slots.len(), 1);
         assert_eq!(

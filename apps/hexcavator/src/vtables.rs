@@ -1,10 +1,11 @@
 //! `hexcavator vtables`: an image's virtual function tables, each slot named
 //! by the function it points to (see `turbonop_program::vtables`).
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
-use turbonop_explore::Session;
-use turbonop_explore::vtables::{self, Request, Table};
+use turbonop_explore::vtables::{self, Request, Response, Table};
+use turbonop_explore::{Address, Session};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
@@ -34,14 +35,15 @@ std::function's, which a stripped PDB leaves out) is found and named by its
 RTTI (shown as such), and the table before it ends there. Without RTTI, an
 inferred length is at most the table's: a table with no symbol right after
 it reads as more of it. A slot whose function was folded with others
-(/OPT:ICF) names the table's class's names first; when more than one is
-left, it is one of them.";
+(/OPT:ICF) has the names that are of the table's class: when there are
+several, it is one of them. When none is, its function's names are listed
+once, after the tables.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
     options::flag(
         &["all"],
-        "every name at each slot's address, the other classes' too",
+        "every name of each slot's function, the other classes' too",
     ),
     options::FILTER,
     options::LIMIT,
@@ -63,6 +65,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         for t in &found.tables {
             table(&mut out, t, all);
         }
+        functions(&mut out, found, all);
         let tables = crate::out::counted(found.table_count, "table", "tables");
         match found.table_count - found.tables.len() {
             0 => writeln!(out, "({tables})"),
@@ -71,6 +74,34 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         .unwrap_or_default();
         out
     })
+}
+
+/// The functions of several names that slots refer to: each once, as one
+/// with nothing in it can be in thousands of slots, by thousands of names.
+fn functions(out: &mut String, found: &Response, all: bool) {
+    let unsure: HashSet<Address> = found
+        .tables
+        .iter()
+        .flat_map(|t| &t.slots)
+        .filter(|s| all || s.own_names.is_empty())
+        .filter_map(|s| s.target)
+        .collect();
+    let mut shown = found
+        .functions
+        .iter()
+        .filter(|f| unsure.contains(&f.address))
+        .peekable();
+    if shown.peek().is_none() {
+        return;
+    }
+    out.push_str("Functions of several names (identical ones, folded into one):\n");
+    for f in shown {
+        let _ = writeln!(out, "  {}  {} names:", f.address, f.names.len());
+        for n in &f.names {
+            let _ = writeln!(out, "      {n}");
+        }
+    }
+    out.push('\n');
 }
 
 fn table(out: &mut String, t: &Table, all: bool) {
@@ -92,56 +123,41 @@ fn table(out: &mut String, t: &Table, all: bool) {
     };
     let _ = writeln!(
         out,
-        "{}{base}  ({}, {}, {} slots{length}{rtti}{object})",
+        "{}{base}  ({}, {}, {}{length}{rtti}{object})",
         t.name,
         t.address,
         t.section,
-        t.slots.len(),
+        crate::out::counted(t.slots.len(), "slot", "slots"),
     );
     for a in &t.aliases {
         let _ = writeln!(out, "  also {a}");
     }
     for (i, s) in t.slots.iter().enumerate() {
         // (An import's address is the loader's to find.)
-        let none = if s.names.is_empty() {
+        let none = if s.name_count == 0 {
             "(empty)"
         } else {
             "(imported)"
         };
         let target = s.target.map_or_else(|| none.to_string(), |t| t.to_string());
         let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
-        let shown_names: &[String] = if all || s.own_count == 0 {
-            &s.names
-        } else {
-            &s.names[..s.own_count]
+        let width = head.len() + 4;
+        // (With several, the functions' own list has them.)
+        let others = s.name_count - s.own_names.len();
+        let _ = match (&s.name, &*s.own_names, s.name_count) {
+            (Some(name), _, _) => writeln!(out, "{head}  {name}"),
+            (None, [], 0) if s.target.is_none() => writeln!(out, "{head}"),
+            (None, [], 0) => writeln!(out, "{head}  (no name)"),
+            (None, [], count) => writeln!(out, "{head}  one of {count} names, below"),
+            (None, own, _) => {
+                let _ = writeln!(out, "{head}  one of {}:", own.len());
+                own.iter()
+                    .try_for_each(|n| writeln!(out, "{:width$}{n}", ""))
+            }
         };
-        match shown_names {
-            [] if s.target.is_none() => {
-                let _ = writeln!(out, "{head}");
-            }
-            [] => {
-                let _ = writeln!(out, "{head}  (no name)");
-            }
-            [one] => {
-                let _ = writeln!(out, "{head}  {one}");
-            }
-            many if all => {
-                let _ = writeln!(
-                    out,
-                    "{head}  {} names ({} of its class):",
-                    many.len(),
-                    s.own_count
-                );
-                for n in many {
-                    let _ = writeln!(out, "{:>w$}{n}", "", w = head.len() + 4);
-                }
-            }
-            many => {
-                let _ = writeln!(out, "{head}  one of {}:", many.len());
-                for n in many {
-                    let _ = writeln!(out, "{:>w$}{n}", "", w = head.len() + 4);
-                }
-            }
+        if all && !s.own_names.is_empty() && others > 0 {
+            let names = crate::out::counted(others, "name", "names");
+            let _ = writeln!(out, "{:width$}(and {names} of other classes, below)", "");
         }
     }
     out.push('\n');

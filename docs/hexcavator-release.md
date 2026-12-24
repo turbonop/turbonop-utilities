@@ -23,7 +23,7 @@ release, and nothing is published to crates.io until we decide to.
 6. After all of that: every command and page answers of LLVM bitcode files
    (done), but for `dump` and types; of .NET assemblies (done), but for
    ReadyToRun code by method; and of Java class files, JARs, DEX files, and
-   packages (APKs, app bundles, AARs, WARs, EARs, JMODs), but for `dump`.
+   packages (APKs, app bundles, AARs, WARs, EARs, JMODs).
 
 ## 1. Blockers
 

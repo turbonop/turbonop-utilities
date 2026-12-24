@@ -126,6 +126,12 @@ const ASKED: &[(&str, &[&str])] = &[
         &["linkerlog/verbose.txt", "--", "linkmap/elf.log"],
     ),
     ("batch", &["--findings", "{x}", "nonesuch.exe"]),
+    // Bytecode.
+    ("info", &["java/main/fixture/Color.class"]),
+    ("info", &["java/mr.jar"]),
+    ("info", &["dex/Handmade-container.dex"]),
+    ("info", &["android/debug.apk"]),
+    ("info", &["android/app.aab"]),
     // A .NET assembly.
     ("info", &[MANAGED]),
     ("generics", &[MANAGED]),

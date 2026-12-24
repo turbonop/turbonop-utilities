@@ -667,8 +667,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     them (it is the class's now); findings (duplicate classes across
     versions, unused versions, big constant pools, debug attributes a
     release build could drop).
-  - **`dump`**: classes as `javap::render` writes them; `info --json`'s
-    fields; the runtime image (`lib/modules`, jimage: its own format).
+  - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7
     block (turbonop-signature has the cryptography).
@@ -682,7 +681,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `size`; `resources` (its values, and compiled XML as text); an AAR's
     manifest, which is text; the signatures verified (`signature`), and
     scheme v4's, which is a file beside the APK.
-  - **`dump`**, and `info --json`'s fields.
   - **The strings and ids each class alone uses**, charged to it (they are
     their tables' now).
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with

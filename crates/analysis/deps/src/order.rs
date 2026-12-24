@@ -331,7 +331,7 @@ impl Order {
                 Line::Step(s) if own.contains(s) => out.push(Taken::Own(*s)),
                 Line::Step(_) | Line::Without(_) => {}
                 Line::Default => {
-                    out.extend(own.iter().copied().filter(|s| !named(s)).map(Taken::Own))
+                    out.extend(own.iter().copied().filter(|s| !named(s)).map(Taken::Own));
                 }
             }
         }

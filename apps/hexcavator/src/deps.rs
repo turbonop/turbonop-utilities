@@ -6,9 +6,13 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use turbonop_deps::order::Order;
 use turbonop_deps::{Built, DepKind, Graph, ImportStatus, Need, Severity, Status};
 use turbonop_explore::Session;
 use turbonop_explore::deps::{self, Request, Response};
+
+mod compare;
+mod csv;
 
 pub(crate) const ABOUT: &str = "\
 What an executable or library (PE, ELF, Mach-O, WebAssembly) loads, as a
@@ -45,7 +49,28 @@ exports, and which modules use each.
       libraries in the dyld shared cache.
   WebAssembly: its imports' modules, its host's (its runtime's, or
       JavaScript's) unless a module of the name is beside it or in the -L
-      directories; dylink.0's needed libraries, there too.";
+      directories; dylink.0's needed libraries, there too.
+
+Another search order than the loader's, to see what would load: --order
+reads one from a file, --search gives its steps, and --save-order writes
+the one in effect. A line of the file is a step, the first taken first:
+  directory <path>  that directory: a relative one from the file's; with
+                    {program}, the program's, {system-root}, the system's
+  default           the loader's steps that no other line names
+  without <step>    leaves out one of the loader's
+  <step>            takes one of the loader's there. PE: assemblies, loaded,
+                    known-dlls, local, loading-dll, program, system, system16,
+                    windows, given (-L), path. ELF: loaded, rpath, given,
+                    runpath, cache, built-in. Mach-O: install-name, given.
+                    WebAssembly: beside, given.
+  # ...             a comment
+(What if a directory came first: --search \"directory C:\\x\" --search default.)
+
+--save writes the graph, whole, to a file that this opens on any machine in
+the program's place, without the files it names (--json's answer is one too).
+After --, another program or saved graph to compare with: modules only one
+has, another file or version by the same name, imports newly missing or no
+longer, and protections changed (exit status 1 if anything differs).";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
@@ -60,6 +85,21 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "the program that loads the library given: its directory, manifest, and run paths count",
     ),
     options::value(&["L"], "<dir>", "another directory to search (any number)").repeated(),
+    options::value(
+        &["order"],
+        "<order>",
+        "search in the order this file gives, not the loader's",
+    ),
+    options::value(
+        &["search"],
+        "<step>",
+        "a step of a search order, as a line of --order's file (any number, the first first)",
+    )
+    .repeated(),
+    options::output(
+        &["save-order"],
+        "write the search order in effect to a file, to change and give to --order",
+    ),
     options::value(
         &["cpu"],
         "<level>",
@@ -102,7 +142,16 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          leaves, checked only for what they export)",
     ),
     options::flag(&["nosymbols"], "don't check imports against exports"),
+    options::flag(
+        &["csv"],
+        "as CSV: each module once, with what its file says of it; with --imports, each import; \
+         of a comparison, each difference",
+    ),
     options::flag(&["json"], "the graph as JSON"),
+    options::output(
+        &["save"],
+        "write the graph to a file, to open on another machine, or compare with",
+    ),
 ];
 
 /// How the graph is shown.
@@ -127,6 +176,19 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
                 .join(", ")
         )));
     }
+    let order = order(args)?;
+    let (save, save_order) = (args.path("save"), args.path("save-order"));
+    let csv = args.has("csv");
+    let base = args.one_base()?;
+    if base.is_some()
+        && let Some(o) = ["exports", "save", "save-order"]
+            .iter()
+            .find(|o| args.has(o))
+    {
+        return Err(options::misused(format!(
+            "--{o} is of one program, not of a comparison"
+        )));
+    }
     let request = Request {
         image: Path::new(args.one("image")?),
         sysroot: sysroot.as_deref(),
@@ -136,8 +198,27 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         api_sets: api_sets.as_deref(),
         symbols: !args.has("nosymbols"),
         system: args.has("system"),
-        facts: args.has("modules"),
+        facts: args.has("modules") || save.is_some() || (csv && !args.has("imports")),
+        order,
     };
+    if let Some(base) = &base {
+        let before = Request {
+            image: base,
+            ..request.clone()
+        };
+        let found = deps::compare::compare(session, &request, &before)?;
+        let differs = found.differs;
+        let printed = if csv {
+            crate::out::print(csv::comparison(&found).as_bytes())
+        } else {
+            crate::out::answer(args, found, compare::text)?
+        };
+        return Ok(if differs && printed == ExitCode::SUCCESS {
+            ExitCode::from(options::NO)
+        } else {
+            printed
+        });
+    }
     if let Some(library) = args.value("exports") {
         let Some(found) = deps::exports(session, &request, library)? else {
             return Err(turbonop_explore::Error::NotFound(format!(
@@ -156,12 +237,69 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         modules: args.has("modules"),
     };
     let found = deps::compute(session, &request)?;
+    let failed = |path: &Path, e: &dyn std::fmt::Display| {
+        options::Failure::Failed(format!("{}: {e}", path.display()))
+    };
+    if let Some(path) = &save_order {
+        let text = turbonop_deps::order::text_of(&found.graph.searched);
+        std::fs::write(path, text).map_err(|e| failed(path, &e))?;
+        crate::out::note(Some(&format!(
+            "wrote the search order to {}",
+            path.display()
+        )));
+    }
+    if let Some(path) = &save {
+        let file = std::fs::File::create(path).map_err(|e| failed(path, &e))?;
+        deps::save(&found, std::io::BufWriter::new(file)).map_err(|e| failed(path, &e))?;
+        crate::out::note(Some(&format!("wrote the graph to {}", path.display())));
+    }
     let loads = found.loads();
-    let printed = crate::out::answer(args, found, |found| as_text(found, &shown))?;
+    let printed = if csv {
+        let text = if shown.imports {
+            csv::imports(&found.graph)
+        } else {
+            csv::modules(&found.graph)
+        };
+        crate::out::print(text.as_bytes())
+    } else {
+        crate::out::answer(args, found, |found| as_text(found, &shown))?
+    };
     if !loads && printed == ExitCode::SUCCESS {
         return Ok(ExitCode::from(options::NO));
     }
     Ok(printed)
+}
+
+/// The largest file read for a search order.
+const MAX_ORDER: u64 = 1 << 20;
+
+/// The search order given: a file's, or the steps given one by one.
+fn order(args: &Arguments) -> Result<Option<Order>, options::Failure> {
+    use std::io::Read as _;
+    let steps: Vec<&str> = args.values("search").collect();
+    let wrong =
+        |e: turbonop_deps::order::OrderError, of: &str| options::misused(format!("{of}: {e}"));
+    let Some(path) = args.path("order") else {
+        return match &steps[..] {
+            [] => Ok(None),
+            steps => Order::parse(&steps.join("\n"), Path::new(""))
+                .map(Some)
+                .map_err(|e| wrong(e, "--search")),
+        };
+    };
+    if !steps.is_empty() {
+        return Err(options::misused("--order or --search, not both"));
+    }
+    let failed =
+        |e: &dyn std::fmt::Display| options::Failure::Failed(format!("{}: {e}", path.display()));
+    let mut text = String::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(MAX_ORDER).read_to_string(&mut text))
+        .map_err(|e| failed(&e))?;
+    let order = Order::parse(&text, path.parent().unwrap_or(Path::new("")));
+    order
+        .map(Some)
+        .map_err(|e| wrong(e, &path.display().to_string()))
 }
 
 /// A path as its platform writes it: `\` for Windows images, `/` for the
@@ -235,9 +373,10 @@ fn process(g: &Graph, all: bool, out: &mut String) {
     if process.protections.is_empty() && process.requirements.is_empty() {
         return;
     }
+    let ways = g.ways();
     let reasons = |list: &[turbonop_deps::process::Reason], out: &mut String| {
         for r in list.iter().filter(|_| all) {
-            let way = g.way_to(r.module);
+            let way = ways.to(r.module);
             let by: Vec<&str> = way
                 .iter()
                 .take(way.len().saturating_sub(1))
@@ -303,9 +442,7 @@ fn as_text(found: &Response, a: &Shown) -> String {
                 .map(|p| shown(p, is_pe(g)))
                 .unwrap_or_default()
         );
-        let mut shown = vec![None; g.modules.len()];
-        shown[0] = Some(0);
-        tree(g, a, 0, 1, &mut shown, &mut out);
+        tree(g, a, &mut out);
     }
     if !a.problems && !g.problems.is_empty() {
         out.push('\n');
@@ -489,29 +626,55 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
     s
 }
 
-/// Module `m`'s dependencies, at `depth`: each once (later, "above"),
-/// API sets of one host together.
-fn tree(
-    g: &Graph,
-    a: &Shown,
-    m: usize,
+/// A line of the tree: a module's dependency, or those on the API sets of
+/// one host.
+struct Row<'g> {
+    /// The module it is under, and how deep.
+    under: usize,
     depth: usize,
-    shown: &mut [Option<usize>],
-    out: &mut String,
-) {
-    if depth > a.depth {
-        return;
+    name: std::borrow::Cow<'g, str>,
+    module: usize,
+    kind: DepKind,
+    /// The dependency, whose imports are listed. (None: several's.)
+    dep: Option<&'g turbonop_deps::Dep>,
+}
+
+/// The image's dependencies, and theirs: each module's own once (later,
+/// "above"), API sets of one host together.
+fn tree(g: &Graph, a: &Shown, out: &mut String) {
+    let mut shown = vec![None; g.modules.len()];
+    shown[0] = Some(0);
+    // (The rows to come, the next last: no recursion, however deep.)
+    let mut next = rows(g, a, 0, 1);
+    while let Some(row) = next.pop() {
+        let pad = "  ".repeat(row.depth);
+        line(g, &pad, &row.name, row.module, row.kind, &shown, out);
+        if let Some(d) = row.dep {
+            imports(a, &pad, d, out);
+        }
+        if shown[row.module].is_none() {
+            shown[row.module] = Some(row.under);
+            next.extend(rows(g, a, row.module, row.depth + 1));
+        }
     }
-    let pad = "  ".repeat(depth);
-    let module = &g.modules[m];
+}
+
+/// Module `m`'s rows, at `depth`, the last first.
+fn rows<'g>(g: &'g Graph, a: &Shown, m: usize, depth: usize) -> Vec<Row<'g>> {
+    if depth > a.depth {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut hosts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let mut grouped: Vec<(usize, Vec<&str>)> = Vec::new();
-    for d in &module.deps {
+    for d in &g.modules[m].deps {
         let t = &g.modules[d.module];
         // An API set whose host was found: with the others of that host.
         let api_set =
             turbonop_pe_image::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
         if api_set && !a.apisets {
-            match grouped.iter_mut().find(|(h, _)| *h == d.module) {
+            let at = *hosts.entry(d.module).or_insert(grouped.len());
+            match grouped.get_mut(at) {
                 Some((_, names)) => names.push(&d.name),
                 None => grouped.push((d.module, vec![&d.name])),
             }
@@ -519,29 +682,36 @@ fn tree(
         }
         let last = d.name.rsplit(['/', '\\']).next().unwrap_or(&d.name);
         let name = if last.eq_ignore_ascii_case(&t.name) || t.status.path().is_none() {
-            d.name.clone()
+            d.name.as_str().into()
         } else {
-            format!("{} -> {}", d.name, t.name)
+            format!("{} -> {}", d.name, t.name).into()
         };
-        line(g, &pad, &name, d.module, d.kind, shown, out);
-        imports(a, &pad, d, out);
-        if shown[d.module].is_none() {
-            shown[d.module] = Some(m);
-            tree(g, a, d.module, depth + 1, shown, out);
-        }
+        out.push(Row {
+            under: m,
+            depth,
+            name,
+            module: d.module,
+            kind: d.kind,
+            dep: Some(d),
+        });
     }
-    for (host, names) in grouped {
+    out.extend(grouped.into_iter().map(|(host, names)| {
         let label = if names.len() == 1 {
             format!("{} -> {}", names[0], g.modules[host].name)
         } else {
             format!("{} API sets -> {}", names.len(), g.modules[host].name)
         };
-        line(g, &pad, &label, host, DepKind::Import, shown, out);
-        if shown[host].is_none() {
-            shown[host] = Some(m);
-            tree(g, a, host, depth + 1, shown, out);
+        Row {
+            under: m,
+            depth,
+            name: label.into(),
+            module: host,
+            kind: DepKind::Import,
+            dep: None,
         }
-    }
+    }));
+    out.reverse();
+    out
 }
 
 fn line(

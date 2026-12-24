@@ -47,11 +47,13 @@ mod pe;
 pub mod process;
 mod search;
 mod shape;
+mod system;
 mod used;
 mod wasm;
 
 pub use facts::{Built, Checksum, Facts};
 pub use shape::Need;
+pub use system::System;
 pub use used::{Exported, Exports};
 
 use std::collections::{HashMap, VecDeque};
@@ -167,6 +169,33 @@ pub enum Found {
 }
 
 impl Found {
+    const ALL: [Found; 19] = [
+        Found::Root,
+        Found::Path,
+        Found::KnownDll,
+        Found::AppDir,
+        Found::SystemDir,
+        Found::WindowsDir,
+        Found::Assembly,
+        Found::Local,
+        Found::LoaderDir,
+        Found::SearchDir,
+        Found::OrderDir,
+        Found::PathDir,
+        Found::Rpath,
+        Found::Runpath,
+        Found::Cache,
+        Found::LdSoConf,
+        Found::DefaultDir,
+        Found::LoaderPath,
+        Found::ExecutablePath,
+    ];
+
+    /// The one that `text` describes ([`Found::describe`]).
+    pub fn described(text: &str) -> Option<Found> {
+        Found::ALL.into_iter().find(|f| f.describe() == text)
+    }
+
     /// Whether a module found so is the system's: a known DLL, one in the
     /// system or Windows directory, or in a default library directory.
     pub fn is_system(self) -> bool {
@@ -312,6 +341,32 @@ pub enum DepKind {
 }
 
 impl DepKind {
+    const ALL: [DepKind; 18] = [
+        DepKind::Import,
+        DepKind::DelayLoad,
+        DepKind::Forwarder,
+        DepKind::DelayForwarder,
+        DepKind::ApiSetHost,
+        DepKind::Assembly,
+        DepKind::OptionalAssembly,
+        DepKind::Needed,
+        DepKind::Interpreter,
+        DepKind::Preload,
+        DepKind::Filter,
+        DepKind::Auxiliary,
+        DepKind::Audit,
+        DepKind::Dylib,
+        DepKind::WeakDylib,
+        DepKind::ReexportDylib,
+        DepKind::LazyDylib,
+        DepKind::UpwardDylib,
+    ];
+
+    /// The kind that `name` is ([`DepKind::name`]).
+    pub fn named(name: &str) -> Option<DepKind> {
+        DepKind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             DepKind::Import => "import",
@@ -409,18 +464,19 @@ impl Import {
     /// Its name, or `#ordinal` (and, a broken forwarder, where to).
     pub fn label(&self) -> String {
         match &self.status {
-            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.plain()),
+            ImportStatus::Broken(to) => format!("{} (forwarded to {to})", self.symbol()),
             ImportStatus::Circular(to) => {
                 format!(
                     "{} (forwarded to {to}, and so back to itself)",
-                    self.plain()
+                    self.symbol()
                 )
             }
-            _ => self.plain(),
+            _ => self.symbol(),
         }
     }
 
-    fn plain(&self) -> String {
+    /// Its name (and its version), or `#ordinal`.
+    pub fn symbol(&self) -> String {
         match (&self.name, self.ordinal) {
             (Some(n), _) => match &self.version {
                 Some(v) => format!("{n}@{v}"),
@@ -527,6 +583,8 @@ pub struct Graph {
     pub notes: Vec<String>,
     /// The system root searched, if any.
     pub sysroot: Option<PathBuf>,
+    /// What that system is.
+    pub system: System,
     /// Where the image's own libraries were looked for, in order.
     pub searched: Vec<order::Searched>,
     /// What its process gets and needs, by all its modules' marks.
@@ -723,7 +781,8 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         root_dir,
         sysroot: sysroot.clone(),
         graph: Graph {
-            sysroot,
+            // (As its modules' paths are written.)
+            sysroot: sysroot.as_deref().map(search::normalize),
             ..Graph::default()
         },
         loaded: Vec::new(),
@@ -782,6 +841,7 @@ pub fn analyze(root: &Path, options: &Options) -> Result<Graph, Error> {
         }
     }
     ctx.graph.searched = ctx.searched();
+    ctx.graph.system = system::read(&ctx);
     if let Some(order) = &options.order {
         ctx.note(format!(
             "searched in the order given, not the loader's: {}",
@@ -972,6 +1032,9 @@ impl Ctx<'_> {
             },
             Resolved::Other(Status::Missing { tried }) => Resolved::Other(Status::Missing {
                 tried: tried.iter().map(|p| search::normalize(p)).collect(),
+            }),
+            Resolved::Other(Status::Assembly { dir }) => Resolved::Other(Status::Assembly {
+                dir: search::normalize(&dir),
             }),
             other => other,
         };

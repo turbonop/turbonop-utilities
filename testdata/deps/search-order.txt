@@ -1,0 +1,8 @@
+version 1
+# first, the private folders
+directory plugins
+directory {program}/lib
+directory {system-root}/opt/lib
+given
+default
+without loaded

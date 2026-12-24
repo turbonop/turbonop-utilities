@@ -183,6 +183,41 @@ fn is_never(_: &Path, _: &[u8]) -> bool {
 fn is_any(_: &Path, _: &[u8]) -> bool {
     true
 }
+fn is_saved_graph(p: &Path, d: &[u8]) -> bool {
+    p.extension().is_some_and(|e| e == "json")
+        && starts(d, b"{\"schemaVersion\":1,\"graphVersion\"")
+}
+fn is_search_order(p: &Path, _: &[u8]) -> bool {
+    p.file_name().is_some_and(|n| n == "search-order.txt")
+}
+
+/// A graph of dependencies saved (JSON): read, shown each way, and compared
+/// with itself. (One that is no graph's is an error, not a file to look for
+/// libraries of: it starts as JSON does.)
+fn saved_graph(data: &[u8], s: &Scratch) {
+    if !data.trim_ascii_start().starts_with(b"{") {
+        return;
+    }
+    let f = s.file("input-graph.json", data);
+    hexcavator(&["deps", "-imports", &f]);
+    hexcavator(&["deps", "-modules", &f]);
+    hexcavator(&["deps", "-json", &f]);
+    hexcavator(&["deps", "-csv", &f]);
+    hexcavator(&["deps", "-csv", "-imports", &f]);
+    hexcavator(&["deps", &f, "--", &f]);
+}
+
+/// A search order's text: what is one is written and read again the same.
+fn search_order(data: &[u8], _: &Scratch) {
+    use turbonop_deps::order::Order;
+    let text = String::from_utf8_lossy(data);
+    if let Ok(order) = Order::parse(&text, Path::new("")) {
+        let lines = order.lines();
+        let again = Order::parse(&lines.join("\n"), Path::new(""));
+        assert_eq!(again.map(|o| o.lines()), Ok(lines));
+    }
+}
+
 fn is_der(p: &Path, d: &[u8]) -> bool {
     starts(d, &[0x30, 0x82])
         && p.extension()
@@ -2548,6 +2583,18 @@ pub const TARGETS: &[Target] = &[
         about: "source maps (JSON)",
         seeds: is_any,
         run: sourcemap,
+    },
+    Target {
+        name: "saved-graph",
+        about: "a saved graph of dependencies (deps --save): shown each way, compared",
+        seeds: is_saved_graph,
+        run: saved_graph,
+    },
+    Target {
+        name: "search-order",
+        about: "a search order's text (deps --order), written and read again",
+        seeds: is_search_order,
+        run: search_order,
     },
     Target {
         name: "der",

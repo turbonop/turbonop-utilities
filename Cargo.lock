@@ -1138,6 +1138,7 @@ dependencies = [
 name = "turbonop-deps"
 version = "0.0.7"
 dependencies = [
+ "sha2",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-elf",
@@ -1291,6 +1292,7 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
+ "turbonop-dump",
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-hardening",
@@ -1401,6 +1403,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
+ "turbonop-deps",
  "turbonop-dex",
  "turbonop-elf",
  "turbonop-elf-image",

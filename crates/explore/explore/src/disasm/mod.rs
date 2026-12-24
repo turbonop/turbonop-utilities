@@ -99,7 +99,7 @@ pub enum Body {
         text: String,
     },
     /// They, in blocks.
-    Code(Code),
+    Code(Box<Code>),
 }
 
 impl Disassembly {
@@ -500,7 +500,7 @@ fn wasm(
     let mut found = Disassembly {
         name: listing.name.clone(),
         isa: "wasm",
-        body: Body::Code(Code {
+        body: Body::Code(Box::new(Code {
             listing,
             address: f.address,
             size: f.body.len(),
@@ -508,7 +508,7 @@ fn wasm(
             variables: None,
             heading: Vec::new(),
             text: None,
-        }),
+        })),
     };
     if sources
         && let Ok(opened) = session.open(path, request.debug)
@@ -527,7 +527,7 @@ fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
             Arch::X64 => "x86-64",
             other => other.name(),
         },
-        body: Body::Code(Code {
+        body: Body::Code(Box::new(Code {
             listing,
             address: f.address,
             size: f.code.len(),
@@ -535,7 +535,7 @@ fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
             variables: None,
             heading: Vec::new(),
             text: None,
-        }),
+        })),
     }
 }
 

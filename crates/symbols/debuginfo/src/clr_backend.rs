@@ -73,17 +73,23 @@ pub struct Method {
     pub size: u64,
 }
 
+/// The row a table's `index`th is: rows count from one. (A table has fewer
+/// than 2^24.)
+fn row_id(index: usize) -> u32 {
+    u32::try_from(index).map_or(u32::MAX, |i| i.saturating_add(1))
+}
+
 impl Names {
     /// The names `md` gives.
     pub fn of(md: &Metadata<'_>) -> Self {
         let n = |t| md.tables().rows(t) as usize;
         let types: Vec<String> = turbonop_par::map_range(n(TableId::TypeDef), 1024, |i| {
-            let rid = i as u32 + 1;
+            let rid = row_id(i);
             md.type_def_name(rid)
                 .unwrap_or_else(|_| format!("[TypeDef {rid}]"))
         });
         let namespaces: Vec<String> = turbonop_par::map_range(n(TableId::TypeDef), 1024, |i| {
-            let mut t = i as u32 + 1;
+            let mut t = row_id(i);
             for _ in 0..64 {
                 match md.enclosing_type(t) {
                     Some(o) => t = o,
@@ -107,7 +113,7 @@ impl Names {
             None => "[no type]".into(),
         };
         let methods = turbonop_par::map_range(n(TableId::MethodDef), 512, |i| {
-            let rid = i as u32 + 1;
+            let rid = row_id(i);
             let Some(m) = md.row::<MethodDefRow>(rid) else {
                 return String::new();
             };
@@ -148,7 +154,7 @@ impl Names {
             )
         });
         let fields = turbonop_par::map_range(n(TableId::Field), 1024, |i| {
-            let rid = i as u32 + 1;
+            let rid = row_id(i);
             let name = md
                 .row::<FieldRow>(rid)
                 .map(|f| md.string(f.name).into_owned())
@@ -316,9 +322,9 @@ impl<'data> ClrInfo<'data> {
                     Some(Method {
                         rid: *rid,
                         addr,
-                        code: addr + body.header_size as u64,
+                        code: addr + u64::from(body.header_size),
                         code_size: body.code.len() as u64,
-                        size: body.size as u64,
+                        size: u64::from(body.size),
                     })
                 })
                 .collect();

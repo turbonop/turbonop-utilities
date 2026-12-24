@@ -50,10 +50,10 @@ pub(super) fn disassembly(
         });
     };
     let address = image.shown_address(u64::from(row.rva));
-    let code = address.saturating_add(body.header_size as u64);
+    let code = address.saturating_add(u64::from(body.header_size));
     let mut found = Disassembly {
         isa: "cil",
-        body: Body::Code(Code {
+        body: Body::Code(Box::new(Code {
             listing: listing(&cli, &body, name.clone(), code),
             address,
             size: body.size as usize,
@@ -62,7 +62,7 @@ pub(super) fn disassembly(
             heading: clr::heading(&cli, method, &body),
             // (By block, it is as any other's.)
             text: (labels != Labels::Blocks).then_some(text),
-        }),
+        })),
         name,
     };
     if sources && let Body::Code(code) = &mut found.body {

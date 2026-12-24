@@ -1253,7 +1253,12 @@ def managed_checks(exe, shot):
     listing = hexcavator(exe, "disasm", "-json", image, "Sample.Code::Exceptions")
     for mode in ("raw", "blocks", "source", "graph"):
         message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
-        dom = render(None, shot=shot("managed-" + mode), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+        # (The heading is above the listing, or the graph, not under it.)
+        place = """var b = document.getElementById('body').children;
+var below = Array.from(b).slice(1).every(function (e) { return e.getBoundingClientRect().top >= b[0].getBoundingClientRect().bottom; });
+document.getElementById('posted').textContent = b[0].className + (below ? ' above' : ' over') + ' the rest';"""
+        dom = render(None, shot=shot("managed-" + mode), html_page=disasm_page(message, place, vscode=True, state={"mode": mode}))
+        assert "heading muted above the rest" in text(dom), f"the heading's place: {mode}"
         assert "finally" in text(dom) and "ldarg.0" in text(dom), f"IL: {mode}"
         if mode == "graph":
             assert dom.count('class="gnode') == len(listing["blocks"]) > 4, "a node per block"

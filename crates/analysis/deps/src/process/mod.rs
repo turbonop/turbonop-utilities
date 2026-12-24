@@ -285,7 +285,12 @@ pub(crate) fn judge(ctx: &mut Ctx<'_>) {
         Format::Pe => pe::judge(&mut judge),
         Format::MachO => macho::judge(&mut judge),
         // (A WebAssembly module's protections are its runtime's.)
-        Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+        Format::Wasm
+        | Format::Coff
+        | Format::Dex
+        | Format::Class
+        | Format::Jar
+        | Format::Bitcode => {}
     }
     let (process, problems) = (judge.process, judge.problems);
     ctx.graph.process = process;

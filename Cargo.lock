@@ -1281,6 +1281,8 @@ dependencies = [
  "turbonop-isa-code",
  "turbonop-linkerlog",
  "turbonop-listing",
+ "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-metadata",
@@ -1696,6 +1698,7 @@ version = "0.0.7"
 dependencies = [
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-llvm-bitcode",
  "turbonop-llvm-module",
 ]
 
@@ -2092,6 +2095,8 @@ dependencies = [
  "turbonop-isa-any",
  "turbonop-isa-code",
  "turbonop-listing",
+ "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-loongarch",
  "turbonop-macho",
  "turbonop-macho-image",

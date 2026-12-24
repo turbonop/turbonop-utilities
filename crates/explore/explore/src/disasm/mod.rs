@@ -1,6 +1,7 @@
 //! A function's instructions, in any format; two functions' compared; and
 //! where a function is defined.
 
+pub(crate) mod bitcode;
 pub(crate) mod bytecode;
 pub(crate) mod clr;
 mod form;
@@ -461,6 +462,9 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     }
     if bytecode::is_bytecode(&data) {
         return bytecode::disassembly(session, request, labels, sources);
+    }
+    if turbonop_image::is_bitcode(&data) {
+        return bitcode::disassembly(session, request, sources);
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);

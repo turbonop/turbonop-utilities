@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-llvm-bitcode.workspace = true
 turbonop-llvm-module.workspace = true
 turbonop-isa.workspace = true
 

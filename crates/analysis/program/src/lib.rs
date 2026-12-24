@@ -494,6 +494,16 @@ pub struct Opened {
     missing: Option<Error>,
 }
 
+/// The first of what couldn't be read, `unread`, and how much more there is.
+fn first_unread(unread: &[String]) -> Option<String> {
+    let first = unread.first()?;
+    let more = match unread.len() - 1 {
+        0 => String::new(),
+        more => format!(" (and {more} more)"),
+    };
+    Some(format!("not read: {first}{more}"))
+}
+
 impl Opened {
     /// Opens the image at `path` and finds its debug information (`debug`,
     /// if given).
@@ -564,6 +574,9 @@ impl Opened {
         if image.bytecode().is_some() {
             return self.unread_bytecode();
         }
+        if image.bitcode().is_some() {
+            return self.unread_bitcode();
+        }
         let metadata = ClrInfo::of_image(managed_pe(&image)?).ok()?;
         let cli = metadata.image()?;
         let native = cli.header().flags & turbonop_clr::header::flags::ILONLY == 0
@@ -596,16 +609,22 @@ impl Opened {
                     .to_string(),
             );
         }
-        let unread = &info.contents().unread;
-        if let Some(first) = unread.first() {
-            let more = match unread.len() - 1 {
-                0 => String::new(),
-                more => format!(" (and {more} more)"),
-            };
-            out.push(format!("not read: {first}{more}"));
-        }
+        out.extend(first_unread(&info.contents().unread));
         let path = self.path.display();
         (!out.is_empty()).then(|| format!("{path}: {}", out.join("; ")))
+    }
+
+    /// What is to be known of a bitcode file's sizes: that they are its IR's,
+    /// and what of it couldn't be read.
+    fn unread_bitcode(&self) -> Option<String> {
+        let debug = self.debug.parse(self.slice).ok()?;
+        let unread = first_unread(&debug.bitcode()?.contents().unread);
+        let unread = unread.map_or_else(String::new, |u| format!("; {u}"));
+        let path = self.path.display();
+        Some(format!(
+            "{path}: LLVM bitcode: sizes are what its IR takes in the file, not what its machine \
+             code will{unread}"
+        ))
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a

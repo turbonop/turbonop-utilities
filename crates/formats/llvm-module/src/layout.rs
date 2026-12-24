@@ -678,7 +678,7 @@ pub fn owners(m: &Module<'_>) -> Vec<Option<u32>> {
             _ => None,
         });
         from(by, &mut { operands });
-        let held = b.constants.iter().flat_map(|c| c.operands());
+        let held = b.constants.iter().flat_map(super::ir::Constant::operands);
         from(by, &mut held.filter(|&v| v < b.first_local));
     }
     let locals = m.bodies.iter().flat_map(|b| &b.metadata);

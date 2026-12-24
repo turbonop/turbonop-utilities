@@ -596,6 +596,7 @@ fn zip(data: &[u8], s: &Scratch) {
 
 fn bitcode(data: &[u8], s: &Scratch) {
     use turbonop_llvm_bitcode::dump::{DumpOptions, analyze};
+    use turbonop_llvm_ir::text::{ModuleText, Style};
     let mut out = Vec::new();
     let _ = analyze(data, &DumpOptions::default(), Some("input"), &mut out);
     let opts = DumpOptions {
@@ -622,6 +623,14 @@ fn bitcode(data: &[u8], s: &Scratch) {
                 for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
                     let _ = (turbonop_llvm_ir::flow(b, n), b.successors(n).count());
+                }
+            }
+        }
+        let _ = turbonop_llvm_module::layout::regions(&bc);
+        for module in 0..bc.modules.len().min(2) {
+            for style in [Style::Assembly, Style::Names, Style::Shapes] {
+                if let Some(text) = ModuleText::new(&bc, module, style) {
+                    text.write("input", &mut |_| ());
                 }
             }
         }

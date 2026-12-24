@@ -239,6 +239,8 @@ pub fn note(objects: &[Known], format: Format) -> Option<String> {
             }
             // (A class's is its package, which its name says.)
             Format::Dex | Format::Class | Format::Jar => return None,
+            // (Its modules are what it says.)
+            Format::Bitcode => return None,
         };
         out.push(format!("{whose}: {says}"));
     }

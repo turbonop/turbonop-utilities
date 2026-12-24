@@ -275,10 +275,15 @@ fn items(
     let managed = (x.linker == crate::xref::Linker::Managed)
         .then(|| crate::clr::Assembly::of(image))
         .flatten();
-    let bytecode = match x.linker {
+    let of_its_own = match x.linker {
         crate::xref::Linker::Bytecode => {
             turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data())
                 .map(|info| crate::bytecode::codes(&info))
+                .unwrap_or_default()
+        }
+        crate::xref::Linker::Bitcode => {
+            turbonop_debuginfo::bitcode_backend::BitcodeInfo::parse(image.data())
+                .map(|info| crate::bitcode::items(&info))
                 .unwrap_or_default()
         }
         _ => turbonop_hash::Map::default(),
@@ -335,8 +340,9 @@ fn items(
             return item
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
         }
-        if x.linker == crate::xref::Linker::Bytecode && node.code {
-            return bytecode
+        let is_bitcode = x.linker == crate::xref::Linker::Bitcode;
+        if is_bitcode || x.linker == crate::xref::Linker::Bytecode && node.code {
+            return of_its_own
                 .get(&node.start)
                 .cloned()
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));

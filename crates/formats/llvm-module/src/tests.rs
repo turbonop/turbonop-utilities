@@ -34,7 +34,8 @@ fn sign_rotation() {
 #[test]
 fn names_as_llvm_writes_them() {
     assert_eq!(llvm_name('@', b"main"), "@main");
-    assert_eq!(llvm_name('@', b"a.b$c-d_e"), "@a.b$c-d_e");
+    assert_eq!(llvm_name('@', b"a.b$c-d_e"), "@\"a.b$c-d_e\"");
+    assert_eq!(llvm_name('@', b"a.bc-d_e"), "@a.bc-d_e");
     assert_eq!(llvm_name('@', b"0x"), "@\"0x\"");
     assert_eq!(llvm_name('%', b"has space"), "%\"has space\"");
     assert_eq!(llvm_name('@', b"q\"\\\x01"), "@\"q\\22\\5C\\01\"");
@@ -561,6 +562,7 @@ fn constants_of_every_kind() {
         K::GetElementPtr {
             source_type: Some(0),
             flags: 1,
+            in_range: None,
             operands: vec![0, 1]
         }
     );
@@ -569,6 +571,7 @@ fn constants_of_every_kind() {
         K::GetElementPtr {
             source_type: None,
             flags: 0,
+            in_range: None,
             operands: vec![0, 1]
         }
     );
@@ -577,6 +580,7 @@ fn constants_of_every_kind() {
         K::GetElementPtr {
             source_type: Some(0),
             flags: 1,
+            in_range: Some((64, vec![0, 16])),
             operands: vec![0]
         }
     );

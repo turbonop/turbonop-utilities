@@ -104,8 +104,6 @@ pub fn package_of(model: &Model, compiland: u32) -> Option<&str> {
 ///
 /// If none has the name, or several do: which.
 pub fn method_named<'i>(info: &'i BytecodeInfo<'_>, name: &str) -> Result<&'i Method, String> {
-    /// The most methods named in a message.
-    const NAMED: usize = 10;
     let all = &info.contents().methods;
     let answers = |whole: &str| {
         let bare = whole.split('(').next().unwrap_or(whole);
@@ -119,11 +117,28 @@ pub fn method_named<'i>(info: &'i BytecodeInfo<'_>, name: &str) -> Result<&'i Me
     if found.is_empty() {
         found = all.iter().filter(|m| answers(&m.name)).collect();
     }
-    match found[..] {
+    the_one(&found, "method", name, |m| m.name.as_str())
+}
+
+/// The one of `found`, what `name` could be (each a `what`, named as
+/// `name_of` says).
+///
+/// # Errors
+///
+/// If there is none, or several are: which.
+pub(crate) fn the_one<'i, T>(
+    found: &[&'i T],
+    what: &str,
+    name: &str,
+    name_of: impl Fn(&T) -> &str,
+) -> Result<&'i T, String> {
+    /// The most named in a message.
+    const NAMED: usize = 10;
+    match found {
         [one] => Ok(one),
-        [] => Err(format!("no method named {name}")),
+        [] => Err(format!("no {what} named {name}")),
         _ => {
-            let names: Vec<&str> = found.iter().take(NAMED).map(|m| m.name.as_str()).collect();
+            let names: Vec<&str> = found.iter().take(NAMED).map(|m| name_of(m)).collect();
             let more = found.len() - names.len();
             let more = if more > 0 {
                 format!("; and {more} more")
@@ -131,7 +146,7 @@ pub fn method_named<'i>(info: &'i BytecodeInfo<'_>, name: &str) -> Result<&'i Me
                 String::new()
             };
             Err(format!(
-                "{} methods are named {name}: {}{more}",
+                "{} {what}s are named {name}: {}{more}",
                 found.len(),
                 names.join("; ")
             ))

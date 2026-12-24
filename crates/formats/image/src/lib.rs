@@ -113,6 +113,7 @@ pub use pe::coff_section_flags;
 pub use pe::{CoffObject, PeImage};
 pub use section::{Section, SectionFlags};
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
+pub use turbonop_llvm_bitcode::is_bitcode;
 pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,

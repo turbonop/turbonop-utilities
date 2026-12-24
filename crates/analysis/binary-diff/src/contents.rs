@@ -514,7 +514,7 @@ impl Images<'_, '_, '_, '_, '_> {
             });
             return (same, size, None);
         }
-        if let Some(same) = bytecode_alike(self.code, a, ra, b, rb) {
+        if let Some(same) = alike_by_name(self.code, a, ra, b, rb) {
             let (x, y) = (a.bytes(ra, sa), b.bytes(rb, sb));
             let same = match same {
                 true if x == y => Same::Identical,
@@ -578,16 +578,14 @@ impl Images<'_, '_, '_, '_, '_> {
     }
 }
 
-/// Whether two methods, or fields, of files of bytecode are the same: by
-/// what their instructions name, or what they are declared to be, not by its
-/// number in each file's tables. `None`, of anything else.
-fn bytecode_alike(
-    code: bool,
-    a: &Side<'_, '_>,
-    ra: u64,
-    b: &Side<'_, '_>,
-    rb: u64,
-) -> Option<bool> {
+/// Whether two methods, or fields, of files of bytecode, or functions or
+/// variables of LLVM bitcode, are the same: by what their instructions name,
+/// or what they are declared to be, not by its number in each file's tables.
+/// `None`, of anything else.
+fn alike_by_name(code: bool, a: &Side<'_, '_>, ra: u64, b: &Side<'_, '_>, rb: u64) -> Option<bool> {
+    if let (Some(x), Some(y)) = (&a.bitcode, &b.bitcode) {
+        return Some(x.get(&ra)?.local == y.get(&rb)?.local);
+    }
     let (x, y) = (a.bytecode?, b.bytecode?);
     if code {
         let of = |info, at| turbonop_references::bytecode::code(info, at);

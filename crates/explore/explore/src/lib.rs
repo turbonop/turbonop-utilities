@@ -137,6 +137,7 @@ fn format_word(format: turbonop_image::Format) -> &'static str {
         Format::Dex => "dex",
         Format::Class => "class",
         Format::Jar => "jar",
+        Format::Bitcode => "llvm-bitcode",
     }
 }
 

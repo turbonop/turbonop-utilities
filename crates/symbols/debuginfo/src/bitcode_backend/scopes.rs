@@ -193,12 +193,25 @@ fn each_body<'i, 'd, T: Send>(
     turbonop_par::map_balanced(&bodies, 16, |&(o, m, b)| f(o, m, b))
 }
 
+/// Each instruction's own source location, where it has one: its file and
+/// line.
+pub(super) fn places(m: &Module<'_>, body: &FunctionBody<'_>) -> Vec<Option<(String, u32)>> {
+    let mut scopes = Scopes::new(m, body);
+    let locations = body.instructions.iter().map(|i| i.debug_loc);
+    locations
+        .map(|l| {
+            let l = l.filter(|l| l.line != 0)?;
+            let (file, _) = scopes.scope(l.scope?)?;
+            Some((scopes.path(file?).to_string(), l.line))
+        })
+        .collect()
+}
+
 /// The line of each instruction, for all it takes. What of a function's
 /// block is no instruction's, and an instruction without a line, is at the
 /// line the function is declared.
 pub(super) fn source_lines(info: &BitcodeInfo<'_>) -> SourceLines {
     let per = each_body(info, |object, m, body| {
-        let mut scopes = Scopes::new(m, body);
         let declared = body.subprogram(m);
         let mut spans: Vec<(u64, u64, String, u32)> = Vec::new();
         let Some(declared) = declared else {
@@ -216,12 +229,10 @@ pub(super) fn source_lines(info: &BitcodeInfo<'_>) -> SourceLines {
             }
         };
         let mut at = object.addr;
-        for (i, r) in body.instructions.iter().zip(info.instruction_ranges(body)) {
-            let loc = i.debug_loc.filter(|l| l.line != 0);
-            let place = loc.and_then(|l| {
-                let (file, _) = scopes.scope(l.scope?)?;
-                Some((scopes.path(file?).to_string(), l.line))
-            });
+        for (place, r) in places(m, body)
+            .into_iter()
+            .zip(info.instruction_ranges(body))
+        {
             add(at, r.start, own.clone());
             add(r.start.max(at), r.end, place.unwrap_or_else(|| own.clone()));
             at = at.max(r.end);

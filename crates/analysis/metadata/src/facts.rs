@@ -25,6 +25,8 @@ pub enum Format {
     Class,
     /// A Java archive.
     Jar,
+    /// LLVM bitcode.
+    Bitcode,
     /// Archives (static and import libraries).
     Archive,
     Other,
@@ -115,6 +117,7 @@ impl Facts {
             Some(turbonop_image::Format::Dex) => Format::Dex,
             Some(turbonop_image::Format::Class) => Format::Class,
             Some(turbonop_image::Format::Jar) => Format::Jar,
+            Some(turbonop_image::Format::Bitcode) => Format::Bitcode,
             None if coff => Format::Pe,
             None => Format::Other,
         };

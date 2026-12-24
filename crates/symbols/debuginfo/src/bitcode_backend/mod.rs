@@ -18,7 +18,10 @@
 //! debug information, each of which is one, with its functions, and the
 //! module another, with the rest.
 
+mod references;
 mod scopes;
+
+pub use references::Reference;
 
 use std::sync::OnceLock;
 
@@ -195,6 +198,19 @@ impl<'data> BitcodeInfo<'data> {
                 Some(index(contents.units.len() + i))
             }
         }
+    }
+
+    /// Where each instruction of `body`, a function of `m`, is from: its
+    /// source file and line, if it has one.
+    pub fn places(&self, m: &Module<'_>, body: &FunctionBody<'_>) -> Vec<Option<(String, u32)>> {
+        scopes::places(m, body)
+    }
+
+    /// What its objects refer to: the functions they call, and those and the
+    /// variables and aliases they use otherwise. One that a module only
+    /// declares is the one another defines, if one does.
+    pub fn references(&self) -> Vec<Reference> {
+        references::references(self)
     }
 
     pub(crate) fn recorded(&self) -> Recorded {

@@ -7,7 +7,7 @@ use turbonop_image::Format;
 use crate::sources::Source;
 
 /// The formats told apart (a COFF object's sources are a PE image's).
-pub const FORMATS: [Format; 7] = [
+pub const FORMATS: [Format; 8] = [
     Format::Pe,
     Format::Elf,
     Format::MachO,
@@ -15,6 +15,7 @@ pub const FORMATS: [Format; 7] = [
     Format::Dex,
     Format::Class,
     Format::Jar,
+    Format::Bitcode,
 ];
 
 /// A format, as [`in_format`]'s text calls it.
@@ -27,6 +28,7 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Dex => "DEX",
         Format::Class => "Java class",
         Format::Jar => "JAR",
+        Format::Bitcode => "LLVM bitcode",
     }
 }
 
@@ -37,9 +39,10 @@ pub fn format_name(format: Format) -> &'static str {
 /// Why such a file has none (its bytes are labeled by section then), if it
 /// can't have any.
 pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'static str> {
-    use Format::{Class, Coff, Dex, Elf, Jar, MachO, Pe, Wasm};
+    use Format::{Bitcode, Class, Coff, Dex, Elf, Jar, MachO, Pe, Wasm};
     Ok(match (source, format) {
         (_, Dex | Class | Jar) => return in_bytecode(source, format),
+        (_, Bitcode) => return in_bitcode(source),
 
         (Source::Sections, Pe | Coff) => "sections (.text, .rdata)",
         (Source::Sections, Elf) => "sections (.text, .rodata), if it has section headers",
@@ -126,6 +129,33 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
              namespace"
         }
         (Source::CrateOrigins, _) => "where a Rust symbol's crate is from, by its sources' path",
+    })
+}
+
+/// [`in_format`], of LLVM bitcode.
+fn in_bitcode(source: Source) -> Result<&'static str, &'static str> {
+    Ok(match source {
+        Source::Sections => "its blocks (FUNCTION_BLOCK, METADATA_BLOCK)",
+        Source::Segments => return Err("no segments: its sections"),
+        Source::Groups => return Err("none: a compiler of bitcode records no such groups"),
+        Source::Symbols => {
+            "functions and variables, and the metadata of each; the size of its IR, not of the \
+             machine code it becomes"
+        }
+        Source::RawSymbols | Source::FullSymbols => "the same as symbols",
+        Source::CompileUnits | Source::ArMembers => {
+            "its modules, by their source files; of one that several were linked into, its \
+             compile units"
+        }
+        Source::Libraries => "its modules",
+        Source::Crates => {
+            "a Rust symbol's crate, from its name; a C++ symbol's top-level namespace"
+        }
+        Source::CrateOrigins => "where a Rust symbol's crate is from, by its sources' path",
+        Source::InputFiles => "the file's name: which of several it is",
+        Source::Archs => "llvm-ir: its triple says what it will be compiled for",
+        Source::Inlines => "file:line of each span of IR, from its debug metadata (-g)",
+        Source::SourceFiles => "the file each span of IR is from, from its debug metadata (-g)",
     })
 }
 

@@ -1,7 +1,7 @@
 //! LLVM IR's instructions as an instruction set, in turbonop-isa's
 //! vocabulary: opcodes ([`IrOpcode`], a [`turbonop_isa::Opcode`]), control
 //! flow ([`flow`], a [`ControlFlow`] with basic blocks as the addresses),
-//! and [`attributes`].
+//! and [`attributes`]; and IR as text ([`text`]), as llvm-dis writes it.
 //!
 //! The modules, and their functions' bodies, decoded from bitcode, are
 //! turbonop-llvm-module's.
@@ -21,11 +21,29 @@
 //! opcode, and its control flow what its opcode is, to blocks its body
 //! has. That the opcodes and blocks are LLVM's is turbonop-llvm-module's
 //! to show (against llvm-dis).
+//!
+//! `tests/text.rs` (CI) checks that the text of each of testdata/llvm-bitcode's
+//! modules is llvm-dis's (LLVM 24), every line of it, but for what
+//! [`text`] says it leaves out; and that damaged ones' ends.
+//!
+//! # Provenance
+//!
+//! The text is written as `AsmWriter.cpp` and `Attributes.cpp` write it,
+//! metadata is numbered as `AsmWriter.cpp`'s `SlotTracker` numbers it, and
+//! the names of what debug information, attributes, and calling conventions
+//! number are LLVM's headers' (`src/text/names.rs`, which
+//! tools/llvm-bitcode/names.py makes). All as of LLVM 24 (llvm-project
+//! `c74b358f44c3`) (Apache License 2.0 with LLVM Exceptions: see
+//! LICENSE-LLVM).
 
 #![warn(missing_docs)]
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
+
+extern crate alloc;
+
+pub mod text;
 
 use turbonop_isa::{Attributes, ControlFlow, FlowKind, Target};
 use turbonop_llvm_module::{Callee, FunctionBody, Opcode};

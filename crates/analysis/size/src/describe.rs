@@ -21,8 +21,38 @@ pub fn section(format: Format, name: &str) -> Option<&'static str> {
         Format::MachO => macho_section(name),
         Format::Wasm => wasm_section(name),
         Format::Dex => dex_section(name),
+        Format::Bitcode => bitcode_section(name),
         Format::Class | Format::Jar => java_section(name),
     }
+}
+
+/// The blocks of LLVM bitcode.
+fn bitcode_section(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "wrapper" => "the header Apple's tools put before bitcode",
+        "magic" => "what the file is",
+        "IDENTIFICATION_BLOCK_ID" => "which LLVM wrote it",
+        "MODULE_BLOCK" => "the module: its functions' and variables' declarations, and settings",
+        "PARAMATTR_BLOCK_ID" | "PARAMATTR_GROUP_BLOCK_ID" => "attributes of functions and calls",
+        "TYPE_BLOCK_ID" => "the types that instructions and variables have",
+        "CONSTANTS_BLOCK" => "constants, with the variables' initial values",
+        "FUNCTION_BLOCK" => "the functions' instructions",
+        "METADATA_BLOCK" => "metadata: debug information, and what optimizers are told",
+        "METADATA_KIND_BLOCK" => "the names of the kinds of metadata",
+        "METADATA_ATTACHMENT_ID" => "which metadata is whose",
+        "VALUE_SYMTAB" => "values' names, or where each function is",
+        "STRTAB_BLOCK_ID" => "the names of functions and variables",
+        "SYMTAB_BLOCK_ID" => "the symbols, as linkers read them",
+        "BLOCKINFO_BLOCK" => "how the other blocks' records are written",
+        "GLOBALVAL_SUMMARY_BLOCK" | "FULL_LTO_GLOBALVAL_SUMMARY_BLOCK" => {
+            "what link-time optimization reads first of each function"
+        }
+        "OPERAND_BUNDLE_TAGS_BLOCK" => "the names of the kinds of operand bundles",
+        "SYNC_SCOPE_NAMES_BLOCK" => "the names of atomic instructions' scopes",
+        "USELIST_BLOCK_ID" => "the orders of values' uses",
+        "padding" => "zeros, to a multiple of four bytes",
+        _ => return None,
+    })
 }
 
 /// The items of a DEX file's map.

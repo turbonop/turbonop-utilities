@@ -136,6 +136,26 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
         ]);
         return all;
     }
+    if facts.format == Format::Bitcode {
+        all.extend([
+            "diff",
+            "symbols",
+            "about",
+            "disasm",
+            "refs",
+            "why",
+            "part",
+            "at",
+            "export",
+            "symbolize",
+            "batch",
+            "sourcefiles",
+            "budget",
+            "templates",
+            "inlines",
+        ]);
+        return all;
+    }
     let linked = facts.kind == Kind::Linked;
     // (A debug file is read as an object is.)
     let object = match facts.kind {

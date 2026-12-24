@@ -91,7 +91,8 @@ pub(crate) fn own(s: &Side<'_, '_>, wasm: Option<&Wasm<'_>>, at: u64, code: &[u8
     let of_bytecode = s
         .bytecode
         .and_then(|info| turbonop_references::bytecode::code(info, at));
-    match of_bytecode {
+    let of_bitcode = || s.bitcode.as_ref()?.get(&at).cloned();
+    match of_bytecode.or_else(of_bitcode) {
         Some(item) => item.local,
         None => read(s, wasm, at, code).0.local,
     }

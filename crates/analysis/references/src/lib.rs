@@ -11,6 +11,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod bitcode;
 pub mod bytecode;
 pub mod clr;
 pub mod compiled;

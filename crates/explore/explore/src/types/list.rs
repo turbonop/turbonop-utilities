@@ -67,7 +67,7 @@ pub(super) fn total(sizes: impl Iterator<Item = u64>) -> u64 {
 /// if it doesn't record how they are laid out.
 fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
     let layouts = crate::managed::LAYOUTS.of(debug).map(str::to_string);
-    if debug.bytecode().is_some() {
+    if debug.bytecode().is_some() || debug.bitcode().is_some() {
         return layouts;
     }
     (all.is_empty() && !debug.recorded().types)

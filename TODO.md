@@ -774,8 +774,8 @@ file and an object's embedded bitcode. What's left:
   the data layout, and module-level inline assembly's symbols, which
   need an assembler's view of the asm).
 - **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
-  (`turbonop_llvm_bitcode::dump`): a command for it, and IR as text
-  (instructions with their operands, constants, types), llvm-dis's way.
+  (`turbonop_llvm_bitcode::dump`), and IR as llvm-dis writes it
+  (`turbonop_llvm_ir::text`): commands for them.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges

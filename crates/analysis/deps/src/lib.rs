@@ -644,7 +644,9 @@ impl Loaded {
             Format::Elf => ModuleFile::Elf(Box::default()),
             Format::MachO => ModuleFile::MachO(Box::default()),
             // (Nothing asks for the modules of a file of bytecode.)
-            Format::Wasm | Format::Dex | Format::Class | Format::Jar => ModuleFile::Wasm,
+            Format::Wasm | Format::Dex | Format::Class | Format::Jar | Format::Bitcode => {
+                ModuleFile::Wasm
+            }
         };
         Self {
             map,
@@ -855,7 +857,12 @@ fn build(
         Format::Pe => ctx.pe = pe::State::new(&mut ctx, root),
         Format::Elf => ctx.elf = elf::State::new(&mut ctx),
         Format::MachO => ctx.macho = macho::State::new(&mut ctx),
-        Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+        Format::Wasm
+        | Format::Coff
+        | Format::Dex
+        | Format::Class
+        | Format::Jar
+        | Format::Bitcode => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -878,7 +885,12 @@ fn build(
             Format::MachO => macho::check(&mut ctx),
             // (What a host provides isn't a module to check; nothing loads
             // a COFF object.)
-            Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => {}
+            Format::Wasm
+            | Format::Coff
+            | Format::Dex
+            | Format::Class
+            | Format::Jar
+            | Format::Bitcode => {}
         }
     }
     ctx.graph.searched = ctx.searched();
@@ -937,7 +949,9 @@ impl Ctx<'_> {
             Format::MachO => macho::wanted(self, m),
             Format::Wasm => wasm::wanted(self, m),
             // (Nothing loads a COFF object: a root is an image.)
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Dex | Format::Class | Format::Jar | Format::Bitcode => {
+                Vec::new()
+            }
         }
     }
 
@@ -989,7 +1003,9 @@ impl Ctx<'_> {
             Format::Elf => elf::searched(self),
             Format::MachO => macho::searched(self),
             Format::Wasm => wasm::searched(self),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => Vec::new(),
+            Format::Coff | Format::Dex | Format::Class | Format::Jar | Format::Bitcode => {
+                Vec::new()
+            }
         }
     }
 
@@ -1016,7 +1032,7 @@ impl Ctx<'_> {
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
-            Format::Coff | Format::Dex | Format::Class | Format::Jar => {
+            Format::Coff | Format::Dex | Format::Class | Format::Jar | Format::Bitcode => {
                 Resolved::Other(Status::Missing { tried: Vec::new() })
             }
         }

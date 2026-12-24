@@ -130,8 +130,9 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
 }
 
 /// What is to be said of the sizes `sources` give of the parts of a file of
-/// bytecode's classes, if anything is: that a JAR's are shares of what its
-/// classes are compressed to, and what couldn't be read.
+/// bytecode's classes, or of LLVM bitcode, if anything is: that a JAR's are
+/// shares of what its classes are compressed to, that bitcode's are its
+/// IR's, and what couldn't be read.
 pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Option<String> {
     // (A class's own size, and its package's, are what they are.)
     let of_parts =
@@ -140,7 +141,9 @@ pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) ->
         return None;
     }
     let data = Mmap::open(files.image).ok()?;
-    turbonop_image::BytecodeKind::of(&data)?;
+    if turbonop_image::BytecodeKind::of(&data).is_none() && !turbonop_image::is_bitcode(&data) {
+        return None;
+    }
     Opened::open_with(files.image, None, slice).ok()?.unread()
 }
 

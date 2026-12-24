@@ -442,6 +442,9 @@ pub enum ConstantKind {
         source_type: Option<u32>,
         /// Its flags (`GEP_*` bits).
         flags: u64,
+        /// The offsets it stays in range between (`inrange`): their bit
+        /// width, and the record's words.
+        in_range: Option<(u64, Vec<u64>)>,
         /// The base and indices' value IDs.
         operands: Vec<u32>,
     },
@@ -622,6 +625,8 @@ pub struct Module<'d> {
     pub sync_scope_names: Vec<Vec<u8>>,
     /// Function bodies.
     pub bodies: Vec<FunctionBody<'d>>,
+    /// The abbreviations its functions' blocks start with.
+    pub function_info: Option<Arc<BlockInfo>>,
     /// Whether it has a summary (ThinLTO's, or full LTO's): the block ID.
     pub summary: Option<u32>,
     /// What went wrong reading it, where reading went on past it.
@@ -1456,6 +1461,7 @@ impl<'d> ModuleReader<'_, 'd> {
             .collect();
         let data = self.data;
         let info = Arc::clone(&self.pending.info);
+        let shared = Arc::clone(&info);
         // Bodies' sizes vary widely (one can be most of the module): the
         // largest are taken first, a core each. Below a few hundred
         // kilobytes, threads cost more than they save.
@@ -1475,6 +1481,7 @@ impl<'d> ModuleReader<'_, 'd> {
                 read,
             )
         };
+        self.m.function_info = Some(shared);
         for (i, b) in bodies.into_iter().enumerate() {
             if let Some(f) = b.function_index()
                 && let Some(func) = self.m.functions.get_mut(f)
@@ -1653,6 +1660,7 @@ pub(crate) fn read_constants(
                     i = 1;
                 }
                 let mut flags = 0;
+                let mut in_range = None;
                 if code == CST_CODE_CE_GEP_WITH_INRANGE_INDEX_OLD {
                     flags = op(i) & 1;
                     i += 1;
@@ -1660,7 +1668,9 @@ pub(crate) fn read_constants(
                     flags = op(i);
                     let width = op(i + 1);
                     i += 2;
-                    i += range_words(&ops, i, width);
+                    let words = range_words(&ops, i, width);
+                    in_range = Some((width, ops.get(i..i + words).unwrap_or(&[]).to_vec()));
+                    i += words;
                 } else if code == CST_CODE_CE_GEP {
                     flags = op(i);
                     i += 1;
@@ -1677,6 +1687,7 @@ pub(crate) fn read_constants(
                 K::GetElementPtr {
                     source_type,
                     flags,
+                    in_range,
                     operands,
                 }
             }

@@ -29,8 +29,8 @@
 //! # Evidence
 //!
 //! Covers the IR of every module a bitcode file holds, as listed above.
-//! Leaves out: the container (`turbonop-llvm-bitcode`'s), IR as text (llvm-dis's
-//! output is the oracle, not written here), and writing bitcode.
+//! Leaves out: the container (`turbonop-llvm-bitcode`'s), IR as text
+//! (`turbonop-llvm-ir`'s), and writing bitcode.
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -81,15 +81,17 @@ mod function;
 mod ir;
 pub mod layout;
 mod metadata;
+mod records;
 pub mod types;
 
-pub use function::{Call, Callee, FunctionBody, Instruction, Opcode, Operand};
+pub use function::{Call, Callee, DebugLoc, FunctionBody, Instruction, Local, Opcode, Operand};
 pub use ir::{
     Alias, AliasKind, Attribute, AttributeGroup, Bitcode, Comdat, Constant, ConstantKind,
     DllStorage, Function, GlobalVar, Linkage, Module, ThreadLocal, UnnamedAddr, ValueRef,
     Visibility,
 };
 pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
+pub use records::{FunctionRecords, Record};
 pub use types::{Type, TypeTable};
 
 #[cfg(test)]

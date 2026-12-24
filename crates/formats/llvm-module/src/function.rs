@@ -364,6 +364,9 @@ pub struct Instruction {
     /// Its result's type (an ID in the module's types or the body's
     /// [`extra_types`](FunctionBody::extra_types)), when known.
     pub ty: Option<u32>,
+    /// The other type it names: what `alloca` allocates, or what
+    /// `getelementptr` steps through.
+    pub named_type: Option<u32>,
     /// Where its operands are in [`FunctionBody::operands`].
     pub operands: (u32, u32),
     /// Where its record starts, in bits from its body's
@@ -422,6 +425,9 @@ pub struct FunctionBody<'d> {
     /// Where its block starts (its `ENTER_SUBBLOCK`), in bits from the
     /// stream's start.
     pub bit_offset: u64,
+    /// Where its block's header starts, after the `ENTER_SUBBLOCK`, in bits
+    /// from the stream's start.
+    pub header: u64,
     /// Its block's size, in bits: header, records, sub-blocks, and end.
     pub bits: u64,
     /// The length its header gives, in 32-bit words.
@@ -825,6 +831,7 @@ impl<'d> Reader<'_, '_, 'd> {
             block: self.block,
             value,
             ty,
+            named_type: None,
             operands: (start, len),
             offset: low32(self.at),
             bits: low32(bits),
@@ -832,6 +839,13 @@ impl<'d> Reader<'_, '_, 'd> {
         });
         if opcode.is_terminator() {
             self.block = self.block.wrapping_add(1);
+        }
+    }
+
+    /// Notes the last instruction's named type.
+    fn name_type(&mut self, ty: u32) {
+        if let Some(i) = self.body.instructions.last_mut() {
+            i.named_type = Some(ty);
         }
     }
 
@@ -971,6 +985,7 @@ impl<'d> Reader<'_, '_, 'd> {
                     None => ptr,
                 };
                 self.push(O::GetElementPtr, code, Some(ty), true, operands, bits);
+                self.name_type(source.unwrap_or_else(|| self.contained(scalar_base, 0)));
             }
             FUNC_CODE_INST_EXTRACTVAL => {
                 let mut t = pair!();
@@ -1220,6 +1235,7 @@ impl<'d> Reader<'_, '_, 'd> {
                 };
                 let ptr = self.pointer_to(ty, address_space);
                 self.push(O::Alloca, code, Some(ptr), true, operands, bits);
+                self.name_type(ty);
             }
             FUNC_CODE_INST_LOAD => {
                 let p = pair!();
@@ -1540,6 +1556,7 @@ pub(crate) fn read_body<'d>(
         body: FunctionBody {
             function,
             bit_offset: start,
+            header,
             first_local: first,
             ..FunctionBody::default()
         },
@@ -1568,6 +1585,37 @@ pub(crate) fn read_body<'d>(
 }
 
 impl FunctionBody<'_> {
+    /// What the function's value `v` names, if it's one of its own.
+    pub fn local(&self, v: u32) -> Option<Local> {
+        let i = v.checked_sub(self.first_local)?;
+        self.locals.get(i as usize).copied()
+    }
+
+    /// The constant value `v` is, if it's one of the function's own.
+    pub fn constant(&self, v: u32) -> Option<&Constant> {
+        match self.local(v)? {
+            Local::Constant(c) => self.constants.get(c as usize),
+            _ => None,
+        }
+    }
+
+    /// The type of the function's own value `v` (an argument's, from the
+    /// function's type in `m`).
+    pub fn value_type(&self, m: &Module<'_>, v: u32) -> Option<u32> {
+        match self.local(v)? {
+            Local::Argument(a) => {
+                let f = m.functions.get(self.function?)?;
+                m.types
+                    .function(f.function_type)?
+                    .1
+                    .get(a as usize)
+                    .copied()
+            }
+            Local::Constant(c) => Some(self.constants.get(c as usize)?.ty),
+            Local::Instruction(i) => self.instructions.get(i as usize)?.ty,
+        }
+    }
+
     /// How many arguments the function has.
     pub fn arguments(&self) -> usize {
         self.locals

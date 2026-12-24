@@ -63,7 +63,12 @@ pub(crate) fn read(ctx: &Ctx<'_>) -> System {
             text("System/Library/CoreServices/SystemVersion.plist").and_then(|t| macos_name(&t)),
             None,
         ),
-        Format::Wasm | Format::Coff | Format::Dex | Format::Class | Format::Jar => (None, None),
+        Format::Wasm
+        | Format::Coff
+        | Format::Dex
+        | Format::Class
+        | Format::Jar
+        | Format::Bitcode => (None, None),
     };
     System { name, machine, own }
 }

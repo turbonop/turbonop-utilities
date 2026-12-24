@@ -109,7 +109,7 @@ const pages = require(path.join(root, "pages.js"));
 /** What hexcavator answers, by its command; and what it was asked. */
 let answers = {};
 const asked = [];
-const caps = JSON.stringify([{ format: "pe", tools: ["query", "data", "why"] }]);
+const caps = JSON.stringify({ files: [{ format: "pe", kind: "linked", debug: { kind: "pdb" }, commands: ["symbols", "data", "why"] }] });
 const memento = () => {
   const m = new Map();
   return { get: (k) => m.get(k), update: (k, v) => m.set(k, v) };

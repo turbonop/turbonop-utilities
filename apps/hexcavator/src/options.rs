@@ -180,6 +180,13 @@ pub(crate) const DEBUG: OptionSpec = value(
     "its debug information: a PDB, or a file with its DWARF (default: its own, or what it names, \
      found)",
 );
+/// What every command that compares takes: what follows `--`, as an option.
+pub(crate) const BASE: OptionSpec = value(
+    &["base"],
+    "<path>",
+    "another build of it, to compare it with (as after --)",
+)
+.repeated();
 pub(crate) const BASE_DEBUG: OptionSpec = value(
     &["base-debug", "base-pdb"],
     "<path>",
@@ -262,8 +269,11 @@ pub(crate) struct Arguments {
     options: Vec<(&'static str, String)>,
     /// What isn't an option.
     pub(crate) rest: Vec<String>,
-    /// What follows `--`.
+    /// What follows `--`, or `--base` gives: the base to compare with.
     pub(crate) base: Vec<String>,
+    /// How many of `rest` came before a `--`, if one did, of a command that
+    /// takes no base.
+    pub(crate) dashes: Option<usize>,
 }
 
 impl Arguments {
@@ -285,6 +295,7 @@ impl Arguments {
                         return Err(misused("-- needs a base image"));
                     }
                 } else {
+                    out.dashes = Some(out.rest.len());
                     out.rest.extend(after);
                 }
                 break;
@@ -319,7 +330,14 @@ impl Arguments {
                     .ok_or_else(|| misused(format!("--{first} needs {}", spec.value)))?
                     .clone(),
             };
-            out.options.push((first, value));
+            if first == BASE.names[0] {
+                if value.is_empty() {
+                    return Err(misused("--base needs <path>"));
+                }
+                out.base.push(value);
+            } else {
+                out.options.push((first, value));
+            }
         }
         Ok(out)
     }
@@ -454,6 +472,7 @@ impl Arguments {
             options: self.options.clone(),
             rest: vec![image.to_string()],
             base: vec![base.to_string()],
+            dashes: None,
         }
     }
 

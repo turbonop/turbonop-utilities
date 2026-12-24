@@ -191,41 +191,135 @@ fn java() {
     );
 }
 
-/// The tools for editors to offer: Rust's only of a Rust program, and its
+/// A file of the test data, and what `info --json` says of it.
+fn described(path: &str) -> (std::path::PathBuf, serde_json::Value) {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .join(path);
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .args(["info", "--json"])
+        .arg(&p)
+        .output()
+        .unwrap();
+    let mut all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let file = all["files"][0].take();
+    assert_eq!(file["path"].as_str().unwrap(), p.to_str().unwrap());
+    (p, file)
+}
+
+fn commands(file: &serde_json::Value) -> Vec<String> {
+    let all = file["commands"].as_array().unwrap().iter();
+    all.map(|c| c.as_str().unwrap().to_string()).collect()
+}
+
+/// The commands that read a file: Rust's only of a Rust program, and its
 /// futures only with debug information (which has their types).
 #[test]
-fn rust_tools() {
-    let tools = |path: &str| -> Vec<String> {
-        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata")
-            .join(path);
-        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-            .args(["info", "--json"])
-            .arg(&p)
-            .output()
-            .unwrap();
-        let all: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let tools = all[0]["tools"].as_array().unwrap();
-        let rust = ["generics", "panics", "futures"];
-        let tools = tools.iter().filter_map(|t| t.as_str());
-        tools
-            .filter(|t| rust.contains(t))
-            .map(ToString::to_string)
-            .collect()
+fn rust_commands() {
+    let rust = |path: &str| -> Vec<String> {
+        let mut all = commands(&described(path).1);
+        all.retain(|c| ["generics", "panics", "futures"].contains(&c.as_str()));
+        all
     };
     for path in [
         "rust/shop-x86_64-windows.exe",
         "rust/shop-x86_64-linux",
         "rust/shop-wasm.wasm",
     ] {
-        assert_eq!(tools(path), ["generics", "panics", "futures"], "{path}");
+        assert_eq!(rust(path), ["generics", "panics", "futures"], "{path}");
     }
-    assert_eq!(tools("rust/shop-arm64-macos"), ["generics", "panics"]);
+    assert_eq!(rust("rust/shop-arm64-macos"), ["generics", "panics"]);
     for path in [
         "xref/xref-x64.exe",
         "wasm/module.wasm",
         "rust/enums-arm64-macos.o",
     ] {
-        assert!(tools(path).is_empty(), "{path}");
+        assert!(rust(path).is_empty(), "{path}");
     }
+}
+
+/// Each command said to read a file does, and those that aren't can't, or
+/// have nothing to say of it.
+#[test]
+fn the_commands_that_read_a_file() {
+    let mut unlisted: Vec<String> = Vec::new();
+    // (That it has none.)
+    let nothing_to_say = [
+        "dump pdb",
+        "resources",
+        "init",
+        "security",
+        "relocations",
+        "signature",
+    ];
+    for path in [
+        "four-formats/shop.exe",
+        "four-formats/shop.elf",
+        "four-formats/shop.macho",
+        "four-formats/shop.wasm",
+        "rust/shop-arm64-macos",
+        "rust/traits-bare-x86_64-linux",
+        "coff/objects.obj",
+        "coff/objects.lib",
+        "elf/names.o",
+        "elf/program.a",
+        "clr/Sample.dll",
+        "four-formats/waste-count.macho.o",
+        "four-formats/shop.pdb",
+        "four-formats/shop.macho.dwarf",
+        "zip/prefixed.zip",
+    ] {
+        let (file, said) = described(path);
+        let kind = said["kind"].as_str().unwrap().to_string();
+        let kind = kind.as_str();
+        let said = commands(&said);
+        for command in [
+            "dump pdb",
+            "dump dwarf",
+            "size",
+            "diff",
+            "symbols",
+            "refs",
+            "vtables",
+            "findings",
+            "recommend",
+            "export",
+            "resources",
+            "deps",
+            "init",
+            "security",
+            "batch",
+            "relocations",
+            "signature",
+            "types",
+            "inlines",
+            "sourcefiles",
+        ] {
+            let mut hexcavator = Command::new(env!("CARGO_BIN_EXE_hexcavator"));
+            hexcavator.args(command.split(' ')).arg(&file);
+            match command {
+                "diff" => _ = hexcavator.arg(&file),
+                // (Of anything: that nothing in it is an image.)
+                "batch" if !said.contains(&"batch".to_string()) => continue,
+                _ => {}
+            }
+            let out = hexcavator.output().unwrap();
+            // (1, of a signature: not signed.)
+            let read = out.status.code().is_some_and(|c| c <= 1);
+            let listed = said.iter().any(|c| c == command);
+            if listed {
+                let why = String::from_utf8_lossy(&out.stderr);
+                assert!(read, "{command} {path}: {why}");
+            } else if read
+                && !(kind != "linked" && nothing_to_say.contains(&command))
+                && (command, kind) != ("relocations", "linked")
+            {
+                let (out, err) = (out.stdout, out.stderr);
+                let all = String::from_utf8_lossy(&[out, err].concat()).into_owned();
+                eprintln!("{path}: {command} isn't listed, but says: {all:.200}");
+                unlisted.push(format!("{path}: {command}"));
+            }
+        }
+    }
+    assert_eq!(unlisted, [""; 0]);
 }

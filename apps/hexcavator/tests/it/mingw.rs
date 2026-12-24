@@ -70,15 +70,15 @@ fn separate_debug_file() {
     ]);
     let v: serde_json::Value = serde_json::from_str(&info).unwrap();
     assert!(
-        v[0]["debug"]["path"]
+        v["files"][0]["debug"]["path"]
             .as_str()
             .unwrap()
             .ends_with("program.debug"),
         "{v}"
     );
-    assert_eq!(v[0]["debug"]["kind"], "dwarf");
+    assert_eq!(v["files"][0]["debug"]["kind"], "dwarf");
     // (A PDB's annotations aren't DWARF's.)
-    let tools: Vec<&str> = v[0]["tools"]
+    let tools: Vec<&str> = v["files"][0]["commands"]
         .as_array()
         .unwrap()
         .iter()

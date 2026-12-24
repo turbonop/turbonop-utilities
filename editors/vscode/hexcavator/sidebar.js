@@ -1129,7 +1129,7 @@ function findSource(recorded, binary) {
 /**
  * What `hexcavator info -json` answered of one file. Throws if it couldn't
  * read the file (it says why), or if this isn't its answer; an older
- * hexcavator's, without `tools`: what every file has.
+ * hexcavator's: what every file has.
  */
 function parseCaps(out) {
   let all;
@@ -1138,14 +1138,14 @@ function parseCaps(out) {
   } catch {
     all = null;
   }
-  const caps = Array.isArray(all) ? all[0] : null;
+  const caps = all && (Array.isArray(all.files) ? all.files[0] : Array.isArray(all) ? all[0] : null);
   if (!caps) {
     throw Object.assign(new Error("hexcavator info's answer was not understood (is hexcavator.path hexcavator?)"), { unavailable: true });
   }
   if (caps.error) {
     throw new Error(caps.error);
   }
-  return Array.isArray(caps.tools) ? caps : h.capsFallback();
+  return Array.isArray(caps.commands) ? Object.assign({}, caps, { tools: h.toolsOf(caps) }) : h.capsFallback();
 }
 
 /** What hexcavator says files support, outside the sidebar's entries, by path. */

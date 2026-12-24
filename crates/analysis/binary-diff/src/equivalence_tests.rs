@@ -57,21 +57,14 @@ fn baseline() -> BTreeMap<&'static str, usize> {
 #[test]
 fn link_exes_incremental_image_is_equivalent_to_its_full_one() {
     let r = compare_to(&data("inc.exe"));
-    assert_eq!(differences(&r), baseline(), "{}", r.text(&opts()));
+    assert_eq!(
+        differences(&r),
+        baseline(),
+        "{}",
+        r.text("a".as_ref(), "b".as_ref())
+    );
     let data = r.parts.iter().find(|p| p.key == "data").unwrap();
     assert_eq!(data.lines, ["__volatile_metadata: only in a"]);
-}
-
-fn opts() -> Options {
-    Options {
-        a: data("full.exe"),
-        b: data("inc.exe"),
-        debug: [None, None],
-        map: [None, None],
-        rows: usize::MAX,
-        only: None,
-        equivalent: true,
-    }
 }
 
 /// The incremental image: its bytes, and what its PDB names.
@@ -302,7 +295,7 @@ fn link_exes_incremental_pdb_is_equivalent_to_its_full_one() {
     let r = compare(&o, turbonop_macho::SliceChoice::default()).unwrap();
     let want: BTreeMap<&'static str, usize> =
         [("globals", 2), ("publics", 2)].into_iter().collect();
-    assert_eq!(differences(&r), want, "{}", r.text(&o));
+    assert_eq!(differences(&r), want, "{}", r.text(&o.a, &o.b));
     for part in r.parts.iter().filter(|p| p.differences > 0) {
         assert!(
             part.lines.iter().all(|l| l.contains("__volatile_metadata")),
@@ -375,7 +368,11 @@ fn a_procedures_moved_address_in_a_module_is_caught() {
             bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
         }
     });
-    assert!(pdb_caught(&r, "symbols", "classify"), "{}", r.text(&opts()));
+    assert!(
+        pdb_caught(&r, "symbols", "classify"),
+        "{}",
+        r.text("a".as_ref(), "b".as_ref())
+    );
 }
 
 #[test]
@@ -390,5 +387,9 @@ fn a_publics_moved_address_is_caught() {
             bytes[off..off + 4].copy_from_slice(&v.to_le_bytes());
         }
     });
-    assert!(pdb_caught(&r, "publics", "classify"), "{}", r.text(&opts()));
+    assert!(
+        pdb_caught(&r, "publics", "classify"),
+        "{}",
+        r.text("a".as_ref(), "b".as_ref())
+    );
 }

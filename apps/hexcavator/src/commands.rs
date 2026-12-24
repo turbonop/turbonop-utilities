@@ -116,6 +116,9 @@ impl Command {
     /// Its options: those it lists, and what whatever answers in JSON takes.
     fn options(&self) -> Vec<OptionSpec> {
         let mut out = self.options.to_vec();
+        if self.compares {
+            out.insert(0, options::BASE);
+        }
         if let Some(i) = out.iter().position(|o| o.names[0] == "json") {
             out.insert(i + 1, options::XLSX);
         }

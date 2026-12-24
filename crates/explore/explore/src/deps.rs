@@ -7,6 +7,8 @@ use serde::{Serialize, Serializer};
 use turbonop_deps::process::{Process, Reason};
 use turbonop_deps::{Built, Dep, Exported, Facts, Graph, Import, ImportStatus, Need, Options};
 use turbonop_deps::{Severity, Status};
+use turbonop_image::{AnyImage, FileType, ImageView as _};
+use turbonop_mmap::Mmap;
 
 use crate::{Address, Error, Session};
 
@@ -169,6 +171,14 @@ impl Outcome {
 ///
 /// If the image can't be read, or isn't one, or `session` was cancelled.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    if let Ok(data) = Mmap::open(request.image)
+        && AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() != FileType::Linked)
+    {
+        return Err(Error::NotFound(format!(
+            "{}: not an executable or a shared library: no loader loads it",
+            request.image.display()
+        )));
+    }
     let graph = turbonop_deps::analyze(request.image, &options(session, request)?)?;
     Ok(Response {
         graph,

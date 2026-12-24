@@ -107,7 +107,7 @@ fn objects_of_an_archive_name_it_and_info_lists_them() {
     let (ok, info, err) = hexcavator(&["info", "-json", "oso-arm64"]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&info).unwrap();
-    let debug = &v[0]["debug"];
+    let debug = &v["files"][0]["debug"];
     assert_eq!(debug["kind"], "debugmap", "{v}");
     let objects: Vec<&str> = debug["objects"]
         .as_array()
@@ -118,13 +118,13 @@ fn objects_of_an_archive_name_it_and_info_lists_them() {
     assert_eq!(objects.len(), 2, "{objects:?}");
     assert!(objects.iter().any(|o| o.ends_with("program-arm64.o")));
     assert!(objects.iter().any(|o| o.ends_with("libsecond-arm64.a")));
-    let tools: Vec<&str> = v[0]["tools"]
+    let tools: Vec<&str> = v["files"][0]["commands"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t.as_str().unwrap())
         .collect();
-    assert!(tools.contains(&"dwarf"), "{tools:?}");
+    assert!(tools.contains(&"dump dwarf"), "{tools:?}");
     // hexcavator dump dwarf: each object's, in turn.
     let (ok, out, err) = hexcavator(&["dump", "dwarf", "-summary", "oso-arm64"]);
     assert!(ok, "{err}");

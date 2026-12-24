@@ -190,8 +190,60 @@ function typedPattern(typed) {
 }
 
 /**
+ * Each tool that not every file has: the command it runs, and whether it is
+ * only of a linked image ("linked"), and one with debug information
+ * ("debug").
+ */
+const NEEDS = {
+  dump: ["dump"],
+  disassemble: ["disasm", "linked"],
+  part: ["part", "linked"],
+  resources: ["resources"],
+  deps: ["deps"],
+  checksec: ["security"],
+  everythingDiff: ["diff", "linked"],
+  audit: ["security", "debug"],
+  relocations: ["relocations"],
+  init: ["init"],
+  generics: ["generics"],
+  panics: ["panics"],
+  futures: ["futures"],
+  findings: ["findings", "debug"],
+  recommend: ["recommend", "debug"],
+  why: ["why", "debug"],
+  refs: ["refs", "debug"],
+  xref: ["refs", "debug"],
+  unreachable: ["refs", "debug"],
+  vtables: ["refs", "debug"],
+  identical: ["refs", "debug"],
+  query: ["symbols", "debug"],
+  types: ["types"],
+  templates: ["types"],
+  layout: ["types"],
+  inlines: ["inlines"],
+  sourcefiles: ["sourcefiles"],
+  data: ["data", "debug"],
+  functionsDiff: ["diff", "debug"],
+  findingsDiff: ["findings", "debug"],
+  typesDiff: ["types"],
+  lenses: ["symbols", "debug"],
+  annotations: ["annotations"],
+  pdb: ["dump pdb"],
+  dwarf: ["dump dwarf"],
+};
+
+/** The tools for a file, by the `commands` hexcavator says read it, and what it is. */
+function toolsOf(info) {
+  const linked = info.kind === "linked";
+  const debug = linked && !!info.debug && info.debug.kind !== "unreadable";
+  const has = ([command, only]) => info.commands.includes(command) && (only === "debug" ? debug : only !== "linked" || linked);
+  const some = Object.keys(NEEDS).filter((id) => has(NEEDS[id]));
+  return ["report", "compare", "info", ...(info.strippable ? ["stripped"] : []), ...some];
+}
+
+/**
  * What hexcavator says a file supports (`hexcavator info -json`): its format, kind,
- * debug information, and `tools`. Without it (hexcavator couldn't say), what
+ * debug information, and `tools` (see toolsOf). Without it (hexcavator couldn't say), what
  * every file has, whatever its name or format: its size report, a
  * comparison, and what it is.
  */
@@ -913,6 +965,7 @@ module.exports = {
   withStripped,
   nameIs,
   toolsFor,
+  toolsOf,
   sidebarFor,
   argsWith,
   titleOf,

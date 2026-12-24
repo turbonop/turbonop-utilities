@@ -61,6 +61,26 @@ const IMAGE = {
   tools: ["report", "compare", "info", "dump", "deps", "resources", "relocations", "disassemble", "init", "findings", "recommend", "why", "refs", "xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "data", "functionsDiff", "findingsDiff", "typesDiff", "everythingDiff", "lenses"],
 };
 
+/** hexcavator's own answer of one (`info -json`). */
+const ANSWER = {
+  path: "/b/a.exe",
+  format: "pe",
+  kind: "linked",
+  debug: { path: "/b/a.pdb", kind: "pdb", own: false },
+  strippable: false,
+  commands: ["info", "dump pdb", "dump", "size", "diff", "symbols", "about", "disasm", "data", "refs", "why", "vtables", "part", "at", "findings", "recommend", "export", "resources", "deps", "init", "symbolize", "security", "budget", "batch", "relocations", "signature", "types", "inlines", "sourcefiles", "annotations"],
+};
+
+test("tools: by the commands that read a file, and what it is", () => {
+  const all = h.toolsOf(ANSWER);
+  assert.deepStrictEqual(IMAGE.tools.filter((id) => !all.includes(id)), []);
+  assert.ok(all.includes("pdb") && all.includes("audit") && !all.includes("stripped") && !all.includes("generics") && !all.includes("dwarf"));
+  // Without debug information, what only that says is left out.
+  const bare = h.toolsOf({ ...ANSWER, debug: null, strippable: true, commands: ANSWER.commands.filter((c) => !["dump pdb", "types", "inlines", "sourcefiles", "annotations"].includes(c)) });
+  assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "relocations", "init"]);
+  assert.deepStrictEqual(h.toolsOf({ format: "elf", kind: "object", debug: null, commands: ["info", "dump", "size", "diff", "symbols", "refs", "disasm"] }), ["report", "compare", "info", "dump"]);
+});
+
 test("a query that names a symbol exactly", () => {
   assert.strictEqual(h.nameIs("main"), "name='main'");
   assert.strictEqual(h.nameIs("`string'"), 'name="`string\'"');
@@ -503,7 +523,7 @@ async function treeTests(exe) {
 test("hexcavator missing, then found: said so in the tree, and recovered from by itself", async () => {
   const { Sidebar } = loadSidebar({ path: "/no/hexcavator" });
   const vscode = require.cache.vscode.exports;
-  const info = [{ format: "pe", tools: ["report", "compare", "info"] }];
+  const info = { files: [{ format: "pe", kind: "object", debug: null, commands: ["info", "size", "diff"] }] };
   let works = false;
   let asked = 0;
   const runHexc = async () => {
@@ -545,14 +565,14 @@ test("hexcavator missing, then found: said so in the tree, and recovered from by
 
 test("a file hexcavator can't read, and a program that isn't hexcavator", async () => {
   const { Sidebar, parseCaps } = loadSidebar({});
-  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc: async () => [{ path: "a", error: "The system cannot find the file specified." }] });
+  const sidebar = new Sidebar({ workspaceState: memento(), subscriptions: [] }, { runHexc: async () => ({ files: [{ path: "a", error: "The system cannot find the file specified." }] }) });
   const entry = sidebar.add("/b/a.exe", null);
   const items = (await sidebar.getChildren({ type: "entry", entry })).map((n) => sidebar.getTreeItem(n));
   assert.deepStrictEqual(items.map((i) => i.label), ["hexcavator can't read it", "Try Again"]);
   assert.match(items[0].description, /cannot find/);
   assert.throws(() => parseCaps("usage: something else"), (e) => e.unavailable && /not understood/.test(e.message));
   // (An older hexcavator's answer: what every file has.)
-  assert.deepStrictEqual(parseCaps([{ format: "pe" }]), h.capsFallback());
+  assert.deepStrictEqual(parseCaps([{ format: "pe", tools: ["report"] }]), h.capsFallback());
 });
 
 /** The sidebar as registered, its commands called as VS Code does, with what they opened. */
@@ -580,7 +600,7 @@ function registered(entries, answers) {
   const sidebar = sidebarModule.register(
     { subscriptions: [], workspaceState: memento() },
     {
-      runHexc: async (args) => [answers.info || { format: "pe", tools: IMAGE.tools }],
+      runHexc: async (args) => ({ files: [answers.info || ANSWER] }),
       pickBinary: async () => answers.open && { fsPath: answers.open },
       openTable: async (title, args, options) => did.tables.push({ title, args, options }),
     }
@@ -654,7 +674,7 @@ test("Query Symbols, from the Command Palette and on a binary", async () => {
   await run("hexcavator.query");
   assert.strictEqual(did.tables.length, 0);
   // Without debug information: said so.
-  ({ run, did } = registered([["/b/a.exe", null]], { info: { format: "pe", tools: ["report", "compare", "info"] } }));
+  ({ run, did } = registered([["/b/a.exe", null]], { info: { ...ANSWER, debug: null } }));
   await run("hexcavator.query");
   assert.match(did.messages[0], /debug information/);
   assert.strictEqual(did.tables.length, 0);

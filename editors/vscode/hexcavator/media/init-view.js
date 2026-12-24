@@ -1,9 +1,9 @@
 // The Initialization page: what runs when a binary is loaded, before its
-// main (hexcavator init -json), as a list in the order it runs: each phase (TLS
+// main (hexcavator init --json), as a list in the order it runs: each phase (TLS
 // callbacks, the entry point, the CRT's lists, .init_array, ...) with its
 // functions, closed to begin, each opening to what it calls (given with the
-// list: hexcavator init -calls), and what those call, asked of hexcavator as they're
-// opened (hexcavator init -callees). A function whose source is
+// list: hexcavator init --calls), and what those call, asked of hexcavator as they're
+// opened (hexcavator init --callees). A function whose source is
 // known opens there (double-click); its context menu disassembles it, says
 // why it's there, and what refers to it.
 "use strict";
@@ -194,7 +194,7 @@
       state.data = m.data;
       // Closed, to begin (a program may have thousands of initializers),
       // with what each listed function calls given with it (hexcavator init
-      // -calls): asked of hexcavator only further down.
+      // --calls): asked of hexcavator only further down.
       state.callees.clear();
       state.asked.clear();
       state.open.clear();

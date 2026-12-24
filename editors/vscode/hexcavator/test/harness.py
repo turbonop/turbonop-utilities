@@ -263,7 +263,7 @@ setTimeout(function () {{ {then} }}, 50);</script>
 </body></html>"""
 
 
-# hexcavator's path (main sets it), and each file's tools, as `hexcavator info -json`
+# hexcavator's path (main sets it), and each file's tools, as `hexcavator info --json`
 # says them (the extension gives every page its file's).
 EXE = None
 TOOLS = {}
@@ -274,7 +274,7 @@ def tools_of(file):
     if EXE is None or not os.path.exists(file):
         return None
     if file not in TOOLS:
-        info = subprocess.run([EXE, "info", "-json", file], capture_output=True, text=True)
+        info = subprocess.run([EXE, "info", "--json", file], capture_output=True, text=True)
         TOOLS[file] = None
         if info.returncode == 0:
             lib = os.path.join(os.path.dirname(HERE), "lib", "hexcavator.js")
@@ -367,7 +367,7 @@ def main():
     shots = sys.argv[4] if len(sys.argv) > 4 else None
     shot = (lambda name: os.path.join(shots, name + ".png")) if shots else (lambda name: None)
     policy_checks()
-    report = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "20", "-json", image)
+    report = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "20", "--json", image)
     # (The page opens as a tree: the map checks switch to the treemap.)
     to_map = "document.querySelectorAll('.segmented')[1].firstChild.click();"
     dom = render({"kind": "report", "file": image, "report": report}, to_map, shot=shot("treemap"))
@@ -422,7 +422,7 @@ def main():
         " code.click(); setTimeout(function () { var b = document.querySelector('td.acts .act'); if (b) b.click(); }, 600); }, 100);"
     )
     module = os.path.join(REPO, "testdata", "wasm", "module.wasm")
-    wasm = hexcavator(exe, "size", "-d", "sections,symbols", "-json", module)
+    wasm = hexcavator(exe, "size", "-d", "sections,symbols", "--json", module)
     dom = render({"kind": "report", "file": module, "report": wasm}, zoom_then_click, vscode=True)
     assert 'class="act"' in dom, "disassemble buttons"
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
@@ -455,7 +455,7 @@ def main():
     assert dom.count('class="arc') >= len(top), "sunburst arcs"
     # The tree: a row per section, closed; open the first (by its twisty),
     # then the second by the keyboard (down, right).
-    tree_report = hexcavator(exe, "size", "-d", "sections,compileunits,symbols", "-n", "20", "-json", image)
+    tree_report = hexcavator(exe, "size", "-d", "sections,compileunits,symbols", "-n", "20", "--json", image)
     sections = tree_report["total"]["children"]
     to_tree = "document.querySelectorAll('.segmented')[1].lastChild.click();"
     dom = render({"kind": "report", "file": image, "report": tree_report})
@@ -495,16 +495,16 @@ def main():
         sel = re.search(r'<tr class="selected[^"]*"[^>]*data-key="([^"]*)"', dom)
         assert sel and html.unescape(sel.group(1)).split("\u0000") == sym_path, "goto in the tree selects the symbol"
     # A diff: growth and shrinkage are colored.
-    diff = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "20", "-json", image, "--", other)
+    diff = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "20", "--json", image, "--", other)
     dom = render({"kind": "report", "file": image, "base": other, "report": diff}, to_map, shot=shot("diff"))
     assert ("grows" in dom) or ("shrinks" in dom), "diff colors"
     assert "grew" in dom, "diff legend"
-    findings = hexcavator(exe, "findings", "-json", image)
+    findings = hexcavator(exe, "findings", "--json", image)
     dom = render({"kind": "findings", "file": image, "findings": findings}, shot=shot("findings"))
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:
         assert f"<h2>{heading}</h2>" in dom, heading
     # The build changes (hexcavator recommend), first, each with its saving.
-    recs = hexcavator(exe, "recommend", "-json", "-n", "0", image)
+    recs = hexcavator(exe, "recommend", "--json", "-n", "0", image)
     # (Its duplicated variables are Duplicate data's: not listed twice, nor
     # counted twice.)
     dup = {"kind": "duplicates", "advice": "define 3 variables once", "saving": 1000000, "examples": []}
@@ -546,7 +546,7 @@ def main():
     # The Stripped box: for a format a strip takes something from, as the
     # setting is; unchecked, it asks for the whole file.
     elf = os.path.join(os.path.dirname(HERE), "..", "..", "..", "testdata", "elf", "program-x86_64-linux-gnu")
-    stripped_table = hexcavator(exe, "size", "-stripped", "-table", elf)
+    stripped_table = hexcavator(exe, "size", "--stripped", "--table", elf)
     msg = {"kind": "report", "file": elf, "table": stripped_table, "levels": ["symbols"], "format": "elf", "tools": [], "stripped": True, "strippable": True}
     dom = render(msg, "document.querySelector('label.stripped input').click();", vscode=True)
     assert re.search(r'<label class="toggle stripped"[^>]*><input type="checkbox"', dom), "the Stripped box"
@@ -563,7 +563,7 @@ def main():
     assert re.search(r'<div id="loading" role="status" aria-live="polite" hidden', dom), "hidden once loaded"
     # From hexcavator's table (every label of every symbol at once): grouped here
     # by the chips, without asking the extension to run hexcavator again.
-    table = hexcavator(exe, "size", "-table", image)
+    table = hexcavator(exe, "size", "--table", image)
     dom = render(
         {"kind": "report", "file": image, "table": table, "levels": ["symbols"], "format": "pe", "tools": []},
         "document.querySelector('.gchip[data-id=\"sections\"]').click();",
@@ -571,7 +571,7 @@ def main():
     )
     posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
     assert '"local":true' in posted, "regrouped here"
-    want = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "0", "-json", image)
+    want = hexcavator(exe, "size", "-d", "sections,symbols", "-n", "0", "--json", image)
     for c in want["total"]["children"]:
         assert html.escape(c["name"]) in dom, "a section row: " + c["name"]
     assert "by sections" in dom, "grouped by section"
@@ -585,14 +585,14 @@ def main():
     posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
     assert '"sources":["sourcefiles","symbols"]' in posted and '"local":true' not in posted, "asked for the source files' table"
     # Given it: grouped by source file, then symbol.
-    sources_table = hexcavator(exe, "size", "-table", "-d", "sourcefiles,symbols", image)
+    sources_table = hexcavator(exe, "size", "--table", "-d", "sourcefiles,symbols", image)
     dom = render({"kind": "report", "file": image, "table": sources_table, "levels": ["sourcefiles", "symbols"], "format": "pe", "tools": []}, vscode=True)
-    want = hexcavator(exe, "size", "-d", "sourcefiles", "-n", "0", "-json", image)
+    want = hexcavator(exe, "size", "-d", "sourcefiles", "-n", "0", "--json", image)
     files = [c["name"] for c in want["total"]["children"] if not c["name"].startswith("[")]
     assert files and all(html.escape(f) in dom for f in files[:5]), "source file rows"
     # Every symbol, ungrouped (the page's first view): only the rows in view
     # are drawn, the rest spacers.
-    flat = hexcavator(exe, "size", "-d", "symbols", "-n", "0", "-json", image)
+    flat = hexcavator(exe, "size", "-d", "symbols", "-n", "0", "--json", image)
     count = len(flat["total"]["children"])
     dom = render({"kind": "report", "file": image, "report": flat}, shot=shot("symbols"))
     drawn = dom.count('role="row"')
@@ -646,9 +646,9 @@ def sources_checks(exe, shot):
     config = config_text(RULES)
     levels = ["kind", "compileunits", "symbols", "sections"]
     size = lambda *a: hexcavator(exe, "size", *a)
-    table = size("-table", "-d", ",".join(levels), "-config-text", config, elf)
-    want = size("-json", "-n", "0", "-d", ",".join(levels), "-config-text", config, elf)["total"]
-    listed = size("-list-sources", "-json", "-config-text", config)
+    table = size("--table", "-d", ",".join(levels), "--config-text", config, elf)
+    want = size("--json", "-n", "0", "-d", ",".join(levels), "--config-text", config, elf)["total"]
+    listed = size("--list-sources", "--json", "--config-text", config)
     sources = {"builtIn": listed["sources"], "custom": [dict(listed["custom"][0], own=True)], "config": "C:\\x\\rules.bloaty"}
     message = {"kind": "report", "file": elf, "table": table, "levels": levels, "format": "elf", "sources": sources}
     show = lambda then="", more=None, name=None: render(dict(message, **(more or {})), then, vscode=True, shot=shot(name) if name else None)
@@ -693,16 +693,16 @@ def sources_checks(exe, shot):
     dom = show("var c = document.querySelector('.gchip[data-id=\"sections\"]'); c.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }));")
     assert last(dom)["sources"] == ["kind", "compileunits", "sections", "symbols"], last(dom)
     # A filter, sent; one hexcavator refuses, said below it, the report kept.
-    wrong = subprocess.run([exe, "size", "-source-filter=(", elf], capture_output=True, text=True).stderr
+    wrong = subprocess.run([exe, "size", "--source-filter=(", elf], capture_output=True, text=True).stderr
     enter = "var f = document.getElementById('sourcefilter'); f.value = '('; f.dispatchEvent(new Event('input')); f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); "
     dom = show(openly + enter + f"window.postMessage({json.dumps({'kind': 'failed', 'message': wrong, 'filter': '('})}, '*');", name="sources-filter")
     assert {"command": "filter", "filter": "("} in posted_by(dom), posted_by(dom)
     assert re.search(r'<pre class="problem" role="alert">[^<]*unclosed group', dom) and 'class="box' not in dom and f">{len(want['children'])} rows<" in dom, "a bad filter"
-    filtered = size("-table", "-d", ",".join(levels), "-config-text", config, "-source-filter=shop", elf)
+    filtered = size("--table", "-d", ",".join(levels), "--config-text", config, "--source-filter=shop", elf)
     dom = show(openly, {"table": filtered, "filter": "shop"})
     assert "left out: " + size_text(filtered["filtered"]["file"]) in dom and 'value="shop"' in dom, "a filter's report"
     # Defined here: its effect shown as it is typed, by hexcavator.
-    preview = size("-table", "-d", "sections,(new)", "-config-text", config_text(dict(RULES, name="(new)")), elf)
+    preview = size("--table", "-d", "sections,(new)", "--config-text", config_text(dict(RULES, name="(new)")), elf)
     make = "Array.from(document.querySelectorAll('#options button')).find(function (b) { return b.textContent === '%s'; }).click(); "
     fill = "".join(
         f"var i = document.querySelector({json.dumps(sel)}); i.value = {json.dumps(v)}; i.dispatchEvent(new Event('{ev}')); "
@@ -721,14 +721,14 @@ def sources_checks(exe, shot):
     assert sent == [{"command": "define", "was": None, "source": dict(RULES, name="kind2")}], sent
     assert posted_by(dom)[-2]["command"] == "preview" and posted_by(dom)[-2]["source"] == dict(RULES, name="kind2"), posted_by(dom)[-2]
     # Several files, by which: more of them than one, so no symbol opens.
-    both = size("-table", "-d", "inputfiles,symbols", elf, other)
+    both = size("--table", "-d", "inputfiles,symbols", elf, other)
     more = {"table": both, "levels": ["inputfiles", "symbols"], "more": [other], "given": {"map": "C:\\x\\a.map"}}
     dom = show(openly + expand, more, name="sources-files")
     assert "+ 1 more" in dom and "shop-v2.elf</li>" not in dom and "a.map" in dom, "the files"
     assert 'class="act"' not in dom, "a symbol of which file?"
     # Where each symbol is, once asked for; sorted by it, the rest last.
-    plain = size("-table", elf)
-    where = size("-addresses", elf)
+    plain = size("--table", elf)
+    where = size("--addresses", elf)
     flat_page = {"table": plain, "levels": ["symbols"]}
     tick = "document.querySelector('label.addresses input').click(); "
     dom = show(tick, flat_page)
@@ -751,7 +751,7 @@ def share_checks(exe, shot):
         ("compileunits,sections,symbols", ".text", {"kind": "object", "within": ".text", "withinKind": "section"}),
     ]:
         for base in [None, elf]:
-            table = hexcavator(exe, "size", "-table", "-d", levels, *([newer, "--", base] if base else [elf]))
+            table = hexcavator(exe, "size", "--table", "-d", levels, *([newer, "--", base] if base else [elf]))
             dom = render({"kind": "report", "file": newer if base else elf, "base": base, "table": table, "levels": levels.split(",")}, open_part % name, vscode=True)
             sent = posted_by(dom)[-1]
             assert sent["command"] == "ask" and ask.items() <= sent.items() and sent.get("both", False) == bool(base) and sent["within"].startswith(".") and sent["part"], sent
@@ -808,10 +808,10 @@ def types_checks(exe, image, shot):
     sorted by name; filtered as typed (asked again); a double click asks
     for the layout. The Layout page: by offset, a member that is a
     structure opens to show its own."""
-    first = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", image)
+    first = hexcavator(exe, "types", "--json", "-n", "200", "--from", "0", "--sort", "name", "--owned", image)
     names = [t["name"] for t in first["types"]]
     assert names == sorted(names, key=lambda n: (n.lower(), n)), "by name"
-    filtered = hexcavator(exe, "types", "-json", "-n", "200", "-from", "0", "-sort", "name", "-owned", "-filter", "except", image)
+    filtered = hexcavator(exe, "types", "--json", "-n", "200", "--from", "0", "--sort", "name", "--owned", "--filter", "except", image)
     pages = {"page:": first, "page:except": filtered}
     message = {"kind": "types", "file": image}
     dom = render(None, shot=shot("types"), html_page=types_page(message, pages=pages))
@@ -844,9 +844,9 @@ def types_checks(exe, image, shot):
     assert '"filter":"except"' in posted, "the filter asked of hexcavator"
     assert '"command":"layout"' in posted, "layout asked for"
     # The layout: EHExceptionRecord's params (a structure) opens.
-    layout = hexcavator(exe, "types", "-layout", "EHExceptionRecord", "-json", image)
+    layout = hexcavator(exe, "types", "--layout", "EHExceptionRecord", "--json", image)
     member = next(p for p in layout["parts"] if p["name"] == "params")
-    inner = hexcavator(exe, "types", "-expand", str(member["expand"]), "-json", image)
+    inner = hexcavator(exe, "types", "--expand", str(member["expand"]), "--json", image)
     offsets = [p["offset"] for p in layout["parts"]]
     assert offsets == sorted(offsets), "by offset"
     dom = render(
@@ -866,7 +866,7 @@ def types_checks(exe, image, shot):
     # A Rust enum: its discriminant, then its variants, each one's members
     # below it.
     enums = os.path.join(REPO, "testdata", "rust", "enums-x86_64-linux")
-    layout = hexcavator(exe, "types", "-layout", "enums::Shape", "-json", enums)
+    layout = hexcavator(exe, "types", "--layout", "enums::Shape", "--json", enums)
     dom = render(
         None,
         shot=shot("enumlayout"),
@@ -896,7 +896,7 @@ def diff_checks(exe, shot):
     repo = REPO
     new = os.path.join(repo, "testdata", "diff", "diff-v2.exe")
     old = os.path.join(repo, "testdata", "diff", "diff-v1.exe")
-    report = hexcavator(exe, "size", "-d", "symbols", "-n", "0", "-json", new, "--", old)
+    report = hexcavator(exe, "size", "-d", "symbols", "-n", "0", "--json", new, "--", old)
     message = {"kind": "report", "file": new, "base": old, "report": report}
     dom = render(message, shot=shot("difftree"))
 
@@ -932,7 +932,7 @@ def diff_checks(exe, shot):
 
     # From hexcavator's diff table (what the extension sends): the same marks,
     # grouped here by the chips, and filtered by what happened.
-    table = hexcavator(exe, "size", "-table", new, "--", old)
+    table = hexcavator(exe, "size", "--table", new, "--", old)
     tmessage = {"kind": "report", "file": new, "base": old, "table": table, "levels": ["symbols"], "format": "pe", "tools": []}
     dom = render(tmessage, vscode=True)
     for name, want in [("added_fn(int)", "added"), ("removed_fn(int)", "removed"), ("transform(int)", "grew"), ("g_removed_table", "removed")]:
@@ -977,9 +977,9 @@ def build_checks(exe, shot):
     and the objects, grouped by library and filtered as typed."""
     repo = REPO
     image = os.path.join(repo, "testdata", "types", "types.exe")
-    report = hexcavator(exe, "security", "-audit", "-json", image)["files"][0]
+    report = hexcavator(exe, "security", "--audit", "--json", image)["files"][0]
     builds = report["audit"]["builds"]
-    unsigned = json.loads(subprocess.run([exe, "signature", "-json", image], capture_output=True, text=True).stdout)["files"][0]
+    unsigned = json.loads(subprocess.run([exe, "signature", "--json", image], capture_output=True, text=True).stdout)["files"][0]
     message = {"kind": "build", "file": image, "report": report, "signature": unsigned}
     page = lambda then="": types_page(message, then, script="buildinfo-view.js")
     dom = render(None, shot=shot("buildinfo"), html_page=page())
@@ -994,7 +994,7 @@ def build_checks(exe, shot):
     assert '<p class="none">Every object' not in dom, "no claim without records"
     # A file's version details, at the top of the section.
     versioned = os.path.join(repo, "testdata", "sizebench", "bin", "SizeBenchV2.AnalysisEngine.Tests.CodePageWin32Rsrc.dll")
-    vsig = json.loads(subprocess.run([exe, "signature", "-json", versioned], capture_output=True, text=True).stdout)["files"][0]
+    vsig = json.loads(subprocess.run([exe, "signature", "--json", versioned], capture_output=True, text=True).stdout)["files"][0]
     dom = render(None, html_page=types_page({"kind": "build", "file": versioned, "report": report, "signature": vsig}, script="buildinfo-view.js"))
     assert "TODO: &lt;Company name&gt;" in dom and "Product version" in dom, "version details"
     assert "/DYNAMICBASE" in dom, "a check's detail"
@@ -1032,7 +1032,7 @@ def build_checks(exe, shot):
     # details open), each signature (the nested one too).
     signed = os.path.join(repo, "testdata", "signature", "signed.exe")
     root = os.path.join(repo, "testdata", "signature", "test-root.cer")
-    sig = hexcavator(exe, "signature", "-json", "-root", root, signed)["files"][0]
+    sig = hexcavator(exe, "signature", "--json", "--root", root, signed)["files"][0]
     dom = render(
         None,
         shot=shot("signature"),
@@ -1071,7 +1071,7 @@ def deps_checks(exe, shot):
     library's exports, asked for and shown."""
     pe = os.path.join(REPO, "testdata", "deps", "pe")
     image = os.path.join(pe, "app", "app.exe")
-    asked = lambda *more: json.loads(subprocess.run([exe, "deps", "-json", "-sysroot", os.path.join(pe, "windows"), *more, image], capture_output=True, text=True).stdout)
+    asked = lambda *more: json.loads(subprocess.run([exe, "deps", "--json", "--sysroot", os.path.join(pe, "windows"), *more, image], capture_output=True, text=True).stdout)
     graph = asked()
     message = {"kind": "deps", "file": image, "graph": graph}
     page = lambda then="", message=message: types_page(message, then, script=["table.js", "deps-view.js"])
@@ -1096,14 +1096,14 @@ def deps_checks(exe, shot):
     rows = re.findall(r'<tr data-key="[^"]*"[^>]*>.*?<span class="label">([^<]*)</span>', dom, re.S)
     assert rows and all("apihost" in html.unescape(r) or r in ("kernel32.dll", "helper.dll") for r in rows), rows
     assert not any("gone" in r for r in rows), rows
-    # A library's own: asked for again with -system.
+    # A library's own: asked for again with --system.
     dom = render(None, html_page=page("document.getElementById('system').click();"))
     assert '"command":"refresh","system":true' in posted_of(dom), posted_of(dom)
     # The libraries, each once: what their files say is asked for, then shown.
     libraries = "document.querySelector('[data-view=libraries]').click();"
     dom = render(None, html_page=page(libraries))
     assert '"command":"refresh","system":false,"facts":true' in posted_of(dom), posted_of(dom)
-    whole = dict(message, graph=asked("-modules"))
+    whole = dict(message, graph=asked("--modules"))
     dom = render(None, shot=shot("deps-libraries"), html_page=page(libraries, whole))
     rows = re.findall(r'<tr[^>]*data-module="(\d+)"', dom)
     assert sorted(map(int, rows)) == list(range(len(graph["modules"]))), rows
@@ -1124,7 +1124,7 @@ def deps_checks(exe, shot):
     # A library's exports, beside what's imported from it: asked for, then
     # shown, those used first.
     helper = next(m for m in graph["modules"] if m["name"] == "helper.dll")
-    exports = asked("-exports", helper["path"])
+    exports = asked("--exports", helper["path"])
     assert exports["module"] == helper["id"], exports["module"]
     answer = json.dumps(dict(exports, kind="exports"))
     click = f"document.querySelectorAll('tr[data-key] .label').forEach(function (l) {{ if (l.textContent === 'helper.dll') l.closest('tr').dispatchEvent(new MouseEvent('click', {{ bubbles: true }})); }});"
@@ -1151,7 +1151,7 @@ def deps_checks(exe, shot):
     # A saved graph: nothing is asked of the files it names; compared, each
     # difference is a row.
     kept = os.path.join(REPO, "testdata", "deps", "saved-graph.json")
-    read = lambda *more: json.loads(subprocess.run([exe, "deps", "-json", *more], capture_output=True, text=True, encoding="utf-8").stdout)
+    read = lambda *more: json.loads(subprocess.run([exe, "deps", "--json", *more], capture_output=True, text=True, encoding="utf-8").stdout)
     dom = render(None, html_page=page(libraries, dict(message, file=kept, graph=read(kept))))
     assert "Saved graph" in text_of(dom) and '"command":"refresh"' not in posted_of(dom), posted_of(dom)
     assert 'data-command="saveGraph"' in dom and 'data-command="pickDirectory"' not in dom, "what needs files"
@@ -1247,21 +1247,21 @@ def managed_checks(exe, shot):
     image = os.path.join(REPO, "testdata", "clr", "Sample.dll")
     text = lambda dom: html.unescape(re.sub("<[^>]+>", " ", without_scripts(dom)))
     # Every symbol, by section.
-    report = hexcavator(exe, "size", "-d", "sections,symbols", "-json", image)
+    report = hexcavator(exe, "size", "-d", "sections,symbols", "--json", image)
     dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
     assert ".text" in text(dom), "the Symbols page"
     # Its types: a size only where it is recorded.
-    types = hexcavator(exe, "types", "-json", "-n", "200", "-sort", "name", "-owned", image)
+    types = hexcavator(exe, "types", "--json", "-n", "200", "--sort", "name", "--owned", image)
     dom = render(None, shot=shot("managed-types"), html_page=types_page({"kind": "types", "file": image}, pages={"page:": types}))
     assert "Sample.Circle" in text(dom) and "the runtime decides" in text(dom), "the Types page"
     for name, row in (("Sample.Circle", ["?", "8", "radius", "float64"]), ("Sample.Union", ["0", "4", "I", "int32"])):
-        layout = hexcavator(exe, "types", "-layout", name, "-json", image)
+        layout = hexcavator(exe, "types", "--layout", name, "--json", image)
         dom = render(None, html_page=types_page({"kind": "layout", "file": image, "layout": layout}, script="layout-view.js"))
         rows = [text(r).split() for r in re.findall(r"<tr[^>]* data-row=[^>]*>.*?</tr>", dom, re.S)]
         assert row in rows, f"{name}: {rows}"
         assert ("the runtime decides" in text(dom)) == (name == "Sample.Circle"), name
     # A method's IL, in each mode: its handlers above it, its locals named.
-    listing = hexcavator(exe, "disasm", "-json", image, "Sample.Code::Exceptions")
+    listing = hexcavator(exe, "disasm", "--json", image, "Sample.Code::Exceptions")
     for mode in ("raw", "blocks", "source", "graph"):
         message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
         # (The heading is above the listing, or the graph, not under it.)
@@ -1276,14 +1276,14 @@ document.getElementById('posted').textContent = b[0].className + (below ? ' abov
         if mode == "raw":
             assert "argument 0 = " in text(dom), "an argument named"
     # What it can't answer, said.
-    findings = hexcavator(exe, "findings", "-json", image)
-    recs = hexcavator(exe, "recommend", "-json", image)
+    findings = hexcavator(exe, "findings", "--json", image)
+    recs = hexcavator(exe, "recommend", "--json", image)
     dom = render({"kind": "findings", "file": image, "findings": findings, "recommendations": recs})
     assert "made as a .NET assembly runs" in text(dom), "the Size Reduction page"
-    relocations = hexcavator(exe, "relocations", "-json", image)
+    relocations = hexcavator(exe, "relocations", "--json", image)
     dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
     assert "native entry stub" in text(dom), "the Relocations page"
-    init = hexcavator(exe, "init", "-json", "-calls", image)
+    init = hexcavator(exe, "init", "--json", "--calls", image)
     dom = render(None, html_page=init_page({"kind": "init", "file": image, "data": init}, {}))
     assert "type initializers" in text(dom), "the Initialization page"
 
@@ -1322,18 +1322,18 @@ def bytecode_checks(exe, shot):
 
 def init_checks(exe, shot):
     """The Initialization page: the phases in order, closed, with what each
-    function calls given with them (hexcavator init -calls: nothing asked of hexcavator
+    function calls given with them (hexcavator init --calls: nothing asked of hexcavator
     to open one); a callee opened further (asked of hexcavator); the program's
     own code last; and a long tree that keeps its scroll while callees
     arrive."""
     image = os.path.join(REPO, "testdata", "init", "init.exe")
-    data = hexcavator(exe, "init", "-json", "-calls", image)
+    data = hexcavator(exe, "init", "--json", "--calls", image)
     # (What a click a level further opens, as hexcavator would answer.)
     answers = {}
     for f in [e for p in data["phases"] for e in p["entries"]] + [data["main"]]:
         for c in f.get("calls") or []:
             if str(c["node"]) not in answers:
-                answers[str(c["node"])] = hexcavator(exe, "init", "-json", "-callees", str(c["node"]), image)
+                answers[str(c["node"])] = hexcavator(exe, "init", "--json", "--callees", str(c["node"]), image)
     message = {"kind": "init", "file": image, "data": data}
 
     def shown(dom):
@@ -1592,7 +1592,7 @@ def relocations_checks(exe, shot):
     """The Relocations page: libptrs.so's (testdata/linkopts), its tables and
     breakdowns as cards, sortable; and the page of an image with none."""
     image = os.path.join(REPO, "testdata", "linkopts", "libptrs.so")
-    report = hexcavator(exe, "relocations", "-json", "-n", "0", image)
+    report = hexcavator(exe, "relocations", "--json", "-n", "0", image)
     message = {"kind": "relocations", "file": image, "report": report}
     dom = render(None, shot=shot("relocations"), html_page=types_page(message, script=["table.js", "relocations-view.js"]))
     # A symbol's name is a link to it, with a symbol's context menu; what is
@@ -1607,7 +1607,7 @@ def relocations_checks(exe, shot):
     for want in ["Relocations", "Tables", ".rela.dyn", "By type", "R_X86_64_RELATIVE", "By section", ".data.rel.ro", "By what each patches", "color_names", "vtable for Shape", "Pointer tables"]:
         assert want in dom, f"the Relocations page lacks {want!r}"
     assert dom.count("<details") >= 6, "the Relocations page's cards"
-    none = hexcavator(exe, "relocations", "-json", os.path.join(REPO, "testdata", "linkopts", "funcs-plain"))
+    none = hexcavator(exe, "relocations", "--json", os.path.join(REPO, "testdata", "linkopts", "funcs-plain"))
     dom = render(None, html_page=types_page({"kind": "relocations", "file": "funcs-plain", "report": none}, script=["table.js", "relocations-view.js"]))
     assert "No relocations" in dom, "the Relocations page of an image with none"
 
@@ -1617,7 +1617,7 @@ def resources_checks(exe, shot):
     for), filtered as typed; a dialog drawn from its template; an icon
     group's images; version information as a table."""
     image = os.path.join(REPO, "testdata", "resources", "resources.exe")
-    listed = hexcavator(exe, "resources", "-json", image)
+    listed = hexcavator(exe, "resources", "--json", image)
     message = {"kind": "resources", "file": image, "list": listed}
 
     def page(id=None):
@@ -1625,7 +1625,7 @@ def resources_checks(exe, shot):
         delivered."""
         then = ""
         if id:
-            item = hexcavator(exe, "resources", "-json", "-show", id, image)
+            item = hexcavator(exe, "resources", "--json", "--show", id, image)
             then = (f"document.querySelector('tr.res[data-id=\"{id}\"]').click();"
                     f"window.postMessage({{kind: 'item', item: {json.dumps(item)}}}, '*');")
         return types_page(message, then, script="resources-view.js")
@@ -1659,8 +1659,8 @@ def resources_checks(exe, shot):
 def table_checks(exe, image, shot):
     """Tools' output as tables: the unreachable list (sizes sortable,
     names that open), and a query with its query to edit."""
-    unreachable = hexcavator(exe, "refs", "-json", "-unreachable", "-n", "0", image)
-    message = {"kind": "table", "title": "Unreachable Code and Data", "file": image, "debug": True, "command": "hexcavator refs -unreachable", "json": unreachable}
+    unreachable = hexcavator(exe, "refs", "--json", "--unreachable", "-n", "0", image)
+    message = {"kind": "table", "title": "Unreachable Code and Data", "file": image, "debug": True, "command": "hexcavator refs --unreachable", "json": unreachable}
     dom = render(None, shot=shot("table"), html_page=table_page(message))
     rows = len(unreachable["unreachable"])
     assert f"{rows} rows" in dom, "the row count"
@@ -1680,7 +1680,7 @@ def table_checks(exe, image, shot):
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"command":"inspect"' in html.unescape(posted.group(1)), "inspect"
     # A query: its box, and Enter runs it.
-    query = hexcavator(exe, "symbols", "-json", image, "group by library")
+    query = hexcavator(exe, "symbols", "--json", image, "group by library")
     qmessage = {"kind": "table", "title": "Query", "file": image, "debug": True, "query": "group by library", "command": "hexcavator symbols", "json": query}
     dom = render(None, shot=shot("query"), html_page=table_page(qmessage, "var q = document.getElementById('query'); q.value = 'kind=data'; q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));"))
     assert 'id="query"' in dom, "the query box"
@@ -1713,7 +1713,7 @@ def table_checks(exe, image, shot):
     # Functions compared: a removed one (and an old name) opens in the base
     # build, the others in the new.
     new, old = (os.path.join(REPO, "testdata", "diff", f"diff-v{n}.exe") for n in (2, 1))
-    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator diff --functions", "json": hexcavator(exe, "diff", "-functions", "-json", "-n", "0", old, new)}
+    compared = {"kind": "table", "title": "Functions Compared", "file": new, "base": old, "debug": True, "command": "hexcavator diff --functions", "json": hexcavator(exe, "diff", "--functions", "--json", "-n", "0", old, new)}
     dom = render(None, shot=shot("functions-compared"), html_page=table_page(compared, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });"))
     posted = json.loads(html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1)))
     opened = {(m["name"], m.get("base", False)) for m in posted if m["command"] == "inspect"}
@@ -1721,7 +1721,7 @@ def table_checks(exe, image, shot):
     contexts = [json.loads(html.unescape(c)) for c in re.findall(r'data-vscode-context="([^"]*)"', dom)]
     assert {c["name"]: c["file"] for c in contexts}["removed_fn(int)"] == old, "a removed function's menu"
     # A symbol that isn't there: said so, and why.
-    about = hexcavator(exe, "about", "-json", image, "no_such_function(int)")
+    about = hexcavator(exe, "about", "--json", image, "no_such_function(int)")
     dom = render(None, shot=shot("about"), html_page=table_page({"kind": "table", "title": "About", "file": image, "debug": True, "command": "hexcavator about", "json": about}))
     drawn = without_scripts(dom)
     assert re.search(r"<b>Found </b>no</span>", drawn) and html.escape(about["reason"], quote=False) in drawn, "why it isn't there"
@@ -1748,7 +1748,7 @@ def shape_checks(exe, shot):
         return os.path.join(REPO, "testdata", *parts)
 
     def answer(shape, title, args, file, base=None):
-        return {"kind": "table", "title": title, "file": file, "base": base, "debug": True, "shape": shape, "command": "hexcavator " + args[0], "json": hexcavator(exe, args[0], "-json", *args[1:])}
+        return {"kind": "table", "title": title, "file": file, "base": base, "debug": True, "shape": shape, "command": "hexcavator " + args[0], "json": hexcavator(exe, args[0], "--json", *args[1:])}
 
     def view(name, message, then=""):
         """The page drawn (and seen, in every theme); or after a script."""
@@ -1774,7 +1774,7 @@ def shape_checks(exe, shot):
     dom = view("types-compared", types, click("layouts::Everything"))
     assert posted_by(dom)[-1] == {"command": "layout", "name": "layouts::Everything"}, posted_by(dom)
     # That: each part, by what became of it.
-    layout = answer("layoutDiff", "Layout Before and After: layouts::Everything", ["types", "-layout", "layouts::Everything", new, "--", old], new, old)
+    layout = answer("layoutDiff", "Layout Before and After: layouts::Everything", ["types", "--layout", "layouts::Everything", new, "--", old], new, old)
     dom = view("layout-compared", layout)
     assert "32 → 24 B (−8)" in dom and "layouts-v2-x86_64-windows.dll vs layouts-x86_64-windows.dll" in dom, "its size, and the builds"
     rows = rows_of(dom)[0]
@@ -1797,7 +1797,7 @@ def shape_checks(exe, shot):
     dom = view("symbol-compared", about, "document.querySelectorAll('a.sym').forEach(function (a) { a.click(); });")
     assert [m.get("base", False) for m in posted_by(dom) if m.get("name") == name] == [True, False], posted_by(dom)
     # From its page, of two builds compared; not of one alone.
-    code = {"kind": "disasm", "file": new, "listing": hexcavator(exe, "disasm", "-json", new, name), "sources": [], "mode": "blocks"}
+    code = {"kind": "disasm", "file": new, "listing": hexcavator(exe, "disasm", "--json", new, name), "sources": [], "mode": "blocks"}
     press = "var b = document.querySelector('button[aria-label=\"Before and After\"]'); if (b) b.click();"
     dom = render(None, shot=shot("disasm-of-two-builds"), html_page=disasm_page(dict(code, base=old), press, vscode=True))
     assert posted_by(dom)[-1] == {"command": "beforeAfter", "name": name}, posted_by(dom)
@@ -1836,7 +1836,7 @@ def shape_checks(exe, shot):
     # Its share of a section, from its page; and what it is a share of.
     dom = view("object", part, click("its symbols there"))
     assert posted_by(dom)[-1] == {"command": "ask", "part": "shop.cpp", "kind": "object", "within": ".rodata", "withinKind": "section"}, posted_by(dom)
-    share = answer("part", "Object: shop.cpp in .text", ["part", "-n", "0", "-kind", "object", "-in", ".text", image, "shop.cpp"], image)
+    share = answer("part", "Object: shop.cpp in .text", ["part", "-n", "0", "--kind", "object", "--in", ".text", image, "shop.cpp"], image)
     dom = view("object-share", share)
     assert [r[3:5] for r in rows_of(dom)[0]] == [["section", ".text"], ["object", "shop.cpp"]] and len(rows_of(dom)) == 2, rows_of(dom)
     # A part of two builds: what differs of it, each before and after.
@@ -1845,7 +1845,7 @@ def shape_checks(exe, shot):
     dom = view("part-compared", compared, click("shop::refund(int)") + click(".text"))
     assert posted_by(dom)[-2:] == [{"command": "ask", "about": "shop::refund(int)", "both": True}, {"command": "ask", "part": ".text", "kind": "section", "both": True}], posted_by(dom)
     assert [r[0] for r in rows_of(dom)[-1]].count("+") == 1 and "shop::refund(int)" in [c["name"] for c in menus(dom)], rows_of(dom)
-    copies = answer("copies", "Inlined: shop::clamp", ["inlines", "-n", "0", "-of", "shop::clamp", image], image)
+    copies = answer("copies", "Inlined: shop::clamp", ["inlines", "-n", "0", "--of", "shop::clamp", image], image)
     dom = view("copies", copies)
     assert len(rows_of(dom)[1]) == 4 and all(r[3].startswith("0x") for r in rows_of(dom)[1]), rows_of(dom)
     # A findings diff: a class leads to its layout, being no symbol.
@@ -1857,7 +1857,7 @@ def shape_checks(exe, shot):
         assert link in posted_by(dom), f"{link}: {posted_by(dom)}"
     # The findings: each class, function, template, and variable a link.
     image = old
-    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", "-n", "0", image)}
+    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "--com", "--json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "--json", "-n", "0", image)}
     dom = render(message, "setTimeout(function () { document.querySelectorAll('details').forEach(function (d) { d.open = true; }); document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
     sent = posted_by(dom)
     for link in [
@@ -1872,7 +1872,7 @@ def shape_checks(exe, shot):
     # Templates: by what folding would save; one selected, its instances
     # alone, each a link to its code.
     image = data("generics", "generics-x86_64-windows.dll")
-    templates = answer("templates", "Function Templates", ["types", "-templates", "-n", "0", image], image)
+    templates = answer("templates", "Function Templates", ["types", "--templates", "-n", "0", image], image)
     dom = view("templates", templates)
     assert [r[6] for r in rows_of(dom)[0]] == ["generics::fill<>", "generics::weigh<>"] and len(rows_of(dom)[1]) == 6, rows_of(dom)
     dom = view("templates", templates, click("generics::weigh<>") + " setTimeout(function () { document.querySelector('a.sym').click(); }, 200);")
@@ -1885,7 +1885,7 @@ def data_checks(exe, shot):
     and its bytes, linked."""
     repo = REPO
     image = os.path.join(repo, "testdata", "types", "types.exe")
-    data = hexcavator(exe, "data", "-json", image, "g_sample")
+    data = hexcavator(exe, "data", "--json", image, "g_sample")
     message = {"kind": "data", "file": image, "data": data}
     # Open everything: each member's row, and the bytes.
     dom = render(None, shot=shot("data"), html_page=data_page(message, "document.querySelector('.tablebar a').click();"))
@@ -1912,8 +1912,8 @@ def data_checks(exe, shot):
     # it.
     with tempfile.TemporaryDirectory() as away:
         bare = shutil.copy(os.path.join(repo, "testdata", "four-formats", "shop.exe"), away)
-        unnamed = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "-json", bare, "0x140003100")}
-        text = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "-json", bare, "0x140002438")}
+        unnamed = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "--json", bare, "0x140003100")}
+        text = {"kind": "data", "file": bare, "data": hexcavator(exe, "data", "--json", bare, "0x140002438")}
     dom = html.unescape(render(None, shot=shot("data-unnamed"), html_page=data_page(unnamed, "document.querySelector('.hexpane a.target').click();")))
     assert "Nothing names what is here" in dom and "What refers to it (" in dom, "data nothing names"
     assert '"welcome to the shop"' in dom, "the text a pointer is to"
@@ -1957,7 +1957,7 @@ def disasm_checks(exe, shot):
     repo = REPO
     image = os.path.join(repo, "testdata", "xref", "xref-x64.exe")
     name = "__scrt_common_main_seh()"
-    listing = hexcavator(exe, "disasm", "-json", image, name)
+    listing = hexcavator(exe, "disasm", "--json", image, name)
     sources = []
     for f in listing["sources"]:
         try:
@@ -2008,7 +2008,7 @@ def disasm_checks(exe, shot):
     # Variables (from the PDB): registers and memory named, through
     # pointers too (p->b), and their list.
     types_exe = os.path.join(repo, "testdata", "types", "types.exe")
-    use = hexcavator(exe, "disasm", "-json", types_exe, "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)")
+    use = hexcavator(exe, "disasm", "--json", types_exe, "use(Padded*, Bits*, Derived*, WithEmpty*, Diamond*, Either*, Grows*)")
     assert [v["name"] for v in use["variables"]] == ["p", "b", "d", "w", "m", "e", "g"], use["variables"]
     vmessage = {"kind": "disasm", "file": types_exe, "listing": use, "sources": []}
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw"}))
@@ -2018,7 +2018,7 @@ def disasm_checks(exe, shot):
     dom = render(None, html_page=disasm_page(vmessage, vscode=True, state={"mode": "raw", "vars": False}))
     assert 'class="vars"' not in dom, "off"
     # A WebAssembly module's: its blocks, its locals named, its callees links.
-    module = lambda *a: hexcavator(exe, "disasm", "-json", os.path.join(repo, "testdata", *a[:-1]), a[-1])
+    module = lambda *a: hexcavator(exe, "disasm", "--json", os.path.join(repo, "testdata", *a[:-1]), a[-1])
     wasm = module("four-formats", "shop.wasm", "shop::total")
     dom = render(None, shot=shot("disasm-wasm"), html_page=disasm_page({"kind": "disasm", "file": "shop.wasm", "listing": wasm, "sources": []}, vscode=True, state={"mode": "graph"}))
     assert dom.count('class="gnode') == len(wasm["blocks"]) > 4, "a node per block"

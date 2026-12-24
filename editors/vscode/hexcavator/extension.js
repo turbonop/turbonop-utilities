@@ -63,7 +63,7 @@ function showBusy() {
 }
 
 /**
- * Runs hexcavator with `args`; resolves with its standard output (a `-json`
+ * Runs hexcavator with `args`; resolves with its standard output (a `--json`
  * command's as its value, unless `raw`: see lib.parsed). `writes`: it may
  * write a file.
  */
@@ -160,7 +160,7 @@ class DisassemblyProvider {
     try {
       const args = ["disasm", target.file, target.name];
       if (target.style === "blocks") {
-        args.push("-blocks");
+        args.push("--blocks");
       }
       const text = await runHexc(args, cancel);
       return target.style === "diff" ? disasm.withoutAddresses(text) : text;
@@ -171,11 +171,11 @@ class DisassemblyProvider {
   }
 }
 
-/** Opens where a type is defined (hexcavator types -definition), at its line. */
+/** Opens where a type is defined (hexcavator types --definition), at its line. */
 async function typeDefinition(file, name) {
   let where = null;
   try {
-    const r = lib.parsed(await runHexc(["types", "-definition", name, "-json", file]));
+    const r = lib.parsed(await runHexc(["types", "--definition", name, "--json", file]));
     where = r && r.source ? { file: r.source, line: r.line || 1 } : null;
   } catch {
     // (Not recorded: said so below.)

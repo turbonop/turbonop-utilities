@@ -31,11 +31,11 @@
     invalid: false,
     // The report as the filter leaves it (null: unfiltered).
     filtered: null,
-    // Each symbol's mangled name, by its shown name (hexcavator size -mangled).
+    // Each symbol's mangled name, by its shown name (hexcavator size --mangled).
     mangled: new Map(),
     showMangled: false,
     // Where each symbol is ({ list, at }: its addresses, and its place among
-    // them all), by its name (hexcavator size -addresses): null until asked for.
+    // them all), by its name (hexcavator size --addresses): null until asked for.
     addresses: null,
     showAddresses: false,
     // Which level's names the filter is of: a source, or "" (any level's);
@@ -452,7 +452,7 @@
   }
 
   /**
-   * A report from hexcavator's table (`hexcavator size -table`: a row per distinct set
+   * A report from hexcavator's table (`hexcavator size --table`: a row per distinct set
    * of labels, one per source, with its sizes), grouped by `levels` (in
    * order): the rows summed by those labels, as hexcavator rolls
    * them up (rows of no size left out; a row whose one child is [None] or
@@ -1471,7 +1471,7 @@
     }
     // Wasteful virtuals: COM classes' (their virtual functions are
     // interfaces others call) only when asked for; the findings come with
-    // them (-com), each marked.
+    // them (--com), each marked.
     const v = f.wastefulVirtuals;
     const com = !!state.includeCom;
     const virtuals = {
@@ -1750,7 +1750,7 @@
     }
     // A refresh keeps the place, where it still exists.
     const keep = state.message && m.refresh && state.message.file === m.file ? state.path : [];
-    // Every label of every symbol at once (hexcavator size -table): the report
+    // Every label of every symbol at once (hexcavator size --table): the report
     // is made here, by the grouping chosen, and made again when it changes.
     if (m.kind === "report" && m.table) {
       m.report = fromTable(m.table, m.levels || []);

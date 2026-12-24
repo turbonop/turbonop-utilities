@@ -1,9 +1,9 @@
 // The Resources page: what a binary holds besides its code, and what it says
-// of itself (hexcavator resources -json): a PE image's resources by type, name,
+// of itself (hexcavator resources --json): a PE image's resources by type, name,
 // and language; a Mach-O image's Info.plist, entitlements, and versions; an
 // ELF image's notes; a WebAssembly module's custom sections. The list
 // (grouped, filtered) on the left; the selected one, decoded, on the right
-// (hexcavator resources -json -show <id>): its version information, text, strings,
+// (hexcavator resources --json --show <id>): its version information, text, strings,
 // a dialog drawn from its template, a menu, accelerators, icons, cursors,
 // and bitmaps as images, or its bytes. Each can be saved (as an .ico, .cur,
 // or .bmp file where it's an image) or copied.

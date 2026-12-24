@@ -1,0 +1,62 @@
+//! What Android's packages hold besides code: compiled XML, the resource
+//! table, and signatures.
+//!
+//! - [`xml`]: XML as `aapt2` compiles it into an APK (its manifest,
+//!   layouts, drawables): elements, attributes with their resource ids and
+//!   typed values, namespaces, text; [`proto`] reads the same out of the
+//!   protocol buffers an Android App Bundle has instead. Both are an
+//!   [`xml::Document`].
+//! - [`table`]: `resources.arsc`: packages, types, configurations
+//!   ([`config`]), and every resource's values ([`value`]), also in the
+//!   compact and sparse encodings; what a reference comes to by default.
+//! - [`manifest`]: what an application says of itself, out of its manifest:
+//!   its package, version, SDK levels, permissions, and how its native
+//!   libraries are installed.
+//! - [`signing`]: the APK signing block: which signature schemes an APK has,
+//!   and each signer's digests, certificates, and signatures.
+//!
+//! Everything is read from the borrowed bytes and every read is checked:
+//! damaged input gives errors, never a panic.
+//!
+//! # Evidence
+//!
+//! Written from the structures AOSP publishes (`ResourceTypes.h`,
+//! `Resources.proto`, and the documents of the signature schemes). Leaves
+//! out: a bundle's `resources.pb` and `BundleConfig.pb`, the table's
+//! overlayable policies, and v4 signatures (which are in a file of their
+//! own).
+//!
+//! Its oracles, and how they're checked:
+//!
+//! - `aapt2` (build-tools 37): `tests/it/oracle.rs` (CI) writes the
+//!   compiled XML and the resource table of testdata/android's APK (built by
+//!   tools/android/build.py) as `aapt2 dump xmltree` and `aapt2 dump
+//!   resources` do, line for line; and compares the manifest's facts with
+//!   `aapt2 dump badging`'s.
+//! - `apksigner`: the same, for the schemes and the certificates' digests.
+//! - What `aapt2` doesn't write by default (sparse and compact entries,
+//!   every value type, every qualifier): built in the tests a byte at a
+//!   time.
+//! - Damage: `tests/it/hostile.rs` (CI), and the `android` fuzz target.
+
+#![warn(missing_docs)]
+
+#[cfg(test)]
+use turbonop_global_alloc as _;
+
+mod chunk;
+pub mod config;
+pub mod manifest;
+pub mod proto;
+pub mod signing;
+pub mod strings;
+pub mod table;
+mod text;
+pub mod value;
+pub mod xml;
+
+pub use manifest::Manifest;
+pub use strings::StringPool;
+pub use table::Table;
+pub use value::Value;
+pub use xml::Document;

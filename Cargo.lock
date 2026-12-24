@@ -934,6 +934,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-android"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-dex",
+ "turbonop-global-alloc",
+ "turbonop-zip",
+]
+
+[[package]]
 name = "turbonop-archive"
 version = "0.0.7"
 dependencies = [

@@ -31,3 +31,5 @@ testdata/elf/model/* -text
 testdata/macho/model/* -text
 # The fuzzer's fixed findings, replayed as they are.
 testdata/fuzz/** -text
+# Compared line for line with what aapt2 and apksigner wrote.
+testdata/android/*.txt text eol=lf

@@ -313,7 +313,7 @@ impl<'data> ClrInfo<'data> {
     /// The methods with IL, by address (of several at one, the first by
     /// row).
     pub fn methods(&self) -> &[Method] {
-        turbonop_par::once(&self.methods, || {
+        turbonop_par::once::<Vec<Method>>(&self.methods, || {
             let Some(cli) = &self.image else {
                 return Vec::new();
             };

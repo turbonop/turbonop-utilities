@@ -283,7 +283,10 @@ fn a_method_by_address_is_its_il() {
 #[test]
 fn il_is_not_taken_for_native_code() {
     for image in [SAMPLE, HELLO, WINDOWS_PDB] {
-        let deps = json("deps", &["--dynamic", image]).to_string();
+        // (Whether its runtime is found is this machine's to say: `deps`
+        // answers all the same.)
+        let (_, deps, err) = run(&["deps", "--json", "--dynamic", image]);
+        assert!(deps.starts_with('{'), "{err}");
         assert!(deps.contains("what its IL loads by name"), "{deps}");
     }
     // An assembly's method whose IL has a number that would be an address in

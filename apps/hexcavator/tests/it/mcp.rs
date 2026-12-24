@@ -177,7 +177,7 @@ fn image_session() {
     );
     // What's at the start of .text.
     let at = result(&r[4]);
-    assert_eq!(range(&at, "sections"), Some(".text"));
+    assert_eq!(range(at, "sections"), Some(".text"));
     assert!(!at.get("symbols").unwrap().as_array().unwrap().is_empty());
     // Nothing is mapped far away: a tool error, not a protocol error.
     let nothing = r[5].get("result").unwrap();
@@ -231,7 +231,7 @@ fn library_session() {
     let named = &result(&r[1])["total"]["children"];
     assert!(!named.as_array().unwrap().is_empty(), "{named}");
     let at = result(&r[2]);
-    assert_eq!(range(&at, "sections"), Some("[AR Headers]"));
+    assert_eq!(range(at, "sections"), Some("[AR Headers]"));
 }
 
 #[test]
@@ -268,7 +268,7 @@ fn elf_session() {
     let symbols = result(&r[1]);
     assert_eq!(symbols.get("matchCount").unwrap().as_u64(), Some(1));
     let at = result(&r[2]);
-    let label = |s: &str| range(&at, s).unwrap().to_string();
+    let label = |s: &str| range(at, s).unwrap().to_string();
     assert_eq!(label("sections"), ".text");
     assert_eq!(label("segments"), "LOAD #2 [RX]");
     assert_eq!(label("symbols"), "_start");
@@ -522,11 +522,11 @@ fn every_tool_beyond_pe() {
         )]);
         let v = result(&r[0]);
         assert!(
-            range(&v, "symbols").unwrap().contains("unused1"),
+            range(v, "symbols").unwrap().contains("unused1"),
             "{image}: {v}"
         );
         assert!(
-            range(&v, "compileunits").is_some_and(|l| !l.is_empty()),
+            range(v, "compileunits").is_some_and(|l| !l.is_empty()),
             "{image}: {v}"
         );
     }

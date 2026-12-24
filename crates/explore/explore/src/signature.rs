@@ -199,7 +199,7 @@ struct CertificateForm<'r> {
     key_usage: Option<&'r [&'static str]>,
     ca: bool,
     self_signed: bool,
-    version: i64,
+    certificate_version: i64,
 }
 
 #[derive(Serialize)]
@@ -322,7 +322,7 @@ fn certificate(c: &CertInfo) -> CertificateForm<'_> {
         key_usage: c.key_usage.as_deref(),
         ca: c.ca,
         self_signed: c.self_signed,
-        version: c.version,
+        certificate_version: c.version,
     }
 }
 

@@ -150,7 +150,7 @@ directory, `System32`, an API set's host, a side-by-side assembly in
 that loads, and what's missing: libraries not found (or only for another
 architecture), and symbols imported that a library doesn't export. Whether
 it loads comes first, then the problems (click one to show its library in
-the tree), then what its process gets, in short. Three views:
+the tree), then what its process gets, in short. Its views:
 
 - **Tree**: each library's own are shown once (later, "(above, under ...)":
   double-click to go there).
@@ -161,6 +161,12 @@ the tree), then what its process gets, in short. Three views:
   it (shadow stacks, a stack that isn't executable, address randomization,
   library validation...), which modules prevent it and what loads them, and
   what happens when a library is loaded later.
+- **By name**, with **Loaded by name** on: each call of the program's code
+  that loads a library, finds one, or looks a symbol up by name as it runs
+  (`LoadLibrary`, `GetProcAddress`, `dlopen`, `dlsym`...), how the name is
+  known (certain, likely, possible, or not), and what it comes to. They are in
+  the tree too, marked, and aren't problems when they aren't there. **and what
+  those load** follows them.
 
 Select a library to see what's imported from it, the missing marked, beside
 all it exports, those used first, with the modules that use each. **System
@@ -169,6 +175,15 @@ leaves). **Explore it** adds a library to the sidebar, to look inside it.
 On Windows, the system searched is this machine's; for other platforms'
 binaries, give `hexcavator deps --sysroot` a copy of their system (or their
 system libraries are listed as not searched).
+
+**Search order** has where libraries are looked for, in order. Move a step, leave
+one out, or put a directory first, to see what would load then; the order can be
+saved to a text file (`hexcavator help deps` has its form) and read from one.
+**Save graph...** writes the whole graph to a file that **Hexcavator: Open a Saved
+Dependency Graph...** opens on any machine, without the libraries; **Compare
+with...** says what differs from another build, or from a graph saved on another
+machine: libraries only one has, other files or versions, imports newly missing,
+protections changed.
 
 ## The Initialization page
 

@@ -209,16 +209,20 @@ follows; each rule has a test. What's left is under each:
    the program is for:
    - [x] Windows: API sets, with hosts that depend on the importer, and the
      extensions of the schema that optional parts of Windows bring;
-     side-by-side assemblies. Left: compressed policies in `WinSxS` (said
-     not to be known); the API set schemas of other versions of Windows;
-     ARM64EC's and ARM64X's system directories.
+     side-by-side assemblies; ARM64EC's and ARM64X's libraries, which
+     Microsoft's documentation has in `System32` with ARM64's own. Left:
+     compressed policies in `WinSxS` (said not to be known: their format
+     isn't documented); the API set schemas of other versions of Windows;
+     what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
      rules.
    - macOS: [x] re-exported and upward libraries, a universal file's own
-     image, the fallback directories (said not to be known). Left: the dyld
-     shared cache, its libraries' names and exports; frameworks' versions;
-     Mac Catalyst's own copies of the system's; dyld's environment.
+     image, the fallback directories (said not to be known), compatibility
+     versions (a warning), dyld's environment as its manual has it
+     (`--environment`). Left: the dyld shared cache, its libraries' names and
+     exports; `DYLD_VERSIONED_*`, and the variables a program carries itself
+     (said not to be looked at); Mac Catalyst's own copies of the system's.
 3. [x] **What every module must have for the process to have it**
    (`deps --protections`): whether the process gets it, which modules
    prevent it, what loads them, and what happens when a library without it
@@ -239,14 +243,25 @@ follows; each rule has a test. What's left is under each:
    is expanded; every module once, by its strongest kind of dependency; the
    parent's imports beside the module's exports (`deps --exports`), unused
    ones told apart; the log of what's wrong. No list cut short.
-6. **The search order given by the user**, saved and loaded; the graph saved
-   and opened on another machine, compared with another's, and as text and
-   CSV.
-7. **Dynamic dependencies.** From the file alone, names that code gives
-   `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
-   possible, not certain. Then by running the program, only when asked to:
-   what it loads, who asked, failed loads and lookups, and initializers that
-   fail, with the crates Procupine, the debugger, and Stackrabbit have.
+6. [x] **The search order given by the user** (`deps --search`, `--order`,
+   `--save-order`), a small text file; the graph saved (`--save`) and opened
+   on another machine without the files, compared with another's
+   (`deps <after> -- <before>`), and as text and CSV. All on the page too.
+7. **Dynamic dependencies.**
+   - [x] From the file alone (`deps --dynamic`, and the page): what code
+     gives `LoadLibrary`, `GetModuleHandle`, `GetProcAddress`, `dlopen`,
+     `dlsym`, and their like, by the constants its calls pass, through
+     functions of its own too (`turbonop-references`' `loads`). Each says how
+     it is known: certain, likely, possible (a library's name near a call
+     whose own isn't known), or not known. Found by the same rules, apart
+     from the dependencies: never a problem of the program's; what they load
+     in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
+     code (said not to be read); classes by `CoCreateInstance`; directories
+     that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
+     memory between its load and its lookups (said not to be known).
+   - By running the program, only when asked to: what it loads, who asked,
+     failed loads and lookups, and initializers that fail, with the crates
+     Procupine, the debugger, and Stackrabbit have.
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it

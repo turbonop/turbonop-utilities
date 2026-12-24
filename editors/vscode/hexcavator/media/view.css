@@ -1543,6 +1543,38 @@ table.deps tr.system td.tname .label {
   color: var(--vscode-descriptionForeground);
 }
 
+/* The search order: a line for each step, with what moves it. */
+#searchorder {
+  flex: none;
+  max-height: 35%;
+  overflow: auto;
+  margin: 0 4px 6px;
+}
+
+#searchorder ol {
+  margin: 4px 0;
+}
+
+#searchorder .moves {
+  margin-right: 8px;
+}
+
+#searchorder .moves button {
+  padding: 0 5px;
+}
+
+#searchorder .commands a {
+  margin-right: 14px;
+}
+
+table.comparison td:first-child {
+  white-space: nowrap;
+}
+
+.depspage .sides {
+  padding: 0 4px 8px;
+}
+
 /* The page: the problems, the tree (filling what's left), the selected
    library's details. */
 .depspage {

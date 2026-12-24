@@ -1498,8 +1498,8 @@
     // (Without debug information, a kind may not be recorded: not found
     // isn't none.)
     const unknown = new Set([["Duplicate data", f.duplicateData], ["Template families", f.templateFamilies], ["Wasteful virtuals", f.wastefulVirtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
-    if (f.note) {
-      details.append(el("p", { class: "none" }, f.note));
+    for (const note of f.notes || []) {
+      details.append(el("p", { class: "none" }, note));
     }
     const section = (title, summary, wasted, head, rows, numeric = head.length - 1, open = false) => {
       const columns = head.map((h, i) => ({ label: h, numeric: i < numeric }));

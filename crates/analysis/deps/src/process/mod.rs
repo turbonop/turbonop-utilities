@@ -11,6 +11,7 @@ mod elf;
 mod macho;
 mod pe;
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use turbonop_image::Format;
@@ -38,6 +39,20 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// The verdict that `name` is ([`Verdict::name`]).
+    pub fn named(name: &str) -> Option<Verdict> {
+        [
+            Verdict::Yes,
+            Verdict::WhenAsked,
+            Verdict::Allowed,
+            Verdict::InPart,
+            Verdict::No,
+            Verdict::Unknown,
+        ]
+        .into_iter()
+        .find(|v| v.name() == name)
+    }
+
     /// A word for it (as the JSON has it).
     pub fn name(self) -> &'static str {
         match self {
@@ -78,9 +93,9 @@ pub struct Reason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Protection {
     /// What names it, always the same (`shadow-stacks`).
-    pub key: &'static str,
+    pub key: Cow<'static, str>,
     /// Its name for people.
-    pub name: &'static str,
+    pub name: Cow<'static, str>,
     pub verdict: Verdict,
     /// Why, in a sentence or two.
     pub why: String,
@@ -95,8 +110,8 @@ pub struct Protection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Requirement {
     /// What names it, always the same (`instruction-set`).
-    pub key: &'static str,
-    pub name: &'static str,
+    pub key: Cow<'static, str>,
+    pub name: Cow<'static, str>,
     /// What it needs: `x86-64-v3`, `GLIBC_2.38`.
     pub needs: String,
     /// What happens without it.
@@ -154,39 +169,81 @@ pub(crate) fn startup(graph: &Graph) -> Vec<usize> {
     out
 }
 
-impl Graph {
+/// The way each module comes to be loaded: the shortest, through what loads
+/// at startup where there is one (see [`Graph::ways`]).
+#[derive(Clone, Debug)]
+pub struct Ways {
+    /// What loads each module, at startup only, and at any time; and how
+    /// many steps from the image it is.
+    startup: Vec<Option<(usize, usize)>>,
+    any: Vec<Option<(usize, usize)>>,
+}
+
+impl Ways {
+    fn by(&self, module: usize) -> Option<&[Option<(usize, usize)>]> {
+        [&self.startup, &self.any]
+            .into_iter()
+            .find(|by| by.get(module).is_some_and(Option::is_some))
+            .map(Vec::as_slice)
+    }
+
+    /// How many modules the way to `module` has, itself and the image too
+    /// (0: nothing loads it).
+    pub fn length(&self, module: usize) -> usize {
+        match self.by(module).and_then(|by| by[module]) {
+            Some((_, steps)) => steps + 1,
+            None => usize::from(module == 0),
+        }
+    }
+
     /// The modules by which `module` comes to be loaded, the image first,
-    /// `module` last: the shortest way, through what loads at startup
-    /// where there is one. Empty for a module nothing loads.
-    pub fn way_to(&self, module: usize) -> Vec<usize> {
-        for later in [false, true] {
-            let mut from = vec![None; self.modules.len()];
-            let mut queue = VecDeque::from([0usize]);
-            while let Some(m) = queue.pop_front() {
-                if m == module {
-                    let mut way = vec![m];
-                    let mut at = m;
-                    while at != 0
-                        && let Some(Some(p)) = from.get(at).copied()
-                    {
-                        at = p;
-                        way.push(at);
-                    }
-                    way.reverse();
-                    return way;
-                }
+    /// `module` last. Empty for a module nothing loads.
+    pub fn to(&self, module: usize) -> Vec<usize> {
+        if module == 0 {
+            return vec![0];
+        }
+        let Some(by) = self.by(module) else {
+            return Vec::new();
+        };
+        let mut way = vec![module];
+        let mut at = module;
+        while let Some((from, _)) = by[at] {
+            way.push(from);
+            at = from;
+        }
+        way.reverse();
+        way
+    }
+}
+
+impl Graph {
+    /// The way each module comes to be loaded.
+    pub fn ways(&self) -> Ways {
+        let from = |later: bool| {
+            let mut from: Vec<Option<(usize, usize)>> = vec![None; self.modules.len()];
+            let mut queue = VecDeque::from([(0usize, 0usize)]);
+            while let Some((m, steps)) = queue.pop_front() {
                 for d in self.modules.get(m).into_iter().flat_map(|x| &x.deps) {
                     if d.module != 0
                         && (later || !d.kind.later())
                         && let Some(slot @ None) = from.get_mut(d.module)
                     {
-                        *slot = Some(m);
-                        queue.push_back(d.module);
+                        *slot = Some((m, steps + 1));
+                        queue.push_back((d.module, steps + 1));
                     }
                 }
             }
+            from
+        };
+        Ways {
+            startup: from(false),
+            any: from(true),
         }
-        Vec::new()
+    }
+
+    /// The way `module` comes to be loaded (see [`Ways::to`]).
+    pub fn way_to(&self, module: usize) -> Vec<usize> {
+        self.ways().to(module)
     }
 }
 

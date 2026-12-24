@@ -89,7 +89,12 @@ the command line; 3, it couldn't be done).
 - **Dependencies**: whether the binary loads, first; every library once, with
   its version, link time, checksum, and sizes; what a library exports beside
   what is imported from it; and what the process gets by all its modules'
-  marks (shadow stacks, and the rest), with the ones that prevent it.
+  marks (shadow stacks, and the rest), with the ones that prevent it. The
+  search order can be changed, to see what would load; the graph saved, and
+  opened on another machine without the libraries; and compared with another
+  build's or another machine's; and what the code loads by name as it runs
+  (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

@@ -5,7 +5,10 @@
 // a pointer to it); the libraries, each once, with what its file says of it;
 // and the process, what it gets and needs by all its modules' marks. The
 // selected library's imports are below, beside what it exports, and who uses
-// each.
+// each. The search order can be changed (a directory put first, say), the
+// graph saved and opened again on another machine, and two compared. What the
+// code loads by name as it runs is added if asked for, each call in a view of
+// its own.
 "use strict";
 
 (function () {
@@ -18,7 +21,20 @@
     file: null,
     graph: null,
     system: false,
-    // "tree", "libraries", or "process".
+    // Whether what is loaded by name as the program runs is read, and what
+    // that loads in turn.
+    dynamic: false,
+    follow: false,
+    // The search order asked for (its lines), if not the loader's; and
+    // whether its panel is open.
+    search: null,
+    searchOpen: false,
+    // How it differs from another, if it is compared.
+    comparison: null,
+    // The graph asked for is the one there is, with what files say of
+    // themselves: a comparison with it still holds.
+    sameGraph: false,
+    // "tree", "libraries", "process", "calls", or "comparison".
     view: "tree",
     query: "",
     // The module whose details are shown, and the libraries' exports asked
@@ -38,11 +54,17 @@
   const saved = vscode && vscode.getState();
   if (saved) {
     state.system = !!saved.system;
+    state.dynamic = !!saved.dynamic;
+    state.follow = !!saved.follow;
     state.view = ["libraries", "process"].includes(saved.view) ? saved.view : "tree";
+    state.search = Array.isArray(saved.search) ? saved.search : null;
   }
-  const save = () => vscode && vscode.setState({ system: state.system, view: state.view });
+  const save = () => vscode && vscode.setState({ system: state.system, dynamic: state.dynamic, follow: state.follow, view: state.view, search: state.search });
   // (What a module's file says of it is read when the libraries are shown.)
-  const question = (command) => ({ command, system: state.system, facts: state.view === "libraries" });
+  const question = (command) => ({ command, system: state.system, facts: state.view === "libraries", search: state.search, dynamic: state.dynamic, follow: state.follow });
+
+  const FORMAT = { pe: "PE", elf: "ELF", macho: "Mach-O", wasm: "WebAssembly" };
+  const formatOf = (m) => FORMAT[m.format] || m.format || "";
 
   const isApiSet = (name) => /^(api|ext)-/i.test(name);
   const KIND = {
@@ -60,12 +82,13 @@
     filter: "filter for",
     auxiliary: "auxiliary filter for",
     audit: "audit",
+    "run-time": "by name, as it runs",
   };
   const NEED = {
     root: { text: "the file", title: "the file asked about" },
     required: { text: "to load", title: "the program doesn't load without it" },
     optional: { text: "optional", title: "loaded with the program, which would do without it" },
-    later: { text: "later", title: "loaded when something first uses it (delay-loaded, lazy)" },
+    later: { text: "later", title: "loaded when something first uses it (delay-loaded, lazy), or asks for it by name" },
   };
 
   /** How a module's status reads. */
@@ -76,13 +99,13 @@
       case "missing":
         return { text: "not found", bad: true };
       case "wrong-architecture":
-        return { text: `wrong architecture: ${m.path} is ${m.detail && m.detail.arch}`, bad: true };
+        return { text: `wrong architecture: ${m.path} is ${m.statusDetail && m.statusDetail.arch}`, bad: true };
       case "unreadable":
-        return { text: `unreadable: ${m.detail && m.detail.why}`, bad: true };
+        return { text: `unreadable: ${m.statusDetail && m.statusDetail.why}`, bad: true };
       case "api-set":
-        return m.detail && m.detail.known ? { text: "API set with no host on this system", bad: true } : { text: "API set (no schema to resolve it)", bad: false };
+        return m.statusDetail && m.statusDetail.schemaFound ? { text: "API set with no host on this system", bad: true } : { text: "API set (no schema to resolve it)", bad: false };
       case "api-set-host-missing":
-        return { text: `API set: its host, ${m.detail && m.detail.host}, not found`, bad: true };
+        return { text: `API set: its host, ${m.statusDetail && m.statusDetail.host}, not found`, bad: true };
       case "shared-cache":
         return { text: "in the dyld shared cache", bad: false };
       case "unsearched":
@@ -92,7 +115,7 @@
       case "host":
         return { text: "the host's: its runtime, or JavaScript", bad: false };
       case "unknown":
-        return { text: `can't be told: ${m.detail && m.detail.why}`, bad: false };
+        return { text: `can't be told: ${m.statusDetail && m.statusDetail.why}`, bad: false };
       default:
         return { text: m.status, bad: false };
     }
@@ -111,38 +134,45 @@
     const q = state.query.toLowerCase();
     // (A filter shows every row whose name matches, and the rows above it.)
     const matches = (d) => !q || d.name.toLowerCase().includes(q) || baseName(g.modules[d.module].path || "").toLowerCase().includes(q);
-    const walk = (m, depth, prefix) => {
-      const mod = g.modules[m];
-      const kept = [];
-      mod.deps.forEach((d, i) => {
-        const key = `${prefix}/${i}`;
-        const again = first.has(d.module);
-        if (!again) {
-          first.set(d.module, key);
-        }
-        const target = g.modules[d.module];
-        const expandable = !again && target.deps.length > 0;
-        const open = expandable && (q ? !state.closed.has(key) : state.open.has(key) || (depth === 0 && !state.closed.has(key)));
-        const row = { d, parent: m, key, depth, again, expandable, open, target, firstKey: again ? first.get(d.module) : null };
-        if (!again) {
-          under.set(d.module, m);
-        }
-        row.under = under.get(d.module);
-        const at = out.length;
-        out.push(row);
-        let below = 0;
-        if (open) {
-          below = walk(d.module, depth + 1, key);
-        }
-        if (q && !matches(d) && below === 0) {
-          out.length = at;
-        } else {
-          kept.push(row);
-        }
-      });
-      return kept.length;
+    // (Each module being walked, and its next dependency: a graph may be
+    // deeper than calls can go. `row`: the row the module's are under.)
+    const stack = [{ m: 0, i: 0, prefix: "", row: null, at: 0 }];
+    // A row whose own have all been seen: shown if it matches, or one of
+    // those under it is.
+    const done = (row, at) => {
+      if (q && out.length === at + 1 && !matches(row.d)) {
+        out.length = at;
+      }
     };
-    walk(0, 0, "");
+    while (stack.length) {
+      const top = stack[stack.length - 1];
+      const d = g.modules[top.m].deps[top.i];
+      if (!d) {
+        stack.pop();
+        if (top.row) {
+          done(top.row, top.at);
+        }
+        continue;
+      }
+      const depth = stack.length - 1;
+      const key = `${top.prefix}/${top.i++}`;
+      const again = first.has(d.module);
+      if (!again) {
+        first.set(d.module, key);
+        under.set(d.module, top.m);
+      }
+      const target = g.modules[d.module];
+      const expandable = !again && target.deps.length > 0;
+      const open = expandable && (q ? !state.closed.has(key) : state.open.has(key) || (depth === 0 && !state.closed.has(key)));
+      const row = { d, parent: top.m, key, depth, again, expandable, open, target, under: under.get(d.module) };
+      const at = out.length;
+      out.push(row);
+      if (open) {
+        stack.push({ m: d.module, i: 0, prefix: key, row, at });
+      } else {
+        done(row, at);
+      }
+    }
     return out;
   }
 
@@ -158,11 +188,13 @@
       el(
         "div",
         { class: "chips" },
-        el("span", { class: "chip" }, el("b", {}, `${root.format || ""} ${root.arch || ""}`)),
+        el("span", { class: "chip" }, el("b", {}, `${formatOf(root)} ${root.arch || ""}`)),
         el("span", { class: "chip" }, `${g.modules.length - 1} libraries`),
         el("span", { class: "chip" + (errors ? " grows" : "") }, plural(errors, "error")),
         el("span", { class: "chip" + (warnings ? " grows" : "") }, plural(warnings, "warning")),
-        el("span", { class: "chip", title: "where system libraries are looked for" }, "System root: " + (g.sysroot || "none"))
+        g.system && g.system.name ? el("span", { class: "chip", title: "the system whose libraries were looked for" }, "System: " + g.system.name) : "",
+        el("span", { class: "chip", title: "where system libraries are looked for" }, "System root: " + (g.sysroot || "none")),
+        g.saved ? el("span", { class: "chip", title: "made earlier, perhaps on another machine: no file it names was read now" }, "Saved graph") : ""
       )
     );
     const filter = el("input", {
@@ -178,12 +210,29 @@
       type: "checkbox",
       id: "system",
       checked: state.system,
+      disabled: !!g.saved,
       onchange: (e) => {
         state.system = e.target.checked;
         save();
         post(question("refresh"));
       },
     });
+    const byName = g.modules.some((m) => m.runTime);
+    const option = (key, disabled) =>
+      el("input", {
+        type: "checkbox",
+        id: key,
+        checked: state[key],
+        disabled,
+        onchange: (e) => {
+          state[key] = e.target.checked;
+          save();
+          post(question("refresh"));
+        },
+      });
+    if (state.view === "calls" && !byName) {
+      state.view = "tree";
+    }
     $("toolbar").replaceChildren(
       el("span", { class: "here" }, "Dependencies"),
       el(
@@ -191,30 +240,214 @@
         { class: "segmented" },
         view("tree", "Tree", "what each module loads, and where its loader finds it"),
         view("libraries", "Libraries", "each library once, with what its file says of it"),
-        view("process", "Process", "what the process gets and needs, by the marks of every module in it")
+        view("process", "Process", "what the process gets and needs, by the marks of every module in it"),
+        byName ? view("calls", "By name", "each call that loads a library, or looks a symbol up, by name as the program runs") : "",
+        state.comparison ? view("comparison", "Comparison", "what differs from the graph it is compared with") : ""
       ),
       el("span", { class: "spacer" }),
       state.view === "process" ? "" : el("span", { class: "searchbox" }, filter),
       el("label", { class: "toggle", title: "read what system libraries load too (and report their problems)" }, system, " System libraries' own"),
-      state.view === "tree" ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); state.closed.clear(); renderTree(); } }, "Collapse all") : ""
+      el("label", { class: "toggle", title: "what the code of the program and its libraries gives LoadLibrary, dlopen, and their like, as far as it shows" }, option("dynamic", !!g.saved), " Loaded by name"),
+      state.dynamic && !g.saved ? el("label", { class: "toggle", title: "what those libraries load in turn, and by name" }, option("follow", false), " and what those load") : "",
+      state.view === "tree" ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); state.closed.clear(); renderTree(); } }, "Collapse all") : "",
+      command("compare", "Compare with…", "what differs from another build of it, or from a graph saved on another machine"),
+      command("saveGraph", "Save graph…", "all of it, in a file that this page opens on any machine, without the libraries"),
+      command("saveCsv", "Save CSV…", "each module once, with what its file says of it")
     );
     state.list = null;
     state.table = null;
     const body = el("div", { class: "treewrap" });
     $("main").replaceChildren(
-      el("div", { class: "depspage" }, el("div", { class: "conclusion " + g.outcome, role: "status" }, g.conclusion), wrong(), (state.view !== "process" && inShort()) || "", body, el("div", { id: "depdetails" }))
+      el("div", { class: "depspage" }, el("div", { class: "conclusion " + g.outcome, role: "status" }, g.conclusion), wrong(), (state.view !== "process" && inShort()) || "", searchOrder(), body, el("div", { id: "depdetails" }))
     );
     if (state.view === "tree") {
       renderTree();
     } else if (state.view === "libraries") {
       renderLibraries(body);
+    } else if (state.view === "calls") {
+      renderCalls(body);
+    } else if (state.view === "comparison") {
+      renderComparison(body);
     } else {
       body.append(processView());
     }
-    if (state.view !== "process" && state.module !== null && !state.list) {
+    if (["tree", "libraries"].includes(state.view) && state.module !== null && !state.list) {
       details(state.module, null);
     }
   }
+
+  /** A link that asks the extension for something. */
+  const command = (name, label, title) => el("a", { href: "#", "data-command": name, title, onclick: (e) => { e.preventDefault(); post({ command: name }); } }, label);
+
+  /** The search order in effect, as its file's lines. */
+  const searchLines = () => state.search || (state.graph.searched || []).map((s) => (s.step === null ? `directory ${s.directories[0]}` : s.step));
+
+  /** Searches in another order: `lines` (null: the loader's). */
+  function searchIn(lines) {
+    state.search = lines;
+    state.searchOpen = true;
+    save();
+    post(question("refresh"));
+  }
+
+  /**
+   * Where libraries are looked for, in order: each of the loader's steps, and
+   * the user's own directories. Each can be moved or left out, to see what
+   * would load.
+   */
+  function searchOrder() {
+    const g = state.graph;
+    const steps = g.searched || [];
+    if (!steps.length) {
+      return "";
+    }
+    const lines = searchLines();
+    const changed = (change) => {
+      const now = lines.slice();
+      change(now);
+      searchIn(now);
+    };
+    const button = (label, title, off, change) => el("button", { title, "aria-label": title, disabled: off, onclick: () => changed(change) }, label);
+    const row = (s, i) =>
+      el(
+        "li",
+        { "data-line": lines[i] },
+        g.saved
+          ? null
+          : el(
+              "span",
+              { class: "moves" },
+              button("↑", "Search it earlier", i === 0, (now) => now.splice(i - 1, 2, now[i], now[i - 1])),
+              button("↓", "Search it later", i === steps.length - 1, (now) => now.splice(i, 2, now[i + 1], now[i])),
+              button("✕", "Leave it out", steps.length === 1, (now) => now.splice(i, 1))
+            ),
+        s.step === null ? el("b", {}, "a directory given") : s.what,
+        s.directories.length ? el("span", { class: "mono muted" }, `  ${s.directories.join("; ")}`) : null
+      );
+    return el(
+      "details",
+      { id: "searchorder", open: state.searchOpen, ontoggle: (e) => (state.searchOpen = e.target.open) },
+      el("summary", {}, state.search ? el("b", {}, "Search order: yours, not the loader's") : "Search order"),
+      el("ol", {}, steps.map(row)),
+      g.saved
+        ? null
+        : el(
+            "div",
+            { class: "commands" },
+            command("pickDirectory", "Search a directory first…", "what would load if this directory came first"),
+            command("loadOrder", "Read an order…", "from a file (its form: hexcavator help deps)"),
+            command("saveOrder", "Save this order…", "to a file, for this page or hexcavator deps --order"),
+            state.search ? el("a", { href: "#", id: "loaders", onclick: (e) => { e.preventDefault(); searchIn(null); } }, "The loader's order again") : null
+          )
+    );
+  }
+
+  /** What differs from the other graph: a row for each difference. */
+  function renderComparison(body) {
+    const c = state.comparison;
+    const rows = [
+      ...c.removed.map((m) => ({ what: "Only before", name: m.name, before: m.place, after: "", more: m.loadedBy.join(", ") })),
+      ...c.added.map((m) => ({ what: "Only after", name: m.name, before: "", after: m.place, more: m.loadedBy.join(", ") })),
+      ...c.changed.flatMap((m) => m.differences.map((d) => ({ what: `Another ${d.what}`, name: m.name, before: d.old, after: d.new, more: "" }))),
+      ...c.newlyMissing.map((s) => symbolRow("Import newly missing", s)),
+      ...c.noLongerMissing.map((s) => symbolRow("Import no longer missing", s)),
+      ...c.protections.map((p) => ({ what: "Protection", name: p.name, before: p.old || "", after: p.new || "", more: p.newWhy || p.oldWhy || "" })),
+      ...c.requirements.map((p) => ({ what: "Need", name: p.name, before: p.old || "", after: p.new || "", more: p.newWhy || p.oldWhy || "" })),
+    ];
+    const side = (label, s) => el("div", {}, el("span", { class: "muted" }, `${label}: `), el("span", { class: "mono" }, s.path), s.saved ? " (a saved graph)" : "", s.systemName ? `, on ${s.systemName}` : "", `. ${s.conclusion}`);
+    body.append(
+      el(
+        "div",
+        { class: "sides" },
+        side("Before", c.before),
+        side("After", c.after),
+        (c.notes || []).map((n) => el("div", { class: "muted" }, n)),
+        rows.length ? null : el("div", {}, "They're the same.")
+      )
+    );
+    if (rows.length) {
+      const members = ["what", "name", "before", "after", "more"];
+      const columns = [{ label: "Difference" }, { label: "Of" }, { label: "Before" }, { label: "After" }, { label: "Loaded or imported by, or why" }];
+      state.table = sortableTable(columns, rows, { cls: "comparison", cell: (r, i) => ({ text: r[members[i]], title: r[members[i]] }), filter: matching() });
+      body.append(state.table);
+    }
+  }
+
+  const KNOWN = {
+    certain: { text: "certain", title: "the call passes this name whenever it is made" },
+    likely: { text: "likely", title: "the call passes this name by all the code read" },
+    possible: { text: "possible", title: "a name near a call whose own isn't known, which it may take" },
+    unknown: { text: "not known", title: "computed as the program runs, or read from memory that changes" },
+  };
+
+  /** Each call that loads a library, or looks a symbol up, by name. */
+  function renderCalls(body) {
+    const g = state.graph;
+    const rows = [];
+    const unread = [];
+    g.modules.forEach((m) => {
+      if (!m.runTime) {
+        return;
+      }
+      if (m.runTime.whyUnread) {
+        unread.push(`What ${m.name} loads by name isn't known: ${m.runTime.whyUnread}`);
+      }
+      if (m.runTime.uncalled.length) {
+        unread.push(`${m.name} has ${m.runTime.uncalled.join(", ")}, and no call of it was found.`);
+      }
+      const loads = new Map(m.runTime.calls.filter((c) => c.does !== "looks-up").map((c) => [c.address, c]));
+      m.runTime.calls.forEach((c) => {
+        const d = c.dep === null ? null : m.deps[c.dep];
+        const from = c.lookedUpIn === "call" ? loads.get(c.lookedUpInCall) : null;
+        const of = { program: "the program", all: "all that is loaded", unknown: "not known", call: from && from.name ? from.name : "what another call gives" }[c.lookedUpIn] || "";
+        let comesTo = "";
+        if (c.does === "looks-up" && d) {
+          const i = d.imports.find((x) => (c.name === null ? x.ordinal === c.ordinal : x.name === c.name || x.name === `_${c.name}`));
+          comesTo = !i || i.status === "unchecked" ? "not checked" : i.status === "missing" || /^(broken|circular)/.test(i.status) ? "not there" : "found";
+        } else if (d) {
+          comesTo = where(g.modules[d.module]).text;
+        } else if (c.does === "finds" && c.name !== null) {
+          comesTo = "nothing read here loads it";
+        }
+        rows.push({
+          module: d ? d.module : null,
+          name: c.name !== null ? c.name : c.ordinal !== null ? `#${c.ordinal}` : "",
+          known: c.certainty,
+          routine: c.routine || "",
+          of,
+          comesTo,
+          flags: c.flags !== null ? c.flags : c.unknownFlags ? "not known" : "",
+          by: (c.function || "") + (c.through ? ` (through ${c.through})` : ""),
+          at: c.address,
+          loader: m.name,
+        });
+      });
+    });
+    body.append(el("div", { class: "muted" }, unread.map((n) => el("div", {}, n)), rows.length ? null : el("div", {}, "No call that loads a library, or looks a symbol up, by name was found.")));
+    if (!rows.length) {
+      return;
+    }
+    const columns = [
+      { label: "Name", of: (r) => ({ text: r.name || "?", cls: "mono" }) },
+      { label: "Known", title: "How the name is known", of: (r) => KNOWN[r.known] || r.known },
+      { label: "Given to", of: (r) => ({ text: r.routine, cls: "mono" }) },
+      { label: "Looked up in", of: (r) => ({ text: r.of, cls: "mono" }) },
+      { label: "Comes to", of: (r) => r.comesTo },
+      { label: "Flags", title: "How the library is looked for", of: (r) => r.flags },
+      { label: "Function", of: (r) => ({ text: r.by, cls: "mono", title: r.by }) },
+      { label: "Address", of: (r) => ({ text: r.at, cls: "mono" }) },
+      { label: "Module", of: (r) => r.loader },
+    ];
+    state.table = sortableTable(columns, rows, {
+      cls: "calls",
+      cell: (r, c) => columns[c].of(r),
+      filter: matching(),
+      open: (r) => r.module !== null && reveal(r.module),
+    });
+    body.append(state.table);
+  }
+
+  const symbolRow = (what, s) => ({ what, name: `${s.name}${s.library ? ` from ${s.library}` : ""}`, before: s.oldStatus || "", after: s.newStatus || "", more: s.importer });
 
   /** Changes the view. */
   function show(key) {
@@ -223,7 +456,8 @@
     }
     state.view = key;
     save();
-    if (key === "libraries" && !state.graph.modules.some((m) => m.facts)) {
+    if (key === "libraries" && !state.graph.saved && !state.graph.modules.some((m) => m.facts)) {
+      state.sameGraph = true;
       post(question("refresh"));
     }
     render();
@@ -306,6 +540,9 @@
   /** Whether a module's name or file matches the filter (null: there is none). */
   function matching() {
     const q = state.query.toLowerCase();
+    if (q && ["comparison", "calls"].includes(state.view)) {
+      return (r) => Object.values(r).some((v) => String(v).toLowerCase().includes(q));
+    }
     return q ? (m) => m.name.toLowerCase().includes(q) || (m.path || "").toLowerCase().includes(q) : null;
   }
 
@@ -365,31 +602,36 @@
       save();
       render();
     }
-    const all = [];
-    const walk = (at, prefix, seen) => {
-      state.graph.modules[at].deps.forEach((d, i) => {
-        const key = `${prefix}/${i}`;
-        all.push({ key, module: d.module });
-        if (!seen.has(d.module)) {
-          seen.add(d.module);
-          walk(d.module, key, seen);
-        }
-      });
-    };
-    walk(0, "", new Set());
-    const hit = all.find((r) => r.module === m);
-    if (!hit) {
+    // (Depth first, as the rows are: the modules on the way, and which of
+    // each one's dependencies is next.)
+    const seen = new Set();
+    const way = [{ m: 0, i: 0, key: "" }];
+    let hit = null;
+    while (way.length && hit === null) {
+      const top = way[way.length - 1];
+      const d = state.graph.modules[top.m].deps[top.i];
+      if (!d) {
+        way.pop();
+        continue;
+      }
+      const key = `${top.key}/${top.i++}`;
+      if (d.module === m) {
+        hit = key;
+      } else if (!seen.has(d.module)) {
+        seen.add(d.module);
+        way.push({ m: d.module, i: 0, key });
+      }
+    }
+    if (hit === null) {
       return;
     }
-    const parts = hit.key.split("/").slice(1);
-    for (let i = 1; i < parts.length; i++) {
-      const k = "/" + parts.slice(0, i).join("/");
-      state.open.add(k);
-      state.closed.delete(k);
-    }
-    state.selected = hit.key;
+    way.slice(1).forEach(({ key }) => {
+      state.open.add(key);
+      state.closed.delete(key);
+    });
+    state.selected = hit;
     renderTree();
-    const i = state.rows.findIndex((r) => r.key === hit.key);
+    const i = state.rows.findIndex((r) => r.key === hit);
     if (i >= 0) {
       state.list.move(i, false, "center");
     }
@@ -455,8 +697,10 @@
   const above = (r) => (r.d.module === 0 ? "(the file itself)" : r.under ? `(above, under ${state.graph.modules[r.under].name})` : "(above)");
 
   function drawRow(r) {
-    const w = where(r.target);
-    const missing = r.d.missing || 0;
+    // (What isn't there, that the program asks for by name, is no fault.)
+    const byName = r.d.kind === "run-time";
+    const w = byName ? { ...where(r.target), bad: false } : where(r.target);
+    const missing = r.d.missingCount || 0;
     const twisty = r.expandable
       ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
       : el("span", { class: "twisty leaf" });
@@ -464,7 +708,7 @@
       "tr",
       {
         "data-key": r.key,
-        class: [w.bad ? "grows" : "", r.target.system ? "system" : ""].join(" ").trim(),
+        class: [w.bad ? "grows" : "", r.target.isSystem ? "system" : ""].join(" ").trim(),
         "aria-level": String(r.depth + 1),
         "aria-expanded": r.expandable ? String(r.open) : undefined,
         ondblclick: () => (r.again ? reveal(r.d.module) : r.expandable && toggle(r)),
@@ -475,7 +719,7 @@
         el("span", { class: "indent" }, guides(r.depth)),
         twisty,
         el("span", { class: "label" }, nameOf(r)),
-        KIND[r.d.kind] ? el("span", { class: "muted" }, `  [${KIND[r.d.kind]}]`) : null,
+        KIND[r.d.kind] ? el("span", { class: "muted" }, `  [${byName && r.d.certainty === "possible" ? "possibly " : ""}${KIND[r.d.kind]}]`) : null,
         missing ? el("span", { class: "bad" }, `  ${missing} missing`) : null
       ),
       el("td", { class: "where mono" + (w.bad ? " bad" : "") + (r.again ? " muted" : ""), title: w.text }, r.again ? above(r) : w.text),
@@ -501,10 +745,10 @@
       "div",
       { class: "detailhead" },
       el("b", {}, m.name),
-      `  ${m.format || ""} ${m.arch || ""}`,
-      m.exports ? `  ·  ${m.exports.toLocaleString()} exports` : "",
+      `  ${formatOf(m)} ${m.arch || ""}`,
+      m.exportCount ? `  ·  ${m.exportCount.toLocaleString()} exports` : "",
       `  ·  ${NEED[m.need].title}`,
-      m.path && m.status !== "assembly"
+      m.path && m.status !== "assembly" && !g.saved
         ? el("a", { href: "#", title: "add it to the Hexcavator view, to look inside it", onclick: (e) => { e.preventDefault(); post({ command: "openBinary", path: m.path }); } }, "  Explore it")
         : null
     );
@@ -551,7 +795,7 @@
           {},
           imports.length
             ? table
-            : el("div", { class: "muted" }, m.format === "ELF" || d.kind === "interpreter" ? "(ELF imports are by name from every library loaded: who uses each export is beside.)" : "(nothing imported by name)")
+            : el("div", { class: "muted" }, m.format === "elf" || d.kind === "interpreter" ? "(ELF imports are by name from every library loaded: who uses each export is beside.)" : "(nothing imported by name)")
         ),
         exportsOf(m)
       ),
@@ -561,7 +805,7 @@
 
   /** Where a module is; for one not found, everywhere it was looked for. */
   function lookedIn(m, w) {
-    const tried = (m.detail && m.detail.tried) || [];
+    const tried = (m.statusDetail && m.statusDetail.tried) || [];
     const at = el("div", { class: w.bad ? "bad" : "muted" }, w.text + (w.how ? `  (${w.how})` : ""));
     return tried.length ? el("div", {}, at, el("details", {}, el("summary", {}, `Looked for in ${plural(tried.length, "place")}`), tried.map((t) => el("div", { class: "mono" }, t)))) : at;
   }
@@ -577,12 +821,14 @@
     clearTimeout(state.asking);
     if (state.exports.get(m.id)) {
       drawExports(box, m.id);
-    } else if (m.path && m.status === "found" && m.exports) {
+    } else if (state.graph.saved) {
+      box.append(el("span", { class: "muted" }, "(A saved graph has how many symbols each library exports, not which.)"));
+    } else if (m.path && m.status === "found" && m.exportCount) {
       box.append(el("span", { class: "muted" }, "Finding what it exports, and who uses each…"));
       if (!state.exports.has(m.id)) {
         state.asking = setTimeout(() => {
           state.exports.set(m.id, null);
-          post({ command: "exports", module: m.id, path: m.path, system: state.system });
+          post({ command: "exports", module: m.id, path: m.path });
         }, 200);
       }
     } else if (m.status === "found") {
@@ -629,8 +875,28 @@
       }
       return;
     }
+    if (m.kind === "directory") {
+      searchIn([`directory ${m.path}`, ...searchLines()]);
+      return;
+    }
+    if (m.kind === "compared") {
+      state.comparison = m.comparison;
+      state.view = "comparison";
+      render();
+      return;
+    }
     if (m.kind === "deps") {
       state.file = m.file;
+      state.search = m.search || null;
+      // (A comparison was with the graph as it was.)
+      if (!state.sameGraph) {
+        state.comparison = null;
+      }
+      state.sameGraph = false;
+      if (!state.comparison && state.view === "comparison") {
+        state.view = "tree";
+      }
+      save();
       // (Its modules may be others now.)
       state.exports.clear();
       if (state.graph && state.module !== null) {

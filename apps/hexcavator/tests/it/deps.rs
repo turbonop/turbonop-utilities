@@ -258,7 +258,7 @@ fn elf() {
     let g = graph("elf/app/app", "elf/sysroot", &[]);
     let (_, wrong) = dep(&g, 0, "libwrong.so");
     assert_eq!(wrong["status"], "wrong-architecture");
-    assert_eq!(wrong["detail"]["arch"], "arm64");
+    assert_eq!(wrong["statusDetail"]["arch"], "arm64");
     let notes = g["notes"].as_array().unwrap();
     assert!(
         notes
@@ -390,7 +390,10 @@ fn hostile_names() {
             .collect();
         for m in named {
             assert_eq!(m["status"], "missing", "{m}");
-            assert!(m["detail"]["tried"].as_array().unwrap().is_empty(), "{m}");
+            assert!(
+                m["statusDetail"]["tried"].as_array().unwrap().is_empty(),
+                "{m}"
+            );
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();

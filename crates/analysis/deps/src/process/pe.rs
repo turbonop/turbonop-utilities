@@ -102,8 +102,8 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         shadow_stacks(j, root, program, &without(|k| k.shadow_stack));
     } else if root.machine == Machine::I386 {
         j.add(Protection {
-            key: "shadow-stacks",
-            name: "Shadow stacks (CET)",
+            key: "shadow-stacks".into(),
+            name: "Shadow stacks (CET)".into(),
             verdict: Verdict::No,
             why: "Windows gives them to 64-bit programs only".into(),
             without: Vec::new(),
@@ -132,8 +132,8 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         reasons.push(prevents(0, "not marked /NXCOMPAT"));
     }
     j.add(Protection {
-        key: "no-execute-data",
-        name: "Data not executable (DEP)",
+        key: "no-execute-data".into(),
+        name: "Data not executable (DEP)".into(),
         verdict,
         why: why.into(),
         without: reasons,
@@ -142,8 +142,8 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
     if program {
         let (major, minor) = root.subsystem_version;
         j.process.requirements.push(Requirement {
-            key: "system-version",
-            name: "Windows version",
+            key: "system-version".into(),
+            name: "Windows version".into(),
             needs: format!("{major}.{minor}"),
             why: "an older Windows refuses to start the program (its subsystem version; its \
                   libraries' aren't checked)"
@@ -236,8 +236,8 @@ fn shadow_stacks(j: &mut Judge<'_, '_>, root: &Marks, program: bool, without: &[
         }
     };
     j.add(Protection {
-        key: "shadow-stacks",
-        name: "Shadow stacks (CET)",
+        key: "shadow-stacks".into(),
+        name: "Shadow stacks (CET)".into(),
         verdict,
         why,
         without: reasons,
@@ -292,8 +292,8 @@ fn flow_guard(j: &mut Judge<'_, '_>, root: &Marks, program: bool, without: &[usi
         }
     };
     j.add(Protection {
-        key: "control-flow-guard",
-        name: "Control Flow Guard (CFG)",
+        key: "control-flow-guard".into(),
+        name: "Control Flow Guard (CFG)".into(),
         verdict,
         why,
         without: reasons,
@@ -362,8 +362,8 @@ fn randomization(j: &mut Judge<'_, '_>, marks: &[(usize, Marks)], program: bool)
         (_, false) => Verdict::InPart,
     };
     j.add(Protection {
-        key: "address-randomization",
-        name: "Address randomization (ASLR)",
+        key: "address-randomization".into(),
+        name: "Address randomization (ASLR)".into(),
         verdict,
         why,
         without: reasons,

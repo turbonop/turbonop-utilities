@@ -78,6 +78,11 @@
         "icon": "$(diff)"
       },
       {
+        "command": "hexcavator.openGraph",
+        "title": "Open a Saved Dependency Graph…",
+        "category": "Hexcavator"
+      },
+      {
         "command": "hexcavator.clear",
         "title": "Close All",
         "category": "Hexcavator",

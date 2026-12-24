@@ -238,6 +238,12 @@ function activate(context) {
         return other && compareFunctions(ctx.file, ctx.name, other);
       })
     ),
+    // A graph saved from a Dependencies page, or by `hexcavator deps --save`,
+    // perhaps on another machine: on the page again.
+    vscode.commands.registerCommand("hexcavator.openGraph", async () => {
+      const picked = await vscode.window.showOpenDialog({ title: "Open a saved dependency graph", canSelectMany: false, filters: { "Dependency graphs": ["json"], "All files": ["*"] } });
+      return picked && picked[0] && pages.openPage("deps", { file: picked[0].fsPath });
+    }),
     vscode.commands.registerCommand("hexcavator.row.viewData", row((ctx) => pages.openData(ctx.file, ctx.name))),
     // (Why it is there, and what refers to it and what it refers to: a
     // page each.)

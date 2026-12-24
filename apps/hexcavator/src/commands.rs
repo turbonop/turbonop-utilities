@@ -571,7 +571,7 @@ static COMMANDS: &[Command] = &[
         summary: "what it loads, as its loader finds it, and what is missing",
         about: crate::deps::ABOUT,
         options: crate::deps::OPTIONS,
-        compares: false,
+        compares: true,
         run: Run::Parsed(crate::deps::run),
     },
     Command {

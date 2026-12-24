@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_program_model::{pe, symbols};
+use turbonop_program_model::{model, symbols};
 use turbonop_size::rangemap::RangeMap;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{self, Inputs, Source};
@@ -64,7 +64,7 @@ fn every_byte_is_labeled_once() {
     for (name, image_data, pdb_data) in &corpus {
         let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
-        let model = pe::model(&image, &debug).unwrap();
+        let model = model::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();
         let inputs = Inputs {
             model: Some(&model),
@@ -104,7 +104,7 @@ fn compilands_and_groups_agree_with_the_model() {
     for (name, image_data, pdb_data) in &corpus() {
         let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
-        let model = pe::model(&image, &debug).unwrap();
+        let model = model::model(&image, &debug).unwrap();
         let inputs = Inputs {
             model: Some(&model),
             symbols: None,
@@ -156,7 +156,7 @@ fn a_diff_against_itself_is_empty() {
     let (name, image_data, pdb_data) = &corpus()[0];
     let image = AnyImage::parse(image_data).unwrap();
     let debug = DebugInfo::parse(pdb_data).unwrap();
-    let model = pe::model(&image, &debug).unwrap();
+    let model = model::model(&image, &debug).unwrap();
     let inputs = Inputs {
         model: Some(&model),
         symbols: None,
@@ -190,7 +190,7 @@ fn exception_data_is_charged_to_its_function() {
     for (name, image_data, pdb_data) in &corpus() {
         let image = AnyImage::parse(image_data).unwrap();
         let debug = DebugInfo::parse(pdb_data).unwrap();
-        let model = pe::model(&image, &debug).unwrap();
+        let model = model::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();
         let inputs = Inputs {
             model: Some(&model),

@@ -49,6 +49,7 @@ mod link;
 mod rust;
 
 use crate::findings::DuplicateData;
+use turbonop_core::text::thousands as num;
 use turbonop_elf::SectionType;
 use turbonop_image::ImageView;
 use turbonop_program_model::toolchain::Toolchain;
@@ -231,7 +232,7 @@ pub fn recommend(
                     .iter()
                     .map(|(g, s)| {
                         (
-                            format!("{} ({} copies)", x.names[g[0] as usize], g.len()),
+                            format!("{} ({} copies)", x.names[g[0] as usize], num(g.len())),
                             *s,
                         )
                     })
@@ -255,7 +256,7 @@ pub fn recommend(
                                 ),
                             )
                         },
-                        groups.len()
+                        num(groups.len())
                     ),
                     saving,
                     examples: ex,
@@ -269,7 +270,7 @@ pub fn recommend(
         .filter(|d| d.copies.len() > 1)
         .map(|d| {
             (
-                format!("{} ({} copies)", d.name, d.copies.len()),
+                format!("{} ({} copies)", d.name, num(d.copies.len())),
                 d.size.vm.max(d.size.file) * (d.copies.len() as u64 - 1),
             )
         })
@@ -282,7 +283,7 @@ pub fn recommend(
             kind: "duplicates",
             advice: format!(
                 "define {} variables once: each has a copy in several objects (a file-scope `static`, or a `const` in a header: make it `inline` or `extern`)",
-                dup.len()
+                num(dup.len())
             ),
             saving,
             examples: dup,
@@ -376,7 +377,7 @@ pub fn inlining(
             if worth.len() == 1 {
                 "a function".to_string()
             } else {
-                format!("{} functions", worth.len())
+                format!("{} functions", num(worth.len()))
             },
             if worth.len() == 1 { "its" } else { "their" },
             cost.call + cost.around,
@@ -390,9 +391,9 @@ pub fn inlining(
                     format!(
                         "{} ({} copies, {} bytes; {} as calls{})",
                         i.name,
-                        i.copies,
-                        i.inlined,
-                        i.calls + i.body,
+                        num(i.copies),
+                        num(i.inlined),
+                        num(i.calls + i.body),
                         if i.out_of_line { "" } else { " and a copy" }
                     ),
                     i.saving().unsigned_abs(),
@@ -435,7 +436,7 @@ pub fn noexcept(
             if needless.len() == 1 {
                 "a function".to_string()
             } else {
-                format!("{} functions", needless.len())
+                format!("{} functions", num(needless.len()))
             },
             if toolchain == Toolchain::Msvc {
                 "or, where nothing throws, compile with /EHs-c-"
@@ -453,7 +454,7 @@ fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
         one.to_string()
     } else {
-        format!("{n} {many}")
+        format!("{} {many}", num(n))
     }
 }
 
@@ -472,14 +473,15 @@ pub fn near_identical(
     Some(Recommendation {
         kind: "near-identical",
         advice: format!(
-            "share the code of {} {}' instantiations (up to this much), which differ only in constants, the sizes of what they work on, or what they call: {} each forwards to, given those as arguments ({versions} versions in all)",
-            families.len(),
+            "share the code of {} {}' instantiations (up to this much), which differ only in constants, the sizes of what they work on, or what they call: {} each forwards to, given those as arguments ({} versions in all)",
+            num(families.len()),
             if rust { "generics" } else { "templates" },
             if rust {
                 "a non-generic inner function"
             } else {
                 "a non-template core"
-            }
+            },
+            num(versions)
         ),
         saving,
         examples: families
@@ -487,7 +489,9 @@ pub fn near_identical(
             .map(|f| {
                 let name = format!(
                     "{} ({} versions; the largest: {})",
-                    f.family, f.versions, f.largest
+                    f.family,
+                    num(f.versions),
+                    f.largest
                 );
                 (name, f.saving)
             })

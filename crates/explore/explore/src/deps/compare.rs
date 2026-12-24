@@ -514,7 +514,7 @@ fn contents(x: &Facts, y: &Facts, differ: &mut impl FnMut(&'static str, String, 
     let recorded = |v: &Option<String>| v.clone().unwrap_or_else(|| "not recorded".into());
     differ("version", recorded(&x.version), recorded(&y.version));
     let linked = |b: Option<Built>| match b {
-        Some(Built::At(t)) => format!("{} UTC", turbonop_dump::time::iso_utc(u64::from(t))),
+        Some(Built::At(t)) => format!("{} UTC", turbonop_core::text::date_time(u64::from(t))),
         Some(Built::Reproducible(_)) => "reproducibly".into(),
         None => "not recorded".into(),
     };

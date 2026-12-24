@@ -1,0 +1,24 @@
+[package]
+name = "turbonop-watch"
+description = "Runs a program and records what its loader does: each library it loads, who asked for it, the loads and lookups that fail, and the initializers that do (Windows' debugger events and loader messages, glibc's LD_DEBUG, dyld's DYLD_PRINT_LIBRARIES)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+turbonop-core.workspace = true
+turbonop-image.workspace = true
+turbonop-mmap.workspace = true
+turbonop-unwind.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
+
+[lints]
+workspace = true

@@ -369,6 +369,7 @@ dependencies = [
  "serde_json",
  "turbonop-advice",
  "turbonop-coff-object",
+ "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
@@ -1295,7 +1296,6 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-deps",
- "turbonop-dump",
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-hardening",
@@ -1317,6 +1317,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
+ "turbonop-watch",
  "turbonop-xlsx",
  "turbonop-xref",
 ]
@@ -2321,6 +2322,18 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-wasm",
+]
+
+[[package]]
+name = "turbonop-watch"
+version = "0.0.7"
+dependencies = [
+ "libc",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-mmap",
+ "turbonop-unwind",
 ]
 
 [[package]]

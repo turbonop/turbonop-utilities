@@ -128,7 +128,10 @@ the command line; 3, it couldn't be done).
   opened on another machine without the libraries; and compared with another
   build's or another machine's; and what the code loads by name as it runs
   (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
-  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.) The
+  page runs nothing; `hexcavator deps --run app.exe`, in a terminal, runs the
+  program to see what it really loads, and a graph saved so opens here with
+  what it did.
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

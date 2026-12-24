@@ -94,20 +94,7 @@ pub fn more(out: &mut String, shown: usize, all: usize) {
 /// `n` with thousands separators, as every size and count is written for a
 /// person (JSON and CSV have the digits alone).
 pub fn num(n: impl std::fmt::Display) -> String {
-    let digits = n.to_string();
-    let (sign, digits) = match digits.strip_prefix('-') {
-        Some(rest) => ("-", rest),
-        None => ("", digits.as_str()),
-    };
-    let mut out = String::with_capacity(sign.len() + digits.len() + digits.len() / 3);
-    out.push_str(sign);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    turbonop_core::text::thousands(n)
 }
 
 /// A change in a size, as [`num`] with its sign: `+1,234`.

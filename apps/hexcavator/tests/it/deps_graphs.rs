@@ -76,7 +76,7 @@ fn saved_and_read_again() {
         assert!(err.contains("wrote the graph"), "{err}");
         let mut before = json(&["--sysroot", &root, "--modules", &image]);
         assert_eq!(before["saved"], false);
-        assert_eq!(before["graphVersion"], 2);
+        assert_eq!(before["graphVersion"], 1);
         let mut after = json(&[&saved]);
         assert_eq!(after["saved"], true);
         let note = after["notes"].as_array_mut().unwrap().remove(0);
@@ -150,7 +150,7 @@ fn damaged_graphs() {
     };
     let none: Value = serde_json::json!({});
     refused(&none, "not a saved dependency graph");
-    refused(&with(&|v| v["graphVersion"] = 3.into()), "of version 3");
+    refused(&with(&|v| v["graphVersion"] = 2.into()), "of version 2");
     refused(&with(&|v| v["graphVersion"] = "x".into()), "not a saved");
     refused(
         &with(&|v| v["modules"] = Value::Array(vec![])),
@@ -231,8 +231,8 @@ fn deep_graphs() {
             };
             out.push_str(&format!(
                 "{}{{\"id\":{i},\"name\":\"m{i}\",\"status\":\"unsearched\",\"path\":null,\"how\":null,\
-                 \"detail\":null,\"format\":\"PE\",\"arch\":null,\"depth\":{i},\"system\":false,\
-                 \"followed\":true,\"exports\":0,\"byProcessor\":[],\"deps\":[{deps}],\"unresolved\":[]}}",
+                 \"statusDetail\":null,\"format\":\"pe\",\"arch\":null,\"depth\":{i},\"isSystem\":false,\
+                 \"followed\":true,\"exportCount\":0,\"byProcessor\":[],\"deps\":[{deps}],\"unresolved\":[]}}",
                 if i > 0 { "," } else { "" }
             ));
         }
@@ -454,9 +454,17 @@ fn orders() {
     }
 }
 
-/// The first version, whose members had other names, is read still. (Made of testdata/deps/pe, its paths shortened.)
+/// A graph kept as it was saved is read as this version writes it: what a
+/// change to the form has to go on doing. (Made of testdata/deps/pe, its paths
+/// shortened.)
 #[test]
-fn version_1_is_read() {
+fn a_graph_kept_is_read() {
+    // (And a program's that was run.)
+    let kept = std::fs::read(testdata("saved-run.json")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    let read = json(&[&text(testdata("saved-run.json"))]);
+    assert!(kept["run"].is_object());
+    assert_eq!(kept["run"], read["run"]);
     let saved = text(testdata("saved-graph.json"));
     let (code, out, err) = hexcavator(&["--problems", &saved]);
     assert_eq!(code, 1, "{err}");
@@ -464,55 +472,9 @@ fn version_1_is_read() {
         out.contains("gone.dll (loaded by helper.dll): not found"),
         "{out}"
     );
-    // By its own names, and this version's for the same.
-    let v1: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-    let v2 = json(&[&saved]);
-    assert_eq!(
-        (&v1["graphVersion"], &v2["graphVersion"]),
-        (&1.into(), &2.into())
-    );
-    let modules = |v: &Value| v["modules"].as_array().unwrap().clone();
-    let (old, new) = (modules(&v1), modules(&v2));
-    assert_eq!(old.len(), new.len());
-    for (old, new) in old.iter().zip(&new) {
-        for (was, is) in [("exports", "exportCount"), ("detail", "statusDetail")] {
-            if was == "exports" || old[was]["known"].is_null() {
-                assert_eq!(old[was], new[is], "{new}");
-            } else {
-                assert_eq!(old[was]["known"], new[is]["schemaFound"], "{new}");
-            }
-        }
-        if !old["facts"].is_null() {
-            for (was, is) in [
-                ("fileSize", "file"),
-                ("imageSize", "vm"),
-                ("linked", "linkTime"),
-                ("symbols", "symbolFiles"),
-                ("sha256", "sha256"),
-            ] {
-                assert_eq!(old["facts"][was], new["facts"][is], "{new}");
-            }
-        }
-        let status = new["status"].as_str().unwrap();
-        let was = old["status"].as_str().unwrap();
-        assert_eq!(status.replace('-', ""), was.to_lowercase());
-    }
-    // Its words of more than one are read, and written as they are now.
-    let s = Scratch::new("first-version");
-    for (was, is) in [
-        ("wrongArch", "wrong-architecture"),
-        ("apiSet", "api-set"),
-        ("apiSetHostMissing", "api-set-host-missing"),
-        ("sharedCache", "shared-cache"),
-    ] {
-        let mut v = v1.clone();
-        v["modules"][3]["status"] = was.into();
-        let path = s.write("graph.json", v.to_string().as_bytes());
-        let read = json(&[&path]);
-        assert_eq!(read["modules"][3]["status"], is);
-        assert_eq!(
-            read["modules"][3]["deps"][0]["imports"][0]["status"],
-            "broken-forwarder"
-        );
+    let kept: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
+    let read = json(&[&saved]);
+    for member in ["graphVersion", "modules", "problems", "process", "searched"] {
+        assert_eq!(kept[member], read[member], "{member}");
     }
 }

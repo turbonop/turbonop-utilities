@@ -317,6 +317,20 @@ def search_pe():
        "api-ms-win-test-l1-1-0.lib")
     pe(f"{out}/api-delay.exe", "__declspec(dllimport) int ApiFunc(void);\n" + delay + start.format("ApiFunc()"),
        "api-ms-win-test-l1-1-0.lib", "/delayload:api-ms-win-test-l1-1-0.dll")
+    # A driver, of the kernel's and HAL's functions (one forwarded to the
+    # kernel by a name without an extension), a library of drivers, and an
+    # optional API set without a host. And a control panel item.
+    native = "/subsystem:native"
+    pe(f"{out}/ntoskrnl.exe", "__declspec(dllexport) int kernel_function(void) { return 1; }", native, dll=True)
+    pe(f"{out}/hal.dll", "int none;", "/export:hal_function=ntoskrnl.kernel_function", native, dll=True)
+    pe(f"{out}/library.sys", "__declspec(dllexport) int library_function(void) { return 1; }", native, dll=True)
+    pe(f"{WORK}/ext-ms-win-test-l1-1-0.dll", "__declspec(dllexport) int optional_function(void) { return 1; }", dll=True)
+    drives = ("kernel_function", "hal_function", "library_function", "optional_function")
+    pe(f"{out}/driver.sys", "".join(f"__declspec(dllimport) int {f}(void);\n" for f in drives)
+       + start.format(" + ".join(f"{f}()" for f in drives)), "ntoskrnl.lib", "hal.lib", "library.lib",
+       "ext-ms-win-test-l1-1-0.lib", native)
+    pe(f"{out}/item.cpl", who + "__declspec(dllexport) int CPlApplet(void) { return who(); }", "who.lib",
+       resource(depends_on("Asm"), 123), dll=True)
     # Forwarders: one there, one not, one to no DLL, one round to itself.
     forwards = {"go": "who.who", "nogo": "who.nothere", "lost": "nodll.f", "round": "forward.back", "back": "forward.round"}
     pe(f"{out}/forward.dll", "int none;", *[f"/export:{k}={v}" for k, v in forwards.items()], dll=True)

@@ -65,8 +65,7 @@ line by line. If the answer differs by version or by architecture, say how.
     and minor version is chosen, if it isn't lower than the one asked for:
     so for each of 118 assemblies installed on Windows 11 24H2 that has none
     (`CreateActCtx`, asked). Those that are there but aren't of the type
-    `win32`, parts of Windows, are never found (300 asked), nor is one that is
-    asked for without that type.
+    `win32`, parts of Windows, are never found (450 asked, with a type and without).
 18. **A program's manifest is its resource 1**, and no other: with 2 alone it
     has none, and one beside the program counts. A DLL's is 2, and no other.
     A private assembly's DLL's is its first, by any ID. Of several languages
@@ -93,10 +92,18 @@ line by line. If the answer differs by version or by architecture, say how.
 23. **`WinSxS`'s compressed manifests**: worked out by experiment, and read
     by `turbonop-msdelta`, whose documentation describes the format.
 24. **What an assembly is asked for by** (found with 17 and 18): its type is
-    `win32`; its processor is the same, `*` being the process's, and none
+    the same (`win32` in `WinSxS`; any, or none, of a private one); its
+    processor is the same, `*` being the process's, and none
     given matching only one that has none; all four parts of its version;
     its key's token. Without a language or with `neutral`, one without a
     language; with a language, one of exactly that, which if private is in
     the directory of its name; with `*`, the user's, or what that is a
     variety of (`en` for `en-US`), or else one without. An ARM64 system has
     its assemblies as `arm64` alone, and gives them to who asks for `amd64`.
+25. **A driver's libraries** are found in `System32\drivers` and `System32`:
+    the 229 drivers running on a Windows 11 24H2 system import from there
+    alone, and Microsoft's documentation has drivers' libraries in the first.
+    Whether the driver's own directory is searched isn't known. Twelve of
+    them import an optional API set (`ext-`) that has no host there.
+26. **A control panel item's manifest** is its resource 123, for the program
+    that opens it. (Microsoft's documentation; `mmsys.cpl` needs it.)

@@ -503,6 +503,13 @@ def main():
     dom = render({"kind": "findings", "file": image, "findings": findings}, shot=shot("findings"))
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:
         assert f"<h2>{heading}</h2>" in dom, heading
+    # An Android package's: a card for each kind, none of a native image's.
+    apk = os.path.join(REPO, "testdata", "android", "debug.apk")
+    packaging = hexcavator(exe, "findings", "--json", "-n", "0", apk)
+    pdom = render({"kind": "findings", "file": apk, "findings": packaging}, "document.querySelectorAll('details').forEach(function (d) { d.open = true; });", shot=shot("findings-package"))
+    for g in packaging["packaging"]:
+        assert f"<h2>{g['title']}</h2>" in pdom, g["title"]
+    assert "org.turbonop.shared.Shared" in pdom and "<h2>Wasteful virtuals</h2>" not in pdom, "a package's findings"
     # The build changes (hexcavator recommend), first, each with its saving.
     recs = hexcavator(exe, "recommend", "--json", "-n", "0", image)
     # (Its duplicated variables are Duplicate data's: not listed twice, nor

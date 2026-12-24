@@ -665,9 +665,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
   - **`size`**: the constant pool's entries charged to the members that use
-    them (it is the class's now); findings (duplicate classes across
-    versions, unused versions, big constant pools, debug attributes a
-    release build could drop).
+    them (it is the class's now); findings: constants nothing in the
+    class refers to.
   - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7

@@ -133,6 +133,8 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             "why",
             "part",
             "at",
+            "findings",
+            "recommend",
             "export",
             "symbolize",
             "batch",

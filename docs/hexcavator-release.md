@@ -22,9 +22,9 @@ release, and nothing is published to crates.io until we decide to.
 5. The remaining crate splits, each when its commands are touched.
 6. After all of that: bitcode in every command and page (its reader is
    done: TODO.md, *Managed and other non-native binaries*). .NET assemblies
-    are in them all (done), with the native code of those compiled ahead of
-    time; and so are Java class files, JARs, DEX files, and packages (APKs, app
-    bundles, AARs, WARs, EARs, JMODs).
+   are in them all (done), with the native code of those compiled ahead of
+   time; and so are Java class files, JARs, DEX files, and packages (APKs, app
+   bundles, AARs, WARs, EARs, JMODs).
 
 ## 1. Blockers
 

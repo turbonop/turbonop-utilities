@@ -42,6 +42,7 @@ fn main() {
         file_name: "image",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = sources::maps(&image, inputs, &list);
     lap("maps");

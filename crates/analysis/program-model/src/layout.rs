@@ -1,5 +1,6 @@
 //! Where things are in an image of any format but PE (see [`crate::pe`]), or
-//! in an object: its loaded sections. No such image has groups.
+//! in an object: its loaded sections, and what in them describes functions.
+//! No such image has groups.
 
 use turbonop_hash::Map as HashMap;
 
@@ -7,10 +8,12 @@ use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, FileType, ImageView, SectionFlags};
 
-use crate::builder::Layout;
-use crate::{Section, Size};
+use crate::builder::{Description, Layout};
+use crate::range::Range;
+use crate::{NO_GROUP, Section, Size};
 
-/// The layout of `image`: its loaded sections. (`debug` says where a
+/// The layout of `image`: its loaded sections, and the exception data of each
+/// function. (`debug` says where a
 /// WebAssembly module's zeroed data is, which the module doesn't.)
 ///
 /// # Errors
@@ -51,8 +54,19 @@ pub fn layout(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Layout> {
         sections.push(bss);
     }
     sections.sort_by_key(|s| s.addr);
+    let descriptions = crate::frames::descriptions(image);
+    let descriptions = descriptions.iter().filter_map(|d| {
+        let section = crate::section_at(&sections, d.address)?;
+        Some(Description {
+            range: Range::new(d.address, d.size, false),
+            of: d.function,
+            section: section as u32,
+            group: NO_GROUP,
+        })
+    });
     Ok(Layout {
         arch: Some(image.arch()),
+        descriptions: descriptions.collect(),
         sections,
         ..Layout::default()
     })

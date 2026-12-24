@@ -6,9 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use turbonop_image::AnyImage;
+use turbonop_linkmap::LinkMap;
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
 use turbonop_program_model::Model;
+use turbonop_program_model::linkage::LinkageNames;
 use turbonop_program_model::symbols::Symbol;
 use turbonop_size::crates::Crates;
 use turbonop_size::sources::{self, Maps, Source};
@@ -204,17 +206,23 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             file_name: &file_name,
             lines: None,
             crates: None,
+            linkage: None,
         };
         return Ok(sources::maps(&image, inputs, sources));
     }
+    let raw = sources.contains(&Source::RawSymbols);
     let maps = if let Some(map) = map {
-        let (model, syms) = model_of_map(&image, map)?;
+        let read = link_map(map)?;
+        let (model, syms) =
+            turbonop_program_model::map::model(&image, &read).map_err(Error::format(map))?;
+        let linkage = raw.then(|| LinkageNames::of_map(&image, &read));
         let inputs = sources::Inputs {
             model: Some(&model),
             symbols: Some(&syms),
             file_name: &file_name,
             lines: None,
             crates: None,
+            linkage: linkage.as_ref(),
         };
         sources::maps(&image, inputs, sources)
     } else if sources.iter().any(|s| s.needs_debug_info()) {
@@ -236,8 +244,13 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         } else {
             &[]
         };
-        // The line tables, for the source files (absent: none labeled).
-        let lines = if sources.contains(&Source::SourceFiles) {
+        let linkage = raw.then(|| LinkageNames::read(&program.image, &program.debug));
+        // The line tables, for the source files and lines (absent: none
+        // labeled).
+        let lines = if sources
+            .iter()
+            .any(|s| matches!(s, Source::SourceFiles | Source::Inlines))
+        {
             program.debug.source_lines().ok()
         } else {
             None
@@ -248,6 +261,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             file_name: &file_name,
             lines: lines.as_ref(),
             crates: crates.as_ref(),
+            linkage: linkage.as_ref(),
         };
         let mut maps = sources::maps(&image, inputs, sources);
         maps.inferred = opened.missing_debug().is_some();
@@ -265,6 +279,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             file_name: &file_name,
             lines: None,
             crates: None,
+            linkage: None,
         };
         sources::maps(&image, inputs, sources)
     };
@@ -374,13 +389,16 @@ fn found_debug(path: &Path, data: &[u8], slice: SliceChoice) -> Option<Mmap> {
 ///
 /// A map that can't be read, or isn't one, or isn't of the image.
 pub fn model_of_map(image: &AnyImage<'_>, map_path: &Path) -> Result<(Model, Vec<Symbol>), Error> {
-    let text = std::fs::read(map_path).map_err(Error::io(map_path))?;
+    let map = link_map(map_path)?;
+    turbonop_program_model::map::model(image, &map).map_err(Error::format(map_path))
+}
+
+/// The Microsoft-style linker's map at `path`.
+fn link_map(path: &Path) -> Result<LinkMap, Error> {
+    let text = std::fs::read(path).map_err(Error::io(path))?;
     let map = turbonop_linkmap::parse(&String::from_utf8_lossy(&text));
     if map.groups.is_empty() {
-        return Err(Error::not_a_map(
-            map_path,
-            "not a linker map (no COFF groups)",
-        ));
+        return Err(Error::not_a_map(path, "not a linker map (no COFF groups)"));
     }
-    turbonop_program_model::map::model(image, &map).map_err(Error::format(map_path))
+    Ok(map)
 }

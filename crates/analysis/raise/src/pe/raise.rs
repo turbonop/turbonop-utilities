@@ -650,7 +650,8 @@ impl<'data> Layout<'data> {
         };
         let mut pieces = Vec::new();
         for (o, list) in outputs.iter().zip(contributions.iter()) {
-            if !executable(o) {
+            // (One that ends past the address space has no room.)
+            if !executable(o) || o.rva.checked_add(o.extent).is_none() {
                 continue;
             }
             // Each piece's room ends at most where the next piece not the

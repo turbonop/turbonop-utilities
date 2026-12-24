@@ -94,9 +94,10 @@ pub struct InlineSites {
 }
 
 impl InlineSite {
-    /// The bytes its ranges cover.
+    /// The bytes its ranges cover. (Saturating: a damaged file's sizes can
+    /// add up to more than there is.)
     pub fn size(&self) -> u64 {
-        self.ranges.iter().map(|r| r.1).sum()
+        self.ranges.iter().fold(0, |n, r| n.saturating_add(r.1))
     }
 }
 
@@ -1856,6 +1857,12 @@ mod tests {
             site("b", 0, &[(4, 4)], 0),
         ]);
         assert_eq!(got, [("a".into(), 8), ("b".into(), 4)]);
+    }
+
+    #[test]
+    fn a_damaged_sites_size_saturates() {
+        let site = site("a", 0, &[(0, u64::MAX), (8, 8)], 0);
+        assert_eq!(site.size(), u64::MAX);
     }
 
     #[test]

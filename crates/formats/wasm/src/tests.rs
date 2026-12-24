@@ -237,6 +237,13 @@ fn globals_and_imports() {
     let module = Module::parse(&m).unwrap();
     assert_eq!(module.imported_functions(), 1);
     assert_eq!(module.imported_globals(), 1);
+    // (Each named, past a table of references to a type of the module's.)
+    let named: Vec<_> = module
+        .imports()
+        .iter()
+        .map(|i| (i.kind, i.type_index))
+        .collect();
+    assert_eq!(named, [(0, Some(0)), (1, None), (2, None), (3, None)]);
     let g = module.globals();
     let got: Vec<(u32, u8, bool, Init)> = g
         .iter()

@@ -27,6 +27,11 @@ turbonop-x86.workspace = true
 turbonop-xref.workspace = true
 turbonop-flow.workspace = true
 turbonop-isa-code.workspace = true
+turbonop-isa.workspace = true
+turbonop-isa-any.workspace = true
+turbonop-arm64.workspace = true
+turbonop-riscv.workspace = true
+turbonop-loongarch.workspace = true
 turbonop-fingerprint.workspace = true
 rustc-hash.workspace = true
 

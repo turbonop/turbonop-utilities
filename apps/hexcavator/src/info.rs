@@ -8,6 +8,7 @@ use turbonop_explore::Session;
 use turbonop_explore::info::{self, File, Outcome as Read, Request, Response};
 
 use crate::options::{self, Arguments, Failure, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 What each file is, and what it holds: its format and architecture, and, as
@@ -45,7 +46,7 @@ fn text(found: &Response) -> String {
     for File { path, outcome } in &found.files {
         if let Read::Read(it) = outcome {
             let (what, size) = (&it.facts.description, it.facts.size);
-            let _ = writeln!(out, "{}: {what}, {size} bytes", path.display());
+            let _ = writeln!(out, "{}: {what}, {} bytes", path.display(), num(size));
             for line in &it.details {
                 let _ = writeln!(out, "  {line}");
             }

@@ -24,7 +24,7 @@ const said = (message) => String(message).replace(/\r?\n\r?\nusage: [^]*$/, "").
  */
 function reportPage(visit, { deps, context, showStatus, saveAs }) {
   // (Restored, or a link's: only what makes sense of it.)
-  const what = reports.report(visit.what);
+  const { view: linked, ...what } = reports.report(visit.what);
   const { file, base } = what;
   const name = path.basename(file);
   // The grouping last picked on a Symbols page (else none: every symbol).
@@ -34,8 +34,10 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
   const first = what.sources ? ["sourcefiles", "symbols"] : reports.PLAIN;
   const remembered = context.workspaceState.get(viewKey) || context.globalState.get(viewKey) || {};
   let settings = reports.kept(context.workspaceState.get(OWN));
-  // (As if stripped, and the filter: this page's own; neither at first.)
-  let view = { sources: Array.isArray(remembered.sources) ? remembered.sources : first, stripped: false, filter: "" };
+  // (As if stripped, and the filter: this page's own; neither at first, but
+  // for what a link says.)
+  /** @type {{ sources: string[], stripped: boolean, filter: string, custom?: any[], config?: string | null, asks?: any }} */
+  let view = { stripped: false, filter: "", ...linked, sources: (linked && linked.sources) || (Array.isArray(remembered.sources) ? remembered.sources : first) };
   let status = null;
   // Which reading of it is the last asked for.
   let turn = 0;
@@ -320,7 +322,9 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
   };
   visit.page.watch([...(what.more || []), ...(what.moreBases || []), ...Object.values(what.given || {})]);
   watchConfiguration();
-  return { load, on, active: (is) => showStatus(is ? status : null) };
+  // (`shown`: what a link to the page is made of.)
+  const shown = () => ({ ...what, view: { sources: view.sources, filter: view.filter, stripped: view.stripped } });
+  return { load, on, shown, active: (is) => showStatus(is ? status : null) };
 }
 
 async function exportReport(what, view, saveAs) {

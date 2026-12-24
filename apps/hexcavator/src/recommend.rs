@@ -9,6 +9,7 @@ use turbonop_explore::recommend::{self, Request, Response};
 use turbonop_program_model::toolchain::Toolchain;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 Changes to the build that would make an image smaller (PE, ELF, Mach-O, or
@@ -165,16 +166,16 @@ fn shown(r: &Response) -> String {
         "{} recommendation{}, saving {} bytes in all:",
         recommendations.len(),
         if recommendations.len() == 1 { "" } else { "s" },
-        r.saving
+        num(r.saving)
     );
     for r in recommendations {
-        let _ = writeln!(out, "\n  {:>10}  {}", r.saving, r.advice);
+        let _ = writeln!(out, "\n  {:>11}  {}", num(r.saving), r.advice);
         for e in &r.examples {
-            let _ = writeln!(out, "  {:>10}    {}", e.size, e.name);
+            let _ = writeln!(out, "  {:>11}    {}", num(e.size), e.name);
         }
         let more = r.example_count - r.examples.len();
         if more > 0 {
-            let _ = writeln!(out, "  {:>10}    ({more} more; --limit 0 lists all)", "");
+            let _ = writeln!(out, "  {:>11}    ({more} more; --limit 0 lists all)", "");
         }
     }
     out

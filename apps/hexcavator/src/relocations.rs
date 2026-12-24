@@ -8,6 +8,7 @@ use turbonop_explore::Session;
 use turbonop_explore::relocations::{self, Request, Response, SymbolsFrom};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 What the loader patches when it loads an image (ELF's dynamic relocations,
@@ -48,8 +49,8 @@ fn text(r: &Response) -> String {
     let _ = writeln!(
         out,
         "{} relocations, {} bytes in {} table{}:",
-        r.relocation_count,
-        r.size,
+        num(r.relocation_count),
+        num(r.size),
         r.tables.len(),
         if r.tables.len() == 1 { "" } else { "s" }
     );
@@ -67,7 +68,10 @@ fn text(r: &Response) -> String {
         let _ = writeln!(
             out,
             "  {:>12}  {:>9}  {:>9.2}  {}",
-            t.size, t.entry_count, each, t.name
+            num(t.size),
+            num(t.entry_count),
+            each,
+            t.name
         );
     }
     let by_symbol = match r.symbols_from {
@@ -85,7 +89,13 @@ fn text(r: &Response) -> String {
         let _ = writeln!(out, "\n{title}:");
         let _ = writeln!(out, "  {:>12}  {:>9}  name", "bytes", "count");
         for row in rows {
-            let _ = writeln!(out, "  {:>12}  {:>9}  {}", row.size, row.count, row.name);
+            let _ = writeln!(
+                out,
+                "  {:>12}  {:>9}  {}",
+                num(row.size),
+                num(row.count),
+                row.name
+            );
         }
         crate::out::more(&mut out, rows.len(), count);
     }

@@ -12,7 +12,7 @@ use turbonop_explore::types::{
 };
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::out::{counted, more};
+use crate::out::{change, counted, more, num};
 
 mod layout_diff;
 mod templates;
@@ -226,28 +226,33 @@ fn list(found: &List, order: &str) -> String {
     let mut out = String::new();
     let matching = match found.match_count == found.type_count {
         true => String::new(),
-        false => format!(" ({} of them listed here)", found.match_count),
+        false => format!(" ({} of them listed here)", num(found.match_count)),
     };
     let _ = writeln!(
         out,
         "{}{matching}; their padding wastes {} bytes (per instance), {order}:",
         counted(found.type_count, "type", "types"),
-        found.waste
+        num(found.waste)
     );
     // (What each owns, if that was asked for, and there is an image.)
     let owned = found.types.iter().any(|t| t.code_size.is_some());
-    let code = if owned { "      code" } else { "" };
-    let _ = writeln!(out, "  {:>8}  {:>8}{code}  name", "size", "wasted");
+    let code = if owned { "         code" } else { "" };
+    let _ = writeln!(out, "  {:>11}  {:>11}{code}  name", "size", "wasted");
     for l in &found.types {
         let code = match l.code_size {
-            Some(n) => format!("  {n:>8}"),
+            Some(n) => format!("  {:>11}", num(n)),
             None => String::new(),
         };
         let waste = match l.size {
-            Some(_) => l.waste.to_string(),
+            Some(_) => num(l.waste),
             None => "?".into(),
         };
-        let _ = writeln!(out, "  {:>8}  {waste:>8}{code}  {}", known(l.size), l.name);
+        let _ = writeln!(
+            out,
+            "  {:>11}  {waste:>11}{code}  {}",
+            known(l.size),
+            l.name
+        );
     }
     more(&mut out, found.from + found.types.len(), found.match_count);
     // (Else that is the note's to say.)
@@ -278,12 +283,12 @@ fn by_code(found: &ByCode, templates: bool) -> String {
         } else {
             counted(found.type_count, "type", "types")
         },
-        found.code_size,
-        found.data_size
+        num(found.code_size),
+        num(found.data_size)
     );
     let _ = writeln!(
         out,
-        "{:>10} {:>10} {:>9}{}  Type",
+        "{:>11} {:>11} {:>9}{}  Type",
         "Code",
         "Data",
         "Functions",
@@ -292,11 +297,14 @@ fn by_code(found: &ByCode, templates: bool) -> String {
     for t in &found.types {
         let instances = t
             .instance_count
-            .map_or_else(String::new, |n| format!("  {n:>9}"));
+            .map_or_else(String::new, |n| format!("  {:>9}", num(n)));
         let _ = writeln!(
             out,
-            "{:>10} {:>10} {:>9}{instances}  {}",
-            t.code_size, t.data_size, t.function_count, t.name
+            "{:>11} {:>11} {:>9}{instances}  {}",
+            num(t.code_size),
+            num(t.data_size),
+            num(t.function_count),
+            t.name
         );
     }
     more(&mut out, found.types.len(), found.type_count);
@@ -313,14 +321,14 @@ fn owned(out: &mut String, o: &Owned, limit: usize) {
         out,
         "\nIts code: {}, {} bytes; its data (static members, vtables, RTTI): {} bytes.",
         counted(o.function_count, "function", "functions"),
-        o.code_size,
-        o.data_size
+        num(o.code_size),
+        num(o.data_size)
     );
     for s in o.symbols.iter().take(limit) {
         let _ = writeln!(
             out,
-            "{:>10}  {}{}",
-            s.file.max(s.vm),
+            "{:>11}  {}{}",
+            num(s.file.max(s.vm)),
             s.name,
             if s.folded {
                 "  (folded into another: no bytes of its own)"
@@ -367,16 +375,22 @@ fn references(found: &References) -> String {
     out
 }
 
-/// A size or an offset, or a question mark if it isn't recorded.
+/// A size, or a question mark if it isn't recorded.
 fn known(n: Option<u64>) -> String {
+    n.map_or_else(|| "?".into(), num)
+}
+
+/// An offset or a size in a layout's own columns, or a question mark if it
+/// isn't recorded.
+fn plain(n: Option<u64>) -> String {
     n.map_or_else(|| "?".into(), |n| n.to_string())
 }
 
 /// Where a part is: its offset, and for bits, `offset.bit`.
 fn at(p: &Part) -> String {
     match p.bit {
-        Some(bit) => format!("{}.{bit}", known(p.offset)),
-        None => known(p.offset),
+        Some(bit) => format!("{}.{bit}", plain(p.offset)),
+        None => plain(p.offset),
     }
 }
 
@@ -384,7 +398,7 @@ fn at(p: &Part) -> String {
 fn extent(p: &Part) -> String {
     match p.bits {
         Some(n) => format!(":{n}"),
-        None => known(p.size),
+        None => plain(p.size),
     }
 }
 
@@ -418,7 +432,7 @@ fn layout(l: &Layout) -> String {
         if l.is_union { "union " } else { "" },
         l.name,
         match l.size {
-            Some(n) => format!("{n} bytes"),
+            Some(n) => format!("{} bytes", num(n)),
             None => "size unknown".into(),
         },
         if !l.notes.is_empty() {
@@ -426,7 +440,7 @@ fn layout(l: &Layout) -> String {
         } else if l.incomplete {
             "padding unknown: a member's type has no definition here".to_string()
         } else {
-            format!("{} wasted", l.waste)
+            format!("{} wasted", num(l.waste))
         },
         if l.bit_padding.is_multiple_of(8) {
             String::new()
@@ -480,7 +494,9 @@ fn diff(d: &Diff) -> String {
     let _ = writeln!(
         out,
         "Types: {} changed layout, {} added, {} removed",
-        d.changed_count, d.added_count, d.removed_count
+        num(d.changed_count),
+        num(d.added_count),
+        num(d.removed_count)
     );
     if !d.changed.is_empty() {
         let _ = writeln!(
@@ -490,18 +506,16 @@ fn diff(d: &Diff) -> String {
         for c in &d.changed {
             let _ = writeln!(
                 out,
-                "  {:>8}  {} ({} -> {} bytes; wasted {} -> {})",
+                "  {:>11}  {} ({} -> {} bytes; wasted {} -> {})",
                 match (c.old_size, c.new_size) {
-                    (Some(old), Some(new)) => {
-                        format!("{:+}", i128::from(new) - i128::from(old))
-                    }
+                    (Some(old), Some(new)) => change(i128::from(new) - i128::from(old)),
                     _ => "?".into(),
                 },
                 c.name,
                 known(c.old_size),
                 known(c.new_size),
-                c.old_waste,
-                c.new_waste
+                num(c.old_waste),
+                num(c.new_waste)
             );
         }
         more(&mut out, d.changed.len(), d.changed_count);
@@ -515,7 +529,7 @@ fn diff(d: &Diff) -> String {
         }
         let _ = writeln!(out, "\n{title}:");
         for l in list {
-            let _ = writeln!(out, "  {:>8}  {}", known(l.size), l.name);
+            let _ = writeln!(out, "  {:>11}  {}", known(l.size), l.name);
         }
         more(&mut out, list.len(), count);
     }

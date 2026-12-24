@@ -7,6 +7,7 @@ use turbonop_explore::Session;
 use turbonop_explore::futures::{self, At, Held, Request, Response};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 The futures of a Rust program's async functions and blocks, by size: each
@@ -48,7 +49,7 @@ fn shown(found: &Response) -> String {
                 types are there if it is compiled with debug = 2)\n"
             .to_string();
     }
-    let _ = writeln!(out, "{:>8}  {:>5}  future", "bytes", "waits");
+    let _ = writeln!(out, "{:>11}  {:>5}  future", "bytes", "waits");
     for f in &found.futures {
         let wait = |at: At| match at {
             At::Wait(n) => Some(n),
@@ -58,13 +59,13 @@ fn shown(found: &Response) -> String {
         let of = f.of_crate.as_deref().map(|c| format!("  ({c})"));
         let _ = writeln!(
             out,
-            "{:>8}  {waits:>5}  {}{}",
-            f.size,
+            "{:>11}  {waits:>5}  {}{}",
+            num(f.size),
             f.name,
             of.unwrap_or_default()
         );
         if let (Some(file), Some(line)) = (&f.source, f.line) {
-            let _ = writeln!(out, "{:17}{file}:{line}", "");
+            let _ = writeln!(out, "{:20}{file}:{line}", "");
         }
         for s in &f.states {
             let what = match s.at {
@@ -76,9 +77,9 @@ fn shown(found: &Response) -> String {
             let holds: Vec<String> = s.holds.iter().map(held).collect();
             let _ = writeln!(
                 out,
-                "{:17}{what}: {} byte{}{}{}",
+                "{:20}{what}: {} byte{}{}{}",
                 "",
-                s.size,
+                num(s.size),
                 if s.size == 1 { "" } else { "s" },
                 if holds.is_empty() { "" } else { ": " },
                 holds.join(", ")
@@ -91,5 +92,5 @@ fn shown(found: &Response) -> String {
 
 /// `page 256 ([u8; 256])`.
 fn held(h: &Held) -> String {
-    format!("{} {} ({})", h.name, h.size, h.type_name)
+    format!("{} {} ({})", h.name, num(h.size), h.type_name)
 }

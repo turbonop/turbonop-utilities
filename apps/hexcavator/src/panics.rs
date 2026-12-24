@@ -7,6 +7,7 @@ use turbonop_explore::Session;
 use turbonop_explore::panics::{self, Request, Response};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 What a Rust program's panics cost it, as its code and what refers to what
@@ -52,8 +53,8 @@ fn shown(found: &Response) -> String {
         }
         .to_string();
     }
-    let _ = writeln!(out, "{} bytes are there only for panics:", found.size);
-    let _ = writeln!(out, "  {:>8}  {:>6}", "bytes", "count");
+    let _ = writeln!(out, "{} bytes are there only for panics:", num(found.size));
+    let _ = writeln!(out, "  {:>11}  {:>9}", "bytes", "count");
     for (size, count, what) in [
         (
             found.panic_functions.size,
@@ -65,7 +66,7 @@ fn shown(found: &Response) -> String {
             found.code.count,
             format!(
                 "other functions' code on the way to one ({} calls)",
-                found.call_count
+                num(found.call_count)
             ),
         ),
         (
@@ -83,56 +84,59 @@ fn shown(found: &Response) -> String {
             .to_string(),
         ),
     ] {
-        let _ = writeln!(out, "  {size:>8}  {count:>6}  {what}");
+        let _ = writeln!(out, "  {:>11}  {:>9}  {what}", num(size), num(count));
     }
     let _ = writeln!(
         out,
         "They are given {} source locations ({} bytes), in {} files ({} bytes, in {} \
          copies of their names).",
-        found.locations.count,
-        found.locations.size,
-        found.distinct_file_count,
-        found.location_files.size,
-        found.location_files.count
+        num(found.locations.count),
+        num(found.locations.size),
+        num(found.distinct_file_count),
+        num(found.location_files.size),
+        num(found.location_files.count)
     );
     if !found.crates.is_empty() {
         let _ = writeln!(out, "\nBy crate (bytes: the code's and the locations'):");
         let _ = writeln!(
             out,
-            "  {:>8}  {:>8}  {:>6}  {:>9}  {:>9}  crate",
+            "  {:>11}  {:>11}  {:>9}  {:>9}  {:>9}  crate",
             "bytes", "code", "calls", "functions", "locations"
         );
         for c in &found.crates {
             let _ = writeln!(
                 out,
-                "  {:>8}  {:>8}  {:>6}  {:>9}  {:>9}  {}",
-                c.code.size + c.locations.size,
-                c.code.size,
-                c.call_count,
-                c.code.count,
-                c.locations.count,
+                "  {:>11}  {:>11}  {:>9}  {:>9}  {:>9}  {}",
+                num(c.code.size + c.locations.size),
+                num(c.code.size),
+                num(c.call_count),
+                num(c.code.count),
+                num(c.locations.count),
                 c.name
             );
         }
     }
     if !found.kinds.is_empty() {
-        let _ = writeln!(out, "\nBy what is called:\n  {:>6}  function", "calls");
+        let _ = writeln!(out, "\nBy what is called:\n  {:>9}  function", "calls");
         for k in &found.kinds {
-            let _ = writeln!(out, "  {:>6}  {}", k.call_count, k.name);
+            let _ = writeln!(out, "  {:>9}  {}", num(k.call_count), k.name);
         }
         crate::out::more(&mut out, found.kinds.len(), found.kind_count);
     }
     if !found.callers.is_empty() {
         let _ = writeln!(
             out,
-            "\nThe functions with the most code for it:\n  {:>8}  {:>6}  {:>8}  function",
+            "\nThe functions with the most code for it:\n  {:>11}  {:>9}  {:>11}  function",
             "code", "calls", "of"
         );
         for c in &found.callers {
             let _ = writeln!(
                 out,
-                "  {:>8}  {:>6}  {:>8}  {}",
-                c.code_size, c.call_count, c.size, c.name
+                "  {:>11}  {:>9}  {:>11}  {}",
+                num(c.code_size),
+                num(c.call_count),
+                num(c.size),
+                c.name
             );
         }
         crate::out::more(&mut out, found.callers.len(), found.caller_count);
@@ -140,11 +144,11 @@ fn shown(found: &Response) -> String {
     if !found.only.is_empty() {
         let _ = writeln!(
             out,
-            "\nThe largest functions only panics need:\n  {:>8}  function",
+            "\nThe largest functions only panics need:\n  {:>11}  function",
             "bytes"
         );
         for o in &found.only {
-            let _ = writeln!(out, "  {:>8}  {}", o.size, o.name);
+            let _ = writeln!(out, "  {:>11}  {}", num(o.size), o.name);
         }
         crate::out::more(&mut out, found.only.len(), found.only_count);
     }

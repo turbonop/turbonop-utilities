@@ -93,7 +93,7 @@ fn list_and_json() {
         ("Base", 16, 4),
         ("Bits", 8, 3),
     ] {
-        let row = format!("  {size:>8}  {wasted:>8}  {name}");
+        let row = format!("  {size:>11}  {wasted:>11}  {name}");
         assert!(rows.contains(&row.as_str()), "{name}: {out}");
     }
     // Most waste first.
@@ -130,9 +130,9 @@ fn diff() {
         "Types: 3 changed layout, 0 added, 0 removed\n\
          \n\
          Changed (size, and wasted bytes), largest change first:\n\
-         \x20       +4  Grows (4 -> 8 bytes; wasted 0 -> 0)\n\
-         \x20       -4  Padded (12 -> 8 bytes; wasted 6 -> 2)\n\
-         \x20       +0  Sample (72 -> 72 bytes; wasted 3 -> 7)\n"
+         \x20          +4  Grows (4 -> 8 bytes; wasted 0 -> 0)\n\
+         \x20          -4  Padded (12 -> 8 bytes; wasted 6 -> 2)\n\
+         \x20           0  Sample (72 -> 72 bytes; wasted 3 -> 7)\n"
     );
     let (_, out, _) = hexcavator(&["-json", new.to_str().unwrap(), "--", old.to_str().unwrap()]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
@@ -484,9 +484,9 @@ fn rust_enums_listed() {
         let (code, out, err) = hexcavator(&["-n", "0", image]);
         assert_eq!(code, 0, "{err}");
         for row in [
-            "        32        12  enums::Wide",
-            "        16         6  enums::Signed",
-            "        16         2  enums::Shape",
+            "           32           12  enums::Wide",
+            "           16            6  enums::Signed",
+            "           16            2  enums::Shape",
         ] {
             assert!(out.lines().any(|l| l == row), "{row}: {out}");
         }
@@ -735,16 +735,16 @@ fn diff_in_every_format() {
             "Types: 4 changed layout, 1 added, 1 removed\n\
              \n\
              Changed (size, and wasted bytes), largest change first:\n\
-             \x20       -8  layouts::Data (56 -> 48 bytes; wasted 2 -> 0)\n\
-             \x20       -8  layouts::Everything (32 -> 24 bytes; wasted 5 -> 3)\n\
-             \x20       -8  layouts::Inner (16 -> 8 bytes; wasted 7 -> 0)\n\
-             \x20       +0  layouts::Retyped (4 -> 4 bytes; wasted 0 -> 0)\n\
+             \x20          -8  layouts::Data (56 -> 48 bytes; wasted 2 -> 0)\n\
+             \x20          -8  layouts::Everything (32 -> 24 bytes; wasted 5 -> 3)\n\
+             \x20          -8  layouts::Inner (16 -> 8 bytes; wasted 7 -> 0)\n\
+             \x20           0  layouts::Retyped (4 -> 4 bytes; wasted 0 -> 0)\n\
              \n\
              Added:\n\
-             \x20        4  layouts::New\n\
+             \x20           4  layouts::New\n\
              \n\
              Removed:\n\
-             \x20        2  layouts::Old\n",
+             \x20           2  layouts::Old\n",
             "{target}"
         );
     }
@@ -974,7 +974,9 @@ fn templates() {
     // names the four instances (its DWARF doesn't).
     let out = asked("x86_64-linux-folded", &["--filter", "FILL"]);
     assert!(
-        out.contains("       0        101         4        2        2     0%  generics::fill<>\n"),
+        out.contains(
+            "          0         101         4        2        2     0%  generics::fill<>\n"
+        ),
         "{out}"
     );
     assert!(

@@ -11,6 +11,7 @@ use turbonop_explore::findings::{
 use turbonop_explore::types::Base;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::{change, num};
 
 pub(crate) const ABOUT: &str = "\
 What wastes space in an image: duplicate data, template bloat, wasteful
@@ -99,7 +100,9 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
     let _ = writeln!(
         out,
         "Duplicate data: {} variables defined in several compilands; {} file bytes wasted ({} in memory).",
-        found.count, found.wasted_file, found.wasted_vm
+        num(found.count),
+        num(found.wasted_file),
+        num(found.wasted_vm)
     );
     let _ = writeln!(
         out,
@@ -112,16 +115,16 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
     );
     let _ = writeln!(
         out,
-        "{:>10} {:>10} {:>7}  Variable",
+        "{:>11} {:>11} {:>7}  Variable",
         "Wasted", "Size", "Copies"
     );
     for d in &found.items {
         let _ = writeln!(
             out,
-            "{:>10} {:>10} {:>7}  {}",
-            d.wasted_file.max(d.wasted_vm),
-            d.file.max(d.vm),
-            d.copy_count,
+            "{:>11} {:>11} {:>7}  {}",
+            num(d.wasted_file.max(d.wasted_vm)),
+            num(d.file.max(d.vm)),
+            num(d.copy_count),
             d.name
         );
     }
@@ -144,7 +147,8 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
     let _ = writeln!(
         out,
         "{families}: {} {templates} with several instantiations, {} bytes in all.",
-        found.count, found.size
+        num(found.count),
+        num(found.size)
     );
     let _ = writeln!(
         out,
@@ -157,7 +161,7 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
     );
     let _ = writeln!(
         out,
-        "{:>10} {:>9} {:>7}  {template} (largest instance)",
+        "{:>11} {:>9} {:>7}  {template} (largest instance)",
         "Size", "Instances", "Similar"
     );
     for f in &found.items {
@@ -166,13 +170,13 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
             .map_or_else(|| "-".to_string(), |s| format!("{:.0}%", s * 100.0));
         let _ = writeln!(
             out,
-            "{:>10} {:>9} {:>7}  {}  ({}: {})",
-            f.file.max(f.vm),
-            f.instance_count,
+            "{:>11} {:>9} {:>7}  {}  ({}: {})",
+            num(f.file.max(f.vm)),
+            num(f.instance_count),
             similar,
             f.family,
             ellipsize(&f.largest, if whole { usize::MAX } else { 120 }),
-            f.largest_size
+            num(f.largest_size)
         );
     }
     crate::out::more(out, found.items.len(), found.count);
@@ -189,14 +193,16 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
         let _ = writeln!(
             out,
             "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
-            found.count, found.wasted
+            num(found.count),
+            num(found.wasted)
         );
     }
     if found.com_count > 0 && !com {
         let _ = writeln!(
             out,
             "({} COM classes, {} bytes, are left out: their virtual functions are interfaces that other code calls. --com includes them.)",
-            found.com_count, found.com_wasted
+            num(found.com_count),
+            num(found.com_wasted)
         );
     }
     if found.count == 0 {
@@ -206,7 +212,7 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
         out,
         "A virtual function no derived class overrides needn't be virtual; a pure one exactly one derived class implements could be that class's. Each costs a vtable slot in the class and in every class derived from it (and an indirect call)."
     );
-    let _ = writeln!(out, "{:>10} {:>8}  Class: functions", "Wasted", "Per slot");
+    let _ = writeln!(out, "{:>11} {:>11}  Class: functions", "Wasted", "Per slot");
     for v in &found.items {
         let pure = v.pure_with_one_override.iter();
         let functions: Vec<String> = pure
@@ -219,9 +225,9 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
             .collect();
         let _ = writeln!(
             out,
-            "{:>10} {:>8}  {}: {}",
-            v.wasted,
-            v.per_slot,
+            "{:>11} {:>11}  {}: {}",
+            num(v.wasted),
+            num(v.per_slot),
             v.class,
             ellipsize(&functions.join("; "), if whole { usize::MAX } else { 240 })
         );
@@ -241,18 +247,18 @@ fn compared(changes: &Changes) -> String {
         }
         let _ = writeln!(
             out,
-            "{title}: {} -> {} ({:+}), {} changed",
-            found.old,
-            found.new,
-            i128::from(found.new) - i128::from(found.old),
-            found.changed_count
+            "{title}: {} -> {} ({}), {} changed",
+            num(found.old),
+            num(found.new),
+            change(i128::from(found.new) - i128::from(found.old)),
+            num(found.changed_count)
         );
-        let count = |n: Option<usize>| n.map_or_else(|| "none".to_string(), |n| n.to_string());
+        let count = |n: Option<usize>| n.map_or_else(|| "none".to_string(), num);
         for c in &found.changes {
             let _ = writeln!(
                 out,
-                "  {:>+10}  {} ({} -> {} {unit})",
-                c.delta(),
+                "  {:>11}  {} ({} -> {} {unit})",
+                change(c.delta()),
                 c.name,
                 count(c.old_count),
                 count(c.new_count)

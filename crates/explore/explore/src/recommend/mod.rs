@@ -63,11 +63,11 @@ pub struct Response {
     pub unsectioned: bool,
     /// Whether there was debug information (else only what the image's
     /// structure and code show).
-    pub debug: bool,
+    pub has_debug: bool,
     /// A Rust program's Cargo profile, as the image shows it.
     pub cargo_profile: Option<CargoProfile>,
     /// How many importers of the image were read, if any were given.
-    pub importers: Option<usize>,
+    pub importer_count: Option<usize>,
     /// Whether there were more files to look for importers in than are
     /// looked at.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -128,9 +128,9 @@ pub struct Example {
 #[serde(rename_all = "camelCase")]
 pub struct Exceptions {
     /// The functions' unwind information, in bytes.
-    pub unwind: u64,
+    pub unwind_size: u64,
     /// Their handlers' data.
-    pub handlers: u64,
+    pub handler_size: u64,
     /// How many functions have any (the request limits those given).
     pub function_count: usize,
     /// Each, the most costly first.
@@ -139,13 +139,14 @@ pub struct Exceptions {
 
 /// What exception handling costs a function.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExceptionCost {
     /// The function.
     pub name: String,
     /// Its unwind information, in bytes.
-    pub unwind: u64,
+    pub unwind_size: u64,
     /// Its handlers' data.
-    pub handlers: u64,
+    pub handler_size: u64,
     /// Whether it has cleanups that nothing it calls can throw through.
     pub needless: bool,
 }
@@ -217,9 +218,9 @@ fn response(gathered: Gathered, importers_cut: bool, limit: usize) -> Response {
         link: gathered.link,
         judged: gathered.judged,
         unsectioned: gathered.unsectioned,
-        debug: gathered.debug,
+        has_debug: gathered.debug,
         cargo_profile: gathered.profile.as_ref().map(cargo_profile),
-        importers: gathered.importers,
+        importer_count: gathered.importers,
         importers_cut,
         exceptions: gathered.exceptions.map(|mut e| {
             e.functions.truncate(limit);

@@ -16,9 +16,9 @@ fn run(args: &[&str]) -> (serde_json::Value, bool) {
         .args(args)
         .output()
         .unwrap();
-    let v = serde_json::from_slice(&out.stdout)
+    let mut v: serde_json::Value = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)));
-    (v, out.status.success())
+    (v["files"][0].take(), out.status.success())
 }
 
 fn file(p: &str) -> String {

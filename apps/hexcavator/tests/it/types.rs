@@ -108,11 +108,11 @@ fn list_and_json() {
     assert_eq!(v["parts"][1]["name"], "b");
     assert_eq!(v["parts"][1]["bit"], 3);
     assert_eq!(v["parts"][1]["bits"], 5);
-    assert_eq!(v["parts"][2]["kind"], "bit padding");
+    assert_eq!(v["parts"][2]["kind"], "bit-padding");
     let (_, out, _) = hexcavator(&["-json", "-n", "2", exe]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["list"].as_array().unwrap().len(), 2);
-    assert_eq!(v["list"][0]["name"], "Diamond");
+    assert_eq!(v["types"].as_array().unwrap().len(), 2);
+    assert_eq!(v["types"][0]["name"], "_STARTUPINFOW");
     // A PDB directly.
     let pdb = fixture("types.pdb");
     let (code, out, _) = hexcavator(&["-layout", "Padded", pdb.to_str().unwrap()]);
@@ -435,17 +435,17 @@ fn rust_types_by_either_spelling() {
             let (code, out, err) = hexcavator(&["-json", "-filter", filter, image]);
             assert_eq!(code, 0, "{image} {filter}: {err}");
             let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-            assert!(v["matched"].as_u64().unwrap() >= 1, "{filter}: {out}");
+            assert!(v["matchCount"].as_u64().unwrap() >= 1, "{filter}: {out}");
         }
         // (The PDB's own is its mangled name; C++'s mangling is no name of
         // a Rust type.)
         let (_, out, _) = hexcavator(&["-json", "-filter", ours, image]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["list"][0][0], ours);
+        assert_eq!(v["types"][0]["name"], ours);
         if image.ends_with(".dll") {
-            assert_eq!(v["list"][0][1], theirs);
+            assert_eq!(v["types"][0]["mangled"], theirs);
         } else {
-            assert!(v["list"][0][1].is_null());
+            assert!(v["types"][0]["mangled"].is_null());
         }
     }
 }
@@ -533,7 +533,7 @@ fn ptrauth_pointers() {
     let (code, out, err) = run(args(&[]));
     assert_eq!(code, 0, "{err}");
     assert!(
-        out.starts_with("1 types; their padding wastes 4 bytes"),
+        out.starts_with("1 type; their padding wastes 4 bytes"),
         "{out}"
     );
     assert!(!out.contains("no definition"), "{out}");
@@ -568,7 +568,7 @@ fn mangled_names_and_references() {
         );
         serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
     };
-    let list = |v: &serde_json::Value| v["list"].as_array().unwrap().clone();
+    let list = |v: &serde_json::Value| v["types"].as_array().unwrap().clone();
     let pe = list(&run(&["-json", "-n", "0", "types/types.exe"]));
     let diamond = pe.iter().find(|t| t["name"] == "Diamond").unwrap();
     assert_eq!(diamond["mangled"], ".?AUDiamond@@");
@@ -611,16 +611,16 @@ fn pages_of_types_and_layouts_by_reference() {
     let json = |args: &[&str]| serde_json::from_str::<serde_json::Value>(&run(args)).unwrap();
     let file = "xref/xref-x64.exe";
     let names = |v: &serde_json::Value| -> Vec<String> {
-        v["list"]
+        v["types"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|r| r[0].as_str().unwrap().to_string())
+            .map(|r| r["name"].as_str().unwrap().to_string())
             .collect()
     };
     let all = json(&["-json", "-sort", "name", "-n", "0", file]);
-    let total = all["types"].as_u64().unwrap();
-    assert_eq!(all["matched"].as_u64(), Some(total));
+    let total = all["typeCount"].as_u64().unwrap();
+    assert_eq!(all["matchCount"].as_u64(), Some(total));
     let by_name = names(&all);
     let mut sorted = by_name.clone();
     sorted.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then(a.cmp(b)));
@@ -629,11 +629,11 @@ fn pages_of_types_and_layouts_by_reference() {
     let page = json(&["-json", "-sort", "name", "-from", "10", "-n", "5", file]);
     assert_eq!(names(&page), by_name[10..15]);
     // By size, largest first.
-    let sizes: Vec<u64> = json(&["-json", "-sort", "size", "-desc", "-n", "0", file])["list"]
+    let sizes: Vec<u64> = json(&["-json", "-sort", "size", "-n", "0", file])["types"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|r| r[2].as_u64().unwrap())
+        .map(|r| r["size"].as_u64().unwrap())
         .collect();
     assert!(sizes.windows(2).all(|w| w[0] >= w[1]));
     // Filtered: any case; a mangled name too; a regular expression.
@@ -643,7 +643,7 @@ fn pages_of_types_and_layouts_by_reference() {
             .iter()
             .all(|n| n.to_lowercase().contains("except"))
     );
-    assert!(except["matched"].as_u64().unwrap() > 0);
+    assert!(except["matchCount"].as_u64().unwrap() > 0);
     let mangled = json(&[
         "-json",
         "-filter",
@@ -662,7 +662,7 @@ fn pages_of_types_and_layouts_by_reference() {
         "0",
         file,
     ]);
-    assert_eq!(names(&re), ["_EXCEPTION_POINTERS", "_EXCEPTION_RECORD"]);
+    assert_eq!(names(&re), ["_EXCEPTION_RECORD", "_EXCEPTION_POINTERS"]);
     // A member that is a structure: its layout by reference.
     let layout = json(&["-layout", "EHExceptionRecord", "-json", file]);
     let params = layout["parts"]
@@ -672,7 +672,7 @@ fn pages_of_types_and_layouts_by_reference() {
         .find(|p| p["name"] == "params")
         .unwrap();
     let ty = params["expand"].as_u64().unwrap().to_string();
-    let inner = run(&["-ty", &ty, file]);
+    let inner = run(&["-expand", &ty, file]);
     assert!(
         inner.starts_with("EHExceptionRecord::EHParameters"),
         "{inner}"
@@ -698,7 +698,7 @@ fn type_definitions() {
                 )
             });
             assert!(
-                v["file"].as_str().unwrap().ends_with("types.cpp"),
+                v["source"].as_str().unwrap().ends_with("types.cpp"),
                 "{image}: {v}"
             );
             assert_eq!(v["line"], line, "{image} {name}");
@@ -809,7 +809,7 @@ layouts::Same (8 bytes; 3 wasted): not changed
             (&v["before"]["size"], &v["after"]["size"]),
             (&32.into(), &24.into())
         );
-        assert_eq!(v["changed"], true);
+        assert_eq!(v["differs"], true);
         let parts = v["parts"].as_array().unwrap();
         let changes: Vec<_> = parts.iter().map(|p| &p["changes"]).collect();
         assert_eq!(
@@ -821,7 +821,7 @@ layouts::Same (8 bytes; 3 wasted): not changed
                 ["removed"],
                 ["moved", "resized", "retyped"],
                 ["removed"],
-                ["moved", "resized", "typeChanged"],
+                ["moved", "resized", "type-changed"],
                 ["added"],
                 ["added"],
             ])
@@ -953,14 +953,15 @@ fn templates() {
         let v: serde_json::Value = serde_json::from_str(&asked(name, &["--json"])).unwrap();
         assert_eq!(v["schemaVersion"], 1);
         assert_eq!(
-            (&v["templates"], &v["saving"]),
+            (&v["templateCount"], &v["saving"]),
             (&2.into(), &(each * 2).into())
         );
-        let (fill, weigh) = (&v["list"][0], &v["list"][1]);
+        let (fill, weigh) = (&v["templates"][0], &v["templates"][1]);
         assert_eq!(fill["name"], "generics::fill<>");
         assert_eq!(weigh["name"], "generics::weigh<>");
         for (t, of) in [(fill, [4, 4, 2, each * 2]), (weigh, [2, 2, 2, 0])] {
-            let found = ["instances", "copies", "distinct", "saving"].map(|k| t[k].clone());
+            let found =
+                ["instanceCount", "copyCount", "distinctCount", "saving"].map(|k| t[k].clone());
             assert_eq!(found, of.map(serde_json::Value::from), "{name}");
         }
         let body = &fill["bodies"][0];

@@ -175,7 +175,7 @@ fn grouping_sorting_limits() {
         ]
     );
     assert_eq!(names("sort by size desc limit 2"), ["table", "main"]);
-    assert_eq!(names("limit 0"), Vec::<String>::new());
+    assert_eq!(names("limit 0"), names("name~''"));
     let err = run(&parse("sort by nope", &COLUMNS).unwrap(), &table()).unwrap_err();
     assert!(err.message.contains("can't sort by 'nope'"), "{err}");
 }

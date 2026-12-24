@@ -21,6 +21,12 @@ fn hexcavator(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// An address, as every answer has it (`0x1a2b`).
+fn hexadecimal(v: &serde_json::Value) -> u64 {
+    let digits = v.as_str().and_then(|s| s.strip_prefix("0x"));
+    u64::from_str_radix(digits.unwrap(), 16).unwrap()
+}
+
 fn query(q: &str, extra: &[&str]) -> String {
     let image = fixture();
     let mut args = extra.to_vec();
@@ -41,7 +47,7 @@ fn filters_and_selects() {
         "name        kind      section\n\
          inner(int)  function  .text\n\
          outer(int)  function  .text\n\
-         (2 of 2 matching rows)\n"
+         (2 symbols match)\n"
     );
     // The CSV and JSON forms.
     let csv = query("name='op_add(int)' select name, compiland", &["-csv"]);
@@ -55,7 +61,7 @@ fn filters_and_selects() {
         &["-json"],
     ))
     .unwrap();
-    assert_eq!(v["matched"], 4);
+    assert_eq!(v["matchCount"], 4);
     let names: Vec<&str> = v["rows"]
         .as_array()
         .unwrap()
@@ -96,7 +102,7 @@ fn grouping() {
     // constructor, scalar deleting destructor, and two virtual functions.
     assert_eq!(rows[1]["count"], 7, "{v}");
     let sum: u64 = rows.iter().map(|r| r["count"].as_u64().unwrap()).sum();
-    assert_eq!(v["matched"].as_u64().unwrap(), sum);
+    assert_eq!(v["matchCount"].as_u64().unwrap(), sum);
     for r in rows {
         assert!(r["file"].as_u64().unwrap() > 0 && r["vm"].as_u64().is_some());
     }
@@ -144,7 +150,7 @@ fn errors_and_help() {
         out.contains("  name       the symbol's name, demangled\n"),
         "{out}"
     );
-    assert_eq!(out.lines().count(), 13);
+    assert_eq!(out.lines().count(), 14);
 }
 
 /// ELF and Mach-O images, with DWARF: in the image, or given.
@@ -471,7 +477,7 @@ fn coff_object_codeview() {
         "{publics:?}"
     );
     // exported's code at 0x28 is use_statics', inlined.
-    let at = row("exported(int)")["rva"].as_u64().unwrap() + 0x28;
+    let at = hexadecimal(&row("exported(int)")["rva"]) + 0x28;
     let text = run_on("symbolize", "coff/objects.obj", &[&format!("{at:#x}")]);
     assert!(
         text.contains(r"use_statics    R:\tools\coff\objects.cpp:23  (inlined)")
@@ -530,7 +536,7 @@ fn mingw_object_dwarf() {
         assert_eq!(row("unused(int)")["source"], r"R:\tools\mingw\program.c");
         let text = run_on("data", object, &["table"]);
         assert!(text.contains("[3] = 4"), "{object}: {text}");
-        let at = row("unused(int)")["rva"].as_u64().unwrap();
+        let at = hexadecimal(&row("unused(int)")["rva"]);
         let text = run_on("symbolize", object, &[&format!("{at:#x}")]);
         assert!(
             text.contains(r"unused  R:\tools\mingw\program.c:9"),

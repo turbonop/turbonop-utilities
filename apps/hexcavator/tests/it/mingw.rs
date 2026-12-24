@@ -47,10 +47,11 @@ fn symbols_at_the_images_addresses() {
                 .iter()
                 .find(|r| r["name"] == name)
                 .unwrap_or_else(|| panic!("{image}: {v}"))["rva"]
-                .as_u64()
+                .as_str()
+                .map(str::to_string)
         };
-        assert_eq!(rva("used(int)"), Some(used), "{image}");
-        assert_eq!(rva("unused(int)"), Some(unused), "{image}");
+        assert_eq!(rva("used(int)"), Some(format!("{used:#x}")), "{image}");
+        assert_eq!(rva("unused(int)"), Some(format!("{unused:#x}")), "{image}");
         assert!(
             v["rows"][0]["compiland"]
                 .as_str()
@@ -111,5 +112,5 @@ fn in_its_linkers_terms() {
     let out = hexcavator(&["recommend", "-json", mingw("program.exe").to_str().unwrap()]);
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(v["toolchain"], "gnu");
-    assert_eq!(v["debug"], true);
+    assert_eq!(v["hasDebug"], true);
 }

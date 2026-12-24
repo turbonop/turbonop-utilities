@@ -17,6 +17,8 @@ pub struct Request<'a> {
     pub log: &'a Path,
     /// What of it.
     pub question: Question<'a>,
+    /// How many of each thing to list, at most.
+    pub limit: usize,
 }
 
 /// What of a log is asked.
@@ -35,8 +37,6 @@ pub enum Question<'a> {
         image: &'a Path,
         /// Its debug information (`None`: what is found for it).
         debug: Option<&'a Path>,
-        /// How many to list.
-        limit: usize,
     },
 }
 
@@ -60,20 +60,24 @@ pub enum Response {
 pub struct Summary {
     /// How many inputs were linked, as far as it lists them (a Unix
     /// linker's doesn't).
-    pub linked: usize,
-    /// The libraries members were loaded from, the most first.
+    pub linked_count: usize,
+    /// How many libraries members were loaded from.
+    pub library_count: usize,
+    /// Those, the most first (as many as were asked for).
     pub libraries: Vec<Library>,
     /// How many functions, data, or sections were discarded as unused.
-    pub discarded: usize,
-    /// Those.
+    pub discarded_count: usize,
+    /// Those (as many as were asked for).
     pub discarded_symbols: Vec<Discarded>,
     /// How many functions others were folded into.
-    pub folds: usize,
+    pub fold_count: usize,
     /// How many were folded into them.
-    pub folded: usize,
+    pub folded_count: usize,
     /// The libraries searched in vain.
     pub unused_libraries: Vec<String>,
-    /// Why symbols are live, of those asked of the linker.
+    /// How many symbols the linker was asked why they are live.
+    pub live_count: usize,
+    /// Why they are (of as many as were asked for).
     pub live: Vec<Live>,
 }
 
@@ -84,7 +88,7 @@ pub struct Library {
     /// The library.
     pub library: String,
     /// How many of its members were loaded.
-    pub members: usize,
+    pub member_count: usize,
 }
 
 /// What was discarded as unused.
@@ -136,16 +140,26 @@ pub struct Step {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Changes {
-    /// The library members linked now and not before, and why.
+    /// How many library members are linked now and not before.
+    pub added_count: usize,
+    /// Those, and why (as many as were asked for).
     pub added: Vec<Why>,
-    /// Those no longer linked.
+    /// How many are no longer linked.
+    pub removed_count: usize,
+    /// Those (as many as were asked for).
     pub removed: Vec<String>,
-    /// How many inputs were linked, before and now.
-    pub linked: [usize; 2],
-    /// How many were discarded.
-    pub discarded: [usize; 2],
-    /// How many were folded.
-    pub folded: [usize; 2],
+    /// How many inputs were linked before.
+    pub old_linked_count: usize,
+    /// And now.
+    pub new_linked_count: usize,
+    /// How many functions, data, or sections were discarded as unused.
+    pub old_discarded_count: usize,
+    /// And now.
+    pub new_discarded_count: usize,
+    /// How many were folded into others.
+    pub old_folded_count: usize,
+    /// And now.
+    pub new_folded_count: usize,
 }
 
 /// The library members in an image.
@@ -153,7 +167,7 @@ pub struct Changes {
 #[serde(rename_all = "camelCase")]
 pub struct Members {
     /// How many there are (the request limits those listed).
-    pub count: usize,
+    pub member_count: usize,
     /// The largest.
     pub members: Vec<Member>,
 }
@@ -165,9 +179,9 @@ pub struct Member {
     /// Its name: `lib(member)`.
     pub member: String,
     /// Its bytes in the file.
-    pub file_size: u64,
+    pub file: u64,
     /// Its bytes in memory.
-    pub vm_size: u64,
+    pub vm: u64,
     /// Whether the log lists it as linked (see [`Why::linked`]).
     pub linked: bool,
     /// Why it was linked.
@@ -182,15 +196,14 @@ pub struct Member {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     session.check()?;
     let log = read_log(request.log)?;
+    let limit = request.limit;
     Ok(match request.question {
-        Question::Summary => Response::Summary(summary(&log)),
+        Question::Summary => Response::Summary(summary(&log, limit)),
         Question::Why(input) => Response::Why(why(&log, input)),
-        Question::Since(base) => Response::Changes(changes(&log, &read_log(base)?)),
-        Question::Members {
-            image,
-            debug,
-            limit,
-        } => Response::Members(largest_members(session, &log, image, debug, limit)?),
+        Question::Since(base) => Response::Changes(changes(&log, &read_log(base)?, limit)),
+        Question::Members { image, debug } => {
+            Response::Members(largest_members(session, &log, image, debug, limit)?)
+        }
     })
 }
 
@@ -225,32 +238,37 @@ fn read_log(path: &Path) -> Result<LinkerLog, Error> {
     Ok(log)
 }
 
-fn summary(log: &LinkerLog) -> Summary {
+fn summary(log: &LinkerLog, limit: usize) -> Summary {
+    let libraries = log.members_by_library();
     Summary {
-        linked: log.linked.len(),
-        libraries: log
-            .members_by_library()
+        linked_count: log.linked.len(),
+        library_count: libraries.len(),
+        libraries: libraries
             .into_iter()
+            .take(limit)
             .map(|(library, members)| Library {
                 library: library.to_string(),
-                members: members.len(),
+                member_count: members.len(),
             })
             .collect(),
-        discarded: log.discarded.len(),
+        discarded_count: log.discarded.len(),
         discarded_symbols: log
             .discarded
             .iter()
+            .take(limit)
             .map(|d| Discarded {
                 input: d.input.clone(),
                 symbol: d.symbol.name.clone(),
             })
             .collect(),
-        folds: log.folds.len(),
-        folded: folded(log),
+        fold_count: log.folds.len(),
+        folded_count: folded(log),
         unused_libraries: log.unused_libraries.clone(),
+        live_count: log.live.len(),
         live: log
             .live
             .iter()
+            .take(limit)
             .map(|l| Live {
                 symbol: l.symbol.clone(),
                 chain: l.chain.clone(),
@@ -280,14 +298,23 @@ fn why(log: &LinkerLog, input: &str) -> Why {
     }
 }
 
-fn changes(log: &LinkerLog, base: &LinkerLog) -> Changes {
+fn changes(log: &LinkerLog, base: &LinkerLog, limit: usize) -> Changes {
     let (added, removed) = member_changes(log, base);
     Changes {
-        added: added.into_iter().map(|m| why(log, m)).collect(),
-        removed: removed.into_iter().map(ToString::to_string).collect(),
-        linked: [base.linked.len(), log.linked.len()],
-        discarded: [base.discarded.len(), log.discarded.len()],
-        folded: [folded(base), folded(log)],
+        added_count: added.len(),
+        added: added.iter().take(limit).map(|m| why(log, m)).collect(),
+        removed_count: removed.len(),
+        removed: removed
+            .iter()
+            .take(limit)
+            .map(ToString::to_string)
+            .collect(),
+        old_linked_count: base.linked.len(),
+        new_linked_count: log.linked.len(),
+        old_discarded_count: base.discarded.len(),
+        new_discarded_count: log.discarded.len(),
+        old_folded_count: folded(base),
+        new_folded_count: folded(log),
     }
 }
 
@@ -406,7 +433,7 @@ fn largest_members(
     });
     session.check()?;
     Ok(Members {
-        count: rows.len(),
+        member_count: rows.len(),
         members: rows
             .into_iter()
             .take(limit)
@@ -414,8 +441,8 @@ fn largest_members(
                 let Why { linked, why, .. } = why(log, &member);
                 Member {
                     member,
-                    file_size: size.file,
-                    vm_size: size.vm,
+                    file: size.file,
+                    vm: size.vm,
                     linked,
                     why,
                 }
@@ -436,7 +463,7 @@ mod tests {
         let new = turbonop_linkerlog::parse(
             "Searching libraries\n    Searching a.lib:\n      Found x\n        Referenced in main.obj\n        Loaded A.LIB(X.OBJ)\n      Found z\n        Referenced in main.obj\n        Loaded a.lib(z.obj)\n",
         );
-        let changes = changes(&new, &old);
+        let changes = changes(&new, &old, 9);
         let [added] = changes.added.as_slice() else {
             panic!("{changes:?}");
         };

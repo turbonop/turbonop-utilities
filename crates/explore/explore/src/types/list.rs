@@ -2,30 +2,33 @@
 
 use std::collections::BTreeMap;
 
-use serde::ser::SerializeTuple;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::Layout;
 
 use super::catalog::Catalog;
-use super::names::mangled;
 use super::owned::{AllOwned, Code};
 use crate::{Error, Session};
 
-/// Types, the most wasteful first.
+/// Types, of those a program has.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct List {
     /// How many there are.
-    pub types: usize,
+    pub type_count: usize,
     /// How many have padding that isn't known.
-    pub incomplete: usize,
+    pub incomplete_count: usize,
     /// The bytes they all waste, one instance of each.
     pub waste: u64,
+    /// How many the filter leaves.
+    pub match_count: usize,
+    /// The first of those that are listed.
+    pub from: usize,
     /// As many as were asked for.
-    pub list: Vec<Listed>,
+    pub types: Vec<Listed>,
     /// Why it lists none, if that is for want of a record of them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A type in a list. (See [`super::Layout`]'s members.)
@@ -38,11 +41,18 @@ pub struct Listed {
     /// rustc spells it in a PDB, if that differs.
     pub mangled: Option<String>,
     pub size: u64,
-    pub union: bool,
+    pub is_union: bool,
     pub waste: u64,
     pub padding: u64,
     pub bit_padding: u64,
     pub incomplete: bool,
+    /// The bytes of code it owns; none, if that wasn't asked for, or
+    /// without the image. So the rest.
+    pub code_size: Option<u64>,
+    /// The bytes of data.
+    pub data_size: Option<u64>,
+    /// How many functions.
+    pub function_count: Option<usize>,
 }
 
 /// The sum. (Sizes that a damaged file gives can be past what a number
@@ -57,123 +67,52 @@ fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
         .then(|| "The debug information records no types: the program's aren't known.".to_string())
 }
 
-pub(super) fn list(debug: &DebugInfo<'_>, all: &Catalog, limit: usize) -> List {
-    List {
-        note: unrecorded(debug, all),
-        types: all.len(),
-        incomplete: all.iter().filter(|l| l.incomplete).count(),
-        waste: total(all.iter().map(Layout::waste)),
-        list: all
-            .iter()
-            .take(limit)
-            .map(|l| Listed {
-                name: l.name.clone(),
-                mangled: mangled(l),
-                size: l.size,
-                union: l.union,
-                waste: l.waste(),
-                padding: l.padding,
-                bit_padding: l.bit_padding,
-                incomplete: l.incomplete,
-            })
-            .collect(),
-    }
-}
-
-/// Which types a page has.
+/// Which types a list has.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct PageRequest<'a> {
+pub struct ListRequest<'a> {
     /// Only those whose name or mangled name has this (any case).
     pub filter: Option<&'a str>,
     /// Whether that is a regular expression.
     pub regex: bool,
     /// Their order.
     pub sort: Sort,
-    /// Whether it is reversed: the largest, or the last, first.
-    pub descending: bool,
+    /// Whether it is reversed: the smallest, or the last name, first.
+    pub reverse: bool,
+    /// Whether to say what code and data each owns.
+    pub owned: bool,
     /// The first, of those the filter leaves.
     pub from: usize,
     /// How many, at most.
     pub limit: usize,
 }
 
-/// What types are ordered by (and then by name).
+/// What types are ordered by (and then by name): sizes, the largest first.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(missing_docs)]
 pub enum Sort {
     #[default]
-    Name,
-    Mangled,
-    Size,
     Waste,
+    Size,
     /// The code each owns.
     Code,
+    Name,
+    Mangled,
 }
 
-/// A page of the types, for a viewer.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Page {
-    /// How many types there are.
-    pub types: usize,
-    /// The bytes they all waste, one instance of each.
-    pub waste: u64,
-    /// How many the filter leaves.
-    pub matched: usize,
-    /// The first of those that the page has.
-    pub from: usize,
-    /// The page's.
-    pub list: Vec<Row>,
-    /// Why it lists none, if that is for want of a record of them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
-
-/// A type in a page. (Serialized as an array of its members, in their
-/// order: a viewer asks for many.)
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(missing_docs)]
-pub struct Row {
-    pub name: String,
-    pub mangled: Option<String>,
-    pub size: u64,
-    pub waste: u64,
-    pub union: bool,
-    pub incomplete: bool,
-    /// The bytes of code it owns; none, without the image. So the rest.
-    pub code: Option<u64>,
-    /// The bytes of data.
-    pub data: Option<u64>,
-    /// How many functions.
-    pub functions: Option<usize>,
-}
-
-impl Serialize for Row {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut row = serializer.serialize_tuple(9)?;
-        row.serialize_element(&self.name)?;
-        row.serialize_element(&self.mangled)?;
-        row.serialize_element(&self.size)?;
-        row.serialize_element(&self.waste)?;
-        row.serialize_element(&self.union)?;
-        row.serialize_element(&self.incomplete)?;
-        row.serialize_element(&self.code)?;
-        row.serialize_element(&self.data)?;
-        row.serialize_element(&self.functions)?;
-        row.end()
-    }
-}
-
-pub(super) fn page(
+pub(super) fn list(
     session: &Session,
     debug: &DebugInfo<'_>,
     all: &Catalog,
     code: &Code<'_>,
-    request: &PageRequest<'_>,
-) -> Result<Page, Error> {
-    // (What each owns, if there is an image; the page without, else.)
-    let owned = match code.get(session, all) {
-        Err(Error::Cancelled) => return Err(Error::Cancelled),
-        found => found.ok(),
+    request: &ListRequest<'_>,
+) -> Result<List, Error> {
+    // (What each owns, if there is an image; the list without, else.)
+    let owned = match request.owned || request.sort == Sort::Code {
+        false => None,
+        true => match code.get(session, all) {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            found => found.ok(),
+        },
     };
     let owns = |i: usize| {
         owned
@@ -183,51 +122,54 @@ pub(super) fn page(
     };
     let mut kept = filtered(all, request)?;
     let by = |key: &dyn Fn(usize) -> u64, kept: &mut Vec<usize>| {
-        kept.sort_by_key(|&i| (key(i), all.rank[i]));
+        kept.sort_by_key(|&i| (std::cmp::Reverse(key(i)), all.rank[i]));
     };
     match request.sort {
         // (By name already: the catalog's order.)
         Sort::Name => {}
         Sort::Size => by(&|i| all[i].size, &mut kept),
         Sort::Waste => by(&|i| all[i].waste(), &mut kept),
-        Sort::Code => by(&|i| owns(i).map_or(0, |t| t.code), &mut kept),
+        Sort::Code => by(&|i| owns(i).map_or(0, |t| t.code_size), &mut kept),
         Sort::Mangled => kept.sort_by(|&a, &b| {
             all.mangled[a]
                 .cmp(&all.mangled[b])
                 .then(all.rank[a].cmp(&all.rank[b]))
         }),
     }
-    if request.descending {
+    if request.reverse {
         kept.reverse();
     }
     let from = request.from.min(kept.len());
     let row = |&i: &usize| {
         let l = &all[i];
         let mine = owned.as_ref().map(|_| owns(i));
-        Row {
+        Listed {
             name: l.name.clone(),
             mangled: all.mangled[i].clone(),
             size: l.size,
+            is_union: l.union,
             waste: l.waste(),
-            union: l.union,
+            padding: l.padding,
+            bit_padding: l.bit_padding,
             incomplete: l.incomplete,
-            code: mine.map(|o| o.map_or(0, |o| o.code)),
-            data: mine.map(|o| o.map_or(0, |o| o.data)),
-            functions: mine.map(|o| o.map_or(0, |o| o.functions)),
+            code_size: mine.map(|o| o.map_or(0, |o| o.code_size)),
+            data_size: mine.map(|o| o.map_or(0, |o| o.data_size)),
+            function_count: mine.map(|o| o.map_or(0, |o| o.function_count)),
         }
     };
-    Ok(Page {
-        types: all.len(),
+    Ok(List {
+        type_count: all.len(),
+        incomplete_count: all.iter().filter(|l| l.incomplete).count(),
         waste: total(all.iter().map(Layout::waste)),
-        matched: kept.len(),
+        match_count: kept.len(),
         from,
-        list: kept[from..].iter().take(request.limit).map(row).collect(),
-        note: unrecorded(debug, all),
+        types: kept[from..].iter().take(request.limit).map(row).collect(),
+        notes: unrecorded(debug, all).into_iter().collect(),
     })
 }
 
-/// The indexes of the types a page's filter leaves, by name.
-fn filtered(all: &Catalog, request: &PageRequest<'_>) -> Result<Vec<usize>, Error> {
+/// The indexes of the types a list's filter leaves, by name.
+fn filtered(all: &Catalog, request: &ListRequest<'_>) -> Result<Vec<usize>, Error> {
     let order = all.by_name.iter().map(|&i| i as usize);
     let Some(filter) = request.filter.map(str::trim).filter(|f| !f.is_empty()) else {
         return Ok(order.collect());
@@ -267,31 +209,33 @@ fn filtered(all: &Catalog, request: &PageRequest<'_>) -> Result<Vec<usize>, Erro
 
 /// The types (or templates) that own code or data, the most first.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ByCode {
     /// How many there are.
-    pub types: usize,
+    pub type_count: usize,
     /// The bytes of code they own.
-    pub code: u64,
+    pub code_size: u64,
     /// The bytes of data.
-    pub data: u64,
+    pub data_size: u64,
     /// As many as were asked for.
-    pub list: Vec<TypeCode>,
+    pub types: Vec<TypeCode>,
 }
 
 /// What a type, or a template's instantiations together, own.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TypeCode {
     /// The type's name; a template's, its arguments left out (`Box<>`).
     pub name: String,
     /// Bytes of code.
-    pub code: u64,
+    pub code_size: u64,
     /// Bytes of data.
-    pub data: u64,
+    pub data_size: u64,
     /// How many functions.
-    pub functions: usize,
+    pub function_count: usize,
     /// How many instantiations, if templates were asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub instances: Option<usize>,
+    pub instance_count: Option<usize>,
 }
 
 pub(super) fn by_code(all: &Catalog, owned: &AllOwned, templates: bool, limit: usize) -> ByCode {
@@ -305,35 +249,35 @@ pub(super) fn by_code(all: &Catalog, owned: &AllOwned, templates: bool, limit: u
             let family = turbonop_program_model::templates::template_family(&l.name)
                 .unwrap_or_else(|| l.name.clone());
             let f = families.entry(family).or_default();
-            f.code = f.code.saturating_add(o.code);
-            f.data = f.data.saturating_add(o.data);
-            f.functions += o.functions;
-            f.instances = Some(f.instances.unwrap_or(0) + 1);
+            f.code_size = f.code_size.saturating_add(o.code_size);
+            f.data_size = f.data_size.saturating_add(o.data_size);
+            f.function_count += o.function_count;
+            f.instance_count = Some(f.instance_count.unwrap_or(0) + 1);
         }
         let named = |(name, f)| TypeCode { name, ..f };
         families.into_iter().map(named).collect()
     } else {
         each.map(|(l, o)| TypeCode {
             name: l.name.clone(),
-            code: o.code,
-            data: o.data,
-            functions: o.functions,
-            instances: None,
+            code_size: o.code_size,
+            data_size: o.data_size,
+            function_count: o.function_count,
+            instance_count: None,
         })
         .collect()
     };
-    let both = |t: &TypeCode| t.code.saturating_add(t.data);
+    let both = |t: &TypeCode| t.code_size.saturating_add(t.data_size);
     rows.sort_by(|a, b| both(b).cmp(&both(a)).then_with(|| a.name.cmp(&b.name)));
     let (types, code, data) = (
         rows.len(),
-        total(rows.iter().map(|r| r.code)),
-        total(rows.iter().map(|r| r.data)),
+        total(rows.iter().map(|r| r.code_size)),
+        total(rows.iter().map(|r| r.data_size)),
     );
     rows.truncate(limit);
     ByCode {
-        types,
-        code,
-        data,
-        list: rows,
+        type_count: types,
+        code_size: code,
+        data_size: data,
+        types: rows,
     }
 }

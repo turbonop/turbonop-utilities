@@ -26,7 +26,7 @@ pub enum Format {
 
 /// What a file of its format is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Kind {
     /// An executable or shared library.
     Linked,
@@ -41,7 +41,7 @@ pub enum Kind {
 
 /// A kind of debug information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum DebugKind {
     Pdb,
     Dwarf,

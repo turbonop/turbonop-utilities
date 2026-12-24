@@ -20,6 +20,7 @@ pub struct References {
 /// A type that has a part whose type names the one asked about: is it, or
 /// a pointer to it, an array of it, a template with it as an argument.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Holder {
     /// Its name.
     #[serde(rename = "type")]
@@ -32,14 +33,13 @@ pub struct Holder {
 
 /// What part of another a type is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum HolderKind {
     /// Its base.
     Base,
     /// A member of it.
     Member,
     /// Its virtual base.
-    #[serde(rename = "virtual base")]
     VirtualBase,
 }
 
@@ -56,6 +56,7 @@ impl HolderKind {
 
 /// A variable or function whose type names the one asked about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Named {
     /// Its name.
     pub name: String,

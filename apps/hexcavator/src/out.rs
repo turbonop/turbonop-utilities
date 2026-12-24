@@ -76,8 +76,8 @@ fn captured(data: &[u8], stderr: bool) -> bool {
 }
 
 /// Says on standard error what is to be said of an answer, if anything is.
-pub fn note(note: Option<&str>) {
-    if let Some(note) = note {
+pub fn notes(notes: &[String]) {
+    for note in notes {
         stderr_line(&format!("hexcavator: {note}"));
     }
 }
@@ -89,6 +89,11 @@ pub fn more(out: &mut String, shown: usize, all: usize) {
     if shown < all {
         let _ = writeln!(out, "  ({} more; --limit 0 lists all)", all - shown);
     }
+}
+
+/// `n` of something: `1 type`, `2 types`.
+pub fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// Prints `response`: as JSON, if `args` has `--json`, else as `text`
@@ -128,10 +133,10 @@ pub fn answer_as<T: serde::Serialize>(
     Ok(code)
 }
 
-/// Answers `command` of each of `images`, all together: as an array of
-/// JSON, if several were asked of; or as `text` makes each. What can't be
-/// answered of one of several is said, and the others are answered. Its
-/// exit status: that of the worst; 1 of an answer that isn't `yes`.
+/// Answers `command` of each of `images`, all together: as JSON, one or
+/// several, their `files`; or as `text` makes each. What can't be answered
+/// of one of several is said, and the others are answered. Its exit
+/// status: that of the worst; 1 of an answer that isn't `yes`.
 pub fn answers<T: serde::Serialize>(
     args: &Arguments,
     command: &str,
@@ -139,55 +144,43 @@ pub fn answers<T: serde::Serialize>(
     yes: impl Fn(&T) -> bool,
     text: impl Fn(&T) -> String,
 ) -> Outcome {
-    let no = |code: ExitCode| {
-        if code == ExitCode::SUCCESS {
-            ExitCode::from(options::NO)
-        } else {
-            code
-        }
-    };
-    let images = match &args.rest[..] {
-        [] => return Err(options::misused("no image given")),
-        [image] => {
-            let found = compute(Path::new(image))?;
-            let met = yes(&found);
-            let printed = answer(args, found, text)?;
-            return Ok(if met { printed } else { no(printed) });
-        }
-        images => images,
-    };
-    let (mut found, mut failed) = (Vec::new(), false);
+    use turbonop_explore::Error;
+    use turbonop_explore::files::{Answered, Answers};
+    let images = &args.rest;
+    if images.is_empty() {
+        return Err(options::misused("no image given"));
+    }
+    let (mut files, mut failed, mut met) = (Vec::new(), false, true);
     for image in images {
-        match compute(Path::new(image)) {
-            Ok(one) => found.push(one),
-            // (Of one, it is of all: a wrong request, or one not wanted.)
-            Err(e @ (turbonop_explore::Error::Request(_) | turbonop_explore::Error::Cancelled)) => {
-                return Err(e.into());
+        files.push(match compute(Path::new(image)) {
+            Ok(one) => {
+                met &= yes(&one);
+                Answered::Answer(one)
             }
+            // (Of one, it is of all: a wrong request, or one not wanted.)
+            Err(e @ (Error::Request(_) | Error::Cancelled)) => return Err(e.into()),
+            Err(e) if images.len() == 1 => return Err(e.into()),
             Err(e) => {
                 stderr_line(&format!("hexcavator {command}: {e}"));
                 failed = true;
+                Answered::Failed {
+                    path: image.into(),
+                    error: e.to_string(),
+                }
             }
-        }
+        });
     }
-    let met = found.iter().all(yes);
-    let printed = if args.has("json") {
-        let found: Vec<_> = found
-            .into_iter()
-            .map(turbonop_explore::Answer::new)
-            .collect();
-        let mut out = serde_json::to_vec_pretty(&found).map_err(|e| e.to_string())?;
-        out.push(b'\n');
-        print(&out)
-    } else {
-        print(found.iter().map(text).collect::<String>().as_bytes())
-    };
-    Ok(if failed {
-        ExitCode::from(options::FAILED)
-    } else if met {
-        printed
-    } else {
-        no(printed)
+    let printed = answer(args, Answers { files }, |all| {
+        let answers = all.files.iter().filter_map(|f| match f {
+            Answered::Answer(one) => Some(text(one)),
+            Answered::Failed { .. } => None,
+        });
+        answers.collect()
+    })?;
+    Ok(match printed {
+        _ if failed => ExitCode::from(options::FAILED),
+        ExitCode::SUCCESS if !met => ExitCode::from(options::NO),
+        printed => printed,
     })
 }
 

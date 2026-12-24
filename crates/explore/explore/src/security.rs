@@ -46,22 +46,24 @@ pub struct Response {
 
 /// What an image was built with.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Audit {
     /// How many objects its debug information describes.
-    pub objects: usize,
+    pub object_count: usize,
     /// The options they were built with, by name; and `compiler`.
-    pub options: Vec<BuildOption>,
+    pub compiler_options: Vec<BuildOption>,
     /// Each object's build.
     pub builds: Vec<Build>,
     /// What is recorded of the link, by the image itself (see
     /// [`toolchain::recorded`]) and by a PDB (`cwd`, `exe`, `pdb`, `cmd`):
     /// names and values, a name more than once if several tools have it.
     #[serde(skip_serializing_if = "Vec::is_empty", serialize_with = "by_name")]
-    pub linker: Vec<(String, String)>,
+    pub linker_options: Vec<(String, String)>,
 }
 
 /// An option, and what objects were built with it.
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BuildOption {
     /// The option.
     pub option: String,
@@ -70,7 +72,7 @@ pub struct BuildOption {
     /// Its values, the most common first.
     pub values: Vec<Value>,
     /// How many objects it could have been recorded for, and wasn't.
-    pub unrecorded: usize,
+    pub unrecorded_count: usize,
 }
 
 /// A value of an option, and the objects built with it.
@@ -84,34 +86,35 @@ pub struct Value {
     pub libraries: Vec<String>,
 }
 
-/// How an object was built.
+/// How an object was built; none of what isn't recorded.
 #[derive(Clone, Debug, Serialize)]
 pub struct Build {
     /// The object.
     pub object: String,
-    /// The library it came from; empty if from none.
-    pub library: String,
-    /// Its compiler, and that's version; empty if it isn't recorded.
-    pub compiler: String,
+    /// The library it came from.
+    pub library: Option<String>,
+    /// Its compiler, and that's version.
+    pub compiler: Option<String>,
     /// Its source language.
-    pub language: String,
+    pub language: Option<String>,
     /// Whether a compiler built it: not the linker, or an assembler.
     pub compiled: bool,
     /// Its source file.
-    pub source: String,
+    pub source: Option<String>,
     /// The directory it was built in.
-    pub cwd: String,
+    pub directory: Option<String>,
     /// The program that built it.
-    pub tool: String,
+    pub tool: Option<String>,
     /// The PDB its compiler wrote.
-    pub pdb: String,
+    pub pdb: Option<String>,
     /// The command line.
-    pub command: String,
+    pub command: Option<String>,
     /// The options that matter, by name.
+    #[serde(serialize_with = "names_and_values")]
     pub options: BTreeMap<String, String>,
 }
 
-/// The record of the link as an object, by name; a name's several values
+/// The record of the link: names and values, a name's several values
 /// together (as Mach-O's tools of two commands).
 fn by_name<S: Serializer>(linker: &[(String, String)], serializer: S) -> Result<S::Ok, S::Error> {
     let mut members: Vec<(&str, String)> = Vec::new();
@@ -125,7 +128,21 @@ fn by_name<S: Serializer>(linker: &[(String, String)], serializer: S) -> Result<
             }
         }
     }
-    serializer.collect_map(members)
+    serializer.collect_seq(members.iter().map(|(name, value)| Named { name, value }))
+}
+
+fn names_and_values<S: Serializer>(
+    options: &BTreeMap<String, String>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(options.iter().map(|(name, value)| Named { name, value }))
+}
+
+/// A name and its value, as they are serialized.
+#[derive(Serialize)]
+struct Named<'a> {
+    name: &'a str,
+    value: &'a str,
 }
 
 /// Says how `request`'s image was built.
@@ -186,7 +203,7 @@ fn audit(builds: Vec<builds::Build>, linker: Vec<(String, String)>) -> Audit {
             };
             BuildOption {
                 severity: builds::severity(&option),
-                unrecorded: population.saturating_sub(known),
+                unrecorded_count: population.saturating_sub(known),
                 values: values
                     .into_iter()
                     .map(|(value, objects)| Value {
@@ -200,30 +217,27 @@ fn audit(builds: Vec<builds::Build>, linker: Vec<(String, String)>) -> Audit {
         })
         .collect();
     Audit {
-        objects: builds.len(),
-        options,
+        object_count: builds.len(),
+        compiler_options: options,
         builds: builds.into_iter().map(build).collect(),
-        linker,
+        linker_options: linker,
     }
 }
 
 fn build(b: builds::Build) -> Build {
+    let known = |text: String| Some(text).filter(|t| !t.is_empty());
     Build {
-        language: b.options.get("language").cloned().unwrap_or_default(),
+        language: b.options.get("language").cloned().and_then(known),
         compiled: b.compiled(),
         // (A module not from a library names its object twice.)
-        library: if b.library == b.object {
-            String::new()
-        } else {
-            b.library
-        },
+        library: known(b.library).filter(|l| *l != b.object),
         object: b.object,
-        compiler: b.compiler,
-        source: b.source,
-        cwd: b.cwd,
-        tool: b.tool,
-        pdb: b.pdb,
-        command: b.command,
+        compiler: known(b.compiler),
+        source: known(b.source),
+        directory: known(b.cwd),
+        tool: known(b.tool),
+        pdb: known(b.pdb),
+        command: known(b.command),
         options: b.options,
     }
 }

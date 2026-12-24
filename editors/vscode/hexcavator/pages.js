@@ -550,7 +550,7 @@ function findingsPage(visit) {
     load: () =>
       visit.show(async () => {
         // The build changes that would save space (hexcavator recommend), alongside.
-        const recs = deps.runHexc(["recommend", "-json", file]).then(
+        const recs = deps.runHexc(["recommend", "-json", "-n", "0", file]).then(
           (out) => ({ recommendations: lib.parsed(out) }),
           (e) => ({ recommendationsError: e.message })
         );
@@ -623,7 +623,7 @@ function tablePage(visit) {
         const query = typeof m.query === "string" ? m.query.trim() : "";
         const { what } = visit;
         if (query && what.query !== undefined) {
-          visit.what = { ...what, query, args: [what.args[0], what.args[1], query] };
+          visit.what = { ...what, query, args: [...what.args.slice(0, -1), query] };
           visit.page.became(visit.what);
           context.workspaceState.update("hexcavator.lastQuery", query);
           await load();
@@ -719,7 +719,7 @@ function codePage(visit) {
       visit.show(
         async () => {
           const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "-json", file, name]);
-          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.files), mode: mode() };
+          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.sources), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
       ),
@@ -773,9 +773,10 @@ function typesPage(visit) {
   // information, can take a while.)
   let reading = 0;
   const page = async (m) => {
-    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name")];
-    if (m.desc) {
-      args.push("-desc");
+    const args = ["types", "-json", "-n", String(m.n || 200), "-from", String(m.from || 0), "-sort", String(m.sort || "name"), "-owned"];
+    // (Sizes come the largest first, and names from A.)
+    if (!!m.desc === !["size", "waste", "code"].includes(m.sort)) {
+      args.push("-reverse");
     }
     if (isName(m.filter)) {
       args.push("-filter", m.filter);
@@ -816,7 +817,7 @@ function layoutPage(visit) {
           return;
         }
         try {
-          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-ty", String(m.ty), "-json", file])) });
+          visit.post({ kind: "inner", ty: m.ty, layout: lib.parsed(await deps.runHexc(["types", "-expand", String(m.ty), "-json", file])) });
         } catch (e) {
           visit.post({ kind: "inner", ty: m.ty, layout: { parts: [] }, message: e.message });
         }
@@ -837,9 +838,9 @@ function buildPage(visit) {
   return {
     load: () =>
       visit.show(async () => {
-        const signature = deps.runHexc(["signature", "-json", file]).then(lib.parsed, (e) => ({ error: e.message }));
+        const signature = deps.runHexc(["signature", "-json", file]).then((out) => lib.parsed(out).files[0], (e) => ({ error: e.message }));
         const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "-audit", "-json", file]);
-        return { kind: "build", file, report, signature: await signature };
+        return { kind: "build", file, report: report.files[0], signature: await signature };
       }),
     on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
   };
@@ -942,9 +943,9 @@ function resourcesPage(visit) {
   return {
     load: () => visit.show(async () => ({ kind: "resources", file, list: await visit.run(`Reading ${path.basename(file)}'s resources…`, ["resources", "-json", file]) })),
     on: {
-      show: (m) => show(m, []),
-      // (All of an item's bytes: -show gives the first 64 KB.)
-      whole: (m) => show(m, ["-n", "0"]),
+      show: (m) => show(m, ["-max", "64k"]),
+      // (All of an item's bytes: `show` gives the first 64 KB.)
+      whole: (m) => show(m, ["-max", "0"]),
       save: async (m) => {
         if (typeof m.id !== "string") {
           return;

@@ -541,7 +541,7 @@ function reportAnswers(configs) {
       if (defined.some((d) => SOURCES.includes(d.name))) {
         throw new Error("the name of a built-in source");
       }
-      return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], data_sources: config.by || [], source_filter: config.filter || null, filenames: [], base_filenames: [] };
+      return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], dataSources: config.by || [], sourceFilter: config.filter || null, filenames: [], baseFilenames: [] };
     }
     if (value("source-filter") === "(") {
       throw new Error("hexcavator size: --source-filter: unclosed group\n\nusage: hexcavator size [options] <file>...\n\n`hexcavator help size` gives its options.");

@@ -9,7 +9,7 @@ use crate::Model;
 use crate::symbols::Symbol;
 
 /// The columns, in order.
-pub const COLUMNS: [Column; 13] = [
+pub const COLUMNS: [Column; 14] = [
     Column {
         name: "name",
         kind: Kind::Str,
@@ -35,10 +35,16 @@ pub const COLUMNS: [Column; 13] = [
         doc: "its size in memory",
     },
     Column {
-        name: "rva",
-        kind: Kind::Int,
+        name: "address",
+        kind: Kind::Address,
         summable: false,
-        doc: "its address, relative to the image",
+        doc: "its address, as the format's own tools show it (a PE image's, at its preferred base)",
+    },
+    Column {
+        name: "rva",
+        kind: Kind::Address,
+        summable: false,
+        doc: "its address, relative to the image's start",
     },
     Column {
         name: "section",
@@ -106,6 +112,8 @@ pub struct SymbolTable<'a> {
     modules: &'a [turbonop_debuginfo::Compiland],
     /// Each symbol's section and group (indexes, or `u32::MAX`).
     places: Vec<(u32, u32)>,
+    /// Each symbol's address as the format's own tools show it, if given.
+    shown: &'a [u64],
     /// The line tables, if given.
     lines: Option<&'a turbonop_debuginfo::SourceLines>,
 }
@@ -142,11 +150,19 @@ impl<'a> SymbolTable<'a> {
             symbols,
             modules,
             places,
+            shown: &[],
             lines: None,
         }
     }
 
-    /// With the line tables, for the `file` and `line` columns.
+    /// With each symbol's address as the format's own tools show it, for
+    /// the `address` column.
+    pub fn with_addresses(mut self, shown: &'a [u64]) -> Self {
+        self.shown = shown;
+        self
+    }
+
+    /// With the line tables, for the `source` and `line` columns.
     pub fn with_lines(mut self, lines: &'a turbonop_debuginfo::SourceLines) -> Self {
         self.lines = Some(lines);
         self
@@ -180,22 +196,26 @@ impl Table for SymbolTable<'_> {
             1 => Value::Str(Cow::Borrowed(s.kind.label())),
             2 => Value::Int(s.size.file),
             3 => Value::Int(s.size.vm),
-            4 => Value::Int(s.addr),
-            5 => self
+            4 => self
+                .shown
+                .get(row)
+                .map_or(Value::Null, |a| Value::Address(*a)),
+            5 => Value::Address(s.addr),
+            6 => self
                 .model
                 .sections
                 .get(section as usize)
                 .map_or(Value::Null, |x| Value::Str(Cow::Borrowed(&x.name))),
-            6 => self
+            7 => self
                 .model
                 .groups
                 .get(group as usize)
                 .map_or(Value::Null, |x| Value::Str(Cow::Borrowed(&x.name))),
-            7 => text(compiland.map(|c| c.name.as_str())),
-            8 => text(compiland.map(|c| c.library.as_str())),
-            9 => Value::Bool(s.folded),
-            10 => Value::Bool(s.file_static),
-            11 => text(
+            8 => text(compiland.map(|c| c.name.as_str())),
+            9 => text(compiland.map(|c| c.library.as_str())),
+            10 => Value::Bool(s.folded),
+            11 => Value::Bool(s.file_static),
+            12 => text(
                 self.line_at(s.addr)
                     .and_then(|l| self.lines?.files.get(l.file as usize))
                     .map(String::as_str),

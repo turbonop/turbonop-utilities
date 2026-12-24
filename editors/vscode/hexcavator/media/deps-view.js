@@ -75,15 +75,15 @@
         return { text: m.path, how: m.how, bad: false };
       case "missing":
         return { text: "not found", bad: true };
-      case "wrongArch":
+      case "wrong-architecture":
         return { text: `wrong architecture: ${m.path} is ${m.detail && m.detail.arch}`, bad: true };
       case "unreadable":
         return { text: `unreadable: ${m.detail && m.detail.why}`, bad: true };
-      case "apiSet":
+      case "api-set":
         return m.detail && m.detail.known ? { text: "API set with no host on this system", bad: true } : { text: "API set (no schema to resolve it)", bad: false };
-      case "apiSetHostMissing":
+      case "api-set-host-missing":
         return { text: `API set: its host, ${m.detail && m.detail.host}, not found`, bad: true };
-      case "sharedCache":
+      case "shared-cache":
         return { text: "in the dyld shared cache", bad: false };
       case "unsearched":
         return { text: "a system library: not searched (no system root for it on this machine)", bad: false };
@@ -329,14 +329,14 @@
       { label: "Found by", of: (m) => ({ text: where(m).how || (m.path ? "" : where(m).text), cls: where(m).bad ? "bad" : "" }) },
       { label: "Machine", of: (m) => m.arch || "" },
       { label: "Version", of: (m) => facts(m).version || "" },
-      { label: "Linked (UTC)", of: (m) => (facts(m).reproducible ? { text: "reproducibly", sort: "", title: "a reproducible link: its time isn't recorded" } : facts(m).linked ? new Date(facts(m).linked * 1000).toISOString().slice(0, 19).replace("T", " ") : "") },
+      { label: "Linked (UTC)", of: (m) => (facts(m).reproducible ? { text: "reproducibly", sort: "", title: "a reproducible link: its time isn't recorded" } : facts(m).linkTime ? new Date(facts(m).linkTime * 1000).toISOString().slice(0, 19).replace("T", " ") : "") },
       { label: "Checksum", of: (m) => checksum(facts(m).checksum) },
       { label: "Subsystem", of: (m) => facts(m).subsystem || "" },
       { label: "Preferred base", of: (m) => hex(facts(m).preferredBase) },
-      { label: "File size", numeric: true, of: (m) => (m.facts ? { text: facts(m).fileSize.toLocaleString(), sort: facts(m).fileSize } : "") },
-      { label: "In memory", numeric: true, of: (m) => (m.facts && facts(m).imageSize != null ? { text: facts(m).imageSize.toLocaleString(), sort: facts(m).imageSize } : "") },
-      { label: "Exports", numeric: true, of: (m) => (m.status === "found" ? { text: m.exports.toLocaleString(), sort: m.exports } : "") },
-      { label: "Symbols", title: "Where its symbols are, if its file has or names any", of: (m) => (m.facts ? facts(m).symbols.join(", ") || "none but its exports" : "") },
+      { label: "File size", numeric: true, of: (m) => (m.facts ? { text: facts(m).file.toLocaleString(), sort: facts(m).file } : "") },
+      { label: "In memory", numeric: true, of: (m) => (m.facts && facts(m).vm != null ? { text: facts(m).vm.toLocaleString(), sort: facts(m).vm } : "") },
+      { label: "Exports", numeric: true, of: (m) => (m.status === "found" ? { text: m.exportCount.toLocaleString(), sort: m.exportCount } : "") },
+      { label: "Symbols", title: "Where its symbols are, if its file has or names any", of: (m) => (m.facts ? facts(m).symbolFiles.join(", ") || "none but its exports" : "") },
       { label: "Own name", title: "What it calls itself, if not its file's name", of: (m) => (facts(m).ownName && facts(m).ownName !== m.name ? facts(m).ownName : "") },
       { label: "Where", of: (m) => (m.path ? { text: where(m).text, cls: where(m).bad ? "bad" : "" } : "") },
     ];
@@ -519,9 +519,9 @@
       ({
         found: "found",
         forwarded: `forwarded to ${i.forwardedTo}`,
-        brokenForwarder: `MISSING: forwarded to ${i.forwardedTo}, which isn't there`,
-        circularForwarder: `MISSING: forwarded to ${i.forwardedTo}, and so back to itself`,
-        uncheckedForwarder: `forwarded to ${i.forwardedTo} (not checked)`,
+        "broken-forwarder": `MISSING: forwarded to ${i.forwardedTo}, which isn't there`,
+        "circular-forwarder": `MISSING: forwarded to ${i.forwardedTo}, and so back to itself`,
+        "unchecked-forwarder": `forwarded to ${i.forwardedTo} (not checked)`,
         missing: i.weak ? "missing (weak: no failure)" : "MISSING",
         unchecked: "not checked",
       })[i.status] || i.status;
@@ -531,7 +531,7 @@
         count: () => imports.length,
         row: (k) => {
           const i = imports[k];
-          const bad = (i.status === "missing" && !i.weak) || i.status === "brokenForwarder" || i.status === "circularForwarder";
+          const bad = (i.status === "missing" && !i.weak) || i.status === "broken-forwarder" || i.status === "circular-forwarder";
           return el("tr", { class: bad ? "grows" : "" }, el("td", { class: "mono", title: importName(i) }, importName(i)), el("td", { class: bad ? "bad" : "muted" }, importStatus(i)));
         },
         text: (k) => `${importName(imports[k])}\t${importStatus(imports[k])}`,

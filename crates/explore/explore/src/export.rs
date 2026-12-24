@@ -52,7 +52,7 @@ pub struct Response {
     pub cut: usize,
     /// That no debug information was found, and what the tables rest on
     /// instead, if so.
-    pub note: Option<String>,
+    pub notes: Vec<String>,
 }
 
 /// A table that was written.
@@ -141,7 +141,7 @@ pub fn write<W: Write + Seek>(
         false => None,
     };
     session.check()?;
-    let note = crate::session::note(&opened);
+    let notes = crate::session::notes(&opened);
     // An address as text, as every tool shows it; and as a number, to
     // compare and to sort by.
     let number = |address: u64| Cell::Whole(program.image.shown_address(address));
@@ -164,11 +164,11 @@ pub fn write<W: Write + Seek>(
     say("architecture", program.image.arch().to_string().into());
     say("sections_file", all(|s| s.file).into());
     say("sections_vm", all(|s| s.vm).into());
-    if note.is_none() {
+    if notes.is_empty() {
         let debug = opened.debug_path().display().to_string();
         say("debug_information", debug.into());
     }
-    say("note", note.clone().into());
+    say("note", notes.first().cloned().into());
     export.rows(
         "image",
         &[("name", Kind::Str), ("value", Kind::Str)],
@@ -275,23 +275,26 @@ pub fn write<W: Write + Seek>(
     session.check()?;
 
     // The symbols: what `symbols` has of each, after its address.
+    let kept: Vec<usize> = (0..COLUMNS.len())
+        .filter(|&c| COLUMNS[c].name != "address")
+        .collect();
     let columns: Vec<Column> = [("address", Kind::Str)]
         .into_iter()
-        .chain(COLUMNS.iter().map(|c| match c.name {
+        .chain(kept.iter().map(|&c| match COLUMNS[c].name {
             // (As the other tables have them; and a word of SQL's.)
-            "group" => ("coff_group", c.kind),
-            "compiland" => ("object", c.kind),
-            "rva" => ("address_number", c.kind),
-            name => (name, c.kind),
+            "group" => ("coff_group", COLUMNS[c].kind),
+            "compiland" => ("object", COLUMNS[c].kind),
+            "rva" => ("address_number", Kind::Int),
+            name => (name, COLUMNS[c].kind),
         }))
         .collect();
     let table = SymbolTable::new(model, symbols, &modules).with_lines(&lines);
     export.table("symbols", &columns, symbols.len(), |i, cells| {
         cells.push(shown(symbols[i].addr));
-        cells.extend((0..COLUMNS.len()).map(|c| match table.cell(i, c) {
-            _ if COLUMNS[c].name == "rva" => number(symbols[i].addr),
+        cells.extend(kept.iter().map(|&c| match table.cell(i, c) {
             Value::Null => Cell::Empty,
             Value::Int(n) => Cell::Whole(n),
+            Value::Address(a) => number(a),
             Value::Bool(b) => Cell::Flag(b),
             Value::Str(s) => Cell::Text(s),
         }));
@@ -341,7 +344,7 @@ pub fn write<W: Write + Seek>(
     Ok(Response {
         tables: export.written,
         cut,
-        note,
+        notes,
     })
 }
 

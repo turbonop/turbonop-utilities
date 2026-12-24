@@ -7,11 +7,12 @@ use std::path::Path;
 
 use turbonop_explore::Session;
 use turbonop_explore::types::{
-    self, Base, ByCode, Diff, Layout, List, Owned, PageRequest, Part, PartKind, Question,
+    self, Base, ByCode, Diff, Layout, List, ListRequest, Owned, Part, PartKind, Question,
     References, Request, Response, Sort, When, Which,
 };
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::{counted, more};
 
 mod layout_diff;
 mod templates;
@@ -19,8 +20,8 @@ mod templates;
 pub(crate) const ABOUT: &str = "\
 The classes, structures, and unions of a program (from its PDB or DWARF),
 by the bytes their padding wastes; or one type's layout: each base, vfptr,
-vbptr, member (bitfields by bit), and hole; a Rust enum's variants (from
-DWARF), each with the discriminants it is live for and its members. With a
+vbptr, member (bitfields by bit), and hole; a Rust enum's variants, each
+with the discriminants it is live for and its members. With a
 base: the types whose layout changed, and those added or removed; or, of
 one type's layout, what became of each part: added, removed, moved,
 resized, or of another type. Or the function templates, by what folding
@@ -36,7 +37,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          base, how it changed, part by part",
     ),
     options::value(
-        &["ty"],
+        &["expand"],
         "<n>",
         "one type's layout, by its reference (a layout's parts give their types' as `expand`, \
          with --json)",
@@ -44,8 +45,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["definition"],
         "<name>",
-        "where one type is defined: its source file and line (with --json: its name, file, \
-         and line)",
+        "where one type is defined: its source file and line",
     ),
     options::value(
         &["refs"],
@@ -72,21 +72,25 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["filter"],
         "<text>",
-        "with --json: the types whose name or mangled name has it (any case); with \
-         --templates: the templates whose name does",
+        "only those whose names (or mangled names) have it, in any case; with --templates, \
+         each one's instances, too",
     ),
     options::value(
         &["sort"],
         "<by>",
-        "with --json: by name (the default), mangled, size, waste, or code (an image's: what each owns)",
+        "by waste (the default), size, or code (what each owns, in an image), the largest first; or by name, or mangled name",
     ),
     options::value(
         &["from"],
         "<n>",
-        "with --json: the first row (with --limit, how many)",
+        "how many to pass over before the first (--limit: how many to list)",
     ),
     options::flag(&["regex"], "--filter is a regular expression"),
-    options::flag(&["desc"], "--sort with the largest (or last) first"),
+    options::flag(&["reverse"], "the other way round"),
+    options::flag(
+        &["owned"],
+        "also the code and data each owns, as --sort code does",
+    ),
 ];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
@@ -98,19 +102,24 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         question: question(args, base.as_deref(), limit)?,
     };
     let response = types::compute(session, &request)?;
-    if let Response::List(List { note, .. }) | Response::Page(types::Page { note, .. }) = &response
-    {
-        crate::out::note(note.as_deref());
+    if let Response::List(found) = &response {
+        crate::out::notes(&found.notes);
     }
+    let order = match (args.value("sort").unwrap_or("waste"), args.has("reverse")) {
+        ("name" | "mangled", false) => "by name".to_string(),
+        ("name" | "mangled", true) => "by name, the last first".to_string(),
+        ("waste", false) => "most first".to_string(),
+        ("waste", true) => "least first".to_string(),
+        (by, false) => format!("by {by}, largest first"),
+        (by, true) => format!("by {by}, smallest first"),
+    };
     // (Lists are compact: a large program has hundreds of thousands.)
     let compact = matches!(
         response,
-        Response::List(_) | Response::Page(_) | Response::Code(_) | Response::Templates(_)
+        Response::List(_) | Response::Code(_) | Response::Templates(_)
     );
     crate::out::answer_as(args, response, compact, |response| match response {
-        Response::List(found) => list(found),
-        // (A viewer's, asked for as JSON.)
-        Response::Page(_) => String::new(),
+        Response::List(found) => list(found, &order),
         Response::Layout(l) => {
             let mut out = layout(l);
             if let Some(o) = &l.owns {
@@ -118,7 +127,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             }
             out
         }
-        Response::Definition(d) => format!("{}:{}\n", d.file, d.line),
+        Response::Definition(d) => format!("{}:{}\n", d.source, d.line),
         Response::References(found) => references(found),
         Response::Code(found) => by_code(found, args.has("templates")),
         Response::Templates(found) => templates::text(found, args.has("filter")),
@@ -133,16 +142,14 @@ fn question<'a>(
     base: Option<&'a Path>,
     limit: usize,
 ) -> Result<Question<'a>, options::Failure> {
-    let one = match (args.number("ty")?, args.value("layout")) {
+    let one = match (args.number("expand")?, args.value("layout")) {
         (Some(reference), _) => Some(Which::Reference(reference)),
         (None, name) => name.map(Which::Name),
     };
-    let first = args.number("from")?.unwrap_or(0);
-    let paged = args.has("filter") || args.has("sort") || first > 0;
     Ok(if let Some(image) = base {
         // (What asks one build only.)
         let alone = [
-            "ty",
+            "expand",
             "definition",
             "refs",
             "code",
@@ -150,6 +157,8 @@ fn question<'a>(
             "filter",
             "sort",
             "from",
+            "reverse",
+            "owned",
         ];
         if let Some(option) = alone.into_iter().find(|o| args.has(o)) {
             return Err(options::misused(format!(
@@ -183,50 +192,59 @@ fn question<'a>(
             filter: args.value("filter"),
             limit,
         }
-    } else if args.has("json") && paged {
-        Question::Page(PageRequest {
+    } else {
+        Question::List(ListRequest {
             filter: args.value("filter"),
             regex: args.has("regex"),
             sort: match args.value("sort") {
-                Some("mangled") => Sort::Mangled,
+                None | Some("waste") => Sort::Waste,
                 Some("size") => Sort::Size,
-                Some("waste") => Sort::Waste,
                 Some("code") => Sort::Code,
-                _ => Sort::Name,
+                Some("name") => Sort::Name,
+                Some("mangled") => Sort::Mangled,
+                Some(other) => {
+                    return Err(options::misused(format!(
+                        "--sort needs waste, size, code, name, or mangled, not '{other}'"
+                    )));
+                }
             },
-            descending: args.has("desc"),
-            from: first,
+            reverse: args.has("reverse"),
+            owned: args.has("owned"),
+            from: args.number("from")?.unwrap_or(0),
             limit,
         })
-    } else {
-        Question::List { limit }
     })
 }
 
-/// The line that says how many of `count` aren't among the `shown`.
-fn more(out: &mut String, shown: usize, count: usize) {
-    if shown < count {
-        let _ = writeln!(out, "  ({} more; --limit 0 lists all)", count - shown);
-    }
-}
-
-fn list(found: &List) -> String {
+fn list(found: &List, order: &str) -> String {
     let mut out = String::new();
+    let matching = match found.match_count == found.type_count {
+        true => String::new(),
+        false => format!(" ({} of them listed here)", found.match_count),
+    };
     let _ = writeln!(
         out,
-        "{} types; their padding wastes {} bytes (per instance), most first:",
-        found.types, found.waste
+        "{}{matching}; their padding wastes {} bytes (per instance), {order}:",
+        counted(found.type_count, "type", "types"),
+        found.waste
     );
-    let _ = writeln!(out, "  {:>8}  {:>8}  name", "size", "wasted");
-    for l in &found.list {
-        let _ = writeln!(out, "  {:>8}  {:>8}  {}", l.size, l.waste, l.name);
+    // (What each owns, if that was asked for, and there is an image.)
+    let owned = found.types.iter().any(|t| t.code_size.is_some());
+    let code = if owned { "      code" } else { "" };
+    let _ = writeln!(out, "  {:>8}  {:>8}{code}  name", "size", "wasted");
+    for l in &found.types {
+        let code = match l.code_size {
+            Some(n) => format!("  {n:>8}"),
+            None => String::new(),
+        };
+        let _ = writeln!(out, "  {:>8}  {:>8}{code}  {}", l.size, l.waste, l.name);
     }
-    more(&mut out, found.list.len(), found.types);
-    if found.incomplete > 0 {
+    more(&mut out, found.from + found.types.len(), found.match_count);
+    if found.incomplete_count > 0 {
         let _ = writeln!(
             out,
             "({} types have a member of a type with no definition in the debug information: their padding isn't known)",
-            found.incomplete
+            found.incomplete_count
         );
     }
     out
@@ -238,15 +256,14 @@ fn by_code(found: &ByCode, templates: bool) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} {} own {} bytes of code and {} of data: member functions (and the lambdas in them), static members, vtables, RTTI.",
-        found.types,
+        "{} own {} bytes of code and {} of data: member functions (and the lambdas in them), static members, vtables, RTTI.",
         if templates {
-            "templates and types"
+            format!("{} templates and types", found.type_count)
         } else {
-            "types"
+            counted(found.type_count, "type", "types")
         },
-        found.code,
-        found.data
+        found.code_size,
+        found.data_size
     );
     let _ = writeln!(
         out,
@@ -256,23 +273,17 @@ fn by_code(found: &ByCode, templates: bool) -> String {
         "Functions",
         if templates { "  Instances" } else { "" }
     );
-    for t in &found.list {
+    for t in &found.types {
         let instances = t
-            .instances
+            .instance_count
             .map_or_else(String::new, |n| format!("  {n:>9}"));
         let _ = writeln!(
             out,
             "{:>10} {:>10} {:>9}{instances}  {}",
-            t.code, t.data, t.functions, t.name
+            t.code_size, t.data_size, t.function_count, t.name
         );
     }
-    if found.list.len() < found.types {
-        let _ = writeln!(
-            out,
-            "({} more: --limit 0 lists them all)",
-            found.types - found.list.len()
-        );
-    }
+    more(&mut out, found.types.len(), found.type_count);
     out
 }
 
@@ -284,8 +295,10 @@ fn owned(out: &mut String, o: &Owned, limit: usize) {
     }
     let _ = writeln!(
         out,
-        "\nIts code: {} functions, {} bytes; its data (static members, vtables, RTTI): {} bytes.",
-        o.functions, o.code, o.data
+        "\nIts code: {}, {} bytes; its data (static members, vtables, RTTI): {} bytes.",
+        counted(o.function_count, "function", "functions"),
+        o.code_size,
+        o.data_size
     );
     for s in o.symbols.iter().take(limit) {
         let _ = writeln!(
@@ -300,13 +313,7 @@ fn owned(out: &mut String, o: &Owned, limit: usize) {
             }
         );
     }
-    if limit < o.symbols.len() {
-        let _ = writeln!(
-            out,
-            "({} more: --limit 0 lists them all)",
-            o.symbols.len() - limit
-        );
-    }
+    more(out, o.symbols.len().min(limit), o.symbols.len());
     if !o.absent.is_empty() {
         let _ = writeln!(
             out,
@@ -320,9 +327,9 @@ fn references(found: &References) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}: in {} types, {} variables and functions",
+        "{}: in {}, {} variables and functions",
         found.name,
-        found.types.len(),
+        counted(found.types.len(), "type", "types"),
         found.symbols.len()
     );
     if !found.types.is_empty() {
@@ -383,7 +390,7 @@ fn layout(l: &Layout) -> String {
     let _ = writeln!(
         out,
         "{}{} ({} bytes; {}{})",
-        if l.union { "union " } else { "" },
+        if l.is_union { "union " } else { "" },
         l.name,
         l.size,
         if l.incomplete {

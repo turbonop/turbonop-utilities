@@ -23,10 +23,10 @@ foreach ($f in ($files | Select-Object -First $Max)) {
   # has its own versions: hexcavator reads the file's own. Not compared.)
   if ("$($v.OriginalFilename)" -like '*.mui' -or (Test-Path (Join-Path $f.DirectoryName "en-US\$($f.Name).mui"))) { continue }
   $out = & $Hexc signature -json $f.FullName 2>$null | ConvertFrom-Json
-  if (-not $out) { continue }
+  if (-not $out -or $out.files[0].error) { continue }
   $n++
   $ours = @{}
-  foreach ($x in $out.info) { $ours[$x.name] = $x.value }
+  foreach ($x in $out.files[0].info) { $ours[$x.name] = $x.value }
   $bad = @()
   foreach ($p in $pairs) {
     $theirs = "$($v.($p[1]))".Trim()

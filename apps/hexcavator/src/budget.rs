@@ -74,9 +74,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         stripped: args.has("stripped"),
     };
     let found = budget::compute(session, &request)?;
-    for note in &found.notes {
-        crate::out::note(Some(note));
-    }
+    crate::out::notes(&found.notes);
     let met = found.met;
     let printed = crate::out::answer(args, found, shown)?;
     Ok(if met || printed != ExitCode::SUCCESS {

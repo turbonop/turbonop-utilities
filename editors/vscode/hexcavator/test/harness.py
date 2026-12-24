@@ -823,7 +823,7 @@ def types_checks(exe, image, shot):
     # The layout: EHExceptionRecord's params (a structure) opens.
     layout = hexcavator(exe, "types", "-layout", "EHExceptionRecord", "-json", image)
     member = next(p for p in layout["parts"] if p["name"] == "params")
-    inner = hexcavator(exe, "types", "-ty", str(member["expand"]), "-json", image)
+    inner = hexcavator(exe, "types", "-expand", str(member["expand"]), "-json", image)
     offsets = [p["offset"] for p in layout["parts"]]
     assert offsets == sorted(offsets), "by offset"
     dom = render(

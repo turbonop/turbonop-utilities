@@ -2,6 +2,7 @@
 //! library member is in the image.
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::more;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -56,7 +57,6 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         Question::Members {
             image,
             debug: args.debug(),
-            limit,
         }
     } else {
         Question::Summary
@@ -64,15 +64,16 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let request = Request {
         log: Path::new(args.one("log")?),
         question,
+        limit,
     };
     let found = linkerlog::compute(session, &request)?;
     crate::out::answer(args, found, |found| match found {
-        Response::Summary(s) => summary(s, limit),
+        Response::Summary(s) => summary(s),
         Response::Why(w) => explain(w).join("\n") + "\n",
-        Response::Changes(c) => changes(c, limit),
+        Response::Changes(c) => changes(c),
         Response::Members(m) => {
             let image = image.as_deref().unwrap_or(Path::new(""));
-            members(m, image, limit)
+            members(m, image)
         }
     })
 }
@@ -105,84 +106,82 @@ fn steps(input: &str, linked: bool, why: &[Step]) -> Vec<String> {
         .collect()
 }
 
-fn changes(c: &Changes, limit: usize) -> String {
+fn changes(c: &Changes) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
         "Inputs linked: {} (was {}); /OPT:REF discarded {} (was {}); /OPT:ICF folded {} (was {}).",
-        c.linked[1], c.linked[0], c.discarded[1], c.discarded[0], c.folded[1], c.folded[0]
+        c.new_linked_count,
+        c.old_linked_count,
+        c.new_discarded_count,
+        c.old_discarded_count,
+        c.new_folded_count,
+        c.old_folded_count
     );
     let _ = writeln!(
         out,
-        "\n{} library members linked now and not before:",
-        c.added.len()
+        "\n{} linked now and not before:",
+        crate::out::counted(c.added_count, "library member", "library members")
     );
-    for m in c.added.iter().take(limit) {
+    for m in &c.added {
         let _ = writeln!(out, "  {}", m.input);
         for line in explain(m) {
             let _ = writeln!(out, "      {line}");
         }
     }
-    left_out(&mut out, c.added.len(), limit);
+    more(&mut out, c.added.len(), c.added_count);
     let _ = writeln!(
         out,
-        "\n{} library members no longer linked:",
-        c.removed.len()
+        "\n{} no longer linked:",
+        crate::out::counted(c.removed_count, "library member", "library members")
     );
-    for m in c.removed.iter().take(limit) {
+    for m in &c.removed {
         let _ = writeln!(out, "  {m}");
     }
-    left_out(&mut out, c.removed.len(), limit);
+    more(&mut out, c.removed.len(), c.removed_count);
     out
 }
 
-/// Says how many of `count` items a list of the first `top` leaves out.
-fn left_out(out: &mut String, count: usize, top: usize) {
-    if count > top {
-        let _ = writeln!(out, "  ... and {} more (--limit 0 lists all)", count - top);
-    }
-}
-
-fn summary(log: &Summary, limit: usize) -> String {
+fn summary(log: &Summary) -> String {
     let mut out = String::new();
     // (A Unix linker's log names no inputs, ICF, or COMDATs: its own terms.)
-    let unix = log.linked == 0 && log.folds == 0;
+    let unix = log.linked_count == 0 && log.fold_count == 0;
     if !unix {
-        let _ = writeln!(out, "{} inputs linked.", log.linked);
+        let _ = writeln!(out, "{} inputs linked.", log.linked_count);
     }
     let _ = writeln!(out, "Library members loaded:");
-    for l in log.libraries.iter().take(limit) {
-        let _ = writeln!(out, "  {:>6}  {}", l.members, l.library);
+    for l in &log.libraries {
+        let _ = writeln!(out, "  {:>6}  {}", l.member_count, l.library);
     }
-    left_out(&mut out, log.libraries.len(), limit);
+    more(&mut out, log.libraries.len(), log.library_count);
     if unix {
-        if log.discarded > 0 {
+        if log.discarded_count > 0 {
             let _ = writeln!(
                 out,
                 "Sections removed as unused (garbage collected): {}",
-                log.discarded
+                log.discarded_count
             );
-            for d in log.discarded_symbols.iter().take(limit) {
+            for d in &log.discarded_symbols {
                 let _ = writeln!(out, "  {}:({})", d.input, d.symbol);
             }
-            left_out(&mut out, log.discarded, limit);
+            more(&mut out, log.discarded_symbols.len(), log.discarded_count);
         }
         if !log.live.is_empty() {
             let _ = writeln!(out, "Why symbols are live:");
-            for l in log.live.iter().take(limit) {
+            for l in &log.live {
                 let _ = writeln!(out, "  {}", l.symbol);
                 for step in &l.chain {
                     let _ = writeln!(out, "    referenced by {step}");
                 }
             }
-            left_out(&mut out, log.live.len(), limit);
+            more(&mut out, log.live.len(), log.live_count);
         }
         return out;
     }
     let _ = writeln!(
         out,
         "/OPT:REF discarded {} COMDATs; /OPT:ICF folded {} into {} others.",
-        log.discarded, log.folded, log.folds
+        log.discarded_count, log.folded_count, log.fold_count
     );
     if !log.unused_libraries.is_empty() {
         let _ = writeln!(out, "Unused libraries (searched, nothing taken):");
@@ -193,7 +192,7 @@ fn summary(log: &Summary, limit: usize) -> String {
     out
 }
 
-fn members(found: &Members, image: &Path, limit: usize) -> String {
+fn members(found: &Members, image: &Path) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -201,11 +200,11 @@ fn members(found: &Members, image: &Path, limit: usize) -> String {
         image.display()
     );
     for m in &found.members {
-        let _ = writeln!(out, "{:>10} {:>10}  {}", m.file_size, m.vm_size, m.member);
+        let _ = writeln!(out, "{:>10} {:>10}  {}", m.file, m.vm, m.member);
         for line in steps(&m.member, m.linked, &m.why) {
             let _ = writeln!(out, "                        {line}");
         }
     }
-    left_out(&mut out, found.count, limit);
+    more(&mut out, found.members.len(), found.member_count);
     out
 }

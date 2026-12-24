@@ -126,7 +126,7 @@
     const r = state.report;
     const chips = [];
     if (r && r.audit && !r.auditError) {
-      chips.push(el("span", { class: "chip" }, el("b", {}, "Objects "), r.audit.objects.toLocaleString()));
+      chips.push(el("span", { class: "chip" }, el("b", {}, "Objects "), r.audit.objectCount.toLocaleString()));
       const libs = new Set(state.builds.map((b) => b.library).filter(Boolean));
       chips.push(el("span", { class: "chip" }, el("b", {}, "Libraries "), libs.size.toLocaleString()));
     }
@@ -153,7 +153,7 @@
         el(
           "tr",
           { class: "check-" + c.state.replace("/", "") },
-          el("td", { class: "state" }, el("span", { class: "badge " + c.state.replace("/", "") }, c.state === "n/a" ? "n/a" : c.state[0].toUpperCase() + c.state.slice(1))),
+          el("td", { class: "state" }, el("span", { class: "badge " + (c.state === "not-applicable" ? "na" : c.state) }, c.state === "not-applicable" ? "n/a" : c.state[0].toUpperCase() + c.state.slice(1))),
           el("td", { class: "cname" }, c.name),
           el("td", { class: "muted" }, c.detail)
         )
@@ -311,7 +311,7 @@
         ["More information", s.url],
         ["Algorithms", signer.digestAlgorithm ? `${signer.digestAlgorithm}, ${signer.signatureAlgorithm}` : ""],
         ["Signed hash", s.fileDigest ? `${s.fileDigest.algorithm} ${s.fileDigest.signed}` : ""],
-        ["File's hash", s.fileDigest && s.fileDigest.file !== s.fileDigest.signed ? s.fileDigest.file || "?" : ""],
+        ["File's hash", s.fileDigest && s.fileDigest.actual !== s.fileDigest.signed ? s.fileDigest.actual || "?" : ""],
       ]),
       checksTable([...(s.checks || []), ...(signer.checks || [])]),
       signer.chain ? el("h4", {}, "Certificate chain") : null,
@@ -371,7 +371,7 @@
       return card("mismatch", "Mismatching Build Options", null, el("p", { class: "none" }, r.auditError ? `No build records: ${r.auditError}` : "No build records."));
     }
     const rank = { mismatch: 0, weakens: 1, differs: 2 };
-    const list = r.audit.options
+    const list = r.audit.compilerOptions
       .filter((o) => o.values.length > 1 && o.option !== "language" && o.option !== "compiler")
       .sort((a, b) => rank[a.severity] - rank[b.severity] || a.option.localeCompare(b.option));
     if (!list.length) {
@@ -431,8 +431,9 @@
   /** The linker's command line, and the compilers and languages used. */
   function toolchain(r) {
     const out = [];
-    const l = r.audit && r.audit.linker;
-    if (l) {
+    // (The first of each name: a PDB's record of the link has one.)
+    const l = Object.fromEntries(((r.audit && r.audit.linkerOptions) || []).map((o) => [o.name, o.value]).reverse());
+    if (l.exe || l.cmd) {
       const cmd = (l.exe ? (/\s/.test(l.exe) ? `"${l.exe}"` : l.exe) + " " : "") + (l.cmd || "").trim();
       out.push(
         el("h3", {}, "Linker"),
@@ -780,7 +781,7 @@
       return el("p", { class: "muted none" }, "Select an object to see how it was built.");
     }
     const cmd = commandLine(b);
-    const opts = Object.entries(b.options || {});
+    const opts = (b.options || []).map((o) => [o.name, o.value]);
     return el(
       "div",
       { class: "objinfo" },
@@ -789,7 +790,7 @@
         ["Object", b.object],
         ["Library", b.library],
         ["Source", b.source],
-        ["Directory", b.cwd],
+        ["Directory", b.directory],
         ["Compiler", b.compiler],
         ["Tool", b.tool],
         ["PDB", b.pdb],
@@ -799,7 +800,7 @@
         "div",
         { class: "buttons" },
         cmd ? el("button", { onclick: () => post({ command: "copy", text: cmd, what: "the command line" }) }, "Copy Command Line") : null,
-        b.source ? el("button", { onclick: () => post({ command: "open", path: b.cwd && !/^([a-z]:)?[\\/]/i.test(b.source) ? b.cwd + "/" + b.source : b.source }) }, "Open Source") : null
+        b.source ? el("button", { onclick: () => post({ command: "open", path: b.directory && !/^([a-z]:)?[\\/]/i.test(b.source) ? b.directory + "/" + b.source : b.source }) }, "Open Source") : null
       ),
       opts.length
         ? el(

@@ -20,7 +20,11 @@ relocations, dynamic relocations, fixups).";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
-    options::value(&["max"], "<size>", "the most of it to read (default 1M)"),
+    options::value(
+        &["max"],
+        "<size>",
+        "the most of it to read (default 1M; 0: all)",
+    ),
     options::value(
         &["limit", "n"],
         "<n>",
@@ -31,16 +35,9 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    let max = match args.value("max") {
+    let max = match args.size("max")? {
         None => data::DEFAULT_MOST_BYTES,
-        Some(v) => match turbonop_size::rollup::Threshold::parse(v) {
-            Some(turbonop_size::rollup::Threshold::Bytes(b)) if b > 0 => b as u64,
-            _ => {
-                return Err(options::misused(format!(
-                    "--max needs a size (4096, 64k, 1M), not '{v}'"
-                )));
-            }
-        },
+        Some(most) => most as u64,
     };
     let elements = match args.number("limit")? {
         None => Some(data::DEFAULT_ELEMENTS),
@@ -55,7 +52,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         elements,
     };
     let datum = data::compute(session, &request)?;
-    crate::out::note(datum.note.as_deref());
+    crate::out::notes(&datum.notes);
     crate::out::answer(args, datum, text)
 }
 
@@ -65,16 +62,16 @@ fn text(d: &Response) -> String {
         out,
         "{}  ({} bytes{} at {}, {})",
         d.name,
-        d.size,
-        if d.file_size < d.size {
-            format!(", {} in the file", d.file_size)
+        d.vm,
+        if d.file < d.vm {
+            format!(", {} in the file", d.file)
         } else {
             String::new()
         },
         d.address,
         d.section
     );
-    match &d.value {
+    match &d.decoded {
         Some(v) => {
             out.push('\n');
             value_text(v, 0, &mut out);
@@ -95,11 +92,11 @@ fn text(d: &Response) -> String {
             );
         }
     }
-    if d.read < d.size {
+    if d.read < d.vm {
         let _ = writeln!(
             out,
             "\n(the first {} of {} bytes; --max reads more)",
-            d.read, d.size
+            d.read, d.vm
         );
     }
     out

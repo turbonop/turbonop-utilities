@@ -465,7 +465,7 @@
     // sizes; a row unchanged is left out, as hexcavator's diffs leave it, but
     // counts in its groups' base sizes.)
     const diff = !!t.diff;
-    const root = { name: "TOTAL", file: 0, vm: 0, old_file: 0, old_vm: 0, kids: new Map() };
+    const root = { name: "TOTAL", file: 0, vm: 0, oldFile: 0, oldVm: 0, kids: new Map() };
     for (const r of t.rows) {
       const k = r.length - (diff ? 4 : 2);
       const f = r[k];
@@ -474,20 +474,20 @@
       const ov = diff ? r[k + 3] : 0;
       root.file += f;
       root.vm += v;
-      root.old_file += of;
-      root.old_vm += ov;
+      root.oldFile += of;
+      root.oldVm += ov;
       let n = root;
       for (const i of columns) {
         const name = S[r[i]];
         let c = n.kids.get(name);
         if (!c) {
-          c = { name, file: 0, vm: 0, old_file: 0, old_vm: 0, kids: new Map() };
+          c = { name, file: 0, vm: 0, oldFile: 0, oldVm: 0, kids: new Map() };
           n.kids.set(name, c);
         }
         c.file += f;
         c.vm += v;
-        c.old_file += of;
-        c.old_vm += ov;
+        c.oldFile += of;
+        c.oldVm += ov;
         n = c;
       }
     }
@@ -501,8 +501,8 @@
       }
       const out = { name: n.name, file: n.file, vm: n.vm };
       if (diff) {
-        out.old_file = n.old_file;
-        out.old_vm = n.old_vm;
+        out.oldFile = n.oldFile;
+        out.oldVm = n.oldVm;
       }
       if (kids.length) {
         out.children = kids.map((c) => finish(c, false));
@@ -613,8 +613,8 @@
       // (`holds`: it is here for what is in it, so it is open at first.)
       const out = { name: row.name, file: sum("file"), vm: sum("vm"), children: kids, holds: true };
       if (isDiff()) {
-        out.old_file = sum("old_file");
-        out.old_vm = sum("old_vm");
+        out.oldFile = sum("oldFile");
+        out.oldVm = sum("oldVm");
       }
       return out;
     };
@@ -642,7 +642,7 @@
           : el("tr", {}, el("td", {}, "Share"), el("td", { class: "n" }, percent(value(row), value(parent)) + " of parent"), el("td", { class: "n muted" }, percent(value(row), value(total())) + " of all"))
       ),
       row.children ? el("div", { class: "thint" }, `${row.children.length} inside · click to open`) : null,
-      row.other_count ? el("div", { class: "thint" }, `${row.other_count} smaller rows together`) : null
+      row.otherCount ? el("div", { class: "thint" }, `${row.otherCount} smaller rows together`) : null
     );
     tip.className = "show";
     const r = $("main").getBoundingClientRect();
@@ -1266,10 +1266,10 @@
    * description].
    */
   function changeOf(c) {
-    const before = (domainOf(c, state.domain) === "vm" ? c.old_vm : c.old_file) || 0;
+    const before = (domainOf(c, state.domain) === "vm" ? c.oldVm : c.oldFile) || 0;
     const now = signed(c);
-    const beforeAny = (c.old_vm || 0) + (c.old_file || 0);
-    const afterAny = (c.old_vm || 0) + (c.vm || 0) + (c.old_file || 0) + (c.file || 0);
+    const beforeAny = (c.oldVm || 0) + (c.oldFile || 0);
+    const afterAny = (c.oldVm || 0) + (c.vm || 0) + (c.oldFile || 0) + (c.file || 0);
     if (beforeAny === 0 && afterAny > 0) {
       return ["added", "+", "Added: new in this build"];
     }
@@ -1324,7 +1324,7 @@
       swatch.style.background = colorFor(c.name, path.length - 1, path[0]);
     }
     const act = openButton(c, path);
-    const items = c.children ? `${c.children.length}` : c.other_count ? `${c.other_count} rows` : "";
+    const items = c.children ? `${c.children.length}` : c.otherCount ? `${c.otherCount} rows` : "";
     const mangled = state.mangled.get(c.name);
     const tr = el(
       "tr",
@@ -1472,14 +1472,14 @@
     // Wasteful virtuals: COM classes' (their virtual functions are
     // interfaces others call) only when asked for; the findings come with
     // them (-com), each marked.
-    const v = f.wasteful_virtuals;
+    const v = f.wastefulVirtuals;
     const com = !!state.includeCom;
     const virtuals = {
       items: v.items.filter((i) => com || !i.com),
-      count: com ? v.count : v.count - (v.com_count || 0),
-      wasted: com ? v.wasted : v.wasted - (v.com_wasted || 0),
+      count: com ? v.count : v.count - (v.comCount || 0),
+      wasted: com ? v.wasted : v.wasted - (v.comWasted || 0),
     };
-    const wasted = f.duplicate_data.wasted_file + virtuals.wasted + ((recs && recs.saving) || 0);
+    const wasted = f.duplicateData.wastedFile + virtuals.wasted + ((recs && recs.saving) || 0);
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name" }, baseName(file)), el("span", { class: "path", title: file }, file)),
       el("div", { class: "chips" }, el("span", { class: "chip" + (wasted ? " grows" : "") }, el("b", {}, "Recoverable "), formatSize(wasted)))
@@ -1497,7 +1497,7 @@
     // (The first `numeric` columns are numbers: all but the last, unless said.)
     // (Without debug information, a kind may not be recorded: not found
     // isn't none.)
-    const unknown = new Set([["Duplicate data", f.duplicate_data], ["Template families", f.template_families], ["Wasteful virtuals", f.wasteful_virtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
+    const unknown = new Set([["Duplicate data", f.duplicateData], ["Template families", f.templateFamilies], ["Wasteful virtuals", f.wastefulVirtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
     if (f.note) {
       details.append(el("p", { class: "none" }, f.note));
     }
@@ -1547,20 +1547,20 @@
     } else if (state.message.recommendationsError) {
       section("Build changes", state.message.recommendationsError, "", ["Saving", "Change", "For example"], []);
     }
-    const d = f.duplicate_data;
+    const d = f.duplicateData;
     section(
       "Duplicate data",
       `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
-      `${formatSize(d.wasted_file)} wasted`,
+      `${formatSize(d.wastedFile)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
       d.items.map((i) => [
-        size(Math.max(i.wasted_file, i.wasted_vm)),
-        size(Math.max(i.file_size, i.vm_size)),
-        { text: String(i.copies), sort: i.copies, node: () => asks({ copiesOf: i.name }, String(i.copies), "Each copy, and the object it is in") },
+        size(Math.max(i.wastedFile, i.wastedVm)),
+        size(Math.max(i.file, i.vm)),
+        { text: String(i.copyCount), sort: i.copyCount, node: () => asks({ copiesOf: i.name }, String(i.copyCount), "Each copy, and the object it is in") },
         hexcSymbolCell(file, i.name, "data"),
       ])
     );
-    const comToggle = v.com_count
+    const comToggle = v.comCount
       ? el(
           "label",
           { class: "toggle" },
@@ -1573,7 +1573,7 @@
               renderFindings();
             },
           }),
-          ` Include ${v.com_count} COM classes (${formatSize(v.com_wasted)}): their virtual functions are interfaces that other code calls`
+          ` Include ${v.comCount} COM classes (${formatSize(v.comWasted)}): their virtual functions are interfaces that other code calls`
         )
       : null;
     section(
@@ -1582,12 +1582,12 @@
       `${formatSize(virtuals.wasted)} of vtable slots`,
       ["Wasted", "Per slot", "Class and functions"],
       virtuals.items.map((i) => {
-        const functions = [...i.pure_with_one_override.map((n) => [n, "pure, one override"]), ...i.never_overridden.map((n) => [n, "never overridden"])];
+        const functions = [...i.pureWithOneOverride.map((n) => [n, "pure, one override"]), ...i.neverOverridden.map((n) => [n, "never overridden"])];
         const com = i.com ? " (COM)" : "";
         const text = `${i.class}${com}: ${functions.map(([n, why]) => `${n} (${why})`).join("; ")}`;
         const layout = () => (vscode ? el("a", { href: "#", class: "sym", title: `The layout of ${i.class}`, onclick: (e) => { e.preventDefault(); post({ command: "layout", name: i.class }); } }, i.class) : i.class);
         const node = () => el("span", {}, layout(), `${com}: `, functions.map(([n, why], k) => [k ? "; " : "", asks({ about: `${i.class}::${n}` }, n), ` (${why})`]));
-        return [size(i.wasted), size(i.per_slot), { text, sort: text, node }];
+        return [size(i.wasted), size(i.perSlot), { text, sort: text, node }];
       }),
       2,
       !!state.virtualsOpen
@@ -1600,15 +1600,15 @@
       const needless = (eh.functions || []).filter((x) => x.needless);
       section(
         "Exception handling",
-        `What each function's exception handling costs: its unwind information (${formatSize(eh.unwind)} in all), and its cleanups' and handlers' data (${formatSize(eh.handlers)}).${
+        `What each function's exception handling costs: its unwind information (${formatSize(eh.unwindSize)} in all), and its cleanups' and handlers' data (${formatSize(eh.handlerSize)}).${
           needless.length ? ` ${needless.length} carry cleanups though nothing they call can throw: noexcept on what they call would remove them.` : ""
         }`,
-        `${formatSize(eh.unwind + eh.handlers)} in all`,
+        `${formatSize(eh.unwindSize + eh.handlerSize)} in all`,
         ["Size", "Unwind", "Handlers", "Function"],
         (eh.functions || []).map((x) => [
-          size(x.unwind + x.handlers),
-          size(x.unwind),
-          size(x.handlers),
+          size(x.unwindSize + x.handlerSize),
+          size(x.unwindSize),
+          size(x.handlerSize),
           x.needless
             ? { text: `${x.name} (cleanups nothing can throw through)`, sort: x.name, node: () => el("span", {}, hexcSymbolLink(file, x.name, "code"), " (cleanups nothing can throw through)") }
             : hexcSymbolCell(file, x.name, "code"),
@@ -1616,15 +1616,15 @@
         3
       );
     }
-    const t = f.template_families;
+    const t = f.templateFamilies;
     section(
       "Template families",
       `${t.count} templates instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
       `${formatSize(t.size)} in all`,
       ["Size", "Instances", "Similar", "Template"],
       t.items.map((i) => [
-        size(Math.max(i.file_size, i.vm_size)),
-        i.instances,
+        size(Math.max(i.file, i.vm)),
+        i.instanceCount,
         i.similarity == null ? { text: "-", sort: "" } : { text: Math.round(i.similarity * 100) + "%", sort: i.similarity },
         // Its instances; and two of them side by side: what tells them apart.
         (i.functions || []).length >= 2

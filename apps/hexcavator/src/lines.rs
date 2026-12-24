@@ -9,7 +9,7 @@ use std::path::Path;
 use turbonop_explore::{Session, annotations, inlines, sourcefiles};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::out::{answer, more, note};
+use crate::out::{answer, counted, more, notes};
 
 pub(crate) const INLINES_ABOUT: &str = "\
 The functions inlined into an image's code (from its PDB or DWARF), by the
@@ -38,7 +38,7 @@ it was inlined).";
 pub(crate) const SOURCEFILES_OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
     options::value(
-        &["file"],
+        &["of"],
         "<name>",
         "one file's code, by line (its path, or a regular expression that matches just one)",
     ),
@@ -64,7 +64,7 @@ pub(crate) fn run_inlines(args: &Arguments, session: &Session) -> Outcome {
         Some(name) => answer(args, inlines::copies(session, &request, name)?, copies_text),
         None => {
             let found = inlines::compute(session, &request)?;
-            note(found.note.as_deref());
+            notes(&found.notes);
             answer(args, found, inlines_text)
         }
     }
@@ -74,17 +74,15 @@ fn copies_text(found: &inlines::Copies) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}: {} cop{}, {} bytes, inlined into {} function{}, most first:",
+        "{}: {}, {} bytes, inlined into {}, most first:",
         found.inlinee,
-        found.copies,
-        if found.copies == 1 { "y" } else { "ies" },
-        found.bytes,
-        found.function_count,
-        if found.function_count == 1 { "" } else { "s" }
+        counted(found.copy_count, "copy", "copies"),
+        found.size,
+        counted(found.function_count, "function", "functions")
     );
     let _ = writeln!(out, "  {:>8}  {:>6}  function", "bytes", "copies");
     for f in &found.functions {
-        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.bytes, f.copies, f.function);
+        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.size, f.copy_count, f.function);
     }
     more(&mut out, found.functions.len(), found.function_count);
     let _ = writeln!(
@@ -105,10 +103,10 @@ fn copies_text(found: &inlines::Copies) -> String {
         let _ = writeln!(
             out,
             "  {:>8}  {:>8}  {address:<18}  {}{through}",
-            s.bytes, s.whole, s.function
+            s.size, s.whole_size, s.function
         );
     }
-    more(&mut out, found.sites.len(), found.copies);
+    more(&mut out, found.sites.len(), found.copy_count);
     out
 }
 
@@ -116,22 +114,24 @@ fn inlines_text(found: &inlines::Response) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} inline sites of {} functions: {} bytes of code, most first:",
-        found.sites, found.inlinees, found.bytes
+        "{} of {}: {} bytes of code, most first:",
+        counted(found.site_count, "inline site", "inline sites"),
+        counted(found.inlinee_count, "function", "functions"),
+        found.size
     );
     let _ = writeln!(
         out,
         "  {:>8}  {:>6}  {:>9}  inlined function",
         "bytes", "copies", "functions"
     );
-    for i in &found.list {
+    for i in &found.inlinees {
         let _ = writeln!(
             out,
             "  {:>8}  {:>6}  {:>9}  {}",
-            i.bytes, i.copies, i.functions, i.name
+            i.size, i.copy_count, i.function_count, i.name
         );
     }
-    more(&mut out, found.list.len(), found.inlinees);
+    more(&mut out, found.inlinees.len(), found.inlinee_count);
     out
 }
 
@@ -141,7 +141,7 @@ pub(crate) fn run_sourcefiles(args: &Arguments, session: &Session) -> Outcome {
         debug: args.debug(),
         limit: args.limit()?,
     };
-    match args.value("file") {
+    match args.value("of") {
         Some(name) => answer(
             args,
             sourcefiles::lines(session, &request, name)?,
@@ -149,7 +149,7 @@ pub(crate) fn run_sourcefiles(args: &Arguments, session: &Session) -> Outcome {
         ),
         None => {
             let found = sourcefiles::compute(session, &request)?;
-            note(found.note.as_deref());
+            notes(&found.notes);
             answer(args, found, files_text)
         }
     }
@@ -160,11 +160,11 @@ fn lines_text(found: &sourcefiles::Lines) -> String {
     let _ = writeln!(
         out,
         "{}: {} bytes of code from {} lines, most first:",
-        found.file, found.bytes, found.line_count
+        found.source, found.size, found.line_count
     );
     let _ = writeln!(out, "  {:>8}  line", "bytes");
     for l in &found.lines {
-        let _ = writeln!(out, "  {:>8}  {}", l.bytes, l.line);
+        let _ = writeln!(out, "  {:>8}  {}", l.size, l.line);
     }
     more(&mut out, found.lines.len(), found.line_count);
     out
@@ -174,14 +174,15 @@ fn files_text(found: &sourcefiles::Response) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} source files: {} bytes of code, most first:",
-        found.files, found.bytes
+        "{}: {} bytes of code, most first:",
+        counted(found.file_count, "source file", "source files"),
+        found.size
     );
     let _ = writeln!(out, "  {:>8}  {:>6}  file", "bytes", "lines");
-    for f in &found.list {
-        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.bytes, f.lines, f.file);
+    for f in &found.files {
+        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.size, f.line_count, f.source);
     }
-    more(&mut out, found.list.len(), found.files);
+    more(&mut out, found.files.len(), found.file_count);
     out
 }
 
@@ -191,24 +192,28 @@ pub(crate) fn run_annotations(args: &Arguments, session: &Session) -> Outcome {
         debug: args.debug(),
     };
     let found = annotations::compute(session, &request)?;
-    note(found.note.as_deref());
+    notes(&found.notes);
     answer(args, found, annotations_text)
 }
 
 fn annotations_text(found: &annotations::Response) -> String {
     let mut out = String::new();
-    let _ = writeln!(out, "{} annotations:", found.annotations.len());
+    let _ = writeln!(
+        out,
+        "{}:",
+        counted(found.annotations.len(), "annotation", "annotations")
+    );
     for a in &found.annotations {
-        let place = if a.file.is_empty() {
+        let place = if a.source.is_empty() {
             "unknown source".to_string()
         } else {
-            let name = a.file.rsplit(['\\', '/']).next().unwrap_or(&a.file);
+            let name = a.source.rsplit(['\\', '/']).next().unwrap_or(&a.source);
             format!("{name}:{}", a.line)
         };
         let _ = writeln!(
             out,
-            "  {:08x}  {place}{}  {}",
-            a.rva.0,
+            "  {}  {place}{}  {}",
+            a.rva,
             if a.inlined { " (inlined)" } else { "" },
             a.strings.join(" | ")
         );

@@ -19,7 +19,7 @@
 //! - `sort by a [asc|desc], ...`: by the output's columns (`count`, and
 //!   the sums, when grouping).
 //! - `select a, b`: the columns to show (without grouping).
-//! - `limit n`: at most `n` rows.
+//! - `limit n`: at most `n` rows (0: all of them).
 //!
 //! Column names are a table's ([`Table::columns`]); keywords and names are
 //! case-insensitive, string comparisons case-sensitive (regular
@@ -40,8 +40,10 @@ pub use parse::parse;
 /// What a column holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// Unsigned integers (sizes, addresses, counts).
+    /// Unsigned integers (sizes, counts).
     Int,
+    /// Addresses: integers, shown in hexadecimal.
+    Address,
     /// Text.
     Str,
     /// True or false.
@@ -66,6 +68,8 @@ pub struct Column {
 pub enum Value<'a> {
     /// An integer.
     Int(u64),
+    /// An address.
+    Address(u64),
     /// Text.
     Str(Cow<'a, str>),
     /// True or false.
@@ -79,6 +83,7 @@ impl Value<'_> {
     pub fn into_owned(self) -> Value<'static> {
         match self {
             Value::Int(n) => Value::Int(n),
+            Value::Address(a) => Value::Address(a),
             Value::Str(s) => Value::Str(Cow::Owned(s.into_owned())),
             Value::Bool(b) => Value::Bool(b),
             Value::Null => Value::Null,
@@ -89,6 +94,7 @@ impl Value<'_> {
     pub fn text(&self) -> Cow<'_, str> {
         match self {
             Value::Int(n) => Cow::Owned(n.to_string()),
+            Value::Address(a) => Cow::Owned(format!("{a:#x}")),
             Value::Str(s) => Cow::Borrowed(s),
             Value::Bool(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
             Value::Null => Cow::Borrowed("-"),
@@ -100,11 +106,11 @@ impl Value<'_> {
         let rank = |v: &Value<'_>| match v {
             Value::Null => 0,
             Value::Bool(_) => 1,
-            Value::Int(_) => 2,
+            Value::Int(_) | Value::Address(_) => 2,
             Value::Str(_) => 3,
         };
         match (self, other) {
-            (Value::Int(a), Value::Int(b)) => a.cmp(b),
+            (Value::Int(a), Value::Int(b)) | (Value::Address(a), Value::Address(b)) => a.cmp(b),
             (Value::Str(a), Value::Str(b)) => a.cmp(b),
             (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
             _ => rank(self).cmp(&rank(other)),
@@ -211,6 +217,8 @@ pub struct Output {
     pub rows: Vec<Vec<Value<'static>>>,
     /// The rows the filter kept (before grouping and the limit).
     pub matched: usize,
+    /// The rows there are without the limit.
+    pub row_count: usize,
 }
 
 /// An error in a query: what, and where (a byte offset into it).
@@ -242,7 +250,7 @@ fn eval(expr: &Expr, table: &dyn Table, row: usize) -> bool {
                 (Literal::Regex(re), Value::Str(s)) => re.is_match(s) == (*op == Op::Match),
                 (Literal::Regex(_), _) => *op == Op::NotMatch,
                 (_, Value::Null) => *op == Op::Ne,
-                (Literal::Int(n), Value::Int(v)) => compare(v.cmp(n), *op),
+                (Literal::Int(n), Value::Int(v) | Value::Address(v)) => compare(v.cmp(n), *op),
                 (Literal::Str(s), Value::Str(v)) => compare(v.as_ref().cmp(s.as_str()), *op),
                 (Literal::Bool(b), Value::Bool(v)) => compare(v.cmp(b), *op),
                 _ => *op == Op::Ne,
@@ -369,6 +377,7 @@ pub fn run(query: &Query, table: &dyn Table) -> Result<Output, Error> {
                 .unwrap_or(Ordering::Equal)
         });
     }
+    let row_count = rows.len();
     if let Some(n) = query.limit {
         rows.truncate(n);
     }
@@ -376,6 +385,7 @@ pub fn run(query: &Query, table: &dyn Table) -> Result<Output, Error> {
         columns,
         rows,
         matched,
+        row_count,
     })
 }
 

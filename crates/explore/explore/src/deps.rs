@@ -274,7 +274,7 @@ impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let g = &self.graph;
         GraphForm {
-            root: 0,
+            root_module: 0,
             outcome: self.outcome().name(),
             conclusion: self.conclusion(),
             sysroot: g.sysroot.as_deref().map(text),
@@ -310,7 +310,7 @@ impl Serialize for Response {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GraphForm<'g> {
-    root: usize,
+    root_module: usize,
     outcome: &'static str,
     /// The outcome, in a sentence.
     conclusion: String,
@@ -391,7 +391,7 @@ struct ModuleForm<'g> {
     need: &'static str,
     system: bool,
     followed: bool,
-    exports: usize,
+    export_count: usize,
     by_processor: Vec<ByProcessorForm<'g>>,
     deps: Vec<DepForm<'g>>,
     unresolved: Vec<ImportForm<'g>>,
@@ -403,18 +403,18 @@ struct ModuleForm<'g> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FactsForm<'g> {
-    file_size: u64,
-    image_size: Option<u64>,
+    file: u64,
+    vm: Option<u64>,
     preferred_base: Option<Address>,
     own_name: Option<&'g str>,
     version: Option<&'g str>,
     /// Seconds since 1970, UTC.
-    linked: Option<u32>,
+    link_time: Option<u32>,
     /// Whether the link was reproducible: its time isn't recorded.
     reproducible: bool,
     checksum: Option<ChecksumForm>,
     subsystem: Option<&'g str>,
-    symbols: &'g [String],
+    symbol_files: &'g [String],
 }
 
 #[derive(Serialize)]
@@ -451,7 +451,7 @@ struct DepForm<'g> {
     kind: &'static str,
     module: usize,
     imports: Vec<ImportForm<'g>>,
-    missing: usize,
+    missing_count: usize,
 }
 
 #[derive(Serialize)]
@@ -525,12 +525,12 @@ fn texts(paths: &[PathBuf]) -> Vec<String> {
 
 fn facts(f: &Facts) -> FactsForm<'_> {
     FactsForm {
-        file_size: f.file_size,
-        image_size: f.image_size,
+        file: f.file_size,
+        vm: f.image_size,
         preferred_base: f.preferred_base.map(Address),
         own_name: f.own_name.as_deref(),
         version: f.version.as_deref(),
-        linked: match f.built {
+        link_time: match f.built {
             Some(Built::At(time)) => Some(time),
             Some(Built::Reproducible(_)) | None => None,
         },
@@ -540,7 +540,7 @@ fn facts(f: &Facts) -> FactsForm<'_> {
             real: Address(u64::from(c.real)),
         }),
         subsystem: f.subsystem.as_deref(),
-        symbols: &f.symbols,
+        symbol_files: &f.symbols,
     }
 }
 
@@ -552,7 +552,7 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
             ("missing", None, None, Some(Detail::Tried { tried }))
         }
         Status::WrongArch { path, arch } => (
-            "wrongArch",
+            "wrong-architecture",
             Some(text(path)),
             None,
             Some(Detail::Architecture { arch }),
@@ -565,15 +565,15 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
         ),
         Status::ApiSet { host, known } => {
             let (host, known) = (host.as_deref(), *known);
-            ("apiSet", None, None, Some(Detail::ApiSet { host, known }))
+            ("api-set", None, None, Some(Detail::ApiSet { host, known }))
         }
-        Status::SharedCache => ("sharedCache", None, None, None),
+        Status::SharedCache => ("shared-cache", None, None, None),
         Status::Unsearched => ("unsearched", None, None, None),
         Status::Host => ("host", None, None, None),
         Status::ApiSetHostMissing { host, tried } => {
             let tried = texts(tried);
             let detail = Detail::HostMissing { host, tried };
-            ("apiSetHostMissing", None, None, Some(detail))
+            ("api-set-host-missing", None, None, Some(detail))
         }
         Status::Assembly { dir } => ("assembly", Some(text(dir)), None, None),
         Status::Unknown { why } => ("unknown", None, None, Some(Detail::Unreadable { why })),
@@ -585,13 +585,13 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
         path,
         how,
         detail,
-        format: m.format.map(turbonop_image::Format::name),
+        format: m.format.map(crate::format_word),
         arch: m.arch.as_deref(),
         depth: m.depth,
         need: need.name(),
         system: m.system,
         followed: m.followed,
-        exports: m.exports,
+        export_count: m.exports,
         by_processor: m
             .by_processor
             .iter()
@@ -612,7 +612,7 @@ fn dep(d: &Dep) -> DepForm<'_> {
         kind: d.kind.name(),
         module: d.module,
         imports: d.imports.iter().map(import).collect(),
-        missing: d
+        missing_count: d
             .imports
             .iter()
             .filter(|i| i.status.is_missing() && !i.weak)
@@ -631,9 +631,9 @@ fn import(i: &Import) -> ImportForm<'_> {
             ImportStatus::Found => "found",
             ImportStatus::Forwarded(_) => "forwarded",
             ImportStatus::Missing => "missing",
-            ImportStatus::Broken(_) => "brokenForwarder",
-            ImportStatus::Circular(_) => "circularForwarder",
-            ImportStatus::Unfollowed(_) => "uncheckedForwarder",
+            ImportStatus::Broken(_) => "broken-forwarder",
+            ImportStatus::Circular(_) => "circular-forwarder",
+            ImportStatus::Unfollowed(_) => "unchecked-forwarder",
         },
         forwarded_to: match &i.status {
             ImportStatus::Forwarded(to)

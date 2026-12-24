@@ -78,11 +78,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             return Err(options::misused("a workbook needs a file: --output <file>"));
         }
         let (response, sql) = to_memory(session, &request)?;
-        out::note(response.note.as_deref());
+        out::notes(&response.notes);
         return Ok(out::print(&sql));
     };
     let response = saved(&output, |new| export::write(session, &request, new))?;
-    out::note(response.note.as_deref());
+    out::notes(&response.notes);
     let mut text = format!("{}:\n", output.display());
     for t in &response.tables {
         let _ = writeln!(text, "  {:<14} {:>10} rows", t.name, t.rows);

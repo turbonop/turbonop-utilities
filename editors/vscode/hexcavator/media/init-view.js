@@ -75,10 +75,10 @@
       el(
         "div",
         { class: "chips" },
-        el("span", { class: "chip" }, d.library ? "a library: what runs when it's loaded" : "what runs before main"),
+        el("span", { class: "chip" }, d.isLibrary ? "a library: what runs when it's loaded" : "what runs before main"),
         el("span", { class: "chip" }, plural(d.phases.length, "phase")),
         el("span", { class: "chip" }, `${plural(functions, "function")} called`),
-        (d.unknown || []).map((what) => el("span", { class: "chip", title: what }, `not known: ${what}`))
+        (d.notKnown || []).map((what) => el("span", { class: "chip", title: what }, `not known: ${what}`))
       )
     );
     $("toolbar").replaceChildren(
@@ -106,7 +106,7 @@
       row: (i) => drawRow(state.rows[i]),
       text: (i) => {
         const { phase, f } = state.rows[i];
-        return phase ? [phase.name, phase.detail || ""].join("\t") : f ? [f.name, f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : f.address].join("\t") : "";
+        return phase ? [phase.name, phase.detail || ""].join("\t") : f ? [f.name, f.source ? `${f.source}${f.line ? ":" + f.line : ""}` : f.address].join("\t") : "";
       },
       keep: (i) => state.rows[i].key,
       scroller: wrap,
@@ -134,7 +134,7 @@
     const twisty = r.expandable
       ? el("span", { class: "twisty", role: "button", "aria-label": r.open ? "Collapse" : "Expand", onclick: (e) => { e.stopPropagation(); toggle(r); } }, r.open ? "▾" : "▸")
       : el("span", { class: "twisty leaf" });
-    const place = f.file ? `${baseName(f.file)}${f.line ? ":" + f.line : ""}` : "";
+    const place = f.source ? `${baseName(f.source)}${f.line ? ":" + f.line : ""}` : "";
     return el(
       "tr",
       {
@@ -143,8 +143,8 @@
         "data-key": r.key,
         "data-vscode-context": f.node != null ? JSON.stringify({ webviewSection: "symbol", file: state.file, name: f.name, symbolKind: "code", canQuery: true, preventDefaultContextMenuItems: true }) : undefined,
         ondblclick: () => {
-          if (f.file) {
-            post({ command: "openSource", file: f.file, line: f.line || 1 });
+          if (f.source) {
+            post({ command: "openSource", file: f.source, line: f.line || 1 });
           } else if (r.expandable) {
             toggle(r);
           }
@@ -160,7 +160,7 @@
         el("span", { class: "label" }, f.name),
         r.recursive ? el("span", { class: "muted" }, "  (recursion)") : null
       ),
-      el("td", { class: "where mono muted", title: f.file ? `${f.file}${f.line ? ":" + f.line : ""}  ·  ${f.address}` : f.address }, place || f.address)
+      el("td", { class: "where mono muted", title: f.source ? `${f.source}${f.line ? ":" + f.line : ""}  ·  ${f.address}` : f.address }, place || f.address)
     );
   }
 

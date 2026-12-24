@@ -298,7 +298,7 @@ function fitColumns(table, columns, rows, textOf) {
 // ------------------------------------------------- hexcavator's JSON as tables
 
 /** Keys that hold sizes in bytes. */
-const SIZE_KEY = /^(size|bytes|waste|padding|bitPadding|file|vm|saving|wasted|wasted_file|wasted_vm|file_size|vm_size|per_slot|oldSize|newSize|withoutCodeSize|unreachableSize|base|new)$|Size$/;
+const SIZE_KEY = /^(size|bytes|waste|padding|bitPadding|file|vm|saving|wasted|wastedFile|wastedVm|perSlot|oldFile|oldVm|oldWaste|newWaste|old|new)$|Size$/;
 
 /** A key as a column's heading: camelCase and snake_case as words. */
 function heading(key) {
@@ -315,7 +315,7 @@ function cellText(v) {
     return "";
   }
   if (Array.isArray(v)) {
-    return v.map((x) => (x && typeof x === "object" ? [x.edge, x.name].filter(Boolean).join(" ") || JSON.stringify(x) : String(x))).join("; ");
+    return v.map((x) => (x && typeof x === "object" ? [x.edge && x.edge.replace("-", " "), x.name].filter(Boolean).join(" ") || JSON.stringify(x) : String(x))).join("; ");
   }
   if (typeof v === "object") {
     return v.name !== undefined ? String(v.name) : JSON.stringify(v);
@@ -329,7 +329,7 @@ function cellText(v) {
 /**
  * hexcavator's JSON as tables: each list of objects in it (at the top, or in an
  * object at the top) a table, its columns the objects' keys; and the
- * numbers and words beside them a summary. (Its `note`, or `notes`, are
+ * numbers and words beside them a summary. (Its `notes` are
  * sentences on the whole.) `sizes` tells which columns
  * hold sizes.
  */
@@ -366,9 +366,7 @@ function tablesOf(json) {
     return { summary, tables, notes };
   }
   for (const [k, v] of Object.entries(json || {})) {
-    if (k === "note" && typeof v === "string") {
-      notes.push(v);
-    } else if (k === "notes" && Array.isArray(v) && v.every((n) => typeof n === "string")) {
+    if (k === "notes" && Array.isArray(v) && v.every((n) => typeof n === "string")) {
       notes.push(...v);
     } else if (isList(v)) {
       addList(heading(k), v);

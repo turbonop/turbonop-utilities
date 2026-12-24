@@ -13,7 +13,7 @@ A Rust program's generic functions, by what they cost: each by its path
 without its type arguments, with the size of all its copies, how many there
 are, how many of them differ in their arguments (the rest are the same one,
 compiled in more than one crate), and which crates caused them to be
-compiled. Given text, only those whose name, or crate, has it.
+compiled.
 
 A function is generic if its debug information's name, or its mangled one,
 has type arguments, if it is a trait's own method (it has the type it is
@@ -25,25 +25,29 @@ versions of a crate can have too.";
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
     options::flag(&["copies"], "each copy, with its arguments and size"),
+    options::value(
+        &["filter"],
+        "<text>",
+        "only those whose names, or crates' names, have it, in any case",
+    ),
     options::LIMIT,
     options::JSON,
 ];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let (image, text) = args.image_and("text")?;
-    let limit = args.limit()?;
     let request = Request {
-        image: &image,
+        image: args.one("image")?.as_ref(),
         debug: args.debug(),
-        text,
+        filter: args.value("filter"),
+        limit: args.limit()?,
     };
     let found = generics::compute(session, &request)?;
     let copies = args.has("copies");
-    crate::out::note(found.note.as_deref());
-    crate::out::answer(args, found, |found| shown(found, limit, copies))
+    crate::out::notes(&found.notes);
+    crate::out::answer(args, found, |found| shown(found, copies))
 }
 
-fn shown(found: &Response, limit: usize, copies: bool) -> String {
+fn shown(found: &Response, copies: bool) -> String {
     let mut out = String::new();
     if let Some(path) = &found.unnamed {
         return format!(
@@ -51,19 +55,23 @@ fn shown(found: &Response, limit: usize, copies: bool) -> String {
         );
     }
     if !found.rust {
-        return if found.note.is_some() {
-            "nothing in it shows that it has any Rust\n"
-        } else {
+        return if found.notes.is_empty() {
             "no Rust in it\n"
+        } else {
+            "nothing in it shows that it has any Rust\n"
         }
         .to_string();
     }
     let _ = writeln!(
         out,
-        "{} bytes in {} copies of {} generic functions, of {} bytes of functions:",
+        "{} bytes in {} of {}, of {} bytes of functions:",
         found.size,
-        found.copies,
-        found.functions.len(),
+        copies_of(found.copy_count),
+        crate::out::counted(
+            found.function_count,
+            "generic function",
+            "generic functions"
+        ),
         found.code_size
     );
     let _ = writeln!(
@@ -71,27 +79,25 @@ fn shown(found: &Response, limit: usize, copies: bool) -> String {
         "  {:>8}  {:>6}  {:>9}  function",
         "bytes", "copies", "different"
     );
-    for f in found.functions.iter().take(limit) {
+    for f in &found.functions {
         let mark = if f.certain { "" } else { "~" };
         let _ = writeln!(
             out,
             "  {:>8}  {:>6}  {:>9}  {mark}{}  ({})",
-            f.size, f.copies, f.instantiations, f.name, f.of_crate
+            f.size, f.copy_count, f.instantiation_count, f.name, f.of_crate
         );
-        let folded = match f.folded {
+        let folded = match f.folded_count {
             0 => String::new(),
             n => format!("; {n} more folded into others"),
         };
-        let _ = writeln!(out, "{:31}by {}{folded}", "", by(&f.by));
+        let _ = writeln!(out, "{:31}by {}{folded}", "", by(&f.instantiators));
         if copies {
-            for c in &f.list {
+            for c in &f.copies {
                 let _ = writeln!(out, "{:31}{:>8}  {}  {}", "", c.size, c.address, c.name);
             }
         }
     }
-    if let Some(more) = found.functions.len().checked_sub(limit).filter(|&n| n > 0) {
-        let _ = writeln!(out, "  ({more} more; --limit 0 lists all)");
-    }
+    crate::out::more(&mut out, found.functions.len(), found.function_count);
     if found.functions.iter().any(|f| !f.certain) {
         let _ = writeln!(
             out,
@@ -103,15 +109,15 @@ fn shown(found: &Response, limit: usize, copies: bool) -> String {
         let _ = writeln!(out, "\nThe crates that caused them:");
         let _ = writeln!(out, "  {:>8}  {:>6}  crate", "bytes", "copies");
         for c in &found.crates {
-            let _ = writeln!(out, "  {:>8}  {:>6}  {}", c.size, c.copies, c.name);
+            let _ = writeln!(out, "  {:>8}  {:>6}  {}", c.size, c.copy_count, c.name);
         }
     }
-    if found.unsaid.functions > 0 {
+    if found.unsaid.function_count > 0 {
         let _ = writeln!(
             out,
             "\nNot counted, as their names don't say whether they are generic: {} \
              ({} bytes),\neach an impl's, compiled where it is used, and for one type only.",
-            match found.unsaid.functions {
+            match found.unsaid.function_count {
                 1 => "1 function".to_string(),
                 n => format!("{n} functions"),
             },
@@ -125,12 +131,12 @@ fn shown(found: &Response, limit: usize, copies: bool) -> String {
 fn by(crates: &[Instantiator]) -> String {
     let each: Vec<String> = crates
         .iter()
-        .map(|c| format!("{} ({}, {} bytes)", c.name, copies(c.copies), c.size))
+        .map(|c| format!("{} ({}, {} bytes)", c.name, copies_of(c.copy_count), c.size))
         .collect();
     each.join(", ")
 }
 
-fn copies(n: usize) -> String {
+fn copies_of(n: usize) -> String {
     if n == 1 {
         "1 copy".to_string()
     } else {

@@ -35,6 +35,11 @@ fn list<'v>(v: &'v Value, name: &str) -> &'v [Value] {
     v[name].as_array().unwrap()
 }
 
+/// Its size in the file, and in memory.
+fn sizes(v: &Value) -> [u64; 2] {
+    ["file", "vm"].map(|size| v[size].as_u64().unwrap())
+}
+
 fn sum(all: &[Value], size: &str) -> u64 {
     all.iter().map(|x| x[size].as_u64().unwrap()).sum()
 }
@@ -57,12 +62,12 @@ fn an_object() {
         for size in ["file", "vm"] {
             assert_eq!(
                 Some(sum(list(&object, "sections"), size)),
-                object["size"][size].as_u64(),
+                object[size].as_u64(),
                 "{format}: {object}"
             );
         }
-        let vm = object["size"]["vm"].as_u64().unwrap();
-        let named = object["named"].as_u64().unwrap();
+        let vm = object["vm"].as_u64().unwrap();
+        let named = object["namedSize"].as_u64().unwrap();
         assert!(
             named <= vm && named * 100 > vm * 85,
             "{format}: {named} of {vm}"
@@ -104,19 +109,16 @@ fn a_section() {
         );
         let objects = list(&section, "objects");
         assert_eq!(objects.len(), 2, "{format}");
-        let each: u64 = objects
-            .iter()
-            .map(|o| o["size"]["vm"].as_u64().unwrap())
-            .sum();
+        let each: u64 = objects.iter().map(|o| o["vm"].as_u64().unwrap()).sum();
         let attributed = section["attributed"]["vm"].as_u64().unwrap();
         // (wasm-ld keeps one of two copies of an inline function, and both
         // objects' DWARF describes it: Shape::sides and Priced::price.)
         let shared = if format == "wasm" { 8 } else { 0 };
         assert_eq!(each, attributed + shared, "{format}");
-        assert!(section["attributed"]["vm"].as_u64() <= section["size"]["vm"].as_u64());
+        assert!(section["attributed"]["vm"].as_u64() <= section["vm"].as_u64());
         let largest = &list(&section, "symbols")[0];
         assert_eq!(largest["name"], "run(int)", "{format}");
-        assert!(largest["object"].as_str().unwrap().contains("shop"));
+        assert!(largest["compiland"].as_str().unwrap().contains("shop"));
 
         // Zeroed data takes no bytes in the file.
         let zeroed = part(&image, &[zeroed]);
@@ -142,11 +144,8 @@ fn a_library() {
     assert_eq!(library["kind"], "library");
     let objects = list(&library, "objects");
     assert_eq!(library["objectCount"], objects.len());
-    let of_objects: u64 = objects
-        .iter()
-        .map(|o| o["size"]["vm"].as_u64().unwrap())
-        .sum();
-    assert_eq!(Some(of_objects), library["size"]["vm"].as_u64());
+    let of_objects: u64 = objects.iter().map(|o| o["vm"].as_u64().unwrap()).sum();
+    assert_eq!(Some(of_objects), library["vm"].as_u64());
     assert_eq!(sum(list(&library, "groups"), "vm"), of_objects);
 
     let object = part(OLD, &["gs_report.obj"]);
@@ -154,7 +153,7 @@ fn a_library() {
         .iter()
         .find(|o| o["name"] == object["name"])
         .unwrap();
-    assert_eq!(size["size"], object["size"]);
+    assert_eq!(sizes(size), sizes(&object));
     assert_eq!(list(&object, "libraries")[0]["name"], library["name"]);
     // Its own build: a PDB lists more objects than are left in the image.
     let build = &list(&object, "builds")[0];
@@ -177,12 +176,7 @@ fn which_part() {
     assert_eq!(section["also"][0], "group");
     let group = part(image, &[".text", "--kind", "group"]);
     assert_eq!(group["kind"], "group");
-    assert_eq!(
-        group["size"],
-        serde_json::json!({
-            "file": section["groups"][0]["file"], "vm": section["groups"][0]["vm"]
-        })
-    );
+    assert_eq!(sizes(&group), sizes(&section["groups"][0]));
 
     let fails = |image: &str, args: &[&str], code: i32, why: &str| {
         let out = ran(image, args);
@@ -252,16 +246,16 @@ fn a_share() {
         let share = part(&image, &[name, "--in", code]);
         assert_eq!(share["within"]["name"], code, "{format}");
         assert_eq!(share["within"]["kind"], "section");
-        assert_eq!(share["within"]["size"], section["size"]);
-        assert_eq!(share["within"]["part"], object["size"]);
+        assert_eq!(sizes(&share["within"]), sizes(&section));
+        assert_eq!(sizes(&share["within"]["partTotal"]), sizes(&object));
         let there = list(&object, "sections");
         let there = there.iter().find(|s| s["name"] == code).unwrap();
         for size in ["file", "vm"] {
-            assert_eq!(share["size"][size], there[size], "{format}");
+            assert_eq!(share[size], there[size], "{format}");
         }
         let of_section = list(&section, "objects");
         assert!(
-            of_section.iter().any(|o| o["size"] == share["size"]),
+            of_section.iter().any(|o| sizes(o) == sizes(&share)),
             "{format}"
         );
         let symbols = list(&share, "symbols");
@@ -337,19 +331,19 @@ fn before_and_after() {
         let name = if format == "exe" { code } else { "shop.cpp" };
         let diff = compared(&new, name, &old, &[]);
         assert_eq!(diff["state"], "changed", "{format}: {diff}");
-        assert_eq!(diff["before"]["size"], part(&old, &[name])["size"]);
-        assert_eq!(diff["after"]["size"], part(&new, &[name])["size"]);
+        assert_eq!(sizes(&diff["before"]), sizes(&part(&old, &[name])));
+        assert_eq!(sizes(&diff["after"]), sizes(&part(&new, &[name])));
         let state = |diff: &Value, name: &str| {
-            let all = list(&diff["symbols"], "changed");
+            let all = list(&diff["symbolChanges"], "changed");
             let one = all.iter().find(|s| s["name"] == name);
             one.map(|s| s["state"].as_str().unwrap().to_string())
         };
         assert_eq!(state(&diff, "shop::refund(int)").unwrap(), "added");
         assert_eq!(state(&diff, "run(int)").unwrap(), "changed", "{format}");
         assert_eq!(state(&diff, "shop::price_table"), None);
-        let symbols = &diff["symbols"];
-        assert_eq!(symbols["count"], list(symbols, "changed").len());
-        assert!(symbols["same"].as_u64().unwrap() > 10);
+        let symbols = &diff["symbolChanges"];
+        assert_eq!(symbols["changedCount"], list(symbols, "changed").len());
+        assert!(symbols["sameCount"].as_u64().unwrap() > 10);
         if format != "exe" {
             assert_eq!(state(&diff, "shop::scratch").unwrap(), "changed");
             let share = compared(&new, name, &old, &["--in", code]);
@@ -361,8 +355,8 @@ fn before_and_after() {
         let back = compared(&old, name, &new, &[]);
         assert_eq!(state(&back, "shop::refund(int)").unwrap(), "removed");
         let same = compared(&new, name, &new, &[]);
-        assert_eq!(same["state"], "sameSizes");
-        assert_eq!(same["symbols"]["count"], 0);
+        assert_eq!(same["state"], "same-sizes");
+        assert_eq!(same["symbolChanges"]["changedCount"], 0);
     }
 }
 

@@ -38,7 +38,7 @@ impl<W: Write> Sql<W> {
         for (i, (column, kind)) in columns.iter().enumerate() {
             let kind = match kind {
                 Kind::Str => "TEXT",
-                Kind::Int | Kind::Bool => "INTEGER",
+                Kind::Int | Kind::Address | Kind::Bool => "INTEGER",
             };
             let _ = write!(head, "{}\"{column}\" {kind}", if i > 0 { ", " } else { "" });
         }

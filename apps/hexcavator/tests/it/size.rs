@@ -137,7 +137,7 @@ fn errors() {
         bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.dll").as_os_str(),
     ]);
     assert!(!ok);
-    assert!(stderr.contains("managed code"), "{stderr}");
+    assert!(stderr.contains("managed (.NET) code"), "{stderr}");
     let (ok, _, stderr) = hexcavator(&[
         "size".as_ref(),
         bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64MinimalPDB.dll").as_os_str(),
@@ -222,7 +222,7 @@ fn bloaty_mode_labels_every_byte() {
     assert!(ok);
     assert!(
         stdout.starts_with(
-            "{\"sources\":[\"sections\"],\"diff\":false,\"total\":{\"name\":\"TOTAL\""
+            "{\"schemaVersion\":1,\"sources\":[\"sections\"],\"diff\":false,\"total\":{\"name\":\"TOTAL\""
         )
     );
     assert!(stdout.contains(&format!("\"file\":{len}")));
@@ -670,9 +670,9 @@ fn findings() {
         hexcavator(&["findings".as_ref(), image.as_os_str(), "-json".as_ref()]);
     assert!(ok, "{stderr}");
     let v = serde_json::from_str::<serde_json::Value>(&stdout).unwrap();
-    let dups = v.get("duplicate_data").unwrap();
+    let dups = v.get("duplicateData").unwrap();
     assert_eq!(dups.get("count").unwrap().as_i64(), Some(2));
-    assert_eq!(dups.get("wasted_file").unwrap().as_i64(), Some(96));
+    assert_eq!(dups.get("wastedFile").unwrap().as_i64(), Some(96));
     let first = &dups.get("items").unwrap().as_array().unwrap()[0];
     assert_eq!(
         first.get("name").unwrap().as_str(),
@@ -682,7 +682,7 @@ fn findings() {
         first.get("compilands").unwrap().as_array().unwrap().len(),
         4
     );
-    let virtuals = v.get("wasteful_virtuals").unwrap();
+    let virtuals = v.get("wastefulVirtuals").unwrap();
     assert_eq!(virtuals.get("count").unwrap().as_i64(), Some(6));
     assert_eq!(virtuals.get("wasted").unwrap().as_i64(), Some(744));
 }
@@ -714,7 +714,7 @@ fn linker_logs() {
     let v = serde_json::from_str::<serde_json::Value>(&json).unwrap();
     assert_eq!(v.get("why").unwrap().as_array().unwrap().len(), 1);
     let summary = serde_json::from_str::<serde_json::Value>(&run(&["-json"])).unwrap();
-    assert!(summary.get("linked").unwrap().as_i64().unwrap() > 300);
+    assert!(summary.get("linkedCount").unwrap().as_i64().unwrap() > 300);
 }
 
 #[test]
@@ -1333,7 +1333,7 @@ fn disassemble_blocks_and_json() {
         .unwrap();
     assert!(last["successors"].as_array().unwrap().is_empty());
     // The CRT's source, from the PDB's line tables.
-    let files = json["files"].as_array().unwrap();
+    let files = json["sources"].as_array().unwrap();
     assert!(
         files
             .iter()
@@ -1343,7 +1343,7 @@ fn disassemble_blocks_and_json() {
     assert!(
         lines
             .iter()
-            .all(|l| l["source"][1].as_u64().is_some_and(|n| n > 0))
+            .all(|l| l["line"].as_u64().is_some_and(|n| n > 0))
     );
     assert!(
         lines
@@ -1709,12 +1709,12 @@ fn source_files_and_definitions() {
         .output()
         .unwrap();
     let v: serde_json::Value = serde_json::from_slice(&files.stdout).unwrap();
-    let want = v["list"]
+    let want = v["files"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["file"].as_str().unwrap().ends_with("main.cpp"))
-        .unwrap()["bytes"]
+        .find(|f| f["source"].as_str().unwrap().ends_with("main.cpp"))
+        .unwrap()["size"]
         .as_u64()
         .unwrap();
     assert!(main.contains(&format!(",{want},")), "{main} vs {want}");
@@ -1864,13 +1864,13 @@ fn a_diffs_table_sums_to_its_report() {
         let name = c["name"].as_str().unwrap();
         let (change, base) = by[name];
         assert_eq!(change, c["file"].as_i64().unwrap(), "{name}");
-        assert_eq!(base, c["old_file"].as_i64().unwrap(), "{name}");
+        assert_eq!(base, c["oldFile"].as_i64().unwrap(), "{name}");
     }
     // Unchanged symbols are rows too (their groups' base sizes need them).
     assert_eq!(by["kept_same(int)"].0, 0);
     assert!(by["kept_same(int)"].1 > 0);
     assert_eq!(t["file"], report["total"]["file"]);
-    assert_eq!(t["old_file"], report["total"]["old_file"]);
+    assert_eq!(t["oldFile"], report["total"]["oldFile"]);
 }
 
 #[test]
@@ -1884,7 +1884,7 @@ fn findings_of_elf_and_mach_o() {
         ]);
         assert!(ok, "{image}: {err}");
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert!(v["duplicate_data"].is_object(), "{image}: {v}");
+        assert!(v["duplicateData"].is_object(), "{image}: {v}");
     }
 }
 
@@ -2078,10 +2078,10 @@ fn disassembly_with_debug_information_of_every_format() {
         assert!(ok, "{image}: {stderr}");
         let v: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         assert!(
-            v["files"][0].as_str().unwrap().ends_with("funcs.c"),
+            v["sources"][0].as_str().unwrap().ends_with("funcs.c"),
             "{image}: {v}"
         );
-        assert!(v["lines"][0]["source"].is_array(), "{image}: {v}");
+        assert!(v["lines"][0]["sourceIndex"].is_u64(), "{image}: {v}");
         let vars: Vec<&str> = v["variables"]
             .as_array()
             .unwrap()
@@ -2206,17 +2206,17 @@ fn two_functions_compared() {
     ]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(v["a"], a);
-    assert_eq!(v["b"], b);
+    assert_eq!(v["first"], a);
+    assert_eq!(v["second"], b);
     let similarity = v["similarity"].as_f64().unwrap();
     assert!(similarity > 0.8 && similarity < 1.0, "{similarity}");
     let lines = v["lines"].as_array().unwrap();
-    assert!(lines.iter().any(|l| l[0] == "-") && lines.iter().any(|l| l[0] == "+"));
+    assert!(lines.iter().any(|l| l["in"] == "first") && lines.iter().any(|l| l["in"] == "second"));
     // No addresses: the lines are the instructions alone.
     assert!(
         lines
             .iter()
-            .all(|l| !l[1].as_str().unwrap().starts_with("18000")),
+            .all(|l| !l["text"].as_str().unwrap().starts_with("18000")),
         "{out}"
     );
     // A function and itself: the same.
@@ -2233,7 +2233,7 @@ fn two_functions_compared() {
     let (ok, out, err) = hexcavator(&["findings".as_ref(), "-json".as_ref(), image.as_os_str()]);
     assert!(ok, "{err}");
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-    let family = v["template_families"]["items"]
+    let family = v["templateFamilies"]["items"]
         .as_array()
         .unwrap()
         .iter()

@@ -255,7 +255,7 @@ class Sidebar {
     try {
       return await this.once(entry, "source:" + name, ["disasm", "-definition", "-json", entry.file, name], (out) => {
         const r = h.parsed(out);
-        return r && r.file ? { file: r.file, line: r.line || 1 } : null;
+        return r && r.source ? { file: r.source, line: r.line || 1 } : null;
       });
     } catch {
       return null;
@@ -339,7 +339,7 @@ class Sidebar {
     return this.once(entry, "refs:" + name, ["refs", "-json", entry.file, name], h.parsed).then(
       (r) => {
         const groups = [];
-        const head = { type: "info", label: r.reached ? "Reached from a root" : "Nothing reaches it", description: `${h.formatSize(r.size)}${r.code ? " of code" : ""}`, icon: r.reached ? "pass" : "circle-slash" };
+        const head = { type: "info", label: r.reached ? "Reached from a root" : "Nothing reaches it", description: `${h.formatSize(r.size)}${r.isCode ? " of code" : ""}`, icon: r.reached ? "pass" : "circle-slash" };
         groups.push(head);
         if ((r.referrers || []).length) {
           groups.push({ type: "refGroup", entry, label: "Referred to by", list: r.referrers, icon: "arrow-left" });
@@ -386,10 +386,10 @@ class Sidebar {
       }
       case "ref": {
         const item = new vscode.TreeItem(node.name, C.Collapsed);
-        item.description = node.edge;
+        item.description = node.edge.replace("-", " ");
         item.iconPath = icon(node.edge.startsWith("call") ? "symbol-method" : node.edge.startsWith("owns") ? "symbol-namespace" : "symbol-variable");
         item.contextValue = "hexcavator.symbol.pe";
-        item.tooltip = `${node.edge} ${node.name}`;
+        item.tooltip = `${node.edge.replace("-", " ")} ${node.name}`;
         return item;
       }
       case "symbol": {
@@ -651,8 +651,8 @@ async function askName(sidebar, entry, what) {
       what === "type"
         ? async (typed, n) => {
             const out = await ask(h.typesArgs(entry.file, typed, n));
-            const items = (out.list || []).map(([name, , size, waste]) => ({ label: name, description: `${h.formatSize(size)}${waste ? ` · ${h.formatSize(waste)} padding` : ""}`, name }));
-            return { items, matched: out.matched };
+            const items = (out.types || []).map(({ name, size, waste }) => ({ label: name, description: `${h.formatSize(size)}${waste ? ` · ${h.formatSize(waste)} padding` : ""}`, name }));
+            return { items, matched: out.matchCount };
           }
         : async (typed, n) => symbolPicks(await ask(h.symbolsArgs(entry.file, what === "function", typed, n))),
   });
@@ -768,7 +768,7 @@ function symbolPicks(out) {
     detail: r.source ? `${h.baseName(r.source)}:${r.line}` : r.compiland ? h.baseName(r.compiland) : undefined,
     name: r.name,
   }));
-  return { items, matched: out.matched };
+  return { items, matched: out.matchCount };
 }
 
 // --------------------------------------------------------------- commands
@@ -827,7 +827,7 @@ async function runTool(sidebar, provider, node) {
       // A query opens its table, its query to edit there.
       if (tool.id === "query" && sidebar.deps.openTable) {
         const last = sidebar.context.workspaceState.get("hexcavator.lastQuery") || "kind=function sort by file desc";
-        return sidebar.deps.openTable(h.titleOf(tool, entry), ["symbols", entry.file, last], { file: entry.file, query: last });
+        return sidebar.deps.openTable(h.titleOf(tool, entry), ["symbols", "-n", "0", entry.file, last], { file: entry.file, query: last });
       }
       let answer;
       if (tool.ask) {
@@ -1138,7 +1138,7 @@ function parseCaps(out) {
   } catch {
     all = null;
   }
-  const caps = all && (Array.isArray(all.files) ? all.files[0] : Array.isArray(all) ? all[0] : null);
+  const caps = all && Array.isArray(all.files) ? all.files[0] : null;
   if (!caps) {
     throw Object.assign(new Error("hexcavator info's answer was not understood (is hexcavator.path hexcavator?)"), { unavailable: true });
   }

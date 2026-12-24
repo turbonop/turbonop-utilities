@@ -71,7 +71,7 @@ struct PartForm<'a> {
     title: &'a str,
     difference_count: usize,
     differences: &'a [String],
-    summary: &'a [String],
+    summary_lines: &'a [String],
     not_compared: Option<&'a str>,
 }
 
@@ -82,7 +82,7 @@ impl Serialize for Response {
             title: &p.title,
             difference_count: p.differences,
             differences: &p.lines,
-            summary: &p.summary,
+            summary_lines: &p.summary,
             not_compared: p.not_compared.as_deref(),
         });
         Form {

@@ -40,15 +40,15 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 
 fn text(r: &Response) -> String {
     let mut out = String::new();
-    if r.count == 0 {
+    if r.relocation_count == 0 {
         out.push_str("No relocations: the loader patches nothing.\n");
         return out;
     }
     let _ = writeln!(
         out,
         "{} relocations, {} bytes in {} table{}:",
-        r.count,
-        r.bytes,
+        r.relocation_count,
+        r.size,
         r.tables.len(),
         if r.tables.len() == 1 { "" } else { "s" }
     );
@@ -58,15 +58,15 @@ fn text(r: &Response) -> String {
         "bytes", "entries", "each"
     );
     for t in &r.tables {
-        let each = if t.entries == 0 {
+        let each = if t.entry_count == 0 {
             0.0
         } else {
-            t.size as f64 / t.entries as f64
+            t.size as f64 / t.entry_count as f64
         };
         let _ = writeln!(
             out,
             "  {:>12}  {:>9}  {:>9.2}  {}",
-            t.size, t.entries, each, t.name
+            t.size, t.entry_count, each, t.name
         );
     }
     let by_symbol = match r.symbols_from {
@@ -84,11 +84,11 @@ fn text(r: &Response) -> String {
         let _ = writeln!(out, "\n{title}:");
         let _ = writeln!(out, "  {:>12}  {:>9}  name", "bytes", "count");
         for row in rows {
-            let _ = writeln!(out, "  {:>12}  {:>9}  {}", row.bytes, row.count, row.name);
+            let _ = writeln!(out, "  {:>12}  {:>9}  {}", row.size, row.count, row.name);
         }
         crate::out::more(&mut out, rows.len(), count);
     }
-    if let Some(list) = &r.list {
+    if let Some(list) = &r.relocations {
         let _ = writeln!(out, "\nEvery relocation:");
         for x in list {
             let _ = writeln!(

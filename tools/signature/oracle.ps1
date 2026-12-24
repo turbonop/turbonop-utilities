@@ -19,7 +19,7 @@ foreach ($f in $files) {
   if (-not $sig -or $sig.SignatureType -ne 'Authenticode') { continue }
   $n++
   $out = & $Hexc signature -json $f.FullName 2>$null | ConvertFrom-Json
-  $ours = if ($out) { $out.status } else { 'error' }
+  $ours = if ($out.files[0].status) { $out.files[0].status } else { 'error' }
   # Windows: Valid (trusted, unchanged), HashMismatch, NotTrusted, UnknownError.
   $theirs = "$($sig.Status)"
   $agree = switch ($theirs) {

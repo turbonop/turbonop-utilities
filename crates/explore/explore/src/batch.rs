@@ -10,7 +10,7 @@ use turbonop_image::{AnyImage, FileType, ImageView as _};
 use turbonop_mmap::Mmap;
 use turbonop_program_model::Size;
 
-use crate::size::{Named, named};
+use crate::size::{Named, libraries, named};
 use crate::{Error, Session};
 
 /// Which images' summaries are wanted, and what of each.
@@ -188,14 +188,10 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
     let program = opened.program()?;
     let model = program.model()?;
     session.check()?;
-    // (Without debug information, nothing says whose its bytes are.)
-    let libraries = named(
-        model.totals(|p| found.then(|| model.library_of(p.compiland))),
-        |s| s.file.max(s.vm),
-        |l| model.libraries.get(l as usize).map(|l| l.name.as_str()),
-    );
+    // (Without debug information, only a debug map says whose its bytes are.)
+    let libraries = libraries(model, |s| s.file.max(s.vm));
     let compilands = named(
-        model.totals(|p| found.then_some(p.compiland)),
+        model.totals(|p| Some(p.compiland)),
         |s| s.file.max(s.vm),
         |c| model.compilands.get(c as usize).map(|c| c.name.as_str()),
     );
@@ -245,7 +241,7 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
 }
 
 impl From<Named> for Part {
-    fn from(Named { name, size }: Named) -> Self {
+    fn from(Named { name, size, .. }: Named) -> Self {
         Self { name, size }
     }
 }

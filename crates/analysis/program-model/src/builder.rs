@@ -18,6 +18,7 @@ use turbonop_core::Result;
 use turbonop_debuginfo::{Contribution, DebugInfo};
 use turbonop_image::Arch;
 
+use crate::libraries::Known;
 use crate::range::{self, Range};
 use crate::{Compiland, Group, Library, Model, NO_GROUP, Piece, Section, has_named_groups};
 
@@ -136,10 +137,18 @@ impl<'o> Compilands<'o> {
         }
         let c = self.origins.compilands.get(index)?;
         let library = self.library(&c.library);
+        // (What a PDB or a map lists in no library is in none; a unit of
+        // DWARF's says nothing of one, but for an archive a debug map's
+        // object came from: see `crate::libraries`.)
+        let library_known = match self.origins.identity {
+            Identity::AsListed if c.library.is_empty() => Known::No,
+            Identity::AsListed | Identity::ByName => Known::Linker,
+        };
         let mut add = || {
             self.compilands.push(Compiland {
                 name: c.name.clone(),
                 library,
+                library_known,
             });
             (self.compilands.len() - 1) as u32
         };

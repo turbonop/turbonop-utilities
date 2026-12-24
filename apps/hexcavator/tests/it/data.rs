@@ -73,7 +73,10 @@ fn a_structure_read_as_its_type() {
     // A pointer, named by what it points to (a string literal).
     let text = child(v, "text");
     assert_eq!(text["kind"], "pointer");
-    assert!(text["target"].as_str().unwrap().contains("hello"), "{text}");
+    assert!(
+        text["targetName"].as_str().unwrap().contains("hello"),
+        "{text}"
+    );
     // A character array as its string, and its elements.
     let name = child(v, "name");
     assert_eq!(name["text"], "\"abc\"");
@@ -106,7 +109,7 @@ fn a_class_with_a_vtable() {
     assert_eq!(base["kind"], "base");
     let vfptr = child(base, "vfptr");
     assert_eq!(vfptr["kind"], "vfptr");
-    assert_eq!(vfptr["target"], "Derived::`vftable'");
+    assert_eq!(vfptr["targetName"], "Derived::`vftable'");
     assert_eq!(child(base, "x")["text"], "1");
     assert_eq!(child(&v, "y")["text"], "2");
 }
@@ -120,7 +123,7 @@ fn tables_and_text() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|c| c["target"].as_str().unwrap())
+        .map(|c| c["targetName"].as_str().unwrap())
         .collect();
     assert_eq!(targets, ["op_add(int)", "op_sub(int)"]);
     // A vtable: the slots the image has, though its type counts more.

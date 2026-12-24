@@ -10,6 +10,7 @@ pub fn pe(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
+    unnamed: Unnamed,
 ) -> Result<Xref, Error> {
     let coff = image.coff().ok_or(Error::Format)?;
     let file = image.pe();
@@ -72,7 +73,12 @@ pub fn pe(
     };
     let slots = relocs.iter().map(|r| r.0);
     let slots = slots.chain(word_slots(&words, &nodes));
-    unlabeled_data(&mut nodes, slots.collect::<Vec<u64>>().into_iter(), model);
+    unlabeled_data(
+        &mut nodes,
+        slots.collect::<Vec<u64>>().into_iter(),
+        model,
+        unnamed,
+    );
     let (mut b, mut infos) = builder(nodes);
     // Nodes are at RVAs: the image starts at 0, and an absolute address
     // code builds (32-bit ARM's) is its preferred base more.
@@ -105,6 +111,9 @@ pub fn pe(
     }
     b.code_all(arch, &code, &|_| None);
     unnamed_functions(&mut b, &mut infos, image, model, symbols, arch, &|_| None);
+    if unnamed == Unnamed::All {
+        unnamed_in_code(&mut b, &mut infos, model, arch);
+    }
 
     // Each vtable's RTTI slot: the pointer just before it.
     let mut rtti_slots = rustc_hash::FxHashMap::default();

@@ -14,6 +14,7 @@ use turbonop_listing::disasm::{self, Arch, Function, Labels, Listing};
 use turbonop_listing::linediff::{self, Line};
 use turbonop_mmap::Mmap;
 use turbonop_program::Program;
+use turbonop_program::data::address_of;
 use turbonop_program::variables::Variable;
 
 use crate::{Error, Session};
@@ -26,7 +27,8 @@ pub struct Request<'a> {
     /// Its debug information (`None`: what is found for it).
     pub debug: Option<&'a Path>,
     /// The function's name: as the debug information, symbol table, or name
-    /// section has it; or shorter, if just one's answers to it.
+    /// section has it; or shorter, if just one's answers to it. Or an address
+    /// in it: hexadecimal, after `0x` or beginning with a digit.
     pub function: &'a str,
     /// What of it.
     pub question: Question<'a>,
@@ -279,7 +281,14 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
             .iter()
             .filter(|s| !s.folded && s.size.vm.max(s.size.file) > 0)
     };
-    let mut address = live().find(|s| s.name == name).map(|s| s.addr);
+    let at = match address_of(name) {
+        Some(address) => program.function_at(address)?,
+        None => None,
+    };
+    let name = at.map_or(name, |s| s.name.as_str());
+    let mut address = at
+        .or_else(|| live().find(|s| s.name == name))
+        .map(|s| s.addr);
     if address.is_none() {
         let bare = |n: &str| n.split('(').next().unwrap_or(n).trim() == name;
         let mut found = live().filter(|s| bare(&s.name));
@@ -375,6 +384,23 @@ fn compared(one: &str, two: &str) -> Compared {
 /// as the debug information has it (an ELF symbol table's `total(Order
 /// const&)` is DWARF's `total(const Order&)`), whose name for it it then has.
 fn disassembly(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
+    let path = request.image;
+    // (What can't be opened as a program, an object file, has its functions
+    // by where they begin alone.)
+    if let Some(address) = address_of(request.function)
+        && let Ok(opened) = session.open_or_infer(path, request.debug)
+    {
+        let program = opened.program()?;
+        let found = program
+            .function_at(address)?
+            .ok_or_else(|| of_file(path)(format!("no function is at {address:#x}")))?;
+        let start = format!("{:#x}", program.image.shown_address(found.addr));
+        let request = Request {
+            function: &start,
+            ..*request
+        };
+        return disassembly_of(session, &request);
+    }
     let why = match disassembly_of(session, request) {
         Ok(found) => return Ok(found),
         Err(Error::Cancelled) => return Err(Error::Cancelled),

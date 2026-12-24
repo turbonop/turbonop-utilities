@@ -26,6 +26,7 @@ pub fn elf(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
+    unnamed: Unnamed,
 ) -> Result<Xref, Error> {
     let file = image.elf().ok_or(Error::Format)?;
     let arch = image.arch();
@@ -52,6 +53,7 @@ pub fn elf(
         symbols,
         arch,
         (!file.is_object()).then_some(&Some),
+        unnamed,
     );
 
     attach_exception_data(&mut b, image);

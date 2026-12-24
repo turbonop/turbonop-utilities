@@ -1,22 +1,31 @@
-//! `hexcavator data`: a datum of an image, its bytes and, from its debug information, its
-//! value read as its type: each member, element, and pointer (named by
+//! `hexcavator data`: a datum of an image, or what is at an address: its
+//! bytes and, from its debug information, its value read as its type: each member, element, and pointer (named by
 //! the symbol it points into), and the slots the image's base relocations
 //! say hold addresses.
 
 use std::fmt::Write as _;
 
 use turbonop_debuginfo::value::ValueKind;
-use turbonop_explore::Session;
 use turbonop_explore::data::{self, Request, Response, Value};
+use turbonop_explore::{Address, Session};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 A datum of an image (a variable, a string, a table): its bytes, and its
 value read as its type (from its PDB or DWARF): each base, member
 (bitfields by bit), element, and pointer, with the symbol each pointer
 points into; and the slots the loader writes addresses into (base
-relocations, dynamic relocations, fixups).";
+relocations, dynamic relocations, fixups).
+
+By an address (0x..., as `hexcavator at` takes it; in a WebAssembly module,
+one in its linear memory), it is the datum around it, with what refers to it;
+or, where nothing names one (a stripped image's data), what is there: its
+bytes, to the end of the text it begins or up to the next thing with a name
+(the first 256, unless --max says more), and the text and addresses recognized
+in them. An image without relocations doesn't say which of its words are
+addresses: those that are one in the image are given as likely.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -35,10 +44,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (image, name) = args.image_with("name")?;
-    let max = match args.size("max")? {
-        None => data::DEFAULT_MOST_BYTES,
-        Some(most) => most as u64,
-    };
+    let max = args.size("max")?.map(|most| most as u64);
     let elements = match args.number("limit")? {
         None => Some(data::DEFAULT_ELEMENTS),
         Some(0) => None,
@@ -76,30 +82,78 @@ fn text(d: &Response) -> String {
             out.push('\n');
             value_text(v, 0, &mut out);
         }
+        None if d.kind == "unnamed" => out.push_str("(nothing names it: its bytes only)\n"),
         None => out.push_str("(no type: its bytes only)\n"),
+    }
+    if let Some(at) = &d.at {
+        if at.offset > 0 {
+            let _ = writeln!(
+                out,
+                "{} is {:#x} into it",
+                Address(d.address.0.wrapping_add(at.offset)),
+                at.offset
+            );
+        }
+        referrers_text(at, &mut out);
     }
     out.push('\n');
     hex_text(&d.bytes, d.address.0, &mut out);
     if !d.pointers.is_empty() {
-        let _ = writeln!(out, "\npointers (base relocations):");
+        // (One image's are all recorded, or none are.)
+        let how = if d.pointers[0].likely {
+            "likely: its words that are addresses in the image, which doesn't record them"
+        } else {
+            "base relocations"
+        };
+        let _ = writeln!(out, "\npointers ({how}):");
         for p in &d.pointers {
-            let _ = writeln!(
-                out,
-                "  +{:<6x} {}  {}",
-                p.offset,
-                p.target,
-                p.name.as_deref().unwrap_or("")
-            );
+            let what = match (&p.name, &p.text) {
+                (Some(name), _) => name.clone(),
+                (None, Some(text)) => format!("{text:?}"),
+                (None, None) => String::new(),
+            };
+            let line = format!("  +{:<6x} {}  {what}", p.offset, p.target);
+            let _ = writeln!(out, "{}", line.trim_end());
+        }
+    }
+    if !d.strings.is_empty() {
+        let _ = writeln!(out, "\ntext:");
+        for t in &d.strings {
+            let wide = if t.encoding == "utf-8" {
+                ""
+            } else {
+                "  (UTF-16)"
+            };
+            let _ = writeln!(out, "  +{:<6x} {:?}{wide}", t.offset, t.text);
         }
     }
     if d.read < d.vm {
         let _ = writeln!(
             out,
             "\n(the first {} of {} bytes; --max reads more)",
-            d.read, d.vm
+            num(d.read),
+            num(d.vm)
         );
     }
     out
+}
+
+/// What refers to it.
+fn referrers_text(at: &data::At, out: &mut String) {
+    match &at.referrers_unknown {
+        Some(why) => {
+            let _ = writeln!(out, "\nwhat refers to it isn't known: {why}");
+        }
+        None if at.referrers.is_empty() => {
+            out.push_str("\nnothing found refers to it\n");
+        }
+        None => {
+            out.push_str("\nwhat refers to it:\n");
+            for r in &at.referrers {
+                let _ = writeln!(out, "  {} {}", r.name, r.edge);
+            }
+        }
+    }
 }
 
 fn value_text(v: &Value, depth: usize, out: &mut String) {
@@ -112,7 +166,7 @@ fn value_text(v: &Value, depth: usize, out: &mut String) {
         v.name.clone()
     };
     let mut text = v.text.clone();
-    if let Some(n) = &v.target {
+    if let Some(n) = &v.target_name {
         text = format!("{text} {n}");
     }
     let bits = v.bits.map_or(String::new(), |(p, l)| format!(":{l}@{p}"));

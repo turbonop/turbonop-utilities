@@ -595,6 +595,7 @@ pub fn function<'d>(
     let mut data_marks: Vec<u64> = Vec::new();
     let mut found = None;
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
+    let asked = crate::stripped::address(name);
     let mut short = String::new();
     for table in sections
         .iter()
@@ -622,7 +623,9 @@ pub fn function<'d>(
                 raw.clone().into_owned()
             };
             if found.is_none() && sym.kind == SymbolType::FUNC && sym.size > 0 {
-                if names_symbol(&mut demangler, &raw, name) {
+                // (A Thumb function's symbol is at an odd address.)
+                let start = sym.value & !u64::from(isa == Arch::Arm);
+                if asked == Some(start) || names_symbol(&mut demangler, &raw, name) {
                     found = Some((*sym, shown.clone()));
                 } else {
                     alone.offer(sym.value, &shown, || (*sym, shown.clone()));

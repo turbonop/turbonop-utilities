@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde::{Serialize, Serializer};
 use turbonop_advice::cargo_profile;
 use turbonop_advice::findings::{self, Compared, DuplicateData, TemplateFamily, WastefulVirtual};
+use turbonop_debuginfo::Compiland;
 use turbonop_program::{Program, cache};
 use turbonop_program_model::Size;
 
@@ -118,6 +119,9 @@ pub struct Copy {
     pub rva: Address,
     /// The compiland it is of (none is known without debug information).
     pub compiland: Option<String>,
+    /// The library that came from, if it is known to be from one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<String>,
 }
 
 /// Templates with several instances.
@@ -276,7 +280,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let new = find(session, &program)?;
     let Some(base) = request.base else {
         let modules = program.debug.compilands().map_err(Error::unread(&opened))?;
-        let compiland = |index: u32| modules.get(index as usize).map(|m| m.name.clone());
+        let modules = turbonop_program_model::libraries::with_libraries(modules, program.model()?);
+        let compiland = |index: u32| modules.get(index as usize);
         let rust = cargo_profile::is_rust_program(&program.debug, program.symbols()?);
         return Ok(Response::Findings(Findings {
             rust,
@@ -326,10 +331,10 @@ fn find(session: &Session, program: &Program<'_>) -> Result<Arc<findings::Findin
     Ok(found)
 }
 
-fn duplicates(
+fn duplicates<'a>(
     found: &findings::Findings,
     limit: usize,
-    compiland: &dyn Fn(u32) -> Option<String>,
+    compiland: &dyn Fn(u32) -> Option<&'a Compiland>,
 ) -> Duplicates {
     let all: &[DuplicateData] = &found.duplicates;
     let wasted = all.iter().fold(Size::default(), |sum, d| sum + d.wasted());
@@ -343,9 +348,15 @@ fn duplicates(
         compilands: d
             .copies
             .iter()
-            .map(|&(address, index)| Copy {
-                rva: Address(address),
-                compiland: index.and_then(compiland),
+            .map(|&(address, index)| {
+                let of = index.and_then(compiland);
+                // (An object linked by itself is its own library in a PDB.)
+                let library = of.filter(|c| !c.library.is_empty() && c.library != c.name);
+                Copy {
+                    rva: Address(address),
+                    compiland: of.map(|c| c.name.clone()),
+                    library: library.map(|c| c.library.clone()),
+                }
             })
             .collect(),
     };

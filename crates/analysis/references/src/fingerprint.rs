@@ -650,7 +650,14 @@ mod tests {
             let debug = turbonop_debuginfo::DebugInfo::parse(&debug_data).unwrap();
             let model = turbonop_program_model::model::model(&parsed, &debug).unwrap();
             let symbols = turbonop_program_model::symbols::build(&parsed, &debug, &model).unwrap();
-            let x = crate::xref::build(&parsed, &debug, &model, &symbols).unwrap();
+            let x = crate::xref::build(
+                &parsed,
+                &debug,
+                &model,
+                &symbols,
+                crate::xref::Unnamed::WithPointers,
+            )
+            .unwrap();
             let slots = imports(&parsed);
             let (every, _) = items(&parsed, &model, &x, Mode::Foldable, &slots, false);
             let want = refine(&every, ROUNDS);

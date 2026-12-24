@@ -45,7 +45,8 @@ use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::directory;
 use turbonop_pe_image::exception::RuntimeFunction;
 use turbonop_pe_image::relocation::base_relocation_type;
-use turbonop_xref::{Arch, Builder, Edge, Graph, Node, Reach};
+pub use turbonop_xref::Edge;
+use turbonop_xref::{Arch, Builder, Graph, Node, Reach};
 
 use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
 use turbonop_program_model::Model;
@@ -119,6 +120,16 @@ impl std::fmt::Display for Unknown {
             Unknown::NoRoots => "it has no entry point, exports, or initializers to start from",
         })
     }
+}
+
+/// Which of the data no symbol names is in a graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unnamed {
+    /// What holds pointers: enough to say what reaches what.
+    WithPointers,
+    /// All of it, each address something refers to a node's start: to say
+    /// what refers to an address, whether or not anything names it.
+    All,
 }
 
 /// The graph of an image, its nodes' names, and what its roots reach.
@@ -378,23 +389,13 @@ fn unnamed_functions(
         })
         .collect();
     let placed = b.insert(arch, &nodes);
-    let mut added = placed
-        .iter()
-        .copied()
-        .zip(found.into_iter().map(|f| Info {
-            kind: Some(f.kind()),
-            name: f.name,
-            aliases: Vec::new(),
-            unlabeled: None,
-        }))
-        .peekable();
-    let mut old = std::mem::take(infos).into_iter();
-    for i in 0..b.nodes().len() as u32 {
-        match added.next_if(|a| a.0 == i) {
-            Some((_, info)) => infos.push(info),
-            None => infos.extend(old.next()),
-        }
-    }
+    let added = found.into_iter().map(|f| Info {
+        kind: Some(f.kind()),
+        name: f.name,
+        aliases: Vec::new(),
+        unlabeled: None,
+    });
+    place(infos, &placed, added.collect());
     let sections = image.sections();
     let code: Vec<(u32, &[u8])> = placed
         .iter()
@@ -513,7 +514,18 @@ fn jumps_in(b: &Builder, arch: Arch, start: u64, code: &[u8], out: &mut Vec<(u64
 /// what it points to stay connected; split where it is referred to (an
 /// object starts where code takes its address), so that one object
 /// doesn't make the others in the range reached.
-fn unlabeled_data(nodes: &mut Vec<(Node, Info)>, slots: impl Iterator<Item = u64>, model: &Model) {
+/// ([`Unnamed::All`]: every range no symbol names, whatever it holds.)
+fn unlabeled_data(
+    nodes: &mut Vec<(Node, Info)>,
+    slots: impl Iterator<Item = u64>,
+    model: &Model,
+    unnamed: Unnamed,
+) {
+    if unnamed == Unnamed::All {
+        let covered = nodes.iter().map(|(n, _)| (n.start, n.end)).collect();
+        nodes.extend(uncovered(covered, model, false));
+        return;
+    }
     let mut spans: Vec<(u64, u64)> = nodes.iter().map(|(n, _)| (n.start, n.end)).collect();
     spans.sort_unstable();
     let mut covered = Vec::with_capacity(spans.len());
@@ -545,19 +557,76 @@ fn unlabeled_data(nodes: &mut Vec<(Node, Info)>, slots: impl Iterator<Item = u64
         gaps.entry(lo).or_insert((hi, sec.name.clone()));
     }
     for (lo, (hi, section)) in gaps {
-        nodes.push((
-            Node {
-                start: lo,
-                end: hi,
-                code: false,
-            },
-            Info {
-                name: String::new(),
-                aliases: Vec::new(),
-                kind: None,
-                unlabeled: Some(section),
-            },
-        ));
+        nodes.push(unlabeled(lo, hi, section));
+    }
+}
+
+/// Unlabeled data at `[start, end)`, in `section`.
+fn unlabeled(start: u64, end: u64, section: String) -> (Node, Info) {
+    (
+        Node {
+            start,
+            end,
+            code: false,
+        },
+        Info {
+            name: String::new(),
+            aliases: Vec::new(),
+            kind: None,
+            unlabeled: Some(section),
+        },
+    )
+}
+
+/// The ranges of `model`'s sections (those of code, or the others) that none
+/// of `covered` (starts and ends) is in, as unlabeled data: in order, and
+/// apart from one another.
+fn uncovered(mut covered: Vec<(u64, u64)>, model: &Model, code: bool) -> Vec<(Node, Info)> {
+    covered.sort_unstable();
+    let mut sections: Vec<_> = model.sections.iter().filter(|s| s.code() == code).collect();
+    sections.sort_by_key(|s| s.addr);
+    let mut out = Vec::new();
+    let mut covered = covered.into_iter().peekable();
+    // (Up to here is told of.)
+    let mut at = 0u64;
+    for s in sections {
+        let end = s.addr.saturating_add(s.size.vm.max(s.size.file));
+        at = at.max(s.addr);
+        while let Some((from, to)) = covered.next_if(|c| c.0 < end) {
+            if from > at {
+                out.push(unlabeled(at, from, s.name.clone()));
+            }
+            at = at.max(to);
+        }
+        if end > at {
+            out.push(unlabeled(at, end, s.name.clone()));
+            at = end;
+        }
+    }
+    out
+}
+
+/// Adds what no node is in of the code's sections (a function's tables after
+/// it, say), as unlabeled data, once their functions are all found.
+fn unnamed_in_code(b: &mut Builder, infos: &mut Vec<Info>, model: &Model, arch: Arch) {
+    let covered = b.nodes().iter().map(|n| (n.start, n.end)).collect();
+    let (nodes, added): (Vec<Node>, Vec<Info>) =
+        uncovered(covered, model, true).into_iter().unzip();
+    let placed = b.insert_split(arch, &nodes);
+    place(infos, &placed, added);
+}
+
+/// Puts `added`, whose nodes are `placed` among all the builder's, with the
+/// others.
+fn place(infos: &mut Vec<Info>, placed: &[u32], added: Vec<Info>) {
+    let count = infos.len() + added.len();
+    let mut added = placed.iter().copied().zip(added).peekable();
+    let mut old = std::mem::take(infos).into_iter();
+    for i in 0..count as u32 {
+        match added.next_if(|a| a.0 == i) {
+            Some((_, info)) => infos.push(info),
+            None => infos.extend(old.next()),
+        }
     }
 }
 
@@ -711,15 +780,16 @@ pub fn build(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
+    unnamed: Unnamed,
 ) -> Result<Xref, Error> {
     let mut x = if image.coff().is_some() {
-        pe(image, debug, model, symbols)?
+        pe(image, debug, model, symbols, unnamed)?
     } else if image.elf().is_some() {
-        elf(image, debug, model, symbols)?
+        elf(image, debug, model, symbols, unnamed)?
     } else if image.macho().is_some() {
-        macho(image, debug, model, symbols)?
+        macho(image, debug, model, symbols, unnamed)?
     } else if image.wasm().is_some() {
-        wasm(image, debug, model, symbols)?
+        wasm(image, debug, model, symbols, unnamed)?
     } else {
         return Err(Error::Format);
     };
@@ -757,6 +827,7 @@ fn common(
     symbols: &[Symbol],
     arch: Arch,
     in_place: Option<&dyn Fn(u64) -> Option<u64>>,
+    unnamed: Unnamed,
 ) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
@@ -772,7 +843,12 @@ fn common(
     };
     let filled = slots.iter().map(|s| s.address);
     let filled = filled.chain(word_slots(&words, &nodes));
-    unlabeled_data(&mut nodes, filled.collect::<Vec<u64>>().into_iter(), model);
+    unlabeled_data(
+        &mut nodes,
+        filled.collect::<Vec<u64>>().into_iter(),
+        model,
+        unnamed,
+    );
     let (mut b, mut infos) = builder(nodes);
     b.mode(turbonop_listing::disasm::code_mode(image));
     if arch == Arch::Arm {
@@ -783,7 +859,9 @@ fn common(
                 .is_some_and(|e| e.header().flags & EF_ARM_BE8 == 0);
         b.a32(a32_functions(image, b.nodes()), big);
     }
-    if image.coff().is_none() {
+    // (What refers into a table is said of the address it refers to, if every
+    // address is asked about.)
+    if image.coff().is_none() && unnamed == Unnamed::WithPointers {
         let filled = slots.iter().filter_map(|s| Some((s.address, s.target?)));
         let filled: Vec<(u64, u64)> = filled.chain(words.iter().copied()).collect();
         vtable_starts(&mut b, &infos, image, width, &filled, &executable);
@@ -814,6 +892,9 @@ fn common(
         .collect();
     b.code_all(arch, &code, &literal);
     unnamed_functions(&mut b, &mut infos, image, model, symbols, arch, &literal);
+    if unnamed == Unnamed::All {
+        unnamed_in_code(&mut b, &mut infos, model, arch);
+    }
     for s in &slots {
         if let Some(to) = s.target {
             pointer_edge(&mut b, s.address, to);

@@ -57,6 +57,14 @@ the command line; 3, it couldn't be done).
   `--list-sources --json` (with a configuration's own), `--addresses`, and
   `--source-filter` and several files with `--table`. A mistake in a
   configuration file is exit status 2.
+- `hexcavator size --list-sources` says what each data source is in each format,
+  and which have it; after a file, in its own. `-d inlines` reads a PE image's
+  source lines from its PDB.
+- `hexcavator data` and `disasm` take an address as well as a name: of a stripped
+  image, the bytes there, the text and pointers recognized in them, and what
+  refers to them.
+- Libraries are named where the file itself says: a Mach-O image's debug map, and
+  a Rust program's crates. Where nothing does, that is said, with what would.
 - `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
 - `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
   Excel workbook; and `--xlsx` for every command that has `--json`.

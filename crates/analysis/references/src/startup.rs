@@ -104,7 +104,7 @@ fn unknown(image: &AnyImage<'_>, x: &Xref, model: &Model, found: &Startup) -> Ve
     {
         return out;
     }
-    if image.coff().is_some() && model.groups.is_empty() {
+    if image.coff().is_some() && !model.has_named_groups() {
         out.push("the initializers the C runtime calls from the entry point (its PDB says where their lists are)");
     }
     if image.wasm().is_some() && !found.phases.iter().any(|p| p.name == "_initialize") {
@@ -187,15 +187,17 @@ fn pe_startup(
         });
     }
     // The CRT's lists, as it calls them: runtime checks', C, then C++.
-    let mut groups: Vec<&turbonop_program_model::Group> = model
-        .groups
-        .iter()
-        .filter(|g| {
-            g.name.starts_with(".rtc$I")
-                || g.name.starts_with(".CRT$XI")
-                || g.name.starts_with(".CRT$XC")
-        })
-        .collect();
+    let nodes = x.graph.nodes().iter().map(|n| n.start);
+    let names = x.names.iter().map(String::as_str).zip(nodes);
+    let mut groups: Vec<crate::initializer_lists::List> =
+        crate::initializer_lists::of(model, names)
+            .into_iter()
+            .filter(|g| {
+                g.name.starts_with(".rtc$I")
+                    || g.name.starts_with(".CRT$XI")
+                    || g.name.starts_with(".CRT$XC")
+            })
+            .collect();
     let rank = |n: &str| {
         if n.starts_with(".rtc$") {
             0
@@ -207,17 +209,11 @@ fn pe_startup(
     };
     groups.sort_by(|a, b| (rank(&a.name), &a.name).cmp(&(rank(&b.name), &b.name)));
     for g in groups {
-        let entries: Vec<Entry> = relocated_words(
-            image,
-            g.addr,
-            g.addr.saturating_add(g.size.vm.max(g.size.file)),
-            wide,
-            &[],
-        )
-        .into_iter()
-        .filter(|&(_, v)| v != 0)
-        .filter_map(|(slot, va)| Some(entry(x, va.checked_sub(base)?, Some(slot))))
-        .collect();
+        let entries: Vec<Entry> = relocated_words(image, g.start, g.end, wide, &[])
+            .into_iter()
+            .filter(|&(_, v)| v != 0)
+            .filter_map(|(slot, va)| Some(entry(x, va.checked_sub(base)?, Some(slot))))
+            .collect();
         phases.push(Phase {
             name: g.name.clone(),
             detail: match rank(&g.name) {

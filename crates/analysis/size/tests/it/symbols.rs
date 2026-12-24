@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_program_model::{pe, symbols};
+use turbonop_program_model::{model, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))
@@ -317,7 +317,7 @@ fn compare_files(
     let pdb_data = read(pdb_path);
     let image = AnyImage::parse(&image_data).unwrap();
     let debug = DebugInfo::parse(&pdb_data).unwrap();
-    let model = pe::model(&image, &debug).unwrap();
+    let model = model::model(&image, &debug).unwrap();
     let ours = symbols::build(&image, &debug, &model).unwrap();
 
     let text = std::fs::read_to_string(oracle).unwrap();
@@ -407,7 +407,7 @@ fn sizes_unlike_sizebenchs_are_the_linkers() {
         let pdb = read(map_path.with_extension("pdb").to_str().unwrap());
         let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb).unwrap();
-        let model = pe::model(&image, &debug).unwrap();
+        let model = model::model(&image, &debug).unwrap();
         let ours = symbols::build(&image, &debug, &model).unwrap();
         let theirs: Vec<Line> = oracle.lines().filter_map(parse).collect();
 

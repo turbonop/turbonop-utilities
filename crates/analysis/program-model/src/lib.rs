@@ -21,12 +21,14 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod builder;
 pub mod clr;
 pub mod data;
 pub mod eh;
 pub mod frames;
 pub mod index;
 pub mod inferred;
+pub mod layout;
 pub mod lcid;
 pub mod lookup;
 pub mod map;
@@ -104,6 +106,12 @@ impl Section {
         self.flags.contains(turbonop_image::SectionFlags::EXECUTE)
     }
 
+    /// How many bytes from `start`, an address in it, are in the file.
+    fn file_len(&self, start: u64) -> u64 {
+        let end = self.addr.saturating_add(self.size.file);
+        end.saturating_sub(start)
+    }
+
     /// Whether it holds code: executable, and not said to hold only data (a
     /// Mach-O image's constants, `__TEXT,__const`, are in its executable
     /// segment).
@@ -116,6 +124,30 @@ impl Section {
     pub fn writable(&self) -> bool {
         self.flags.contains(turbonop_image::SectionFlags::WRITE)
     }
+}
+
+fn has_named_groups(groups: &[Group]) -> bool {
+    let is_table = |g: &Group| matches!(g.origin, GroupOrigin::Table(_));
+    groups.iter().any(|g| !is_table(g))
+}
+
+/// The one of `sections` (sorted by address) that holds `addr`: the last
+/// that starts at or before it and has it in the file, or else in memory.
+/// (ELF gives the zero-filled thread-local variables of `.tbss`, which are in
+/// no image's memory, the addresses of what comes after them.)
+fn section_at(sections: &[Section], addr: u64) -> Option<usize> {
+    let i = sections.partition_point(|s| s.addr <= addr);
+    let near = i.saturating_sub(8);
+    let holding = |i: &usize| {
+        let s = &sections[*i];
+        addr - s.addr < s.size.vm.max(s.size.file)
+    };
+    let mut holding = (near..i).rev().filter(holding);
+    let last = holding.next()?;
+    std::iter::once(last)
+        .chain(holding)
+        .find(|&i| sections[i].file_len(addr) > 0)
+        .or(Some(last))
 }
 
 /// Where a group came from.
@@ -285,6 +317,27 @@ impl Model {
         out
     }
 
+    /// Whether something names the groups of the image: its debug
+    /// information or a map (the tables its headers locate are groups too,
+    /// but not of what the linker was given).
+    pub fn has_named_groups(&self) -> bool {
+        has_named_groups(&self.groups)
+    }
+
+    /// How much of the `len` bytes at `start` is in the file, and how much
+    /// in memory: all or none of it in the file, by the group it starts in
+    /// (as SizeBench has it), or, in none, as much as its section has there.
+    /// `None` if it is in no section.
+    pub fn size_of(&self, start: u64, len: u64) -> Option<Size> {
+        let i = self.groups.partition_point(|g| g.addr <= start);
+        let group = i.checked_sub(1).map(|i| &self.groups[i]);
+        if let Some(g) = group.filter(|g| start - g.addr < g.extent()) {
+            return Some(Size::new(if g.zero_fill() { 0 } else { len }, len));
+        }
+        let section = &self.sections[section_at(&self.sections, start)?];
+        Some(Size::new(section.file_len(start).min(len), len))
+    }
+
     /// The library of a compiland.
     pub fn library_of(&self, compiland: u32) -> u32 {
         self.compilands[compiland as usize].library
@@ -389,6 +442,38 @@ mod tests {
             ..g
         };
         assert!(!g.zero_fill());
+    }
+
+    /// `.tbss` is given the addresses of what comes after it, which is what
+    /// is there; what runs past its section's bytes in the file is in both.
+    #[test]
+    fn sizes_by_section() {
+        let section = |name: &str, addr: u64, file: u64, vm: u64| Section {
+            name: name.into(),
+            addr,
+            size: Size::new(file, vm),
+            vm_padding: 0,
+            characteristics: 0,
+            flags: Default::default(),
+        };
+        let mut model = Model {
+            sections: vec![
+                section(".tbss", 0x1000, 0, 0x80),
+                section(".data.rel.ro", 0x1000, 0x40, 0x40),
+                section(".data", 0x2000, 0x10, 0x30),
+            ],
+            ..Model::default()
+        };
+        assert_eq!(model.size_of(0x1000, 0x40), Some(Size::new(0x40, 0x40)));
+        // (Aligned to more than what comes after it, it can start later.)
+        model.sections[0] = section(".data.rel.ro", 0x1008, 0x40, 0x40);
+        model.sections[1] = section(".tbss", 0x1010, 0, 0x80);
+        assert_eq!(model.size_of(0x1020, 8), Some(Size::new(8, 8)));
+        assert_eq!(model.size_of(0x2000, 0x10), Some(Size::new(0x10, 0x10)));
+        assert_eq!(model.size_of(0x2008, 0x10), Some(Size::new(8, 0x10)));
+        assert_eq!(model.size_of(0x2010, 0x10), Some(Size::new(0, 0x10)));
+        assert_eq!(model.size_of(0x2030, 1), None);
+        assert_eq!(model.size_of(0xFFF, 1), None);
     }
 
     #[test]

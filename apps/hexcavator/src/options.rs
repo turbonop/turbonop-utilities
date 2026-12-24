@@ -25,6 +25,9 @@ pub(crate) struct OptionSpec {
     pub(crate) writes: bool,
     /// Whether it can be given more than once, each value counting.
     pub(crate) repeats: bool,
+    /// Whether it has the program itself run: only for whoever typed the
+    /// command, never for a server.
+    pub(crate) runs: bool,
 }
 
 impl OptionSpec {
@@ -34,6 +37,17 @@ impl OptionSpec {
             repeats: true,
             ..self
         }
+    }
+
+    /// The same, that has the program run.
+    pub(crate) const fn running(self) -> OptionSpec {
+        OptionSpec { runs: true, ..self }
+    }
+
+    /// Whether it is one that a program that asks by name can give
+    /// ([`Arguments::named`]): not what writes a file, or runs the program.
+    pub(crate) fn is_offered(&self) -> bool {
+        !self.writes && !self.runs
     }
 
     /// Whether its value is an address, or an offset: hexadecimal, as text.
@@ -72,6 +86,7 @@ pub(crate) const fn flag(names: &'static [&'static str], help: &'static str) -> 
         help,
         writes: false,
         repeats: false,
+        runs: false,
     }
 }
 
@@ -87,6 +102,7 @@ pub(crate) const fn value(
         help,
         writes: false,
         repeats: false,
+        runs: false,
     }
 }
 
@@ -98,6 +114,7 @@ pub(crate) const fn output(names: &'static [&'static str], help: &'static str) -
         help,
         writes: true,
         repeats: false,
+        runs: false,
     }
 }
 
@@ -278,8 +295,8 @@ pub(crate) struct Arguments {
     pub(crate) rest: Vec<String>,
     /// What follows `--`, or `--base` gives: the base to compare with.
     pub(crate) base: Vec<String>,
-    /// How many of `rest` came before a `--`, if one did, of a command that
-    /// takes no base.
+    /// How many of `rest` came before a `--`, if one did; of a command that
+    /// takes a base, how many of `base`.
     pub(crate) dashes: Option<usize>,
 }
 
@@ -297,6 +314,7 @@ impl Arguments {
             if a == "--" {
                 let after = it.by_ref().cloned();
                 if compares {
+                    out.dashes = Some(out.base.len());
                     out.base.extend(after);
                     if out.base.is_empty() {
                         return Err(misused("-- needs a base image"));
@@ -359,7 +377,11 @@ impl Arguments {
         let mut out = Arguments::default();
         let mut by_operand: Vec<Vec<String>> = vec![Vec::new(); operands.len()];
         for (name, value) in given {
-            let known = |n: &str| options.iter().find(|o| !o.writes && o.names.contains(&n));
+            let known = |n: &str| {
+                options
+                    .iter()
+                    .find(|o| o.is_offered() && o.names.contains(&n))
+            };
             if let Some(i) = operands.iter().position(|o| o.name == name) {
                 by_operand[i] = texts(name, value, name == "address")?;
                 if by_operand[i].len() > 1 && !operands[i].several {
@@ -390,7 +412,7 @@ impl Arguments {
                 }
             } else {
                 let names = operands.iter().map(|o| o.name);
-                let options = options.iter().filter(|o| !o.writes);
+                let options = options.iter().filter(|o| o.is_offered());
                 let names = names.chain(options.flat_map(|o| o.names).copied());
                 let meant = crate::commands::nearest(name, names);
                 let meant = meant.map_or_else(String::new, |n| format!(" (did you mean '{n}'?)"));

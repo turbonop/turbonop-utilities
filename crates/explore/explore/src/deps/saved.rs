@@ -20,9 +20,10 @@ use turbonop_image::Format;
 
 use super::Response;
 use super::form::{
-    CallForm, Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm, ReasonForm,
-    RunTimeForm,
+    AskedByForm, CallForm, Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm,
+    ReasonForm, RunForm, RunTimeForm,
 };
+use super::run::{self, By, Failed, Failure, How, Library, Run};
 
 /// The largest file read.
 const MAX_FILE: u64 = 1 << 28;
@@ -187,6 +188,7 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
             })
             .collect::<Result<_, String>>()?,
     };
+    let run = form.run.map(|r| ran(r, &index)).transpose()?;
     let graph = Graph {
         modules,
         problems: form
@@ -248,6 +250,69 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
         graph,
         program_given: form.program_given,
         saved: true,
+        run,
+    })
+}
+
+/// What the program loaded when it was run.
+fn ran(r: RunForm<'_>, index: &impl Fn(usize) -> Result<usize, String>) -> Result<Run, String> {
+    let by = |by: AskedByForm<'_>| {
+        Ok::<_, String>(By {
+            name: by.name.into_owned(),
+            module: by.module.map(index).transpose()?,
+            rva: by.rva.map(|a| a.0),
+            function: owned(by.function),
+            certain: word(&by.certainty, "way to know who asked", |w| match w {
+                "certain" => Some(true),
+                "likely" => Some(false),
+                _ => None,
+            })?,
+        })
+    };
+    Ok(Run {
+        arguments: r.arguments.into_iter().map(Cow::into_owned).collect(),
+        time_limit: r.time_limit,
+        ended: word(&r.ended, "way that a program ends", |w| {
+            run::ended_named(w, r.exit_code)
+        })?,
+        libraries: r
+            .loaded
+            .into_iter()
+            .map(|l| {
+                Ok(Library {
+                    name: l.name.into_owned(),
+                    path: l.path.into(),
+                    module: l.module.map(index).transpose()?,
+                    elsewhere: l.elsewhere,
+                    system: l.is_system,
+                    how: word(&l.loaded_by, "way to be loaded", How::named)?,
+                    by: l.asked_by.map(by).transpose()?,
+                    during: owned(l.loaded_during),
+                    unloaded: l.unloaded,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        failures: r
+            .failures
+            .into_iter()
+            .map(|f| {
+                Ok(Failure {
+                    what: word(&f.kind, "thing that fails", Failed::named)?,
+                    name: f.name.into_owned(),
+                    library: owned(f.library),
+                    module: f.module.map(index).transpose()?,
+                    by: f.asked_by.map(by).transpose()?,
+                    why: owned(f.why),
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        not_seen: r
+            .not_seen
+            .into_iter()
+            .map(index)
+            .collect::<Result<_, _>>()?,
+        more: !r.complete,
+        notes: r.notes.into_iter().map(Cow::into_owned).collect(),
     })
 }
 

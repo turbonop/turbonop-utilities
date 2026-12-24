@@ -1317,6 +1317,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
+ "turbonop-watch",
  "turbonop-xlsx",
  "turbonop-xref",
 ]

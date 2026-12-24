@@ -58,6 +58,7 @@ declare const SHAPES: typeof import("../../media/shapes.js").SHAPES;
 
 declare const arcPath: typeof import("../../media/treemap.js").arcPath;
 declare const colorFor: typeof import("../../media/treemap.js").colorFor;
+declare const domainOf: typeof import("../../media/treemap.js").domainOf;
 declare const diffColor: typeof import("../../media/treemap.js").diffColor;
 declare const formatBytes: typeof import("../../media/treemap.js").formatBytes;
 declare const layoutNested: typeof import("../../media/treemap.js").layoutNested;
@@ -67,6 +68,13 @@ declare const rowValue: typeof import("../../media/treemap.js").rowValue;
 declare const signedValue: typeof import("../../media/treemap.js").signedValue;
 declare const sortBy: typeof import("../../media/treemap.js").sortBy;
 declare const sunburst: typeof import("../../media/treemap.js").sunburst;
+
+declare const CHIPS: typeof import("../../media/report-options.js").CHIPS;
+declare const movedLevel: typeof import("../../media/report-options.js").movedLevel;
+declare const reportOptions: typeof import("../../media/report-options.js").reportOptions;
+declare const sourceLabel: typeof import("../../media/report-options.js").sourceLabel;
+declare const withLevel: typeof import("../../media/report-options.js").withLevel;
+declare const withoutLevel: typeof import("../../media/report-options.js").withoutLevel;
 
 declare const edgePath: typeof import("../../media/graph.js").edgePath;
 declare const layoutGraph: typeof import("../../media/graph.js").layoutGraph;

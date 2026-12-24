@@ -2,10 +2,14 @@
 //! and compiland; or by any data sources, as Google's Bloaty reports them,
 //! of several images summed, and what changed from others.
 
+mod addresses;
+mod config;
 mod names;
 mod overview;
 mod table;
 
+pub use addresses::{Addresses, NameAddresses, addresses};
+pub use config::{BuiltIn, Custom, Rewrite, Sources, configuration, sources};
 pub use names::{MangledName, MangledNames, mangled_names};
 pub(crate) use overview::named;
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};

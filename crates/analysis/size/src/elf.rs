@@ -857,7 +857,7 @@ pub fn function<'d>(
         data: data_from,
         address: sym.value & !u64::from(thumb),
         code,
-        symbols: names,
+        symbols: names.into_iter().map(|(a, n)| (a, n.into())).collect(),
         riscv_arch: elf.riscv_arch().map(str::to_string),
         big_endian: elf.endian() == turbonop_core::Endian::Big,
         mips_flags: if elf.header().machine == Machine::MIPS {

@@ -48,7 +48,7 @@
       return [`Show only the rows with ${link.filter}`, () => filterBy(link.filter)];
     }
     if (link.about !== undefined) {
-      return [`All that is known of ${link.about}`, () => post({ command: "ask", about: link.about })];
+      return [link.both ? `${link.about}, before and after` : `All that is known of ${link.about}`, () => post({ command: "ask", about: link.about, both: link.both })];
     }
     if (link.inlinee !== undefined) {
       return [`Where each copy of ${link.inlinee} is`, () => post({ command: "ask", inlinee: link.inlinee })];
@@ -57,7 +57,9 @@
       return [`The instances of ${link.template}`, () => post({ command: "ask", template: link.template, base: base || undefined })];
     }
     if (link.part !== undefined) {
-      return [`What ${link.part} holds`, () => post({ command: "ask", part: link.part, kind: link.kind })];
+      const { part, kind, within, withinKind, both } = link;
+      const what = within === undefined ? `What ${part} holds` : `Only what of ${part} is in ${within}`;
+      return [what + (both ? ", before and after" : ""), () => post({ command: "ask", part, kind, within, withinKind, both })];
     }
     return [`Open ${link.file}:${link.line}`, () => post({ command: "openSource", file: link.file, line: link.line })];
   }
@@ -133,8 +135,8 @@
     if (type) {
       return JSON.stringify({ webviewSection: "type", file: table.base ? m.base : m.file, name: type, canCompare: !!m.base, newFile: m.file, base: m.base, preventDefaultContextMenuItems: true });
     }
-    const links = table.shaped ? table.columns.map((c) => c.link && c.link(row)).filter((l) => l && l.name !== undefined) : [];
-    const name = table.shaped ? links.map((l) => l.name)[0] : NAME_KEYS.filter((k) => k !== "class" && k !== "family").map((k) => row[k]).find((v) => typeof v === "string" && v);
+    const links = table.shaped ? table.columns.map((c) => c.link && c.link(row)).filter((l) => l && (l.name !== undefined || (l.about !== undefined && l.both))) : [];
+    const name = table.shaped ? links.map((l) => (l.name === undefined ? l.about : l.name))[0] : NAME_KEYS.filter((k) => k !== "class" && k !== "family").map((k) => row[k]).find((v) => typeof v === "string" && v);
     return JSON.stringify({
       webviewSection: m.debug && name ? "symbol" : "row",
       symbolKind: "any",

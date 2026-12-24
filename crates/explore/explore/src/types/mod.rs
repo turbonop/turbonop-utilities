@@ -252,7 +252,7 @@ fn one(
     let mut layout = Layout::of(debug, &found);
     // (Nothing more, for debug information without its image.)
     if owned && let Ok(owned) = code.get(session, all) {
-        layout.owns = Some(owned.of(debug, all, &found));
+        layout.owns = Some(owned.of(&code.classes(session, debug), all, &found));
     }
     Ok(layout)
 }

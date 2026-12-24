@@ -117,7 +117,7 @@ impl Inlinee {
 /// (none if its calls' costs aren't known); `defined` says whether a
 /// function of a name (an inlinee's) is in the image out of line. Largest
 /// saving first.
-pub fn weigh(sites: InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> Vec<Inlinee> {
+pub fn weigh(sites: &InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> Vec<Inlinee> {
     let Some(cost) = CallCost::of(arch) else {
         return Vec::new();
     };
@@ -130,7 +130,6 @@ pub fn weigh(sites: InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> 
         /// The function its last copy counted was in.
         last: Option<u64>,
     }
-    let mut sites = sites;
     // Each inlinee's copies, in how many functions, their bytes, and the
     // largest copy's: counted in one pass, as the sites come by function.
     let (kept, own) = exclusive_order(&sites.sites);
@@ -149,9 +148,6 @@ pub fn weigh(sites: InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> 
         a.largest = a.largest.max(own);
         a.last = Some(site.function);
     }
-    // (Freed on another thread: millions of small allocations.)
-    let ranges = std::mem::take(&mut sites.sites);
-    std::thread::spawn(move || drop(ranges));
     let mut out: Vec<Inlinee> = (0u32..)
         .zip(by)
         .filter(|(_, a)| a.copies > 0)
@@ -211,7 +207,7 @@ mod tests {
             params: vec![Some(1), Some(2), Some(3)],
             sites,
         };
-        let w = weigh(s, Arch::X64, &|n| n == "once");
+        let w = weigh(&s, Arch::X64, &|n| n == "once");
         let get = |n: &str| w.iter().find(|i| i.name == n).unwrap();
         // big: 400 bytes inlined; as calls, 10 × (5 + 5 + 8) = 180, and a
         // copy of 40 + 1: 179 saved.
@@ -236,7 +232,7 @@ mod tests {
                 site(0, 0x200, 0x210, 8),
             ],
         };
-        let mut counts: Vec<_> = weigh(sites, Arch::X64, &|_| false)
+        let mut counts: Vec<_> = weigh(&sites, Arch::X64, &|_| false)
             .into_iter()
             .map(|i| (i.name, i.copies, i.functions, i.inlined, i.largest))
             .collect();
@@ -247,7 +243,7 @@ mod tests {
         );
         // Without known call costs: nothing.
         let none = InlineSites::default();
-        assert!(weigh(none, Arch::Mips, &|_| false).is_empty());
+        assert!(weigh(&none, Arch::Mips, &|_| false).is_empty());
         // Unknown parameters: four.
         assert_eq!(
             CallCost::of(Arch::Arm64).unwrap().per_call(None),

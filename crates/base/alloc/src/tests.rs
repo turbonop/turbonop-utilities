@@ -45,8 +45,10 @@ fn check(p: *const u8, n: usize, tag: u8) {
 
 #[test]
 fn threads_allocate_and_free_apart() {
-    // (Miri takes some thousand times as long.)
-    let (threads, steps) = if cfg!(miri) { (4, 200) } else { (16, 40_000) };
+    // (Miri takes some thousand times as long, most of all over bytes: only
+    // small blocks.)
+    let largest = if cfg!(miri) { 300 } else { MAX_SMALL };
+    let (threads, steps) = if cfg!(miri) { (3, 60) } else { (16, 40_000) };
     let threads: Vec<_> = (0..threads)
         .map(|t: u8| {
             std::thread::spawn(move || {
@@ -63,8 +65,8 @@ fn threads_allocate_and_free_apart() {
                     if r % 3 != 0 || live.is_empty() {
                         // Mostly small; some past the classes; some aligned.
                         let size = match r % 10 {
-                            0 => 1 + (r >> 8) as usize % (MAX_SMALL * 2),
-                            1 => 1 + (r >> 8) as usize % MAX_SMALL,
+                            0 => 1 + (r >> 8) as usize % (largest * 2),
+                            1 => 1 + (r >> 8) as usize % largest,
                             _ => 1 + (r >> 8) as usize % 300,
                         };
                         let align = if r % 17 == 0 { 64 } else { 8 };
@@ -79,7 +81,7 @@ fn threads_allocate_and_free_apart() {
                         // Grown or shrunk: its bytes kept.
                         let k = (r >> 16) as usize % live.len();
                         let (p, layout, tag) = live[k];
-                        let new_size = 1 + (r >> 24) as usize % (MAX_SMALL + 100);
+                        let new_size = 1 + (r >> 24) as usize % (largest + 100);
                         // SAFETY: `p` is live with `layout`.
                         let q = unsafe { A.realloc(p, layout, new_size) };
                         assert!(!q.is_null());

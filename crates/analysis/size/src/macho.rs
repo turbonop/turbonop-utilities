@@ -876,7 +876,7 @@ pub fn function<'d>(
         data: None,
         address: s.n_value,
         code,
-        symbols: names,
+        symbols: names.into_iter().map(|(a, n)| (a, n.into())).collect(),
         riscv_arch: None,
         big_endian: image.header().endian == turbonop_core::Endian::Big,
         mips_flags: 0,

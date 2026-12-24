@@ -308,6 +308,10 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
         let sections = self.elf().sections().iter();
         sections
             .filter(|s| s.is_alloc() && !is_table(s))
+            // (`.tbss` has no memory of its own: only its threads do.)
+            .filter(|s| {
+                s.kind != SectionType::NOBITS || s.flags & turbonop_elf::section_flags::TLS == 0
+            })
             .map(|s| Loaded {
                 start: s.addr,
                 end: s.addr.saturating_add(s.size),

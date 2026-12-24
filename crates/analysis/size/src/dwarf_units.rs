@@ -502,9 +502,14 @@ fn charge_unit(
             .is_some_and(|v| v != 0);
         if low.is_some_and(|lo| !unit.is_valid_address(lo)) || declaration {
             // Discarded code, or a declaration: skip what it holds,
-            // but for the strings.
-            let strings = |held: &[Attr<'_>]| charge_strings(c, unit, held, off);
-            if dies.skip_children_with(unit, abbrevs, a, strings).is_none() {
+            // but for the strings and lists, which are its unit's in the
+            // file all the same.
+            add_lists(c, unit, &attrs, off, false);
+            let held = |held: &[Attr<'_>]| {
+                charge_strings(c, unit, held, off);
+                add_lists(c, unit, held, off, false);
+            };
+            if dies.skip_children_with(unit, abbrevs, a, held).is_none() {
                 break;
             }
         } else {
@@ -718,12 +723,26 @@ fn add_die(
             if let Some(&size) = sizes.get(&addr) {
                 c.data(addr, size);
             }
-        } else if unit.version < 5
-            && matches!(loc.form, DW_FORM_SEC_OFFSET | DW_FORM_DATA4 | DW_FORM_DATA8)
-            && let Some(o) = unit.uint(&loc.value)
-            && let Some(len) = unit.location_list_len(o)
+        }
+    }
+    add_lists(c, unit, attrs, off, true);
+}
+
+/// The location and range lists a DIE uses, in the file; and, of one that
+/// is `live` (not of discarded code), the addresses its ranges are.
+fn add_lists(c: &mut Charger<'_>, unit: &Unit<'_>, attrs: &[Attr<'_>], off: &Offsets, live: bool) {
+    let get = |n: u16| attrs.iter().find(|a| a.name == n);
+    if unit.version < 5 {
+        for loc in [DW_AT_LOCATION, DW_AT_FRAME_BASE]
+            .into_iter()
+            .filter_map(get)
         {
-            c.file(off.loc, o, len);
+            if matches!(loc.form, DW_FORM_SEC_OFFSET | DW_FORM_DATA4 | DW_FORM_DATA8)
+                && let Some(o) = unit.uint(&loc.value)
+                && let Some(len) = unit.location_list_len(o)
+            {
+                c.file(off.loc, o, len);
+            }
         }
     }
     let ranges = get(DW_AT_RANGES).or_else(|| {
@@ -742,7 +761,7 @@ fn add_die(
         if let Some(o) = o
             && let Some((list, len)) = unit.rnglist(o)
         {
-            for (a, n) in list {
+            for (a, n) in list.into_iter().filter(|_| live) {
                 c.vm(a, n);
             }
             c.file(off.rnglists, o, len);
@@ -750,7 +769,7 @@ fn add_die(
     } else if let Some(o) = unit.uint(&r.value)
         && let Some((list, len)) = unit.range_list(o, unit.low_pc)
     {
-        for (a, n) in list {
+        for (a, n) in list.into_iter().filter(|_| live) {
             c.vm(a, n);
         }
         c.file(off.ranges, o, len);

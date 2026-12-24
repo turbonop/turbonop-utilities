@@ -15,7 +15,8 @@
 //!   and link-edit tables.
 //! - `symbols` (and `fullsymbols`, `rawsymbols`) charges each symbol from
 //!   its address to the next symbol's (or its section's end), and the
-//!   symbol table entries and names to the symbol they describe.
+//!   symbol table entries and names, its `__eh_frame` FDE, and its LSDA to the
+//!   symbol they describe.
 //! - `symbols`, `compileunits`, and `inlines` then charge data no symbol
 //!   covers (string literals in `__cstring`, constants, jump tables) to
 //!   whoever has the code that refers to it, found by disassembling each
@@ -380,8 +381,12 @@ impl<'d> Image<'d> for MachFile<'d> {
         data.get(usize::try_from(from).ok()?..usize::try_from(to).ok()?)
     }
 
-    /// The symbol table's entries, and their names.
+    /// The symbol table's entries, and their names; and each function's
+    /// exception data.
     fn entries(&self, add: &mut dyn FnMut(Entry)) {
+        if self.member.is_none() {
+            builder::descriptions(self.data(), add);
+        }
         let Some(st) = self.m.symtab() else { return };
         for s in self.m.symbols().iter().filter(|s| is_defined(s)) {
             let of_section = is_section_label(s.name);

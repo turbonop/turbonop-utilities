@@ -61,6 +61,7 @@ fn model_from_a_map() {
         file_name: "main.exe",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = sources::maps(&image, inputs, Source::ALL);
     let rollup = Rollup::new(&maps);
@@ -76,6 +77,54 @@ fn model_from_a_map() {
         attributed * 10 > in_groups * 9,
         "{attributed} of {in_groups}"
     );
+}
+
+/// What a PE image itself describes has the same symbols with a map as with
+/// a PDB, and the map's own names go around them.
+#[test]
+fn what_the_image_describes_is_named_with_a_map_too() {
+    use turbonop_debuginfo::DebugInfo;
+    use turbonop_program_model::symbols::{Symbol, SymbolKind};
+    let read = |extension: &str| {
+        testdata(&format!(
+            "../sizebench/bin/PEParser.Tests.Dllx64.{extension}"
+        ))
+    };
+    let (data, pdb) = (read("dll"), read("pdb"));
+    let image = AnyImage::parse(&data).unwrap();
+    let text = String::from_utf8_lossy(&read("map")).into_owned();
+    let (_, with_map) = map::model(&image, &turbonop_linkmap::parse(&text)).unwrap();
+    let debug = DebugInfo::parse(&pdb).unwrap();
+    let model = turbonop_program_model::model::model(&image, &debug).unwrap();
+    let with_pdb = turbonop_program_model::symbols::build(&image, &debug, &model).unwrap();
+    let described = |symbols: &[Symbol]| -> Vec<(u64, SymbolKind, u64)> {
+        let named = |k: SymbolKind| {
+            matches!(
+                k,
+                SymbolKind::Function
+                    | SymbolKind::PrimaryBlock
+                    | SymbolKind::SeparatedBlock
+                    | SymbolKind::Thunk
+                    | SymbolKind::Data
+                    | SymbolKind::Public
+                    | SymbolKind::String
+            )
+        };
+        symbols
+            .iter()
+            .filter(|s| !named(s.kind))
+            .map(|s| (s.addr, s.kind, s.size.file))
+            .collect()
+    };
+    let (a, b) = (described(&with_map), described(&with_pdb));
+    assert!(a.len() > 100, "{}", a.len());
+    assert_eq!(a, b);
+    // And nothing is named twice.
+    let ends = with_map.windows(2).filter(|w| {
+        matches!(w[0].kind, SymbolKind::Function | SymbolKind::Data)
+            && w[0].addr + w[0].size.vm > w[1].addr
+    });
+    assert_eq!(ends.count(), 0);
 }
 
 #[test]

@@ -36,6 +36,7 @@ fn main() {
         file_name: "x",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = sources::maps(&image, inputs, &[Source::Symbols]);
     println!("maps         {:>8.3}s", t.elapsed().as_secs_f64());

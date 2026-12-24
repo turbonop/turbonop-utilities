@@ -100,8 +100,9 @@ page again, from a document or a chat; so can a build make one:
 `&about=<symbol>` in place of the page. (The path is a whole one, of this
 machine; `&`, `%`, and `#` in a value are encoded twice.) A page of the
 sidebar's tools is `&tool=<id>` and a query's `&query=<query>`: a link names
-what to show, never a command line. It says which binaries and which page, not
-how a Symbols page is grouped or filtered.
+what to show, never a command line. A Symbols page's says how it is grouped
+(`&by=sections&by=symbols`), its filter (`&filter=`), and whether it is as if
+stripped (`&stripped=1`).
 
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's

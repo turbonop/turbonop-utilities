@@ -89,6 +89,8 @@ const ASKED: &[(&str, &[&str])] = &[
     ),
     ("deps", &["--dynamic", "deps/dynamic/arm64.macho"]),
     ("deps", &["deps/saved-graph.json"]),
+    // (A graph of a program that was run: nothing is run here.)
+    ("deps", &["deps/saved-run.json"]),
     (
         "deps",
         &["--exports", "deps/pe/app/helper.dll", "deps/pe/app/app.exe"],

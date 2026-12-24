@@ -240,11 +240,13 @@ hexcavator deps --protections app.exe           # what its process gets and need
 hexcavator deps --modules app.exe               # each module once, with its version, link time, checksum, sizes...
 hexcavator deps --exports helper.dll app.exe    # what a library exports, and which modules use each
 hexcavator deps --dynamic app.exe               # what its code loads by name as it runs (LoadLibrary, dlopen), too
+hexcavator deps --run app.exe -- --its-args     # runs it, and says what it really loaded, who asked, and what failed
 hexcavator deps --program app.exe plugin.dll    # a library, as that program loads it
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
 
-Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone.
+Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone (but
+for `--run`).
 First, whether it loads; then what its process gets by the marks of every
 module it starts with: one library can turn shadow stacks off for all of
 them, or make their stack executable, or need a newer processor or system.
@@ -264,6 +266,19 @@ runs, and the symbols it looks up (`--dynamic`), are shown as far as its
 calls' arguments can be followed, each with how it is known, and are never
 counted as missing. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
+
+`--run` is the one option of Hexcavator's that runs what it is given, with your
+rights: use it for programs you trust. It is for the command line alone:
+`serve` refuses it, and `mcp` doesn't offer it. The program has no standard
+input, its output goes to standard error, and it and all it started are ended
+after `--time-limit` seconds (30). Beside what the files say: which libraries
+only running it finds, which it never loaded, and which came from another place;
+who asked for each, by the caller's stack; and the loads, lookups, and
+initializers that failed. Nothing on the machine is changed. On Windows it is
+debugged, with the loader's messages turned on in its own memory (a program that
+looks for a debugger finds one); on Linux, glibc's `LD_DEBUG` tells, and nothing
+is known of a program with another C library; on macOS, `DYLD_PRINT_LIBRARIES`,
+which says only what was loaded, and nothing of a protected program.
 
 ### Two images, or two PDBs, compared
 

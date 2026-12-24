@@ -259,9 +259,17 @@ follows; each rule has a test. What's left is under each:
      code (said not to be read); classes by `CoCreateInstance`; directories
      that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
      memory between its load and its lookups (said not to be known).
-   - By running the program, only when asked to: what it loads, who asked,
-     failed loads and lookups, and initializers that fail, with the crates
-     Procupine, the debugger, and Stackrabbit have.
+   - [x] By running the program, only when asked to on the command line
+     (`deps --run`, `turbonop-watch`; no server runs one): what it loads, who
+     asked, failed loads and lookups, and initializers that fail, matched with
+     the graph (found only by running, predicted and not seen, from another
+     place). Windows by debug events and the loader's messages, asked for in
+     the process's own memory; Linux by glibc's `LD_DEBUG`. The page shows a
+     saved graph's run. Left: macOS's (`DYLD_PRINT_LIBRARIES`), written from
+     its documentation and not run; who asked and what failed there; musl,
+     whose loader keeps no log; symbols looked up and found (not listed);
+     libraries unloaded and loaded again (listed once); a button on the page
+     to run the program, which would have to ask first.
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it

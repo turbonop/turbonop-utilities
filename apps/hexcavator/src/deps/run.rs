@@ -66,7 +66,7 @@ pub(super) fn text(g: &Graph, run: &Run, out: &mut String) {
             Failed::Load => format!("{} wasn't loaded", f.name),
             Failed::Lookup => match &f.library {
                 // (glibc's log doesn't say which of the two it is.)
-                Some(l) if f.by.is_none() => format!("no symbol {} for {l}, or in it", f.name),
+                Some(l) if !is_pe(g) => format!("no symbol {} for {l}, or in it", f.name),
                 Some(l) => format!("no symbol {} in {l}", f.name),
                 None => format!("no symbol {}", f.name),
             },

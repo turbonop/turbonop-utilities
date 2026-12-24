@@ -279,14 +279,14 @@ impl Watch<'_> {
                 how = How::Name;
             }
         }
-        let during = if how != How::Unknown {
-            None
-        } else {
+        let during = if how == How::Unknown {
             let mut all = self.asked.values().filter_map(|list| list.last());
             match (all.next(), all.next()) {
                 (Some(one), None) => Some(one.name.clone()),
                 _ => None,
             }
+        } else {
+            None
         };
         self.events.push(Event::Loaded(Loaded {
             path,

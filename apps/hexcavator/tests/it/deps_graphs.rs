@@ -459,6 +459,12 @@ fn orders() {
 /// shortened.)
 #[test]
 fn a_graph_kept_is_read() {
+    // (And a program's that was run.)
+    let kept = std::fs::read(testdata("saved-run.json")).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    let read = json(&[&text(testdata("saved-run.json"))]);
+    assert!(kept["run"].is_object());
+    assert_eq!(kept["run"], read["run"]);
     let saved = text(testdata("saved-graph.json"));
     let (code, out, err) = hexcavator(&["--problems", &saved]);
     assert_eq!(code, 1, "{err}");

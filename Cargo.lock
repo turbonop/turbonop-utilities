@@ -1968,6 +1968,7 @@ dependencies = [
 name = "turbonop-program-model"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "miniz_oxide",
  "rustc-hash",
  "serde",

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::layout::Layout;
+use turbonop_program::classes::{self, Classes};
 use turbonop_program::{Opened, cache};
 use turbonop_program_model::symbols::SymbolKind;
 
@@ -55,11 +56,11 @@ pub(super) struct AllOwned(pub(super) Vec<Option<Owned>>);
 
 impl AllOwned {
     /// What `layout`, one of `all`, owns.
-    pub(super) fn of(&self, debug: &DebugInfo<'_>, all: &Catalog, layout: &Layout) -> Owned {
+    pub(super) fn of(&self, classes: &Classes, all: &Catalog, layout: &Layout) -> Owned {
         let at = all.iter().position(|l| l.ty == layout.ty);
         let owned = at.and_then(|i| self.0.get(i)).and_then(Option::as_ref);
         let mut owned = owned.cloned().unwrap_or_default();
-        owned.absent = absent_methods(debug, layout, &owned.symbols);
+        owned.absent = absent_methods(classes, layout, &owned.symbols);
         owned
     }
 }
@@ -74,6 +75,11 @@ pub(super) struct Code<'a> {
 impl<'a> Code<'a> {
     pub(super) fn new(opened: Option<&'a Opened>, files: Vec<&'a Path>) -> Self {
         Self { opened, files }
+    }
+
+    /// The classes `debug`, its debug information, defines.
+    pub(super) fn classes(&self, session: &Session, debug: &DebugInfo<'_>) -> Arc<Classes> {
+        classes::classes(debug, &self.files, session.slice()).unwrap_or_default()
     }
 
     /// What each type of `all` owns (made once per image, and kept as the
@@ -143,11 +149,8 @@ fn all_owned(symbols: &[turbonop_program_model::symbols::Symbol], all: &Catalog)
 }
 
 /// The methods `layout` declares that have no code among `present`.
-fn absent_methods(debug: &DebugInfo<'_>, layout: &Layout, present: &[OwnedSymbol]) -> Vec<String> {
-    let Ok(classes) = debug.classes() else {
-        return Vec::new();
-    };
-    let Some(class) = classes.iter().find(|c| c.ty == layout.ty) else {
+fn absent_methods(classes: &Classes, layout: &Layout, present: &[OwnedSymbol]) -> Vec<String> {
+    let Some(class) = classes.of_type(layout.ty, &layout.name) else {
         return Vec::new();
     };
     let present: std::collections::HashSet<&str> = present

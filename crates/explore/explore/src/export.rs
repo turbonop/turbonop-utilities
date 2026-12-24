@@ -17,7 +17,7 @@ use turbonop_query::{Kind, Table as _, Value};
 use turbonop_xlsx::{Cell, Workbook};
 
 use self::sql::Sql;
-use crate::inlines::{Around, function_names, with_sizes};
+use crate::inlines::{Around, Inlined, function_names};
 use crate::part::library;
 use crate::{Address, Error, Session};
 
@@ -137,7 +137,7 @@ pub fn write<W: Write + Seek>(
     // than an empty one.)
     let records = opened.missing_debug().is_none() && program.debug.recorded().functions;
     let inlined = match records {
-        true => Some(program.inline_sites()?),
+        true => Some(Inlined::read(&program)?),
         false => None,
     };
     session.check()?;
@@ -299,11 +299,10 @@ pub fn write<W: Write + Seek>(
     session.check()?;
 
     if let Some(found) = &inlined {
-        let sites = with_sizes(&found.sites);
-        let names = function_names(symbols);
-        let hosts: HashMap<u64, ()> = sites.iter().map(|(s, _)| (s.function, ())).collect();
-        let around = Around::new(&sites, &hosts);
-        let inlinee = |i: u32| found.inlinees.get(i as usize).map(String::as_str);
+        let sites = found.copies();
+        let names = function_names(symbols, |_| true);
+        let around = Around::new(sites.iter().copied());
+        let inlinee = |i: u32| found.found().inlinees.get(i as usize).map(String::as_str);
         let columns: [Column; 9] = [
             ("inlinee", Kind::Str),
             ("function", Kind::Str),

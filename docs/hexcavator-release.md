@@ -267,17 +267,14 @@ couldn't look at, and doesn't call it missing.
 
 ## Performance
 
-Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB), `serve` asked
-each question three times: most answers after the first take 0.1 to 0.3 s,
-from what is kept of the program. What doesn't: `about` (3 s: most likely
-every class, read to find one), `inlines` (4 s: every site's own bytes worked out again),
-`recommend` (7 s), `disasm` (1 to 1.5 s: its variables' types, most
-likely the PDB's type stream read again, as no file is held open between
-questions), and all the
-symbols as JSON (6 s, 447 MB).
+Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB): `serve` asked a
+question again answers in 0.02 to 0.3 s from what is kept of the program
+(`inlines` 0.02 s, `about` 0.04 s, `recommend` 0.2 s, `disasm` 0.3 s; the
+last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
+447 MB).
 
-- What those work out, kept (`findings`, source lines, and inline sites are);
-  the index on disk, by default.
+- [x] What analyses work out, kept between questions.
+- The index on disk, by default.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.

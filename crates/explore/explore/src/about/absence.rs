@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, InlineSites};
+use turbonop_debuginfo::InlineSites;
 use turbonop_image::{ExportTarget, ImageView as _, Imported};
 use turbonop_program::Program;
 use turbonop_program_model::lookup::Lookup;
@@ -13,7 +13,7 @@ use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
 
 use super::{Declared, is_code, method_of};
-use crate::inlines::{self, Copies};
+use crate::inlines::{Copies, Inlined};
 use crate::{Address, Error, Session, types};
 
 /// Why an image has no one function or datum of a name: the most that is
@@ -116,8 +116,9 @@ pub(crate) fn explain(
         return Ok((absent, None));
     }
     session.check()?;
-    let sites = program.inline_sites().unwrap_or_default();
-    let inlined = inlines::named(&sites, name);
+    let kept = Inlined::read(program).unwrap_or_default();
+    let sites = kept.found();
+    let inlined = kept.answering(name);
     if inlined.len() > 1 {
         let reason = format!(
             "no code of its own is in the image, and the name could be any of {} functions \
@@ -131,11 +132,11 @@ pub(crate) fn explain(
     }
     let dropped = Dropped::read(program);
     let discarded = dropped.answering(name);
-    let declared = declaration(debug, name);
+    let declared = declaration(program, name);
     session.check()?;
     // (The types are read only if nothing else has the name.)
     if let [inlined] = inlined.as_slice() {
-        let copies = inlines::copies_of(program, symbols, &sites, inlined, limit);
+        let copies = kept.copies_of(program, symbols, inlined, limit);
         let reason = format!(
             "only copies of it inlined into others are: {}, in {}, {} in all; {}",
             plural(copies.copies as u64, "copy", "copies"),
@@ -194,7 +195,7 @@ pub(crate) fn explain(
         absent
             .not_recorded
             .push("whether it was inlined, dropped by the linker, or never compiled in");
-        absent.list(similar(program, symbols, &sites, &dropped, name), limit);
+        absent.list(similar(program, symbols, sites, &dropped, name), limit);
         return Ok((absent, None));
     }
     if let Some((_, kinds)) = &declared {
@@ -253,7 +254,7 @@ pub(crate) fn explain(
     absent
         .not_recorded
         .push("macros, templates with no instance, and names in objects with no debug information");
-    let mut matches = similar(program, symbols, &sites, &dropped, name);
+    let mut matches = similar(program, symbols, sites, &dropped, name);
     let types = types::containing(session, program, last_part(name))?;
     matches.extend(types.iter().map(|t| Match::of(What::Type, t)));
     absent.list(matches, limit);
@@ -317,13 +318,8 @@ fn plural(n: u64, one: &str, many: &str) -> String {
 
 /// The symbols that answer to `name`, each name once.
 fn answering(program: &Program<'_>, symbols: &[Symbol], name: &str) -> Vec<Match> {
-    let mut ids: HashMap<&str, u64> = HashMap::new();
     let mut lookup = Lookup::new(name);
-    for s in symbols {
-        let next = ids.len() as u64;
-        let id = *ids.entry(&s.name).or_insert(next);
-        lookup.offer(id, &s.name, || s);
-    }
+    lookup.offer_names(symbols, |s| &s.name, |i| &symbols[i]);
     let found = lookup.all();
     found.iter().map(|s| Match::symbol(program, s)).collect()
 }
@@ -349,26 +345,24 @@ impl Dropped {
     /// Those that answer to `name`.
     fn answering(&self, name: &str) -> Vec<&(String, bool)> {
         let mut lookup = Lookup::new(name);
-        for (i, one) in self.0.iter().enumerate() {
-            lookup.offer(i as u64, &one.0, || one);
-        }
+        lookup.offer_names(&self.0, |one| &one.0, |i| &self.0[i]);
         lookup.all()
     }
 }
 
 /// How its class declares the member function `name`, if one does: with
 /// its scope, or (if just one class's answers to it) without.
-fn declaration(debug: &DebugInfo<'_>, name: &str) -> Declaration {
-    let exactly = method_of(debug, name).filter(|(_, kinds)| !kinds.is_empty());
+fn declaration(program: &Program<'_>, name: &str) -> Declaration {
+    let classes = program.classes().ok()?;
+    let exactly = method_of(&program.debug, &classes, name).filter(|(_, kinds)| !kinds.is_empty());
     if exactly.is_some() {
         return exactly;
     }
-    let classes = debug.classes().ok()?;
     let mut ids: HashMap<String, u64> = HashMap::new();
     let mut lookup = Lookup::new(name);
     // (Only what could answer is spelled out: a program has many methods.)
     let last = last_part(name);
-    for class in &classes {
+    for class in classes.all() {
         for method in class.methods.iter().filter(|m| m.name.starts_with(last)) {
             let whole = format!("{}::{}", class.name, method.name);
             let next = ids.len() as u64;
@@ -377,7 +371,7 @@ fn declaration(debug: &DebugInfo<'_>, name: &str) -> Declaration {
         }
     }
     let whole = lookup.take().ok()?;
-    method_of(debug, &whole).filter(|(_, kinds)| !kinds.is_empty())
+    method_of(&program.debug, &classes, &whole).filter(|(_, kinds)| !kinds.is_empty())
 }
 
 /// Which other library has `name`, if the image imports or forwards it.

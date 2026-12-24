@@ -37,8 +37,9 @@ pub const MAX_SMALL: usize = 32 << 10;
 /// How many shards (each a lock and a free list per class).
 pub const SHARDS: usize = 64;
 /// How much a run carved for a class holds, at least (and at least
-/// [`MIN_RUN_BLOCKS`] blocks).
-const RUN_BYTES: usize = 256 << 10;
+/// [`MIN_RUN_BLOCKS`] blocks). (Less under Miri, to which each block of a
+/// run is thousands of times the work.)
+const RUN_BYTES: usize = if cfg!(miri) { 1 << 10 } else { 256 << 10 };
 const MIN_RUN_BLOCKS: usize = 4;
 const ALIGN: usize = 16;
 
@@ -232,7 +233,7 @@ impl<A: GlobalAlloc> Cached<A> {
     /// them for its own. What is left of a region when a run doesn't fit
     /// is abandoned (a run is at most a few hundred KiB of 16 MiB).
     fn take(&self, size: usize) -> *mut u8 {
-        const REGION: usize = 16 << 20;
+        const REGION: usize = if cfg!(miri) { 256 << 10 } else { 16 << 20 };
         while self
             .region_locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)

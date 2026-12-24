@@ -3,13 +3,13 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_debuginfo::{InlineSite, InlineSites, exclusive_sizes_by_index};
+use turbonop_debuginfo::{InlineSite, InlineSites, exclusive_order};
 use turbonop_image::ImageView as _;
-use turbonop_program::Program;
+use turbonop_program::{Program, cache};
 use turbonop_program_model::lookup::Lookup;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
@@ -114,13 +114,10 @@ pub struct Host {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
-    let found = program.inline_sites()?;
+    let inlined = Inlined::read(&program)?;
     session.check()?;
-    let sites = with_sizes(&found.sites);
-    let mut list = by_inlinee(&sites, &found.inlinees);
-    let (inlinees, bytes) = (list.len(), list.iter().map(|i| i.bytes).sum());
-    list.truncate(request.limit);
-    let note = (inlinees == 0)
+    let all = &inlined.list;
+    let note = (all.is_empty())
         .then(|| {
             unrecorded(
                 &opened,
@@ -130,10 +127,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         })
         .flatten();
     Ok(Response {
-        sites: sites.len(),
-        inlinees,
-        bytes,
-        list,
+        sites: inlined.own.len(),
+        inlinees: all.len(),
+        bytes: all.iter().map(|i| i.bytes).sum(),
+        list: all.iter().take(request.limit).cloned().collect(),
         note,
     })
 }
@@ -148,107 +145,209 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
     let symbols = program.symbols()?;
-    let found = program.inline_sites()?;
+    let inlined = Inlined::read(&program)?;
     session.check()?;
-    let name = match named(&found, name).as_slice() {
+    let name = match inlined.answering(name).as_slice() {
         [one] => *one,
-        _ => pick(with_copies(&found), name, "inlined function").map_err(|e| {
+        _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
             let recorded = program.debug.recorded().functions;
             let why = unrecorded(&opened, recorded, "inlined functions");
             why.map_or(e, Error::NotFound)
         })?,
     };
-    Ok(copies_of(&program, symbols, &found, name, request.limit))
+    Ok(inlined.copies_of(&program, symbols, name, request.limit))
 }
 
-/// The names of the functions that have copies: a name for each copy.
-fn with_copies(found: &InlineSites) -> impl Iterator<Item = &str> + Clone {
-    let names = &found.inlinees;
-    let name = |s: &InlineSite| names.get(s.inlinee as usize).map(String::as_str);
-    found.sites.iter().filter_map(name)
+/// A program's inline sites, with what questions about them start from:
+/// each copy's own bytes, and the copies by name.
+#[derive(Debug, Default)]
+pub(crate) struct Inlined {
+    found: Arc<InlineSites>,
+    /// The copies that count (of those folded together, one), by index
+    /// into the sites, with the bytes of their own; by the function they
+    /// are in.
+    own: Vec<(u32, u64)>,
+    /// The name of each function with sites: its first index among the
+    /// inlinees. (DWARF's are by their origins, several to a name: one's
+    /// from each compile unit.)
+    names: Vec<u32>,
+    /// Indexes into `own` by name (as `names` has them), in order.
+    by_name: Vec<(u32, u32)>,
+    /// The functions, the most bytes first.
+    list: Vec<Inlinee>,
 }
 
-/// The functions with copies that answer to `name`, as a symbol does (see
-/// [`turbonop_program_model::lookup`]): one, or each it could be.
-pub(crate) fn named<'f>(found: &'f InlineSites, name: &str) -> Vec<&'f str> {
-    let mut ids: HashMap<&str, u64> = HashMap::new();
-    let mut lookup = Lookup::new(name);
-    for n in with_copies(found) {
-        let next = ids.len() as u64;
-        if let Entry::Vacant(new) = ids.entry(n) {
-            new.insert(next);
-            lookup.offer(next, n, || n);
+impl Inlined {
+    /// `program`'s: kept (see [`cache`]), or read.
+    pub(crate) fn read(program: &Program<'_>) -> Result<Arc<Self>, Error> {
+        let build = || Ok::<_, Error>(Self::new(program.inline_sites()?));
+        cache::remember(&program.files(), program.slice, "inlined functions", build)
+    }
+
+    fn new(found: Arc<InlineSites>) -> Self {
+        let mut first: HashMap<&str, u32> = HashMap::new();
+        let canonical: Vec<u32> = found
+            .inlinees
+            .iter()
+            .zip(0..)
+            .map(|(n, i)| *first.entry(n.as_str()).or_insert(i))
+            .collect();
+        let canon = |s: &InlineSite| canonical.get(s.inlinee as usize).copied();
+        let mut named = vec![false; found.inlinees.len()];
+        let mut names = Vec::new();
+        for i in found.sites.iter().filter_map(canon) {
+            if !std::mem::replace(&mut named[i as usize], true) {
+                names.push(i);
+            }
+        }
+        let (kept, own) = exclusive_order(&found.sites);
+        let own: Vec<(u32, u64)> = kept.into_iter().zip(own).collect();
+        // The copies by name and function, sorted on every core, then
+        // counted.
+        let site = |o: u32| &found.sites[own[o as usize].0 as usize];
+        let mut keyed: Vec<(u32, u64, u32)> = (0..)
+            .take(own.len())
+            .filter_map(|o| Some((canon(site(o))?, site(o).function, o)))
+            .collect();
+        turbonop_par::sort_by(&mut keyed, Ord::cmp);
+        let mut list: Vec<Inlinee> = Vec::new();
+        for of_one in keyed.chunk_by(|a, b| a.0 == b.0) {
+            list.push(Inlinee {
+                name: found.inlinees[of_one[0].0 as usize].clone(),
+                bytes: of_one.iter().map(|k| own[k.2 as usize].1).sum(),
+                copies: of_one.len(),
+                functions: of_one.chunk_by(|a, b| a.1 == b.1).count(),
+            });
+        }
+        turbonop_par::sort_by(&mut list, |a, b| {
+            b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name))
+        });
+        let by_name = keyed.into_iter().map(|(name, _, o)| (name, o)).collect();
+        Self {
+            own,
+            names,
+            by_name,
+            list,
+            found,
         }
     }
-    lookup.all()
-}
 
-/// The copies of the function `found` names `name`, exactly.
-pub(crate) fn copies_of(
-    program: &Program<'_>,
-    symbols: &[Symbol],
-    found: &InlineSites,
-    name: &str,
-    limit: usize,
-) -> Copies {
-    let names = &found.inlinees;
-    let names_of = function_names(symbols);
-    let function = |f: u64| {
-        names_of.get(&f).map_or_else(
-            || format!("{:#x}", program.image.shown_address(f)),
-            |n| (*n).to_string(),
-        )
-    };
-    let sites = with_sizes(&found.sites);
-    let mine: Vec<(&InlineSite, u64)> = sites
-        .iter()
-        .filter(|(s, _)| names.get(s.inlinee as usize).is_some_and(|n| n == name))
-        .copied()
-        .collect();
-    let mut per: HashMap<u64, (u64, usize)> = HashMap::new();
-    for (s, own) in &mine {
-        let e = per.entry(s.function).or_default();
-        e.0 += own;
-        e.1 += 1;
+    /// The sites themselves.
+    pub(crate) fn found(&self) -> &InlineSites {
+        &self.found
     }
-    let around = Around::new(&sites, &per);
-    let mut functions: Vec<Host> = per
-        .into_iter()
-        .map(|(f, (bytes, copies))| Host {
-            function: function(f),
+
+    /// The copies that count, with the bytes of their own, as the debug
+    /// information has them in order.
+    pub(crate) fn copies(&self) -> Vec<(&InlineSite, u64)> {
+        let mut all = self.own.clone();
+        turbonop_par::sort_by(&mut all, Ord::cmp);
+        all.into_iter().map(|o| self.copy(o)).collect()
+    }
+
+    /// The copies in the function at `function`.
+    pub(crate) fn within(&self, function: u64) -> impl Iterator<Item = (&InlineSite, u64)> {
+        let of = |o: &(u32, u64)| self.copy(*o).0.function;
+        let start = self.own.partition_point(|o| of(o) < function);
+        let end = self.own.partition_point(|o| of(o) <= function);
+        self.own[start..end].iter().map(|o| self.copy(*o))
+    }
+
+    fn copy(&self, (site, own): (u32, u64)) -> (&InlineSite, u64) {
+        (&self.found.sites[site as usize], own)
+    }
+
+    /// The names of the functions that have copies.
+    fn names(&self) -> impl Iterator<Item = &str> + Clone {
+        let name = |&i: &u32| self.found.inlinees[i as usize].as_str();
+        self.names.iter().map(name)
+    }
+
+    /// The functions with copies that answer to `name`, as a symbol does
+    /// (see [`turbonop_program_model::lookup`]): one, or each it could be.
+    pub(crate) fn answering(&self, name: &str) -> Vec<&str> {
+        let mut lookup = Lookup::new(name);
+        let names = &self.found.inlinees;
+        let name = |&i: &u32| names[i as usize].as_str();
+        lookup.offer_all(
+            &self.names,
+            |i| (u64::from(*i), names[*i as usize].as_str()),
+            |i| name(&self.names[i]),
+        );
+        lookup.all()
+    }
+
+    /// The copies of the function named `name`, exactly.
+    pub(crate) fn copies_of(
+        &self,
+        program: &Program<'_>,
+        symbols: &[Symbol],
+        name: &str,
+        limit: usize,
+    ) -> Copies {
+        let names = &self.found.inlinees;
+        let this = self.names.iter().find(|&&i| names[i as usize] == name);
+        let mine = this.map_or(&[][..], |this| {
+            let start = self.by_name.partition_point(|n| n.0 < *this);
+            let end = self.by_name.partition_point(|n| n.0 <= *this);
+            &self.by_name[start..end]
+        });
+        let mine: Vec<(&InlineSite, u64)> = mine
+            .iter()
+            .map(|&(_, o)| self.copy(self.own[o as usize]))
+            .collect();
+        let mut per: HashMap<u64, (u64, usize)> = HashMap::new();
+        for (s, own) in &mine {
+            let e = per.entry(s.function).or_default();
+            e.0 += own;
+            e.1 += 1;
+        }
+        let names_of = function_names(symbols, |f| per.contains_key(&f));
+        let function = |f: u64| {
+            names_of.get(&f).map_or_else(
+                || format!("{:#x}", program.image.shown_address(f)),
+                |n| (*n).to_string(),
+            )
+        };
+        let around = Around::new(per.keys().flat_map(|f| self.within(*f)));
+        let mut functions: Vec<Host> = per
+            .into_iter()
+            .map(|(f, (bytes, copies))| Host {
+                function: function(f),
+                bytes,
+                copies,
+            })
+            .collect();
+        functions.sort_by(|a, b| {
+            b.bytes
+                .cmp(&a.bytes)
+                .then_with(|| a.function.cmp(&b.function))
+        });
+        let (function_count, bytes) = (functions.len(), functions.iter().map(|f| f.bytes).sum());
+        functions.truncate(limit);
+        let copies = mine.len();
+        let start = |s: &InlineSite| s.ranges.first().map(|r| r.0);
+        let mut list = mine;
+        list.sort_by_key(|&(s, own)| (Reverse(own), Reverse(s.size()), s.function, start(s)));
+        list.truncate(limit);
+        let list = list.into_iter().map(|(s, own)| Site {
+            function: function(s.function),
+            through: around
+                .inlinee(s)
+                .and_then(|i| names.get(i as usize).cloned()),
+            address: start(s).map(|a| Address(program.image.shown_address(a))),
+            bytes: own,
+            whole: s.size(),
+            ranges: s.ranges.len(),
+        });
+        Copies {
+            inlinee: name.to_string(),
             bytes,
             copies,
-        })
-        .collect();
-    functions.sort_by(|a, b| {
-        b.bytes
-            .cmp(&a.bytes)
-            .then_with(|| a.function.cmp(&b.function))
-    });
-    let (function_count, bytes) = (functions.len(), functions.iter().map(|f| f.bytes).sum());
-    functions.truncate(limit);
-    let copies = mine.len();
-    let start = |s: &InlineSite| s.ranges.first().map(|r| r.0);
-    let mut list = mine;
-    list.sort_by_key(|&(s, own)| (Reverse(own), Reverse(s.size()), s.function, start(s)));
-    list.truncate(limit);
-    let list = list.into_iter().map(|(s, own)| Site {
-        function: function(s.function),
-        through: around
-            .inlinee(s)
-            .and_then(|i| names.get(i as usize).cloned()),
-        address: start(s).map(|a| Address(program.image.shown_address(a))),
-        bytes: own,
-        whole: s.size(),
-        ranges: s.ranges.len(),
-    });
-    Copies {
-        inlinee: name.to_string(),
-        bytes,
-        copies,
-        function_count,
-        functions,
-        sites: list.collect(),
+            function_count,
+            functions,
+            sites: list.collect(),
+        }
     }
 }
 
@@ -260,11 +359,9 @@ pub(crate) struct Around {
 }
 
 impl Around {
-    /// That of `sites` in `functions`.
-    pub(crate) fn new<V>(sites: &[(&InlineSite, u64)], functions: &HashMap<u64, V>) -> Self {
+    /// That of `sites`: all there are in some functions.
+    pub(crate) fn new<'s>(sites: impl Iterator<Item = (&'s InlineSite, u64)>) -> Self {
         let mut ranges: Vec<(u64, u32, u64, u64, u32)> = sites
-            .iter()
-            .filter(|(s, _)| functions.contains_key(&s.function))
             .flat_map(|(s, _)| {
                 let range = |&(at, size): &(u64, u64)| {
                     (s.function, s.depth, at, at.saturating_add(size), s.inlinee)
@@ -289,67 +386,55 @@ impl Around {
     }
 }
 
-/// Each site with the bytes of its own code. (Those folded with others
-/// are left out: they count once.)
-pub(crate) fn with_sizes(sites: &[InlineSite]) -> Vec<(&InlineSite, u64)> {
-    sites
-        .iter()
-        .zip(exclusive_sizes_by_index(sites))
-        .filter_map(|(s, own)| Some((s, own?)))
-        .collect()
-}
-
-fn by_inlinee(sites: &[(&InlineSite, u64)], names: &[String]) -> Vec<Inlinee> {
-    // Inlinees by name (DWARF's are by their origins, several to a name:
-    // one's from each compile unit): each index as its name's first.
-    let mut first: HashMap<&str, u32> = HashMap::new();
-    let canonical: Vec<u32> = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| {
-            *first
-                .entry(n.as_str())
-                .or_insert(u32::try_from(i).unwrap_or(u32::MAX))
-        })
-        .collect();
-    let canon = |i: u32| canonical.get(i as usize).copied().unwrap_or(i);
-    // The sites by inlinee and function, sorted on every core, then
-    // counted.
-    let mut keyed: Vec<(u32, u64, u64)> = sites
-        .iter()
-        .map(|(s, own)| (canon(s.inlinee), s.function, *own))
-        .collect();
-    turbonop_par::sort_by(&mut keyed, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-    let mut out: Vec<Inlinee> = Vec::new();
-    for (k, &(inlinee, function, own)) in keyed.iter().enumerate() {
-        let new_function = k == 0 || keyed[k - 1].0 != inlinee || keyed[k - 1].1 != function;
-        let same = k > 0 && keyed[k - 1].0 == inlinee;
-        if !same {
-            out.push(Inlinee {
-                name: names.get(inlinee as usize).cloned().unwrap_or_default(),
-                bytes: 0,
-                copies: 0,
-                functions: 0,
-            });
-        }
-        if let Some(e) = out.last_mut() {
-            e.bytes += own;
-            e.copies += 1;
-            e.functions += usize::from(new_function);
-        }
-    }
-    out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
-    out
-}
-
-/// A function's name by its address, from the symbols.
-pub(crate) fn function_names(syms: &[Symbol]) -> HashMap<u64, &str> {
+/// The names of the functions at the addresses that are `wanted`, from the
+/// symbols.
+pub(crate) fn function_names(
+    symbols: &[Symbol],
+    wanted: impl Fn(u64) -> bool,
+) -> HashMap<u64, &str> {
     let mut out = HashMap::new();
-    for s in syms
+    for s in symbols
         .iter()
         .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::PrimaryBlock))
+        .filter(|s| wanted(s.addr))
     {
         out.entry(s.addr).or_insert(s.name.as_str());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A function two modules have, folded into one, has two records of
+    /// each function inlined into it: of one copy.
+    #[test]
+    fn folded_copies_count_once() {
+        let site = |inlinee, function, at, compiland, depth| InlineSite {
+            inlinee,
+            function,
+            ranges: vec![(at, 8)],
+            compiland,
+            depth,
+        };
+        let sites = vec![
+            site(0, 0x100, 0x104, 0, 0),
+            site(2, 0x200, 0x208, 0, 0),
+            site(0, 0x100, 0x104, 1, 0),
+            site(1, 0x200, 0x20A, 0, 0),
+        ];
+        let names = ["f", "g", "f"].map(String::from).to_vec();
+        let inlined = Inlined::new(Arc::new(InlineSites {
+            inlinees: names,
+            params: vec![None; 3],
+            sites,
+        }));
+        assert_eq!(inlined.within(0x100).count(), 1);
+        assert_eq!(inlined.within(0x200).count(), 2);
+        assert_eq!(inlined.within(0x180).count(), 0);
+        assert_eq!(inlined.answering("f"), ["f"]);
+        let f = &inlined.list[0];
+        assert_eq!((f.name.as_str(), f.copies, f.functions), ("f", 2, 2));
+    }
 }

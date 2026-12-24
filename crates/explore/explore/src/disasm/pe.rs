@@ -1,5 +1,7 @@
 //! A PE image's function, to disassemble.
 
+use std::borrow::Cow;
+
 use turbonop_coff::Machine;
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_listing::disasm::{Arch, Function, Labels};
@@ -64,9 +66,11 @@ pub(super) fn disassembly(
         Some(t) => t,
         None => {
             let mut alone = Lookup::new(function);
-            for s in &candidates {
-                alone.offer(s.addr, &s.name, || *s);
-            }
+            alone.offer_all(
+                &candidates,
+                |s| (s.addr, s.name.as_str()),
+                |i| candidates[i],
+            );
             alone.take().map_err(|e| wrong(e.describe("function")))?
         }
     };
@@ -76,10 +80,10 @@ pub(super) fn disassembly(
         .bytes_at_rva(turbonop_core::Rva(rva), size)
         .map_err(|e| wrong(format!("{}: {e}", target.name)))?;
     let base = image.image_base();
-    let mut names: Vec<(u64, String)> = syms
+    let mut names: Vec<(u64, Cow<'_, str>)> = syms
         .iter()
         .filter(|s| !s.folded)
-        .map(|s| (base.wrapping_add(s.addr), s.name.clone()))
+        .map(|s| (base.wrapping_add(s.addr), Cow::from(s.name.as_str())))
         .collect();
     names.sort_by_key(|a| a.0);
     names.dedup_by_key(|n| n.0);

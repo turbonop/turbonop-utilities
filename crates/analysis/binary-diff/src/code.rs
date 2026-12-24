@@ -18,12 +18,13 @@ use crate::side::{Place, Side, same_place};
 /// `__ImageBase`).
 fn references(s: &Side<'_, '_>, code: &[u8], at: u64) -> turbonop_hash::Map<u32, Vec<u64>> {
     let mut refs = Vec::new();
-    turbonop_xref::scan_image(
+    turbonop_xref::scan_absolute(
         s.arch(),
         turbonop_xref::Mode::default(),
         code,
-        at,
+        s.code_entry(at),
         s.is_pe().then_some(0),
+        s.code_bias(),
         &mut refs,
     );
     let mut by: turbonop_hash::Map<u32, Vec<u64>> = turbonop_hash::Map::default();
@@ -162,9 +163,13 @@ pub(crate) fn refers_elsewhere(
 ) -> Option<(usize, u64, u64)> {
     let mut refs = Vec::new();
     let base = a.is_pe().then_some(0);
-    turbonop_xref::scan_image(a.arch(), a.mode(), code, ra, base, &mut refs);
+    let scan = |s: &Side<'_, '_>, at: u64, refs: &mut Vec<turbonop_xref::CodeRef>| {
+        let (entry, bias) = (s.code_entry(at), s.code_bias());
+        turbonop_xref::scan_absolute(s.arch(), s.mode(), code, entry, base, bias, refs);
+    };
+    scan(a, ra, &mut refs);
     let mut there = Vec::new();
-    turbonop_xref::scan_image(b.arch(), b.mode(), code, rb, base, &mut there);
+    scan(b, rb, &mut there);
     if refs.len() != there.len() {
         return None;
     }

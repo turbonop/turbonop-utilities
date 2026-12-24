@@ -1,12 +1,19 @@
-//! The decoder on [`turbonop_isa::Isa`]: [`A32`] and [`T32`], and T32's
-//! [`Context`] (which instructions IT blocks make conditional).
+//! The decoder on [`turbonop_isa::Isa`]: [`A32`] and [`T32`], and the
+//! capabilities beyond it (registers, memory, operands, assignments, and
+//! text), which are the same for both.
 
-use alloc::vec::Vec;
+use alloc::string::String;
 
-use turbonop_isa::{Attributes, ControlFlow, DecodeError, Isa, Target};
+use turbonop_isa::{
+    Assignment, Assignments, Attributes, ControlFlow, DecodeError, Format, Isa, Memory,
+    MemoryAccess, Names, Operand, Operands, RegisterAccess, Registers, Target, TokenKind,
+    TokenSink,
+};
 
+use crate::access::RegisterSet;
+use crate::format::{Targets, format_in_it};
 use crate::operand::{Kind, Layout, bits};
-use crate::{Condition, EncodedInstruction, Opcode, opcode_of, opcodes, specs};
+use crate::{Condition, Context, EncodedInstruction, Opcode, Register, opcode_of, specs};
 
 /// Which instruction set: A32 (ARM) or T32 (Thumb).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,87 +32,6 @@ pub struct A32;
 /// the Thumb bit: its value is the address plus 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct T32;
-
-/// T32 code's context: the instructions IT blocks make conditional (by
-/// address), and their conditions.
-///
-/// [`Isa::context`] finds them by reading the code from its start; a
-/// hand-assembled function's are given with [`insert`](Context::insert).
-/// Keyed by address: code moved elsewhere needs a context for its new
-/// place.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Context {
-    /// Sorted by address.
-    conditions: Vec<(u64, Condition)>,
-}
-
-impl Context {
-    /// No IT blocks.
-    pub const fn new() -> Context {
-        Context {
-            conditions: Vec::new(),
-        }
-    }
-
-    /// The condition an IT block gives the instruction at `address`, if
-    /// one does.
-    #[inline]
-    pub fn it_condition(&self, address: u64) -> Option<Condition> {
-        if self.conditions.is_empty() {
-            return None;
-        }
-        let address = address & !1;
-        self.conditions
-            .binary_search_by_key(&address, |&(a, _)| a)
-            .ok()
-            .and_then(|k| self.conditions.get(k))
-            .map(|&(_, c)| c)
-    }
-
-    /// Whether the instruction at `address` is in an IT block.
-    #[inline]
-    pub fn in_it_block(&self, address: u64) -> bool {
-        self.it_condition(address).is_some()
-    }
-
-    /// Puts the instruction at `address` in an IT block, with condition
-    /// `condition`.
-    pub fn insert(&mut self, address: u64, condition: Condition) {
-        let address = address & !1;
-        match self.conditions.binary_search_by_key(&address, |&(a, _)| a) {
-            Ok(k) => {
-                if let Some(e) = self.conditions.get_mut(k) {
-                    e.1 = condition;
-                }
-            }
-            Err(k) => self.conditions.insert(k, (address, condition)),
-        }
-    }
-
-    /// The instructions in IT blocks, and their conditions, by address.
-    pub fn conditions(&self) -> &[(u64, Condition)] {
-        &self.conditions
-    }
-}
-
-/// The conditions of an IT block's instructions (`firstcond` and `mask`
-/// are the IT instruction's), in order: as many as it has.
-fn it_conditions(firstcond: u32, mask: u32) -> impl Iterator<Item = Condition> {
-    let mask = mask & 15;
-    let n = if mask == 0 {
-        0
-    } else {
-        4 - mask.trailing_zeros()
-    };
-    let state = (firstcond & 15) << 4 | mask;
-    (0..n).map(move |k| Condition::from_bits(firstcond & 0xE | (state >> (4 - k)) & 1))
-}
-
-/// Whether `h` is an IT instruction (a nonzero mask: else a hint).
-#[inline]
-fn is_it(h: u16) -> bool {
-    h & 0xFF00 == 0xBF00 && h & 0xF != 0
-}
 
 /// How control leaves an encoding (tools/isa-gen's classification: the
 /// fields it reads, by their low bits).
@@ -133,12 +59,19 @@ pub(crate) enum FlowKind {
     SystemCall,
     /// LDM, POP: the PC's bit in the list.
     LoadMultiple,
-    /// LDR (immediate): Rt's and Rn's low bits.
+    /// LDR: Rt's and Rn's low bits.
     LoadPc,
     /// MOV (register): Rd's and Rm's low bits.
     MovePc,
     /// MOV (register, 16-bit): D:Rd, Rm.
     MovePcNarrow,
+    /// ADD (register, 16-bit, high registers): DN:Rdn.
+    ComputePcNarrow,
+    /// A32's data processing: Rd's low bit, and whether it sets flags (to
+    /// the PC, an exception's return).
+    ComputePc,
+    /// ERET, RFE, SUBS PC, LR.
+    ExceptionReturn,
 }
 
 /// Where a branch at `address` goes (its label operand's target), the
@@ -154,7 +87,7 @@ pub(crate) fn branch_target(i: &EncodedInstruction, address: u64) -> Option<u64>
 
 /// How control leaves `i` (at `address`; `it`: the condition an IT block
 /// gives it).
-fn flow(i: &EncodedInstruction, address: u64, it: Option<Condition>) -> ControlFlow {
+pub(crate) fn flow(i: &EncodedInstruction, address: u64, it: Option<Condition>) -> ControlFlow {
     let w = i.word();
     let thumb = i.thumb();
     let conditional = if thumb {
@@ -199,40 +132,33 @@ fn flow(i: &EncodedInstruction, address: u64, it: Option<Condition>) -> ControlF
                 ControlFlow::new(K::Jump, Target::Indirect)
             }
         }
+        FlowKind::ComputePcNarrow if (w >> 7 & 1) << 3 | w & 7 == 15 => {
+            ControlFlow::new(K::Jump, Target::Indirect)
+        }
+        FlowKind::ComputePc if field(a) == 15 && b == 1 => ControlFlow::RETURN,
+        FlowKind::ComputePc if field(a) == 15 => ControlFlow::new(K::Jump, Target::Indirect),
+        FlowKind::ExceptionReturn => ControlFlow::RETURN,
         _ => return ControlFlow::NEXT,
     };
     if conditional { flow.when(true) } else { flow }
 }
 
-/// The attributes of `i`.
-fn attributes(i: &EncodedInstruction) -> Attributes {
-    let mut a = Attributes::NONE;
-    if i.breaks_should_be() {
-        a |= Attributes::UNPREDICTABLE;
-    }
-    if matches!(
-        i.opcode,
-        opcodes::NOP_A1 | opcodes::NOP_T1 | opcodes::NOP_T2
-    ) {
-        a |= Attributes::NOP;
-    }
-    a
-}
-
 impl Isa for A32 {
     type EncodedInstruction = EncodedInstruction;
     type Opcode = Opcode;
-    type Context = ();
+    type Context = Context;
 
     const MIN_LENGTH: usize = 4;
     const MAX_LENGTH: usize = 4;
     const ALIGNMENT: usize = 4;
 
-    #[inline]
-    fn context(&self, _: &[u8], _: u64) {}
+    /// The data in `code` (see [`Context`]).
+    fn context(&self, code: &[u8], address: u64) -> Context {
+        Context::of(InstructionSet::A32, code, address)
+    }
 
     #[inline]
-    fn decode(&self, _: &(), bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
+    fn decode(&self, _: &Context, bytes: &[u8], _: u64) -> Result<EncodedInstruction, DecodeError> {
         let Some(&[a, b, c, d]) = bytes.first_chunk::<4>() else {
             return Err(DecodeError::Truncated { needed: 4 });
         };
@@ -255,13 +181,29 @@ impl Isa for A32 {
     }
 
     #[inline]
-    fn flow(&self, _: &(), i: &EncodedInstruction, address: u64) -> ControlFlow {
+    fn flow(&self, _: &Context, i: &EncodedInstruction, address: u64) -> ControlFlow {
         flow(i, address, None)
     }
 
     #[inline]
     fn attributes(&self, i: &EncodedInstruction) -> Attributes {
-        attributes(i)
+        i.attributes()
+    }
+
+    #[inline]
+    fn table_targets(
+        &self,
+        cx: &Context,
+        _: &EncodedInstruction,
+        address: u64,
+        f: &mut dyn FnMut(u64),
+    ) {
+        cx.table_targets(address, f);
+    }
+
+    #[inline]
+    fn data_end(&self, cx: &Context, address: u64) -> Option<u64> {
+        cx.data_end(address)
     }
 }
 
@@ -274,31 +216,9 @@ impl Isa for T32 {
     const MAX_LENGTH: usize = 4;
     const ALIGNMENT: usize = 2;
 
-    /// The IT blocks of `code`, read from its start (each instruction's
-    /// length from its first halfword: nothing else decoded).
+    /// The IT blocks of `code`, and the data in it (see [`Context`]).
     fn context(&self, code: &[u8], address: u64) -> Context {
-        let address = address & !1;
-        let mut cx = Context::new();
-        let mut at = 0usize;
-        let halfword = |at: usize| {
-            code.get(at..at + 2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        };
-        let len = |h: u16| if crate::is_t32_wide(h) { 4 } else { 2 };
-        while let Some(h) = halfword(at) {
-            at += len(h);
-            if !is_it(h) {
-                continue;
-            }
-            for c in it_conditions(u32::from(h >> 4), u32::from(h)) {
-                let Some(next) = halfword(at) else { break };
-                cx.conditions.push((address.wrapping_add(at as u64), c));
-                at += len(next);
-            }
-        }
-        // (Sorted, unless the addresses wrapped.)
-        cx.conditions.sort_unstable_by_key(|&(a, _)| a);
-        cx
+        Context::of(InstructionSet::T32, code, address)
     }
 
     #[inline]
@@ -344,6 +264,126 @@ impl Isa for T32 {
 
     #[inline]
     fn attributes(&self, i: &EncodedInstruction) -> Attributes {
-        attributes(i)
+        i.attributes()
+    }
+
+    #[inline]
+    fn table_targets(
+        &self,
+        cx: &Context,
+        _: &EncodedInstruction,
+        address: u64,
+        f: &mut dyn FnMut(u64),
+    ) {
+        cx.table_targets(address, f);
+    }
+
+    #[inline]
+    fn data_end(&self, cx: &Context, address: u64) -> Option<u64> {
+        cx.data_end(address)
     }
 }
+
+/// The syntaxes the text can be in: one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Syntax {
+    /// LLVM's disassembler's.
+    #[default]
+    Llvm,
+}
+
+macro_rules! capabilities {
+    ($isa:ty) => {
+        impl Registers for $isa {
+            type Register = Register;
+            type RegisterSet = RegisterSet;
+
+            #[inline]
+            fn register_accesses(
+                &self,
+                cx: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+            ) -> impl Iterator<Item = RegisterAccess<Register>> {
+                i.registers(cx.it_condition(address))
+            }
+        }
+
+        impl Memory for $isa {
+            #[inline]
+            fn memory_accesses(
+                &self,
+                cx: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+            ) -> impl Iterator<Item = MemoryAccess<Register>> {
+                i.memory(cx.it_condition(address), address).into_iter()
+            }
+        }
+
+        impl Operands for $isa {
+            #[inline]
+            fn operands(
+                &self,
+                cx: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+            ) -> impl Iterator<Item = Operand<Register>> {
+                i.common_operands(cx.it_condition(address), address)
+            }
+        }
+
+        impl Assignments for $isa {
+            #[inline]
+            fn assignments(
+                &self,
+                cx: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+            ) -> impl Iterator<Item = Assignment<Register>> {
+                i.computes(cx.it_condition(address), address)
+            }
+
+            #[inline]
+            fn possible_assignments(
+                &self,
+                _: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+            ) -> impl Iterator<Item = Assignment<Register>> {
+                i.computes_if_run(address)
+            }
+        }
+
+        impl Format for $isa {
+            type Syntax = Syntax;
+
+            /// The text as a [`TokenKind::Mnemonic`] token and
+            /// [`TokenKind::Text`] (the formatter doesn't yet say what its
+            /// pieces are, nor name addresses).
+            fn format<S: TokenSink + ?Sized, N: Names + ?Sized>(
+                &self,
+                cx: &Context,
+                i: &EncodedInstruction,
+                address: u64,
+                _: Syntax,
+                _: &N,
+                out: &mut S,
+            ) {
+                let mut text = String::new();
+                let it = cx.it_condition(address).map(Condition::bits);
+                let address = address & !1;
+                format_in_it(i, address, Targets::Addresses, it, &mut text);
+                let (mnemonic, rest) = text.split_once(' ').unwrap_or((&text, ""));
+                out.token(TokenKind::Mnemonic, mnemonic);
+                if !rest.is_empty() {
+                    out.token(TokenKind::Text, " ");
+                    out.token(TokenKind::Text, rest);
+                }
+            }
+        }
+    };
+}
+
+capabilities!(A32);
+capabilities!(T32);

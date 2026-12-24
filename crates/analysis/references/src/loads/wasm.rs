@@ -206,7 +206,12 @@ impl<'data> Module<'data> {
                         *stack.get(stack.len().checked_sub(up)?)?
                     };
                     let arguments = std::array::from_fn(argument);
-                    out.sites.push(Site { at, to, arguments });
+                    out.sites.push(Site {
+                        at,
+                        to,
+                        arguments,
+                        base: None,
+                    });
                     match taken.and_then(|n| stack.len().checked_sub(n)) {
                         Some(left) => stack.truncate(left),
                         None => stack.clear(),

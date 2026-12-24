@@ -9,6 +9,7 @@ use turbonop_isa::{
 };
 
 use crate::access::{Effects, Register};
+use crate::access_size::access_size;
 use crate::operand::{AddressingMode, MemoryOperand, OperandKind, ShiftKind};
 use crate::{EncodedInstruction, Opcode, opcodes};
 
@@ -127,25 +128,25 @@ impl EncodedInstruction {
     }
 
     /// Every access of memory it (at `address`) makes: its memory
-    /// operands', and a literal load's (`ldr x0, <label>`). Sizes aren't
-    /// known yet (`None`): they come from the architecture's decode
-    /// pseudocode, which the tables don't have.
+    /// operands', and a literal load's (`ldr x0, <label>`). SVE's and SME's
+    /// sizes are none: the processor chooses its vectors' length.
     pub fn memory_accesses(
         &self,
         address: u64,
     ) -> impl Iterator<Item = MemoryAccess<Register>> + use<> {
         let at = self.at(address);
+        let size = access_size(self.word());
         // (A load from a label is a literal's: PC-relative.)
         let literal = (self.reads_memory() && !self.effects().contains(Effects::BRANCH))
             .then(|| at.label())
             .flatten()
             .map(|t| {
                 #[allow(clippy::cast_possible_wrap)] // An address's bits.
-                MemoryAccess::new(AccessKind::READ, Base::Pc, t as i64, None)
+                MemoryAccess::new(AccessKind::READ, Base::Pc, t as i64, size)
             });
         at.memory_operands()
-            .filter_map(|o| match o.kind {
-                OperandKind::Memory(m) => Some(memory(&m, o.access)),
+            .filter_map(move |o| match o.kind {
+                OperandKind::Memory(m) => Some(memory(&m, o.access, size)),
                 _ => None,
             })
             .chain(literal)
@@ -161,6 +162,7 @@ impl EncodedInstruction {
     fn common_operands(&self, address: u64) -> impl Iterator<Item = IsaOperand<Register>> + use<> {
         let e = self.effects();
         let ops = self.detailed_operands(address);
+        let size = access_size(self.word());
         let mut out = [None; 4 * crate::MAX_OPERANDS];
         let mut n = 0;
         let mut push = |o| {
@@ -183,10 +185,10 @@ impl EncodedInstruction {
                 }
                 #[allow(clippy::cast_possible_wrap)] // An address's bits.
                 OperandKind::Label(t) if e.contains(Effects::LOAD) => push(IsaOperand::Memory(
-                    MemoryAccess::new(AccessKind::READ, Base::Pc, t as i64, None),
+                    MemoryAccess::new(AccessKind::READ, Base::Pc, t as i64, size),
                 )),
                 OperandKind::Label(t) => push(IsaOperand::Address(t)),
-                OperandKind::Memory(m) => push(IsaOperand::Memory(memory(&m, o.access))),
+                OperandKind::Memory(m) => push(IsaOperand::Memory(memory(&m, o.access, size))),
                 _ => push(IsaOperand::Other),
             }
         }
@@ -194,9 +196,8 @@ impl EncodedInstruction {
     }
 }
 
-/// A memory operand as an access (its size not known: see
-/// [`EncodedInstruction::memory_accesses`]).
-fn memory(m: &MemoryOperand, a: AccessKind) -> MemoryAccess<Register> {
+/// A memory operand as an access, of `size` bytes.
+fn memory(m: &MemoryOperand, a: AccessKind, size: Option<u32>) -> MemoryAccess<Register> {
     let index = |r: Register| Index {
         register: r,
         extend: match m.index_shift.map(|s| s.0) {
@@ -227,7 +228,7 @@ fn memory(m: &MemoryOperand, a: AccessKind) -> MemoryAccess<Register> {
                 None => Offset::Immediate(m.displacement),
             }),
         },
-        size: None,
+        size,
         vector_length_units: m.vector_length_units,
         memory: 0,
         implicit: false,

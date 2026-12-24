@@ -112,8 +112,8 @@ pub(crate) fn function<'d>(
     Ok(turbonop_listing::disasm::Function {
         name: shown,
         isa: arch,
-        // (No symbol says which instruction set: the first instruction's.)
-        thumb: image.is_thumb(),
+        // (As the image's symbols, or its first instruction, say.)
+        thumb: turbonop_image::ThumbCode::of(&image).at(start),
         data: None,
         address: start,
         code,

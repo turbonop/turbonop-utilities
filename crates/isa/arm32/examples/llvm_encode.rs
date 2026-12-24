@@ -308,7 +308,8 @@ fn decode(bytes: &[u8], thumb: bool) -> Option<EncodedInstruction> {
     if thumb {
         T32.decode(&Context::new(), bytes, PLACE).ok()
     } else {
-        A32.decode(&(), bytes, PLACE).ok()
+        A32.decode(&turbonop_arm32::Context::new(), bytes, PLACE)
+            .ok()
     }
 }
 
@@ -344,10 +345,17 @@ fn line(word: u32, thumb: bool) -> Option<Line> {
         T32.encode(&cx, &m, PLACE, &Numeric, &mut out, |_| {})
             .ok()?
     } else {
-        let mut m = A32.machine_instruction(&(), &i, PLACE, &Numeric);
+        let mut m = A32.machine_instruction(&turbonop_arm32::Context::new(), &i, PLACE, &Numeric);
         m.set_encoding(Encoding::default());
-        A32.encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
-            .ok()?
+        A32.encode(
+            &turbonop_arm32::Context::new(),
+            &m,
+            PLACE,
+            &Numeric,
+            &mut out,
+            |_| {},
+        )
+        .ok()?
     };
     Some(Line {
         word,

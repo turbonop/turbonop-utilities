@@ -88,6 +88,7 @@ mod macho;
 mod pe;
 mod section;
 mod symbols;
+mod thumb;
 mod view;
 mod wasm;
 
@@ -110,6 +111,7 @@ pub use pe::coff_section_flags;
 pub use pe::{CoffObject, PeImage};
 pub use section::{Section, SectionFlags};
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
+pub use thumb::ThumbCode;
 pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,
@@ -285,15 +287,31 @@ impl<'data> AnyImage<'data> {
             }
     }
 
+    /// Whether the image's data holds pointers that `slots` (its own:
+    /// [`ImageView::pointer_slots`]) doesn't say: one linked at its address,
+    /// whose linker resolved them in place. (Of an ELF program that is, the
+    /// loader still fills in what other modules define.)
+    pub fn holds_pointers_in_place(&self, slots: &[PointerSlot]) -> bool {
+        slots.is_empty()
+            || self
+                .elf()
+                .is_some_and(|e| e.header().kind == turbonop_elf::FileType::Executable)
+    }
+
     /// Whether 32-bit ARM code that no symbol says the encoding of is taken
     /// to be Thumb's (T32), not A32: Windows's always is; an ELF image's is
     /// if its entry point is, or, with none (a library), if most of the
-    /// functions it exports are.
+    /// functions it exports are; a Mach-O image's, if most of its functions
+    /// are.
     pub fn is_thumb(&self) -> bool {
         if self.arch() != Arch::Arm {
             return false;
         }
         let Some(elf) = self.elf() else {
+            if let Some(m) = self.macho_image() {
+                let starts = m.function_starts();
+                return 2 * starts.iter().filter(|&&a| a & 1 != 0).count() > starts.len();
+            }
             return self.coff().is_some();
         };
         match elf.header().entry {

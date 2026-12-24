@@ -161,6 +161,8 @@ pub struct Xref {
     pub native: Option<Arch>,
     /// How its code is read (its words' byte order, MIPS's flags).
     pub mode: turbonop_isa_code::Mode,
+    /// Which of its code is 32-bit ARM's T32.
+    pub thumb: turbonop_image::ThumbCode,
     pub graph: Graph,
     /// Each node's name (its first symbol's, or a group's in brackets).
     pub names: Vec<String>,
@@ -217,6 +219,24 @@ impl Xref {
     pub fn arch_of(&self, n: u32) -> Arch {
         let is_native = self.kinds.get(n as usize) == Some(&Some(SymbolKind::NativeCode));
         self.native.filter(|_| is_native).unwrap_or(self.arch)
+    }
+
+    /// Whether the code at `address` is 32-bit ARM's T32: what the image
+    /// says, and a .NET image's native code for that machine, all of it.
+    pub fn is_thumb(&self, address: u64) -> bool {
+        match self.native {
+            Some(Arch::Arm) => {
+                let node = self.graph.node_at(address);
+                node.is_some_and(|n| self.arch_of(n) == Arch::Arm)
+            }
+            _ => self.thumb.at(address),
+        }
+    }
+
+    /// `address`, its low bit set if the code there is 32-bit ARM's T32, as
+    /// what decodes it expects.
+    pub fn code_entry(&self, address: u64) -> u64 {
+        address | u64::from(self.is_thumb(address))
     }
 
     /// Every node's index.
@@ -782,6 +802,7 @@ fn finish(
         arch,
         native: None,
         mode,
+        thumb: turbonop_image::ThumbCode::default(),
         graph,
         names,
         aliases,
@@ -828,6 +849,7 @@ pub fn build(
     } else {
         return Err(Error::Format);
     };
+    x.thumb = turbonop_image::ThumbCode::of(image);
     x.unknown = unknown(image, &x);
     Ok(x)
 }
@@ -854,7 +876,8 @@ fn unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref) -> Option<Unknown> {
 /// symbols' nodes (with unlabeled data where pointers are), their code's
 /// references, and the pointers the image's slots hold. The builder, the
 /// nodes' names, and the slots. `in_place`: of an image whose linker
-/// resolved every address in place (one with no slots), what address a word
+/// resolved its own addresses in place (see
+/// [`turbonop_image::AnyImage::holds_pointers_in_place`]), what address a word
 /// of its data is ([`data_words`]).
 fn common(
     image: &turbonop_image::AnyImage<'_>,
@@ -873,7 +896,15 @@ fn common(
     let slots = image.pointer_slots();
     let width = u64::from(arch.pointer_size().unwrap_or(8));
     let words = match in_place {
-        Some(target) if slots.is_empty() => data_words(image, &model.sections, width, target),
+        Some(target) if image.holds_pointers_in_place(&slots) => {
+            let target = |v: u64| {
+                let to = target(v)?;
+                // (T32 code's address, its low bit set.)
+                let thumb = arch == Arch::Arm && to & 1 == 1 && executable(to);
+                Some(to - u64::from(thumb))
+            };
+            data_words(image, &model.sections, width, target)
+        }
         _ => Vec::new(),
     };
     let filled = slots.iter().map(|s| s.address);
@@ -887,12 +918,11 @@ fn common(
     let (mut b, mut infos) = builder(nodes);
     b.mode(turbonop_listing::disasm::code_mode(image));
     if arch == Arch::Arm {
-        const EF_ARM_BE8: u32 = 0x0080_0000;
-        let big = image.endian() == turbonop_core::Endian::Big
-            && image
-                .elf()
-                .is_some_and(|e| e.header().flags & EF_ARM_BE8 == 0);
-        b.a32(a32_functions(image, b.nodes()), big);
+        let thumb = turbonop_image::ThumbCode::of(image);
+        let nodes = b.nodes().iter();
+        let a32 = nodes.filter(|n| n.code && !thumb.at(n.start));
+        let a32 = a32.map(|n| n.start).collect();
+        b.a32(a32);
     }
     // (What refers into a table is said of the address it refers to, if every
     // address is asked about.)
@@ -994,33 +1024,6 @@ fn vtable_starts(
             b.begins(at, start);
         }
     }
-}
-
-/// Which of a 32-bit ARM ELF image's `nodes` (by start) are A32 code: a
-/// function's symbol says by its address's low bit (set for T32). Where no
-/// symbol says, as the program's first instruction is.
-fn a32_functions(image: &turbonop_image::AnyImage<'_>, nodes: &[Node]) -> turbonop_hash::Set<u64> {
-    let Some(elf) = image.elf() else {
-        return turbonop_hash::Set::default();
-    };
-    let mut set: rustc_hash::FxHashMap<u64, bool> = rustc_hash::FxHashMap::default();
-    for table in elf
-        .sections()
-        .iter()
-        .filter(|s| s.kind == SectionType::SYMTAB || s.kind == SectionType::DYNSYM)
-    {
-        for s in elf.symbols_in(table) {
-            if s.kind == turbonop_elf::SymbolType::FUNC {
-                set.insert(s.value & !1, s.value & 1 == 0);
-            }
-        }
-    }
-    let otherwise = !image.is_thumb();
-    nodes
-        .iter()
-        .filter(|n| n.code && set.get(&n.start).copied().unwrap_or(otherwise))
-        .map(|n| n.start)
-        .collect()
 }
 
 /// An ELF image's GOT entries (`.got`'s and `.got2`'s words), each one's target (its

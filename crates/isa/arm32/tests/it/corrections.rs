@@ -191,11 +191,12 @@ fn encodings(set: Set, word: u32) -> (Vec<u8>, Vec<u8>) {
     let mut out = [0u8; 4];
     let canonical = match set {
         Set::A32 => {
-            testing::exact(&A32, &(), &held, PLACE).unwrap_or_else(|e| panic!("{word:08x}: {e}"));
-            let i = A32.decode(&(), &held, PLACE).unwrap();
-            let mut m = A32.machine_instruction(&(), &i, PLACE, &Numeric);
+            testing::exact(&A32, &Context::new(), &held, PLACE)
+                .unwrap_or_else(|e| panic!("{word:08x}: {e}"));
+            let i = A32.decode(&Context::new(), &held, PLACE).unwrap();
+            let mut m = A32.machine_instruction(&Context::new(), &i, PLACE, &Numeric);
             m.set_encoding(Encoding::default());
-            A32.encode(&(), &m, PLACE, &Numeric, &mut out, |_| {})
+            A32.encode(&Context::new(), &m, PLACE, &Numeric, &mut out, |_| {})
                 .unwrap_or_else(|e| panic!("{word:08x}: {e}"));
             out.to_vec()
         }

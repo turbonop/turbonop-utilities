@@ -77,7 +77,7 @@ Each tool is released on its own, with tags named for it
 | `crates/symbols/pdb` (`turbonop-pdb`) | The PDB container: MSF, info, DBI, TPI/IPI with their hash streams, publics and globals, module streams |
 | `crates/symbols/symbol-server` (`turbonop-symbol-server`) | Files from symbol servers (Microsoft's layout) and debuginfod: images and their debug information, fetched many at once, checked, and kept in a symbol cache |
 | `crates/symbols/symbolize` (`turbonop-symbolize`) | Finding an image's symbols and the function at an address, for traces and dumps |
-| `crates/isa/arm32` (`turbonop-arm32`) | AArch32 (A32 and T32) instruction decoder |
+| `crates/isa/arm32` (`turbonop-arm32`) | AArch32 (A32 and T32) instruction decoder and encoder, and what each instruction reads, writes, and computes |
 | `crates/isa/riscv` (`turbonop-riscv`) | RISC-V instruction decoder (RV32 and RV64, the standard extensions: compressed, vector, crypto, ...), from LLVM's TableGen records, written as LLVM writes it |
 | `crates/isa/loongarch` (`turbonop-loongarch`) | LoongArch instruction decoder (LA32 and LA64; FP, LSX, LASX, LVZ, LBT), from LLVM's TableGen records, written as LLVM writes it |
 | `crates/isa/powerpc` (`turbonop-powerpc`) | PowerPC instruction decoder (32- and 64-bit, big- and little-endian; Altivec, VSX, ISA 3.1's prefixed instructions, MMA), from LLVM's TableGen records, written as llvm-objdump writes it |

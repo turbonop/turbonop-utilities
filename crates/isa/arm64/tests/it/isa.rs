@@ -132,7 +132,7 @@ fn memory(word: u32) -> Vec<MemoryAccess<Register>> {
 
 #[test]
 fn memory_accesses() {
-    let at = |base, displacement| MemoryAccess::new(Access::READ, base, displacement, None);
+    let at = |base, displacement| MemoryAccess::new(Access::READ, base, displacement, Some(8));
     // ldr x0, [x1, #8]
     assert_eq!(memory(0xf940_0420), [at(Base::Register(Register::X(1)), 8)]);
     // ldr x0, [x1], #8: at x1, which is then advanced.

@@ -33,7 +33,8 @@ pub struct Response {
     pub path: String,
     /// Its format: `pe`, `elf`, `macho`, or `wasm`.
     pub format: &'static str,
-    /// The mitigations: each on, off, or not applicable, with why.
+    /// The mitigations: each on, off, not applicable, or, where the image
+    /// doesn't show it, not known, with why.
     pub checks: Vec<Check>,
     /// What it was built with, if asked for, and if it says any of it.
     #[serde(skip_serializing_if = "Option::is_none")]

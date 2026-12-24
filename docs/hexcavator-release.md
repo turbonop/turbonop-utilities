@@ -54,7 +54,7 @@ subject, not into one large core crate, which would only move the lump.
 
 | Crate | Where | What |
 | --- | --- | --- |
-| `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
+| `turbonop-hardening` | `crates/analysis` | `security` (each mitigation on, off, or not known, by what the image shows), and the audit of compilers' options (done) |
 | `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) (done) |

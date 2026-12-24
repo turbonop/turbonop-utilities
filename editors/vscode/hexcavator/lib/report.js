@@ -151,7 +151,16 @@ function report(what) {
     ...(list(what.more).length ? { more: list(what.more) } : {}),
     ...(base && list(what.moreBases).length ? { moreBases: list(what.moreBases) } : {}),
     ...(given.length ? { given: Object.fromEntries(given) } : {}),
+    // (A link's: how it is shown at first.)
+    ...(what.view ? { view: viewOf(what.view) } : {}),
   };
 }
 
-module.exports = { USUAL, PLAIN, GIVEN, configText, customSource, kept, reportArgs, tableArgs, namesArgs, addressesArgs, commandArgs, listArgs, previewArgs, known, report };
+/** How a link says a report is shown: its levels (undefined: those it would have), its filter, and whether as if stripped. */
+function viewOf(view) {
+  const v = view || {};
+  const sources = (Array.isArray(v.sources) ? v.sources : []).filter(isName);
+  return { sources: sources.length ? sources : undefined, filter: isText(v.filter) ? v.filter : "", stripped: v.stripped === true };
+}
+
+module.exports = { viewOf, USUAL, PLAIN, GIVEN, configText, customSource, kept, reportArgs, tableArgs, namesArgs, addressesArgs, commandArgs, listArgs, previewArgs, known, report };

@@ -33,6 +33,10 @@ pub struct Response {
     pub note: Option<String>,
     /// Whether there is any Rust in the program.
     pub rust: bool,
+    /// If nothing names its functions, so that nothing more is known of
+    /// them: the Rust source file's path that shows there is Rust in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unnamed: Option<String>,
     /// All of it.
     pub size: u64,
     /// The functions that do nothing but panic.
@@ -151,6 +155,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mut out = Response {
         note: crate::session::note(&opened),
         rust: rust.crates.is_rust(),
+        unnamed: None,
         size: 0,
         functions: Count::default(),
         calls: 0,
@@ -166,6 +171,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         only: Vec::new(),
     };
     if !out.rust {
+        out.unnamed = rust::source_path(&program);
+        out.rust = out.unnamed.is_some();
         return Ok(out);
     }
     session.check()?;

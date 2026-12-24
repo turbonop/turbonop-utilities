@@ -374,11 +374,19 @@ impl<'data> PdbInfo<'data> {
         Ok(None)
     }
 
+    /// See [`crate::DebugInfo::prepare`].
+    pub(crate) fn prepare(&self) {
+        if let Ok(types) = self.pdb.types() {
+            types.build_offsets();
+        }
+    }
+
     /// Which kinds of thing its modules and type stream hold.
     pub fn recorded(&self) -> crate::Recorded {
         let types = self.pdb.types().is_ok_and(|t| !t.is_empty());
         let mut out = crate::Recorded {
             types,
+            overriding: types,
             ..crate::Recorded::default()
         };
         if let Ok(dbi) = self.pdb.dbi() {

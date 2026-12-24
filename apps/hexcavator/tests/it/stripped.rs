@@ -126,6 +126,13 @@ fn strip_wasm(data: &[u8]) -> Vec<u8> {
 
 /// What a command writes: its standard output and error.
 fn run(args: &[&str]) -> (String, String) {
+    let (out, err, status) = answer(args);
+    assert_eq!(status, Some(0), "{args:?}: {err}");
+    (out, err)
+}
+
+/// What a command writes, and its exit status.
+fn answer(args: &[&str]) -> (String, String, Option<i32>) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args(args)
         // (Nothing found on this machine changes what is said.)
@@ -134,9 +141,8 @@ fn run(args: &[&str]) -> (String, String) {
         .output()
         .unwrap();
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(out.status.success(), "{args:?}: {stderr}");
     let stdout = String::from_utf8(out.stdout).unwrap().replace('\r', "");
-    (stdout, stderr)
+    (stdout, stderr, out.status.code())
 }
 
 /// A function: its kind, name, and size.
@@ -441,5 +447,356 @@ fn a_name_not_found_says_there_is_no_debug_information() {
             text.contains("no debug information found"),
             "{command}: {text}"
         );
+    }
+}
+
+/// An ELF image without its section headers (and so with no symbols or
+/// debug information).
+fn without_section_headers(name: &str) -> Vec<u8> {
+    let mut data = std::fs::read(testdata(name)).unwrap();
+    assert_eq!(data[4], 2, "{name}: a 64-bit one");
+    data[0x28..0x30].fill(0);
+    data[0x3C..0x40].fill(0);
+    data
+}
+
+/// An ELF image whose section headers are gone is read by its program
+/// headers and dynamic section: its functions are where they were, and what
+/// the loader patches is still said.
+#[test]
+fn an_image_without_section_headers() {
+    let dir = Stripped::new("headers");
+    for name in ["four-formats/shop.elf", "rust/shop-x86_64-linux"] {
+        let path = dir.0.join("bare.elf");
+        std::fs::write(&path, without_section_headers(name)).unwrap();
+        let image = path.to_str().unwrap();
+        let args = ["symbols", "--json", image, "select kind, rva, vm"];
+        let rows: Value = serde_json::from_str(&run(&args).0).unwrap();
+        let rows = rows.get("rows").unwrap_or(&rows).as_array().unwrap();
+        let found: Vec<(String, u64)> = rows
+            .iter()
+            .filter(|r| r["kind"] == "inferred")
+            .map(|r| (r["rva"].to_string(), r["vm"].as_u64().unwrap()))
+            .collect();
+        assert!(!found.is_empty(), "{name}");
+        let known = functions(&dir.image(name), None);
+        for (at, size) in &known.iter().map(|(a, f)| (a, f.size)).collect::<Vec<_>>() {
+            let same = |f: &&(String, u64)| f.0 == **at && f.1 == *size;
+            assert!(found.iter().any(|f| same(&f)), "{name}: {at} {size}");
+        }
+        let (relocations, _) = run(&["relocations", image]);
+        // (The Rust one is linked at a fixed address.)
+        let none = relocations.contains("patches nothing");
+        assert_eq!(none, name.starts_with("rust"), "{relocations}");
+    }
+}
+
+/// What findings can't be told without debug information is said not to be
+/// known: it isn't none. With a symbol table, templates' families are.
+#[test]
+fn findings_not_known_are_said_to_be() {
+    let dir = Stripped::new("findings");
+    for format in ["exe", "elf", "wasm"] {
+        let path = dir.image(&format!("four-formats/shop.{format}"));
+        let args = ["findings", "--json", path.to_str().unwrap()];
+        let (out, _) = run(&args);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        for kind in ["duplicate_data", "template_families", "wasteful_virtuals"] {
+            assert_eq!(v[kind]["known"], false, "{format}: {kind}");
+        }
+        assert!(v["note"].is_string(), "{format}");
+        let (text, _) = run(&["findings", path.to_str().unwrap()]);
+        assert_eq!(text.matches("not known").count(), 3, "{format}: {text}");
+        // The same of two builds: not compared, rather than the same.
+        let image = path.to_str().unwrap();
+        let (text, _) = run(&["findings", image, "--", image]);
+        assert_eq!(text.matches("not compared").count(), 3, "{format}: {text}");
+    }
+    let path = dir.0.join("symbols.elf");
+    std::fs::write(&path, without_debug_sections("four-formats/shop.elf")).unwrap();
+    let args = ["findings", "--json", path.to_str().unwrap()];
+    let v: Value = serde_json::from_str(&run(&args).0).unwrap();
+    let families = &v["template_families"];
+    assert_eq!(families["known"], true, "{families}");
+    let names: Vec<&str> = families["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["family"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"shop::largest<>"), "{names:?}");
+}
+
+/// An ELF image with its symbol table, but no debug information.
+fn without_debug_sections(name: &str) -> Vec<u8> {
+    let data = std::fs::read(testdata(name)).unwrap();
+    let mut out = strip_elf(data.clone());
+    // (The symbol table's header, back.)
+    let table = number::<8>(&data, 0x28, false);
+    for header in (0..number::<2>(&data, 0x3C, false)).map(|i| table + i * 0x40) {
+        if number::<4>(&data, header + 4, false) == 2 {
+            out[header..header + 0x40].copy_from_slice(&data[header..header + 0x40]);
+        }
+    }
+    out
+}
+
+/// An address of a stripped image is in the function found there, said to
+/// be inferred.
+#[test]
+fn addresses_are_in_inferred_functions() {
+    let dir = Stripped::new("symbolize");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let path = dir.image(&format!("four-formats/shop.{format}"));
+        let image = path.to_str().unwrap();
+        let args = ["symbols", "--json", image, "select kind, name, rva, vm"];
+        let rows: Value = serde_json::from_str(&run(&args).0).unwrap();
+        let rows = rows.get("rows").unwrap_or(&rows).as_array().unwrap();
+        let f = rows
+            .iter()
+            .filter(|r| r["kind"] == "inferred")
+            .max_by_key(|r| r["vm"].as_u64())
+            .unwrap();
+        // (As the image's tools have it: at its preferred base.)
+        let base = match format {
+            "exe" => 0x1_4000_0000,
+            _ => 0,
+        };
+        let at = format!("{:#x}", base + f["rva"].as_u64().unwrap() + 3);
+        let name = f["name"].as_str().unwrap();
+        let (text, _) = run(&["symbolize", image, &at]);
+        assert!(text.contains(&format!("{name}+0x3")), "{format}: {text}");
+        assert!(text.contains("inferred"), "{format}: {text}");
+        let (json, _) = run(&["symbolize", "--json", image, &at]);
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(v[0]["frames"][0]["inferred"], true, "{format}: {v}");
+    }
+    // (One a Mach-O image exports: its name is in its trie only.)
+    let image = dir.0.join("shop.macho");
+    let (text, _) = run(&["symbolize", image.to_str().unwrap(), "0x100000685"]);
+    assert!(text.contains("run+0x5"), "{text}");
+    assert!(!text.contains("inferred"), "{text}");
+}
+
+/// Two builds with no names: functions are paired by their code, and none
+/// is said to be changed or renamed for the address it is called by.
+#[test]
+fn nameless_functions_are_paired_by_their_code() {
+    let dir = Stripped::new("diff");
+    for format in ["exe", "elf", "wasm"] {
+        let new = dir.image(&format!("four-formats/shop-v2.{format}"));
+        let old = dir.image(&format!("four-formats/shop.{format}"));
+        let (new, old) = (new.to_str().unwrap(), old.to_str().unwrap());
+        let args = ["diff", "--functions", "--json", new, "--", old];
+        let (out, err, _) = answer(&args);
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("{e}: {err}"));
+        assert!(v["unchanged"].as_u64().unwrap() > 0, "{format}: {v}");
+        for kind in ["changed", "renamed"] {
+            let sub = |f: &Value| f["new"].as_str().is_some_and(|n| n.starts_with("sub_"));
+            let list = v[kind].as_array().unwrap();
+            assert!(!list.iter().any(sub), "{format}: {kind}: {list:?}");
+        }
+        let args = ["diff", "--functions", "--json", old, "--", old];
+        let v: Value = serde_json::from_str(&run(&args).0).unwrap();
+        for kind in ["changed", "renamed", "added", "removed"] {
+            let list = v[kind].as_array().unwrap();
+            assert!(list.is_empty(), "{format}: {kind}: {list:?}");
+        }
+    }
+}
+
+/// What isn't known without names is said: a class's table with no type
+/// information, a module's constructors, a program's main.
+#[test]
+fn what_is_not_known_is_said() {
+    let dir = Stripped::new("unknown");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let path = dir.image(&format!("four-formats/shop.{format}"));
+        let (text, _) = run(&["vtables", path.to_str().unwrap()]);
+        assert!(text.contains("there may be others"), "{format}: {text}");
+        let whole = testdata(&format!("four-formats/shop.{format}"));
+        if format != "macho" {
+            let (text, _) = run(&["vtables", whole.to_str().unwrap()]);
+            assert!(!text.contains("may be others"), "{format}: {text}");
+            let (text, _) = run(&["init", whole.to_str().unwrap()]);
+            assert!(!text.contains("Not known"), "{format}: {text}");
+            let (text, _) = run(&["init", path.to_str().unwrap()]);
+            assert!(text.contains("Not known"), "{format}: {text}");
+            assert!(!text.contains("Nothing: no"), "{format}: {text}");
+        }
+    }
+}
+
+/// A Rust program with no names is known by its source files' paths, and
+/// what isn't known of it is said.
+#[test]
+fn rust_is_shown_by_its_paths() {
+    let dir = Stripped::new("paths");
+    for name in ["rust/shop-x86_64-linux", "rust/shop-wasm.wasm"] {
+        let image = dir.image(name);
+        for command in ["generics", "panics"] {
+            let (text, _) = run(&[command, image.to_str().unwrap()]);
+            assert!(text.contains("there is Rust in it"), "{command}: {text}");
+            assert!(text.contains("isn't known"), "{command}: {text}");
+        }
+    }
+    let image = dir.image("four-formats/shop.elf");
+    let (text, _) = run(&["generics", image.to_str().unwrap()]);
+    assert!(text.contains("nothing in it shows"), "{text}");
+}
+
+/// What only a dead function refers to in the data beside a vtable leaves
+/// the table whole: nothing it holds is taken to be unreachable that isn't
+/// with the image's names.
+#[test]
+fn a_vtable_is_one_object() {
+    let dir = Stripped::new("tables");
+    let unreachable = |path: &Path| -> std::collections::BTreeSet<String> {
+        let args = ["refs", "--json", "--limit", "0", path.to_str().unwrap()];
+        let v: Value = serde_json::from_str(&run(&args).0).unwrap();
+        v["unreachable"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter(|n| n["code"] == true)
+            .map(|n| n["rva"].as_str().unwrap().to_string())
+            .collect()
+    };
+    for name in ["four-formats/shop.elf", "four-formats/shop.wasm"] {
+        let found = unreachable(&dir.image(name));
+        let known = unreachable(&testdata(name));
+        assert!(found.is_subset(&known), "{name}: {found:?} {known:?}");
+    }
+}
+
+/// A 32-bit ARM image with no symbols is disassembled in the instruction
+/// set it starts in: Thumb's as with its symbols.
+#[test]
+fn thumb_is_disassembled_as_thumb() {
+    let dir = Stripped::new("thumb");
+    for name in [
+        "elf/program-thumb-linux-gnueabihf",
+        "elf/program-arm-linux-gnueabihf",
+    ] {
+        let (all, found) = both(&dir, name, None);
+        let image = dir.image(name);
+        // (Each instruction, without its operands: names differ.)
+        let mnemonics = |path: &Path, function: &str| -> Vec<String> {
+            let (text, _) = run(&["disasm", path.to_str().unwrap(), function]);
+            let line = |l: &str| l.split_whitespace().skip(1).collect::<Vec<_>>().join(" ");
+            let code = text.lines().skip(1).map(line);
+            code.filter_map(|l| {
+                let l = l.split_once(":  ").map_or(l.as_str(), |x| x.1).to_string();
+                l.split_whitespace().next().map(str::to_string)
+            })
+            .take(8)
+            .collect()
+        };
+        for (at, f) in &found {
+            let known = mnemonics(&testdata(name), &all[at].name);
+            assert_eq!(mnemonics(&image, &f.name), known, "{name}: {f:?}");
+            assert!(!known.is_empty(), "{name}: {f:?}");
+        }
+    }
+}
+
+/// What the loader patches, and what is at an address, are named by the
+/// functions the image shows.
+#[test]
+fn inferred_functions_name_addresses() {
+    let stripped = Stripped::new("named");
+    for name in ["four-formats/shop.elf", "four-formats/shop.macho"] {
+        let path = stripped.image(name);
+        let path = path.to_str().unwrap();
+        let (text, _) = run(&["relocations", "-json", path]);
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["symbolsFrom"], "image", "{name}");
+        // (The vtables' functions; a Mach-O image exports most of them, but
+        // for `sides` and `price`, which are inline.)
+        let functions: Vec<&str> = json["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .filter(|n| n.starts_with("sub_"))
+            .collect();
+        assert!(functions.len() >= 2, "{name}: {text}");
+        let address = functions[0].trim_start_matches("sub_");
+        let (text, _) = run(&["at", "-json", path, &format!("0x{address}")]);
+        let json: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["symbols"][0]["name"], functions[0], "{name}: {text}");
+        assert!(json["note"].is_string(), "{name}: {text}");
+    }
+}
+
+/// A function of two stripped builds, by its address: what differs of its
+/// code is disassembled as the image's is, in its byte order and its
+/// instruction set.
+#[test]
+fn a_nameless_function_before_and_after() {
+    use turbonop_image::{AnyImage, ImageView as _};
+    let dir = Stripped::new("two");
+    for name in [
+        "elf/program-arm-linux-gnueabihf",
+        "elf/program-thumb-linux-gnueabihf",
+        "elf/program-mips-linux-gnu",
+        "elf/program-powerpc64-linux-gnu",
+        "elf/program-riscv64-linux-gnu",
+    ] {
+        let (_, found) = both(&dir, name, None);
+        let (at, largest) = found.iter().max_by_key(|(_, f)| f.size).unwrap();
+        let old = dir.image(name);
+        let mut data = std::fs::read(&old).unwrap();
+        let address: u64 = at.parse().unwrap();
+        let offset = AnyImage::parse(&data)
+            .unwrap()
+            .address_to_offset(address)
+            .unwrap();
+        // Its first two words, exchanged.
+        let at = usize::try_from(offset).unwrap();
+        let (first, second) = data[at..at + 8].split_at_mut(4);
+        first.swap_with_slice(second);
+        let new = dir.0.join("changed");
+        std::fs::write(&new, &data).unwrap();
+        let (old, new) = (old.to_str().unwrap(), new.to_str().unwrap());
+        let (text, err) = run(&["about", "-json", new, &largest.name, "--", old]);
+        let json: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{e}: {err}"));
+        assert_eq!(json["state"], "changed", "{name}: {text}");
+        assert_eq!(json["notes"].as_array().unwrap().len(), 2, "{name}");
+        // Each instruction of the old build that isn't in the new is one
+        // of those it is disassembled to.
+        let (listing, _) = run(&["disasm", old, &largest.name]);
+        let lines = json["code"]["listing"]["lines"].as_array().unwrap();
+        let mut removed = 0;
+        for line in lines.iter().filter(|l| l[0] == "-") {
+            let text = line[1].as_str().unwrap();
+            let mnemonic = text.split_whitespace().next().unwrap();
+            assert!(
+                listing.contains(mnemonic),
+                "{name}: {text}:
+{listing}"
+            );
+            removed += 1;
+        }
+        assert!(removed > 0, "{name}: {text}");
+    }
+}
+
+/// Functions of the same code are told without a name: `waste` has three
+/// copies of a template's, and two of another (waste.h).
+#[test]
+fn identical_functions_are_told_by_their_code() {
+    let dir = Stripped::new("fold");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let path = dir.image(&format!("four-formats/waste.{format}"));
+        let (text, err) = run(&["recommend", path.to_str().unwrap()]);
+        assert!(
+            text.contains("2 groups of identical functions aren't folded"),
+            "{format}: {text}{err}"
+        );
+        for copies in ["(3 copies)", "(2 copies)"] {
+            assert!(text.contains(copies), "{format}: {text}");
+        }
+        assert!(text.contains("No debug information: only"), "{format}");
     }
 }

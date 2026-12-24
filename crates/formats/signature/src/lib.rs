@@ -37,6 +37,12 @@
 //!   of "abc"; requirements as `codesign -d -r-` writes them
 //!   (`identifier_and_anchor`); every bundled root parses and signs itself
 //!   (`every_bundled_root_parses_and_signs_itself`).
+//! - What must not be called valid: `tests/it` (CI): every byte of a
+//!   signature changed, and every place it can be cut; tables that overlap,
+//!   lie elsewhere, or hold more than they say; hashes of too few bytes, or
+//!   of an unknown kind; and certificates and timestamps made there, whose
+//!   signatures check and which prove nothing (issued by one that is no
+//!   authority, or not for that; a time anyone could have stamped).
 //! - Damage: the `der` fuzz target (certificates, CMS SignedData and its
 //!   signers checked, code requirements) and `pe` and `macho` (through
 //!   `hexcavator signature`), their fixed findings replayed by apps/fuzz's

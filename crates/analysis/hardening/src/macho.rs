@@ -7,6 +7,7 @@ pub(super) fn macho_checks(
     image: Option<&turbonop_macho_image::ImageFile<'_>>,
 ) -> Vec<Check> {
     use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
+    use turbonop_macho_image::info::code_flags;
     let mut out = Vec::new();
     let h = m.header();
     let exec = h.filetype == FileType::EXECUTE;
@@ -79,7 +80,7 @@ pub(super) fn macho_checks(
     match image.and_then(turbonop_macho_image::ImageFile::code_signature) {
         Some(sig) => {
             let flags = sig.directory.as_ref().map_or(0, |d| d.flags);
-            let adhoc = flags & 0x2 != 0;
+            let adhoc = flags & code_flags::ADHOC != 0;
             out.push(c(
                 "Code signature",
                 if adhoc { State::Partial } else { State::On },
@@ -98,17 +99,20 @@ pub(super) fn macho_checks(
             ));
             out.push(c(
                 "Hardened runtime",
-                on_off(flags & 0x0001_0000 != 0),
-                if flags & 0x0001_0000 != 0 {
+                on_off(flags & code_flags::RUNTIME != 0),
+                if flags & code_flags::RUNTIME != 0 {
                     "CS_RUNTIME"
                 } else {
                     "no CS_RUNTIME"
                 },
             ));
-            if flags & 0x2000 != 0 {
+            if flags & code_flags::REQUIRE_LV != 0 {
                 out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
             }
-            let ents = image.map(entitlements).unwrap_or_default();
+            let ents = image
+                .and_then(turbonop_macho_image::ImageFile::entitlements)
+                .map(String::from_utf8_lossy)
+                .unwrap_or_default();
             if ents.contains("get-task-allow") {
                 out.push(c(
                     "No get-task-allow",
@@ -180,37 +184,4 @@ pub(super) fn macho_checks(
         },
     ));
     out
-}
-
-/// The entitlements in a Mach-O image's code signature, as text.
-fn entitlements(m: &turbonop_macho_image::ImageFile<'_>) -> String {
-    let Some(sig) = m.code_signature() else {
-        return String::new();
-    };
-    let Some(lc) = m
-        .load_commands()
-        .iter()
-        .find(|l| l.cmd == turbonop_macho::LoadCommandType::CODE_SIGNATURE)
-    else {
-        return String::new();
-    };
-    let Some((off, size)) = m.linkedit_data(lc) else {
-        return String::new();
-    };
-    let data = m.data();
-    let Some(blob) = data.get(off as usize..(off as usize).saturating_add(size as usize)) else {
-        return String::new();
-    };
-    for b in &sig.blobs {
-        if b.magic == turbonop_macho_image::info::CSMAGIC_EMBEDDED_ENTITLEMENTS {
-            let s = b.offset as usize + 8;
-            let e = (b.offset as usize)
-                .saturating_add(b.length as usize)
-                .min(blob.len());
-            if let Some(x) = blob.get(s..e) {
-                return String::from_utf8_lossy(x).into_owned();
-            }
-        }
-    }
-    String::new()
 }

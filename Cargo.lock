@@ -1147,6 +1147,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
+ "turbonop-par",
  "turbonop-pe-image",
  "turbonop-wasm",
 ]
@@ -1279,6 +1280,7 @@ dependencies = [
 name = "turbonop-explore"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "regex",
  "rustc-hash",
  "serde",
@@ -1966,6 +1968,7 @@ dependencies = [
 name = "turbonop-program-model"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "miniz_oxide",
  "rustc-hash",
  "serde",

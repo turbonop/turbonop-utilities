@@ -63,6 +63,9 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             table(&mut out, t, all);
         }
         let _ = writeln!(out, "({} tables)", found.tables.len());
+        if let Some(unknown) = found.unknown {
+            let _ = writeln!(out, "({unknown})");
+        }
         out
     })
 }

@@ -67,11 +67,18 @@ pub struct Findings {
     pub template_families: Families,
     /// Virtual functions that needn't be.
     pub wasteful_virtuals: Virtuals,
+    /// That no debug information was found, and what the answer rests on
+    /// instead, if so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Variables with several copies.
 #[derive(Clone, Debug, Serialize)]
 pub struct Duplicates {
+    /// Whether what was read records them at all: if not, those given are not
+    /// all there are, and none means nothing.
+    pub known: bool,
     /// How many there are (the request limits those given).
     pub count: usize,
     /// The bytes in the file that all copies but one of each take.
@@ -106,13 +113,16 @@ pub struct Duplicate {
 pub struct Copy {
     /// Where it is, from the image's start.
     pub rva: Address,
-    /// The compiland it is of.
-    pub compiland: String,
+    /// The compiland it is of (none is known without debug information).
+    pub compiland: Option<String>,
 }
 
 /// Templates with several instances.
 #[derive(Clone, Debug, Serialize)]
 pub struct Families {
+    /// Whether what was read records them at all: if not, those given are not
+    /// all there are, and none means nothing.
+    pub known: bool,
     /// How many there are (the request limits those given).
     pub count: usize,
     /// Their instances' size, in the file or in memory, whichever is more.
@@ -149,6 +159,9 @@ pub struct Family {
 /// Classes with virtual functions that needn't be.
 #[derive(Clone, Debug, Serialize)]
 pub struct Virtuals {
+    /// Whether what was read records them at all: if not, those given are not
+    /// all there are, and none means nothing.
+    pub known: bool,
     /// How many there are (the request limits those given).
     pub count: usize,
     /// The bytes their tables' needless slots take.
@@ -189,11 +202,17 @@ pub struct Changes {
     pub template_families: Changed,
     /// The bytes needless virtual functions' slots take.
     pub wasteful_virtuals: Changed,
+    /// Each build no debug information was found for, and what the answer
+    /// rests on instead.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// One kind of finding in two builds.
 #[derive(Clone, Debug, Serialize)]
 pub struct Changed {
+    /// Whether what was read of both builds records them at all.
+    pub known: bool,
     /// Its bytes in the base.
     pub base: u64,
     /// Its bytes now.
@@ -242,33 +261,47 @@ fn three_decimals<S: Serializer>(share: &Option<f32>, serializer: S) -> Result<S
 ///
 /// # Errors
 ///
-/// An image that can't be read, or has no debug information.
+/// An image that can't be read.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
-    let opened = session.open(request.image, request.debug)?;
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let new = find(session, &program)?;
     let Some(base) = request.base else {
         let modules = program.debug.compilands().map_err(Error::unread(&opened))?;
-        let compiland = |index: u32| {
-            modules
-                .get(index as usize)
-                .map_or_else(String::new, |m| m.name.clone())
-        };
+        let compiland = |index: u32| modules.get(index as usize).map(|m| m.name.clone());
         let rust = cargo_profile::is_rust_program(&program.debug, program.symbols()?);
         return Ok(Response::Findings(Findings {
             rust,
-            duplicate_data: duplicates(&new.duplicates, request.limit, &compiland),
-            template_families: families(&new.families, request.limit),
-            wasteful_virtuals: virtuals(&new.virtuals, request),
+            duplicate_data: duplicates(&new, request.limit, &compiland),
+            template_families: families(&new, request.limit),
+            wasteful_virtuals: virtuals(&new, request),
+            note: crate::session::note(&opened),
         }));
     };
-    let base = session.open(base.image, base.debug)?;
+    let base = session.open_or_infer(base.image, base.debug)?;
     let old = find(session, &base.program()?)?;
+    let (was, is) = (old.known, new.known);
     let compared = findings::compare(&new, &old, request.com);
     Ok(Response::Changes(Changes {
-        duplicate_data: changed(compared.duplicates, request.limit),
-        template_families: changed(compared.families, request.limit),
-        wasteful_virtuals: changed(compared.virtuals, request.limit),
+        duplicate_data: changed(
+            compared.duplicates,
+            was.duplicates && is.duplicates,
+            request.limit,
+        ),
+        template_families: changed(
+            compared.families,
+            was.families && is.families,
+            request.limit,
+        ),
+        wasteful_virtuals: changed(
+            compared.virtuals,
+            was.virtuals && is.virtuals,
+            request.limit,
+        ),
+        notes: [&opened, &base]
+            .into_iter()
+            .filter_map(crate::session::note)
+            .collect(),
     }))
 }
 
@@ -286,10 +319,11 @@ fn find(session: &Session, program: &Program<'_>) -> Result<Arc<findings::Findin
 }
 
 fn duplicates(
-    all: &[DuplicateData],
+    found: &findings::Findings,
     limit: usize,
-    compiland: &dyn Fn(u32) -> String,
+    compiland: &dyn Fn(u32) -> Option<String>,
 ) -> Duplicates {
+    let all: &[DuplicateData] = &found.duplicates;
     let wasted = all.iter().fold(Size::default(), |sum, d| sum + d.wasted());
     let duplicate = |d: &DuplicateData| Duplicate {
         name: d.name.clone(),
@@ -303,11 +337,12 @@ fn duplicates(
             .iter()
             .map(|&(address, index)| Copy {
                 rva: Address(address),
-                compiland: compiland(index),
+                compiland: index.and_then(compiland),
             })
             .collect(),
     };
     Duplicates {
+        known: found.known.duplicates,
         count: all.len(),
         wasted_file: wasted.file,
         wasted_vm: wasted.vm,
@@ -319,7 +354,8 @@ fn duplicates(
 /// asked for.
 const MAX_FUNCTIONS: usize = 50;
 
-fn families(all: &[TemplateFamily], limit: usize) -> Families {
+fn families(found: &findings::Findings, limit: usize) -> Families {
+    let all: &[TemplateFamily] = &found.families;
     let size = all.iter().fold(Size::default(), |sum, f| sum + f.size);
     let functions = if limit == usize::MAX {
         usize::MAX
@@ -343,17 +379,20 @@ fn families(all: &[TemplateFamily], limit: usize) -> Families {
         function_count: f.functions.len(),
     };
     Families {
+        known: found.known.families,
         count: all.len(),
         size: size.file.max(size.vm),
         items: all.iter().take(limit).map(family).collect(),
     }
 }
 
-fn virtuals(all: &[WastefulVirtual], request: &Request<'_>) -> Virtuals {
+fn virtuals(found: &findings::Findings, request: &Request<'_>) -> Virtuals {
+    let all: &[WastefulVirtual] = &found.virtuals;
     let wasted = |of: &[&WastefulVirtual]| of.iter().map(|v| v.wasted()).sum();
     let com: Vec<&WastefulVirtual> = all.iter().filter(|v| v.com).collect();
     let counted: Vec<&WastefulVirtual> = all.iter().filter(|v| request.com || !v.com).collect();
     Virtuals {
+        known: found.known.virtuals,
         count: counted.len(),
         wasted: wasted(&counted),
         com_count: com.len(),
@@ -373,8 +412,9 @@ fn virtuals(all: &[WastefulVirtual], request: &Request<'_>) -> Virtuals {
     }
 }
 
-fn changed(compared: Compared, limit: usize) -> Changed {
+fn changed(compared: Compared, known: bool, limit: usize) -> Changed {
     Changed {
+        known,
         base: compared.base,
         new: compared.new,
         changed: compared.changes.len(),

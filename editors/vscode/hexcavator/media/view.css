@@ -873,6 +873,10 @@ button.toggle.on {
   font-family: var(--vscode-editor-font-family, monospace);
 }
 
+table.tree td.address {
+  white-space: nowrap;
+}
+
 table.tree td.mangled {
   white-space: nowrap;
   max-width: 0;
@@ -1485,6 +1489,52 @@ table.init td.tname {
   color: var(--vscode-errorForeground);
 }
 
+/* Whether it loads, and what its process gets, in short. */
+.conclusion {
+  flex: none;
+  font-weight: 600;
+  margin: 4px 4px 2px;
+}
+
+.conclusion.fails {
+  color: var(--vscode-errorForeground);
+}
+
+.conclusion.unknown {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.inshort {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0 4px 6px;
+}
+
+.gets.no,
+.gets.inPart,
+.gets.unknown {
+  color: var(--vscode-editorWarning-foreground);
+}
+
+.process {
+  padding: 0 4px 12px;
+}
+
+.process section {
+  margin: 0 0 10px;
+}
+
+.process ul {
+  margin: 2px 0;
+  padding-left: 22px;
+}
+
+.process .later {
+  padding-left: 22px;
+}
+
 .note {
   margin: 0 0 6px;
 }
@@ -1539,6 +1589,23 @@ table.deps td.tname {
   padding: 6px 4px 4px;
 }
 
+/* (Its tables have no bar above them; a library is a line.) */
+.depspage table.rows thead th {
+  top: 0;
+}
+
+table.libraries td {
+  white-space: nowrap;
+}
+
+/* What's imported, beside what's exported. */
+#depdetails .beside {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+  margin-top: 6px;
+}
+
 #depdetails:empty {
   display: none;
 }
@@ -1548,7 +1615,7 @@ table.deps td.tname {
 }
 
 #depdetails table.imports {
-  margin-top: 6px;
+  margin: 0;
 }
 
 label.toggle {
@@ -1579,4 +1646,180 @@ section.owns h3 {
 }
 section.owns p {
   margin: 6px 0;
+}
+
+/* The Symbols page's Sources panel (report-options.js), over the report. */
+#options {
+  max-height: 60vh;
+  overflow: auto;
+  padding: 8px 14px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+}
+
+#options h2 {
+  margin: 0;
+  font-size: 1.1em;
+}
+
+#options h3 {
+  margin: 10px 0 4px;
+  font-size: 1em;
+}
+
+#options h4 {
+  margin: 8px 0 4px;
+  font-weight: normal;
+  color: var(--muted);
+}
+
+#options p {
+  margin: 0 0 6px;
+  color: var(--muted);
+}
+
+#options .parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 32px;
+}
+
+#options .parts > * {
+  flex: 1 1 340px;
+  min-width: 0;
+}
+
+#options .line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+#options .line .spacer {
+  flex: 1;
+}
+
+#options .line input[type="text"] {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+#options input.invalid {
+  outline: 1px solid var(--grows);
+}
+
+#options .path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#options .muted {
+  color: var(--muted);
+}
+
+#options ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#options li.source {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+#options li.source.on {
+  background: var(--hover);
+}
+
+#options li.source label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+}
+
+#options li.source b {
+  white-space: nowrap;
+}
+
+#options li.source .place {
+  display: inline-block;
+  flex: 0 0 1em;
+  text-align: right;
+  color: var(--muted);
+}
+
+#options li.source .about {
+  color: var(--muted);
+}
+
+#options .moves {
+  display: inline-flex;
+  gap: 4px;
+}
+
+button.small {
+  padding: 0 8px;
+}
+
+button.small:disabled {
+  opacity: 0.4;
+}
+
+button.primary {
+  color: var(--vscode-button-foreground, #fff);
+  background: var(--vscode-button-background, #0e639c);
+}
+
+#options .editor {
+  margin-top: 8px;
+}
+
+#options .previewrows {
+  max-height: 36vh;
+  overflow: auto;
+}
+
+/* What went wrong, as hexcavator said it (a regular expression's error points
+   at the place in it, below it). */
+pre.problem,
+.problem pre {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--vscode-errorForeground, var(--grows));
+  font-family: var(--vscode-editor-font-family, monospace);
+}
+
+#problem {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-height: 30vh;
+  overflow: auto;
+  padding: 2px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+#problem pre {
+  flex: 1;
+}
+
+.gchip.more {
+  border-style: dashed;
+}
+
+.gchip.more.open {
+  border-color: var(--focus);
+}
+
+#filterlevel {
+  margin-left: 4px;
 }

@@ -44,6 +44,19 @@ pub struct CodeDirectory<'d> {
     pub exec_segment: Option<(u64, u64, u64)>,
 }
 
+/// A code directory's flags (`CS_*`): those read here.
+pub mod code_flags {
+    /// Signed without an identity.
+    pub const ADHOC: u32 = 0x2;
+    /// Its process loads only libraries of its own team, or Apple's.
+    pub const REQUIRE_LV: u32 = 0x2000;
+    /// The hardened runtime (which asks for library validation too,
+    /// unless an entitlement turns it off).
+    pub const RUNTIME: u32 = 0x1_0000;
+    /// Signed by a linker, ad hoc.
+    pub const LINKER_SIGNED: u32 = 0x2_0000;
+}
+
 /// A code signature: its blobs, and the first code directory's contents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeSignature<'d> {
@@ -91,6 +104,20 @@ impl<'d> crate::ImageFile<'d> {
             out.push(addr);
         }
         out
+    }
+
+    /// The entitlements in the code signature (a property list's XML), if
+    /// there are any.
+    pub fn entitlements(&self) -> Option<&'d [u8]> {
+        let signature = self.linkedit(LoadCommandType::CODE_SIGNATURE)?;
+        let blobs = self.code_signature()?.blobs;
+        let blob = blobs
+            .iter()
+            .find(|b| b.magic == CSMAGIC_EMBEDDED_ENTITLEMENTS)?;
+        let start = blob.offset as usize;
+        let end = start.checked_add(blob.length as usize)?;
+        // (After its magic and length.)
+        signature.get(start.checked_add(8)?..end.min(signature.len()))
     }
 
     /// The code signature, if there is one.

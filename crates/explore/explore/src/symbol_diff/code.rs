@@ -1,6 +1,7 @@
 //! A function's code in two builds.
 
 use serde::{Serialize, Serializer};
+use std::borrow::Cow;
 use turbonop_image::{AnyImage, Arch, ImageView as _, SymbolKind as ImageSymbolKind};
 use turbonop_listing::disasm::{self, Function, Labels};
 use turbonop_listing::linediff::{self, Line};
@@ -250,14 +251,15 @@ fn listing(
     }
     let base = program.image.image_base();
     let names = AddressNames::new(0, program.symbols()?);
-    let mut symbols: Vec<(u64, String)> = program
+    let mut symbols: Vec<(u64, Cow<'_, str>)> = program
         .symbols()?
         .iter()
         .filter(|s| !s.folded)
-        .map(|s| (base.wrapping_add(s.addr), s.name.clone()))
+        .map(|s| (base.wrapping_add(s.addr), Cow::from(s.name.as_str())))
         .collect();
     symbols.sort_by_key(|s| s.0);
     symbols.dedup_by_key(|s| s.0);
+    let elf = program.image.elf();
     let mut out = Vec::new();
     for (i, s) in blocks.iter().enumerate() {
         if i > 0 {
@@ -266,15 +268,17 @@ fn listing(
         let mut f = Function {
             name: s.name.clone(),
             isa: x.arch,
-            // (Windows on ARM: Thumb code only.)
-            thumb: x.arch == Arch::Arm,
+            // (What the image says, where no symbol of its own does.)
+            thumb: program.image.is_thumb(),
             data: None,
             address: base.wrapping_add(s.addr),
             code: code_of(program, s),
             symbols: std::mem::take(&mut symbols),
-            riscv_arch: None,
-            big_endian: false,
-            mips_flags: 0,
+            riscv_arch: elf.and_then(|e| e.riscv_arch().map(str::to_string)),
+            big_endian: program.image.endian() == turbonop_core::Endian::Big,
+            mips_flags: elf
+                .filter(|_| matches!(x.arch, Arch::Mips | Arch::Mips64))
+                .map_or(0, |e| e.header().flags),
         };
         // (What only the image's own symbols and headers say.)
         if program.image.elf().is_some()

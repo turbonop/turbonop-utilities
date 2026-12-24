@@ -587,6 +587,9 @@ pub struct Recorded {
     pub lines: bool,
     /// Types.
     pub types: bool,
+    /// Whether a virtual function overrides a base's, by its kind (a PDB
+    /// says; DWARF, only that it is virtual).
+    pub overriding: bool,
 }
 
 /// What a linker did to functions, as a linked file's DWARF shows it.
@@ -1360,6 +1363,16 @@ impl<'data> DebugInfo<'data> {
         }
     }
 
+    /// Makes what most questions need first (an index of its types or
+    /// entries), for work about to ask several at once: each would make it
+    /// for itself.
+    pub fn prepare(&self) {
+        match self {
+            DebugInfo::Pdb(p) => p.prepare(),
+            DebugInfo::Dwarf(d) => d.prepare(),
+        }
+    }
+
     /// Every inline site, with its code.
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {
@@ -1563,11 +1576,30 @@ impl<'data> DebugInfo<'data> {
         false
     }
 
-    /// Every class definition, with its direct bases and its methods.
+    /// Every class definition, with its direct bases and its methods, as
+    /// the debug information has them (see
+    /// [`DebugInfo::program_classes`] for each just once).
     pub fn classes(&self) -> Result<Vec<Class>> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
+        }
+    }
+
+    /// Whether [`DebugInfo::layouts`] name their parts' types (a PDB's are
+    /// named only in one type's own [`DebugInfo::layout`]).
+    pub fn layouts_name_types(&self) -> bool {
+        matches!(self, DebugInfo::Dwarf(_))
+    }
+
+    /// Every class definition of the program, each once, with its direct
+    /// bases and its methods. (A PDB has one of each already; in DWARF each
+    /// unit has its own copies, and may only declare a base that another
+    /// defines.)
+    pub fn program_classes(&self) -> Result<Vec<Class>> {
+        match self {
+            DebugInfo::Pdb(p) => p.classes(),
+            DebugInfo::Dwarf(d) => d.program_classes(),
         }
     }
 

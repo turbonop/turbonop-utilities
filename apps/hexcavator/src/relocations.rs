@@ -14,8 +14,8 @@ What the loader patches when it loads an image (ELF's dynamic relocations,
 packed RELR ones too; PE's base relocations; Mach-O's rebases and binds),
 and what each costs: its share of the table it's in. By table, by type,
 by the section and the data each patches (the data from the debug
-information's symbols, or else the image's own symbol table), and by
-what each points to.";
+information's symbols, or else the image's own symbols, and the functions
+its unwind data and pointers show), and by what each points to.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -71,7 +71,9 @@ fn text(r: &Response) -> String {
     }
     let by_symbol = match r.symbols_from {
         SymbolsFrom::Debug => "By the data (or code) each patches",
-        SymbolsFrom::Image => "By the data (or code) each patches (the image's symbol table)",
+        SymbolsFrom::Image => {
+            "By the data (or code) each patches (as the image's own symbols name it; a sub_ name is of a function nothing names)"
+        }
     };
     for (title, rows, count) in [
         ("By type", &r.types, r.type_count),

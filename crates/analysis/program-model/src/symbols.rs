@@ -622,7 +622,7 @@ fn with_image_symbols(
                 c_prefix,
             ),
             compiland: None,
-            file_static: false,
+            file_static: s.source == SymbolSource::SymbolTable && !s.global,
         });
     }
     // A Mach-O image's C strings, each a literal of its own in a section

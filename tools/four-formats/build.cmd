@@ -9,6 +9,9 @@ rem and shop-v2.* (-DV2), in which `refund` is new and `scratch` has grown,
 rem to compare with; and with less debug information (ELF, DWARF 5):
 rem   shop-lines.elf      its line tables, and functions inlined into others
 rem                       (-gline-tables-only)
+rem and waste.* (count.cpp, print.cpp: see waste.h), which has what findings
+rem are of; its Mach-O image's debug information is in its objects, which
+rem it names.
 rem shop.elf.map.txt and shop.macho.map.txt are the linkers' maps: which object
 rem each byte is from. LLVM_BIN names LLVM's bin directory.
 setlocal
@@ -25,6 +28,7 @@ set CFLAGS=-O1 -g -std=c++17 -ffreestanding -fno-exceptions -fno-rtti -fno-stack
 call :build shop "" || exit /b 1
 call :build shop-v2 -DV2 || exit /b 1
 call :less shop-lines -gline-tables-only || exit /b 1
+call :waste || exit /b 1
 exit /b 0
 
 :build
@@ -49,4 +53,18 @@ for %%f in (shop shapes) do (
 )
 "%LLVM_BIN%\ld.lld.exe" -pie --no-dynamic-linker --build-id=sha1 -e start %1-shop.elf.o %1-shapes.elf.o -o %1.elf || exit /b 1
 copy /y %1.elf "%OUT%" >nul || exit /b 1
+exit /b 0
+
+:waste
+for %%f in (count print) do (
+  "%LLVM_BIN%\clang++.exe" --target=x86_64-pc-windows-msvc %CFLAGS% -gcodeview -fdebug-compilation-dir=. -c "%~dp0%%f.cpp" -o waste-%%f.obj || exit /b 1
+  "%LLVM_BIN%\clang++.exe" --target=x86_64-linux-gnu -gdwarf-5 -fPIE %CFLAGS% -fdebug-compilation-dir=. -c "%~dp0%%f.cpp" -o waste-%%f.elf.o || exit /b 1
+  "%LLVM_BIN%\clang++.exe" --target=arm64-apple-macos13 %CFLAGS% -fdebug-compilation-dir=. -c "%~dp0%%f.cpp" -o waste-%%f.macho.o || exit /b 1
+  "%LLVM_BIN%\clang++.exe" --target=wasm32 -gdwarf-5 %CFLAGS% -fdebug-compilation-dir=. -c "%~dp0%%f.cpp" -o waste-%%f.wasm.o || exit /b 1
+)
+"%LLVM_BIN%\lld-link.exe" /nologo /Brepro /debug /entry:start /subsystem:console /nodefaultlib /opt:noref /pdbaltpath:%%_PDB%% /out:waste.exe /pdb:waste.pdb waste-count.obj waste-print.obj || exit /b 1
+"%LLVM_BIN%\ld.lld.exe" -pie --no-dynamic-linker --build-id=sha1 -e start waste-count.elf.o waste-print.elf.o -o waste.elf || exit /b 1
+"%LLVM_BIN%\ld64.lld.exe" -arch arm64 -platform_version macos 13.0 13.0 -oso_prefix . -e _start waste-count.macho.o waste-print.macho.o -o waste.macho || exit /b 1
+"%LLVM_BIN%\wasm-ld.exe" --export=start --entry=start waste-count.wasm.o waste-print.wasm.o -o waste.wasm || exit /b 1
+for %%x in (waste.exe waste.pdb waste.elf waste.macho waste-count.macho.o waste-print.macho.o waste.wasm) do copy /y %%x "%OUT%" >nul || exit /b 1
 exit /b 0

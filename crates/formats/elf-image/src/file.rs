@@ -4,8 +4,8 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, Error, ErrorKind, Result, bytes_at, read_at};
 use turbonop_elf::{
-    Class, DynamicTag, Elf, FileType, Header, MAX_ENTRIES, Machine, Note, Relocation, Section,
-    SectionType, SegmentType, Symbol, eh_frame, raw,
+    Class, DynamicTag, Elf, FileType, GnuProperties, Header, MAX_ENTRIES, Machine, Note,
+    Relocation, Section, SectionType, SegmentType, Symbol, eh_frame, raw,
 };
 
 /// A program header (segment), normalized.
@@ -36,8 +36,10 @@ pub struct Dynamic {
 /// locate are read on demand.
 #[derive(Clone, Debug)]
 pub struct ImageFile<'data> {
-    elf: Elf<'data>,
+    pub(crate) elf: Elf<'data>,
     segments: Vec<Segment>,
+    /// See [`ImageFile::sections_inferred`].
+    pub(crate) inferred: bool,
 }
 
 impl<'data> ImageFile<'data> {
@@ -57,7 +59,11 @@ impl<'data> ImageFile<'data> {
             ));
         }
         let segments = read_segments(&elf);
-        Ok(Self { elf, segments })
+        Ok(Self {
+            elf,
+            segments,
+            inferred: false,
+        })
     }
 
     /// The image `elf` is, or, if it is a relocatable object, `elf` back:
@@ -82,7 +88,11 @@ impl<'data> ImageFile<'data> {
             return Err(elf);
         }
         let segments = read_segments(&elf);
-        Ok(Self { elf, segments })
+        Ok(Self {
+            elf,
+            segments,
+            inferred: false,
+        })
     }
 
     /// What it shares with every ELF file: its header, sections, symbols,
@@ -200,6 +210,34 @@ impl<'data> ImageFile<'data> {
                         .build_id_in(bytes_at(self.data(), p.offset, p.filesz).ok()?)
                 })
         })
+    }
+
+    /// The GNU properties, as a loader reads them: from the property
+    /// segment, else the note segments (an image without segments: from
+    /// its note sections).
+    pub fn gnu_properties(&self) -> GnuProperties {
+        let of = |kind: SegmentType| {
+            self.segments()
+                .iter()
+                .filter(|p| p.kind == kind)
+                .filter_map(|p| bytes_at(self.data(), p.offset, p.filesz).ok())
+                .map(|d| self.elf.gnu_properties_in(d))
+                .fold(GnuProperties::default(), GnuProperties::or)
+        };
+        let property = of(SegmentType::GNU_PROPERTY);
+        if property != GnuProperties::default() {
+            return property;
+        }
+        let notes = of(SegmentType::NOTE);
+        if notes == GnuProperties::default() && self.segments().is_empty() {
+            return self.elf.gnu_properties();
+        }
+        notes
+    }
+
+    /// The bytes the segment `p` has in the file (`None`: past its end).
+    pub fn segment_data(&self, p: &Segment) -> Option<&'data [u8]> {
+        bytes_at(self.data(), p.offset, p.filesz).ok()
     }
 
     /// The addresses a relative relocation section (`SHT_RELR`) patches:

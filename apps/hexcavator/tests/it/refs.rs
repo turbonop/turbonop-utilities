@@ -577,7 +577,7 @@ fn recommend_without_debug_information() {
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
         lines[0],
-        "No debug information: only what the image's structure shows (give it with --debug for the rest).",
+        "No debug information: only what the image's structure and code show (give it with --debug for the rest).",
         "{text}"
     );
     assert_eq!(

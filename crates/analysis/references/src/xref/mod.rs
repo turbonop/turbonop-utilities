@@ -796,6 +796,11 @@ fn common(
                 .is_some_and(|e| e.header().flags & EF_ARM_BE8 == 0);
         b.a32(a32_functions(image, b.nodes()), big);
     }
+    if image.coff().is_none() {
+        let filled = slots.iter().filter_map(|s| Some((s.address, s.target?)));
+        let filled: Vec<(u64, u64)> = filled.chain(words.iter().copied()).collect();
+        vtable_starts(&mut b, &infos, image, width, &filled, &executable);
+    }
     got_entries(&mut b, image, model, &slots);
     // (Code's literals: its sections' words.)
     let big = image.endian() == turbonop_core::Endian::Big;
@@ -831,6 +836,63 @@ fn common(
     (b, infos, slots)
 }
 
+/// Where the C++ vtables in unlabeled data begin (as the Itanium ABI has
+/// them: how far the object is from the whole one, zero or a little
+/// negative; its type information, or zero; then its functions), so that
+/// code that takes the address objects point to, the first function's, and
+/// code that takes the table's own (and adds to it) refer to one object.
+/// `filled`: each pointer in data, and where it goes.
+fn vtable_starts(
+    b: &mut Builder,
+    infos: &[Info],
+    image: &turbonop_image::AnyImage<'_>,
+    width: u64,
+    filled: &[(u64, u64)],
+    executable: &dyn Fn(u64) -> bool,
+) {
+    /// The farthest a base is taken to be into an object.
+    const FARTHEST: u64 = 1 << 24;
+    let targets: rustc_hash::FxHashMap<u64, u64> = filled.iter().copied().collect();
+    let big = image.endian() == turbonop_core::Endian::Big;
+    let sections = image.sections();
+    // The number at `at`, sign-extended.
+    let word = |at: u64| -> Option<u64> {
+        let w = file_bytes_in(image, sections, at, width);
+        let fold = |v: u64, x: &u8| v << 8 | u64::from(*x);
+        let v = match w.len() as u64 == width && width <= 8 {
+            true if big => w.iter().fold(0, fold),
+            true => w.iter().rev().fold(0, fold),
+            false => return None,
+        };
+        Some(if width == 4 {
+            i64::from((v as u32).cast_signed()).cast_unsigned()
+        } else {
+            v
+        })
+    };
+    for &(at, to) in filled {
+        let Some(start) = at.checked_sub(2 * width).filter(|_| executable(to)) else {
+            continue;
+        };
+        let Some(n) = b.node_at(at) else { continue };
+        if infos[n as usize].unlabeled.is_none() || b.nodes()[n as usize].start > start {
+            continue;
+        }
+        let offset = word(start).is_some_and(|v| {
+            let back = v.wrapping_neg();
+            back <= FARTHEST && back.is_multiple_of(width)
+        });
+        let info = start + width;
+        let info = match targets.get(&info) {
+            Some(&t) => !executable(t),
+            None => word(info) == Some(0),
+        };
+        if offset && info && !targets.contains_key(&start) {
+            b.begins(at, start);
+        }
+    }
+}
+
 /// Which of a 32-bit ARM ELF image's `nodes` (by start) are A32 code: a
 /// function's symbol says by its address's low bit (set for T32). Where no
 /// symbol says, as the program's first instruction is.
@@ -850,8 +912,7 @@ fn a32_functions(image: &turbonop_image::AnyImage<'_>, nodes: &[Node]) -> turbon
             }
         }
     }
-    let entry = elf.header().entry;
-    let otherwise = entry != 0 && entry & 1 == 0;
+    let otherwise = !image.is_thumb();
     nodes
         .iter()
         .filter(|n| n.code && set.get(&n.start).copied().unwrap_or(otherwise))

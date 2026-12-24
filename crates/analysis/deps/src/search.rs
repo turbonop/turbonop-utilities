@@ -23,10 +23,7 @@ pub(crate) struct Arch {
 enum Key {
     /// A PE machine; hybrid (ARM64EC, ARM64X: loadable by x64 and ARM64
     /// processes both).
-    Pe {
-        machine: Machine,
-        hybrid: bool,
-    },
+    Pe { machine: Machine, hybrid: bool },
     Elf {
         wide: bool,
         machine: turbonop_elf::Machine,
@@ -34,14 +31,32 @@ enum Key {
     },
     MachO {
         cputype: turbonop_macho::CpuType,
+        cpusubtype: turbonop_macho::CpuSubtype,
     },
     /// WebAssembly: 64-bit memory or 32-bit.
-    Wasm {
-        memory64: bool,
-    },
+    Wasm { memory64: bool },
 }
 
 impl Arch {
+    /// A PE process's, of `machine`.
+    pub(crate) fn pe(machine: Machine) -> Self {
+        Self {
+            name: machine.short_name().to_string(),
+            key: Key::Pe {
+                machine,
+                hybrid: false,
+            },
+        }
+    }
+
+    /// A PE image's machine.
+    pub(crate) fn pe_machine(&self) -> Option<Machine> {
+        match self.key {
+            Key::Pe { machine, .. } => Some(machine),
+            _ => None,
+        }
+    }
+
     /// Whether it is a big-endian ELF image's.
     pub(crate) fn big_endian(&self) -> bool {
         matches!(self.key, Key::Elf { big: true, .. })
@@ -59,6 +74,9 @@ impl Arch {
                             Machine::AMD64 | Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X
                         ))
             }
+            // (arm64 and arm64e, x86-64 and x86-64h: which of them a process
+            // of the other takes is `process`'s to say.)
+            (Key::MachO { cputype: a, .. }, Key::MachO { cputype: b, .. }) => a == b,
             (a, b) => a == b,
         }
     }
@@ -86,10 +104,13 @@ impl Arch {
         }
     }
 
-    /// The Mach-O CPU type.
-    pub fn cputype(&self) -> Option<turbonop_macho::CpuType> {
+    /// The Mach-O CPU type and subtype.
+    pub fn cputype(&self) -> Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)> {
         match self.key {
-            Key::MachO { cputype } => Some(cputype),
+            Key::MachO {
+                cputype,
+                cpusubtype,
+            } => Some((cputype, cpusubtype)),
             _ => None,
         }
     }
@@ -103,18 +124,26 @@ pub(crate) struct Identified {
     pub range: Range<usize>,
 }
 
-/// The image in `data` (a universal Mach-O file's slice: for `cputype`, or
-/// the one `slice` chooses), identified, by one parse. `None` if it is no
+/// The image in `data` (a universal Mach-O file's slice: for `cputype`, that
+/// of its subtype if there is one, or the one `slice` chooses), identified, by one parse. `None` if it is no
 /// image deps reads: not PE, ELF, Mach-O, or WebAssembly (a COFF object, a
 /// WebAssembly object, which nothing loads).
 pub(crate) fn identify(
     data: &[u8],
-    cputype: Option<turbonop_macho::CpuType>,
+    cputype: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
     slice: turbonop_macho::SliceChoice,
 ) -> Option<Identified> {
     if let Some(archs) = turbonop_macho::fat_archs(data) {
         let pick = match cputype {
-            Some(c) => archs.into_iter().find(|a| a.cputype == c)?,
+            Some((c, s)) => {
+                let name = c.arch_name(s);
+                let of = |a: &&turbonop_macho::FatArch| a.cputype == c;
+                let exact = archs
+                    .iter()
+                    .filter(of)
+                    .find(|a| a.cputype.arch_name(a.cpusubtype) == name);
+                *exact.or_else(|| archs.iter().find(of))?
+            }
             None => turbonop_macho::fat_slice(data, slice)?.0,
         };
         let start = usize::try_from(pick.offset).ok()?;
@@ -180,7 +209,10 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
             let h = image.macho()?.header();
             Some(Arch {
                 name: h.cputype.arch_name(h.cpusubtype),
-                key: Key::MachO { cputype: h.cputype },
+                key: Key::MachO {
+                    cputype: h.cputype,
+                    cpusubtype: h.cpusubtype,
+                },
             })
         }
         Format::Wasm => {
@@ -213,8 +245,11 @@ pub(crate) enum Reject {
     Absent,
     /// For another architecture.
     WrongArch(String),
-    /// Not one (or unreadable).
+    /// It couldn't be read.
     Unreadable(String),
+    /// It isn't an image, or not one of the root's format: a loader that
+    /// opens it stops there.
+    NotAnImage(String),
 }
 
 /// Finding and opening files.
@@ -246,9 +281,19 @@ impl Search {
     /// The path of `name` in `dir`: as named, or (for PE, whose names are
     /// any case) the entry whose name it is, case aside.
     pub fn in_dir(&mut self, dir: &Path, name: &str) -> PathBuf {
+        // (A PE name may be of a directory of `dir`'s: `x\\y.dll`.)
+        let name = &if self.format == Format::Pe && !cfg!(windows) {
+            name.replace('\\', "/")
+        } else {
+            name.to_string()
+        };
         let exact = dir.join(name);
         if self.format != Format::Pe || cfg!(windows) || exact.exists() {
             return exact;
+        }
+        if let Some((parent, last)) = name.rsplit_once('/') {
+            let parent = self.in_dir(dir, parent);
+            return self.in_dir(&parent, last);
         }
         let listing = self.listings.entry(dir.to_path_buf()).or_insert_with(|| {
             let mut out = HashMap::new();
@@ -269,8 +314,18 @@ impl Search {
     /// The image at `path`, if the root could load it.
     pub fn open(&self, path: &Path) -> Result<Loaded, Reject> {
         let path = &normalize(path);
-        if !turbonop_mmap::is_local_path(path) || !path.is_file() {
+        if !turbonop_mmap::is_local_path(path) {
             return Err(Reject::Absent);
+        }
+        // (A directory is there, and is no image; a pipe or a device isn't
+        // opened.)
+        match std::fs::metadata(path) {
+            Ok(m) if m.is_file() => {}
+            Ok(m) if m.is_dir() => return Err(Reject::NotAnImage("a directory".into())),
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(Reject::Unreadable(e.to_string()));
+            }
+            Ok(_) | Err(_) => return Err(Reject::Absent),
         }
         let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
@@ -280,13 +335,13 @@ impl Search {
             if turbonop_macho::fat_archs(&map).is_some() {
                 return Err(Reject::WrongArch("other architectures".into()));
             }
-            return Err(Reject::Unreadable(format!(
+            return Err(Reject::NotAnImage(format!(
                 "not a {} image",
                 self.format.name()
             )));
         };
         if identified.format != self.format {
-            return Err(Reject::Unreadable(format!(
+            return Err(Reject::NotAnImage(format!(
                 "a {} image, not {}",
                 identified.format.name(),
                 self.format.name()
@@ -302,6 +357,61 @@ impl Search {
             )),
         }
     }
+}
+
+/// `path`, its symbolic links followed as in a system whose root is `root`:
+/// an absolute link in it is from there, not from this machine's. (A path
+/// not under it, or without links, is as it was.)
+pub(crate) fn follow_links(path: &Path, root: &Path) -> PathBuf {
+    /// The most links followed (a loop's end).
+    const MAX_LINKS: usize = 40;
+    let path = normalize(path);
+    let root = normalize(root);
+    let Ok(inside) = path.strip_prefix(&root) else {
+        return path;
+    };
+    let mut rest: Vec<std::ffi::OsString> = parts(inside);
+    rest.reverse();
+    let mut at = root.clone();
+    let mut links = 0;
+    while let Some(part) = rest.pop() {
+        if part == ".." {
+            if at != root {
+                at.pop();
+            }
+            continue;
+        }
+        let next = at.join(&part);
+        let target = std::fs::symlink_metadata(&next)
+            .ok()
+            .filter(std::fs::Metadata::is_symlink)
+            .and_then(|_| std::fs::read_link(&next).ok());
+        let Some(target) = target else {
+            at = next;
+            continue;
+        };
+        links += 1;
+        if links > MAX_LINKS {
+            return path;
+        }
+        if target.has_root() {
+            at.clone_from(&root);
+        }
+        rest.extend(parts(&target).into_iter().rev());
+    }
+    at
+}
+
+/// The names in `path`, and its `..`s.
+fn parts(path: &Path) -> Vec<std::ffi::OsString> {
+    use std::path::Component;
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n.to_os_string()),
+            Component::ParentDir => Some("..".into()),
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => None,
+        })
+        .collect()
 }
 
 /// `path` with `.` and `dir/..` taken out (lexically: as a loader joins
@@ -329,10 +439,22 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-/// Whether `name` is a plain file name (no directories, drive, or stream:
-/// what a PE import names).
-pub(crate) fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+/// Whether `name` is a file's in a directory searched, or of one below it
+/// (`x\\y.dll`): no path from a root, a drive, a server, or out of the
+/// directory, and no stream. (What a PE import names.)
+pub(crate) fn is_relative_name(name: &str) -> bool {
+    !name.contains([':', '\0'])
+        && name
+            .split(['/', '\\'])
+            .all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// The directory `path` is in.
+pub(crate) fn directory_of(path: &Path) -> PathBuf {
+    path.parent()
+        .map(Path::to_path_buf)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(test)]
@@ -353,22 +475,24 @@ mod tests {
     }
 
     #[test]
-    fn plain_names() {
-        for good in ["kernel32.dll", "a b.dll", "x"] {
-            assert!(is_plain_name(good), "{good}");
+    fn relative_names() {
+        for good in ["kernel32.dll", "a b.dll", "x", "a/b.dll", "a\\b.dll", "x."] {
+            assert!(is_relative_name(good), "{good}");
         }
         for bad in [
             "",
             ".",
             "..",
-            "a/b.dll",
+            "a//b.dll",
+            "/b.dll",
+            "a\\..\\b.dll",
             "..\\x.dll",
             "\\\\server\\x.dll",
             "C:x.dll",
             "a\0b",
             "x.dll:stream",
         ] {
-            assert!(!is_plain_name(bad), "{bad:?}");
+            assert!(!is_relative_name(bad), "{bad:?}");
         }
     }
 }

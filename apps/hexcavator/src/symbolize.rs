@@ -16,7 +16,8 @@ use turbonop_program::addresses::{self, Frame, ImageAt, Symbolizer};
 pub(crate) const ABOUT: &str = "\
 The function, source line, and inlined functions at each address, from the
 image's debug information (or, without any, its own symbols: exports and
-symbol tables):
+symbol tables; or the functions its unwind data and calls show, named
+sub_<address>):
 
   hexcavator symbolize app.exe 0x140001043
   hexcavator symbolize app.exe@0x7ff6a1b20000 0x7ff6a1b21043
@@ -184,6 +185,7 @@ fn answers(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
                     "file": s.file,
                     "line": (s.line > 0).then_some(s.line),
                     "inlined": s.inlined,
+                    "inferred": s.inferred,
                 })).collect::<Vec<Value>>(),
             }));
             continue;
@@ -212,6 +214,9 @@ fn answers(o: &Options, symbolizer: &mut Symbolizer<'_>) -> Outcome {
             }
             if s.inlined {
                 line.push_str("  (inlined)");
+            }
+            if s.inferred {
+                line.push_str("  (inferred: nothing names it)");
             }
             let _ = writeln!(text, "{}", line.trim_end());
         }

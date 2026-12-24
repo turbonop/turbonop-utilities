@@ -10,7 +10,6 @@ use serde::{Serialize, Serializer};
 use turbonop_advice::cargo_profile::{Settings, Shown};
 use turbonop_advice::recommend::Link;
 use turbonop_image::AnyImage;
-use turbonop_mmap::Mmap;
 use turbonop_program_model::toolchain::Toolchain;
 use turbonop_references::xref::Unknown;
 
@@ -63,7 +62,7 @@ pub struct Response {
     /// fold functions, whatever its options.
     pub unsectioned: bool,
     /// Whether there was debug information (else only what the image's
-    /// structure shows).
+    /// structure and code show).
     pub debug: bool,
     /// A Rust program's Cargo profile, as the image shows it.
     pub cargo_profile: Option<CargoProfile>,
@@ -166,7 +165,8 @@ fn unknown_as_text<S: Serializer>(
 }
 
 /// Finds what would make `request`'s image smaller: without debug
-/// information (none given, and none found), what its structure shows.
+/// information (none given, and none found), what its structure and code
+/// show.
 ///
 /// # Errors
 ///
@@ -185,19 +185,21 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         let cut = files.as_ref().is_some_and(|f| f.cut);
         Ok(response(gathered, cut, request.limit))
     };
-    let opened = match session.open(request.image, request.debug) {
-        Ok(opened) => opened,
-        Err(Error::Program(turbonop_program::Error::NoDebug { .. })) if request.debug.is_none() => {
-            let path = request.image;
-            let map = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
-            let image = AnyImage::parse_with(&map, session.slice())
-                .map_err(turbonop_program::Error::format(path))?;
-            return finish(gather::structural_only(&image), &image);
-        }
-        Err(e) => return Err(e),
-    };
+    let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
-    let gathered = gather::recommendations(session, &program)?;
+    let gathered = if opened.missing_debug().is_some() {
+        let mut gathered = gather::structural_only(&program.image);
+        match gather::by_its_code(session, &program) {
+            Ok(more) => gathered.add(more),
+            // (Of code that can't be read, for a processor not known say,
+            // there is its structure still.)
+            Err(Error::Program(_)) => {}
+            Err(e) => return Err(e),
+        }
+        gathered
+    } else {
+        gather::recommendations(session, &program)?
+    };
     let found = finish(gathered, &program.image);
     // (Freeing a big program's analyses takes seconds.)
     turbonop_program::dispose(program);

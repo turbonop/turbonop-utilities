@@ -185,7 +185,7 @@ async function typeDefinition(file, name) {
 
 /** What refers to a type, as tables. */
 function typeReferences(file, name) {
-  return pages.openTable(`References: ${name} (${path.basename(file)})`, ["types", "-refs", name, file], { file });
+  return pages.ask(file, { typeRefs: name });
 }
 
 function activate(context) {
@@ -241,13 +241,13 @@ function activate(context) {
     vscode.commands.registerCommand("hexcavator.row.viewData", row((ctx) => pages.openData(ctx.file, ctx.name))),
     // (Why it is there, and what refers to it and what it refers to: a
     // page each.)
-    vscode.commands.registerCommand("hexcavator.row.why", row((ctx) => pages.openTable(`Why is ${ctx.name} here?`, ["why", ctx.file, ctx.name], { file: ctx.file }))),
+    vscode.commands.registerCommand("hexcavator.row.why", row((ctx) => pages.ask(ctx.file, { why: ctx.name }))),
     // Everything known about one symbol (hexcavator about), or why it isn't
     // there. (The sidebar's symbols ask with their file and name too.)
     vscode.commands.registerCommand("hexcavator.row.about", row((ctx) => pages.ask(ctx.file, { about: ctx.name }))),
     // It in both builds of a comparison: what differs.
     vscode.commands.registerCommand("hexcavator.row.beforeAfter", row((ctx) => typeof ctx.base === "string" && pages.openBeforeAfter(ctx.newFile || ctx.file, ctx.base, ctx.name))),
-    vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => pages.openTable(`References: ${ctx.name}`, ["refs", ctx.file, ctx.name], { file: ctx.file }))),
+    vscode.commands.registerCommand("hexcavator.row.refs", row((ctx) => pages.ask(ctx.file, { refs: ctx.name }))),
     vscode.commands.registerCommand("hexcavator.type.layout", row((ctx) => pages.openLayout(ctx.file, ctx.name))),
     // (In both builds of a comparison; `file` is the one that has the row's.)
     vscode.commands.registerCommand("hexcavator.type.layoutDiff", row((ctx) => typeof ctx.base === "string" && pages.openLayoutDiff(ctx.newFile || ctx.file, ctx.base, ctx.name))),

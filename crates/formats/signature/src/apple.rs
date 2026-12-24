@@ -21,6 +21,10 @@ const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xFADE_0CC0;
 const CSMAGIC_ENTITLEMENTS: u32 = 0xFADE_7171;
 const CSMAGIC_DER_ENTITLEMENTS: u32 = 0xFADE_7172;
 const CSMAGIC_BLOBWRAPPER: u32 = 0xFADE_0B01;
+/// The most parts a signature has (its slots are few).
+const MAX_BLOBS: usize = 64;
+/// How a signature is aligned: less than this pads what comes before it.
+const SIGNATURE_ALIGNMENT: usize = 16;
 const CSSLOT_ALTERNATE: u32 = 0x1000;
 const CSSLOT_SIGNATURE: u32 = 0x10000;
 
@@ -69,12 +73,14 @@ pub struct Directory {
     pub cdhash: String,
 }
 
-fn cd_hash(kind: u8) -> Option<(Hash, &'static str)> {
+/// A code directory's hash, by its kind, and how many of its bytes each
+/// slot has.
+fn cd_hash(kind: u8) -> Option<(Hash, usize, &'static str)> {
     Some(match kind {
-        1 => (Hash::Sha1, "SHA-1"),
-        2 => (Hash::Sha256, "SHA-256"),
-        3 => (Hash::Sha256, "SHA-256 (truncated)"),
-        4 => (Hash::Sha384, "SHA-384"),
+        1 => (Hash::Sha1, 20, "SHA-1"),
+        2 => (Hash::Sha256, 32, "SHA-256"),
+        3 => (Hash::Sha256, 20, "SHA-256 (truncated)"),
+        4 => (Hash::Sha384, 48, "SHA-384"),
         _ => return None,
     })
 }
@@ -120,23 +126,41 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     if u32_be_at(sig, 0) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
         return Some(broken(arch, "not an embedded signature (its magic)"));
     }
-    // The blobs, by slot.
+    // The blobs, by slot: each once, inside the signature, and apart from
+    // the others. (A signature's length is the superblob's; what follows
+    // pads it.)
+    let sig = match u32_be_at(sig, 4).map(|n| n as usize) {
+        Some(n) if n >= 12 && n <= sig.len() => &sig[..n],
+        _ => return Some(broken(arch, "it is longer than the space it has")),
+    };
     let count = u32_be_at(sig, 8).unwrap_or(0) as usize;
+    if count > MAX_BLOBS {
+        return Some(broken(arch, "it has more parts than any signature"));
+    }
     let mut blobs: Vec<(u32, &[u8])> = Vec::new();
-    for i in 0..count.min(64) {
-        let (Some(slot), Some(at)) = (u32_be_at(sig, 12 + i * 8), u32_be_at(sig, 16 + i * 8))
-        else {
-            break;
+    let mut taken: Vec<(usize, usize)> = vec![(0, 12 + count * 8)];
+    for i in 0..count {
+        let blob = || {
+            let slot = u32_be_at(sig, 12 + i * 8)?;
+            let at = u32_be_at(sig, 16 + i * 8)? as usize;
+            let len = u32_be_at(sig, at.checked_add(4)?)? as usize;
+            let b = sig.get(at..at.checked_add(len)?)?;
+            (b.len() >= 8).then_some((slot, at, b))
         };
-        let at = at as usize;
-        let Some(len) = u32_be_at(sig, at + 4) else {
-            continue;
+        let Some((slot, at, b)) = blob() else {
+            return Some(broken(arch, "a part of it lies outside it"));
         };
-        if let Some(b) = sig.get(at..at.saturating_add(len as usize))
-            && b.len() >= 8
+        if taken
+            .iter()
+            .any(|&(from, to)| at < to && from < at + b.len())
         {
-            blobs.push((slot, b));
+            return Some(broken(arch, "two parts of it overlap"));
         }
+        if blobs.iter().any(|(s, _)| *s == slot) {
+            return Some(broken(arch, "two parts of it are of one kind"));
+        }
+        taken.push((at, at + b.len()));
+        blobs.push((slot, b));
     }
     let blob = |slot: u32| blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
     let directories: Vec<&[u8]> = blobs
@@ -212,10 +236,14 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     out.linker_signed = out.flags & 0x20000 != 0;
     // Each directory: its pages and special slots, checked.
     for &cd in &directories {
-        let Some(d) = directory(cd, image, &blobs, &mut out.checks) else {
-            continue;
-        };
-        out.directories.push(d);
+        match directory(cd, image, off as usize, &blobs, &mut out.checks) {
+            Ok(d) => out.directories.push(d),
+            Err((status, why)) => out.checks.push(Check {
+                name: "Code directory",
+                status,
+                detail: why,
+            }),
+        }
     }
     // Requirements, entitlements.
     if let Some(r) = blob(2).filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_REQUIREMENTS)) {
@@ -230,7 +258,18 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     let cms = blob(CSSLOT_SIGNATURE)
         .filter(|b| u32_be_at(b, 0) == Some(CSMAGIC_BLOBWRAPPER) && b.len() > 8);
     match cms {
-        Some(b) => out.signature = Some(cms_signature(&b[8..], primary, &out.directories, roots)),
+        Some(b) => {
+            let s = cms_signature(&b[8..], primary, &out.directories, roots);
+            // (Ad hoc signatures carry an empty CMS; no other may.)
+            if s.signer.is_none() && !out.adhoc && s.status != Status::Fail {
+                out.checks.push(Check {
+                    name: "Signature",
+                    status: Status::Fail,
+                    detail: "not ad hoc, but no one signed it".into(),
+                });
+            }
+            out.signature = Some(s);
+        }
         None => {
             if !out.adhoc {
                 out.checks.push(Check {
@@ -274,21 +313,49 @@ fn broken(arch: String, why: &str) -> CodeSignature {
     }
 }
 
-/// A code directory, its hashes checked against the image and the blobs.
+/// A code directory, its hashes checked against the image (whose signature
+/// is at `signature`) and the blobs; or how it can't be, and why.
 fn directory(
     cd: &[u8],
     image: &[u8],
+    signature: usize,
     blobs: &[(u32, &[u8])],
     checks: &mut Vec<Check>,
-) -> Option<Directory> {
-    let version = u32_be_at(cd, 8)?;
-    let hash_offset = u32_be_at(cd, 16)? as usize;
-    let special_slots = u32_be_at(cd, 24)?;
-    let code_slots = u32_be_at(cd, 28)?;
-    let mut code_limit = u64::from(u32_be_at(cd, 32)?);
-    let hash_size = usize::from(*cd.get(36)?);
-    let (hash, name) = cd_hash(*cd.get(37)?)?;
-    let page_log = *cd.get(39)?;
+) -> Result<Directory, (Status, String)> {
+    let header = || {
+        Some((
+            u32_be_at(cd, 8)?,
+            u32_be_at(cd, 16)? as usize,
+            u32_be_at(cd, 24)?,
+            u32_be_at(cd, 28)?,
+            u64::from(u32_be_at(cd, 32)?),
+            usize::from(*cd.get(36)?),
+            *cd.get(37)?,
+            *cd.get(39)?,
+        ))
+    };
+    let Some((
+        version,
+        hash_offset,
+        special_slots,
+        code_slots,
+        mut code_limit,
+        hash_size,
+        kind,
+        page_log,
+    )) = header()
+    else {
+        return Err((Status::Fail, "a code directory is cut short".into()));
+    };
+    let Some((hash, size, name)) = cd_hash(kind) else {
+        let why = format!("a code directory's hashes are of a kind not known ({kind})");
+        return Err((Status::Unknown, why));
+    };
+    // (Fewer bytes of a hash would prove less, and none nothing.)
+    if hash_size != size {
+        let why = format!("{name}: its hashes are of {hash_size} bytes, not {size}");
+        return Err((Status::Fail, why));
+    }
     if version >= 0x20300
         && let Some(l) = u64_be_at(cd, 56).filter(|&l| l != 0)
     {
@@ -362,6 +429,28 @@ fn directory(
             }
         });
     }
+    // (All of the file before its signature is signed, but for what pads
+    // the signature to its alignment.)
+    let unsigned = image.get(limit..signature).unwrap_or_default();
+    if limit < wanted || code_limit > signature as u64 {
+        // (Said above, or its own signature is among what it signs.)
+        if limit == wanted {
+            checks.push(Check {
+                name: "Code limit",
+                status: Status::Fail,
+                detail: format!("{name}: it signs {code_limit} bytes, which its signature is in"),
+            });
+        }
+    } else if unsigned.len() >= SIGNATURE_ALIGNMENT || unsigned.iter().any(|&b| b != 0) {
+        checks.push(Check {
+            name: "Code limit",
+            status: Status::Fail,
+            detail: format!(
+                "{name}: the {} bytes before the signature aren't signed",
+                unsigned.len()
+            ),
+        });
+    }
     // The special slots: the blobs that are here (requirements,
     // entitlements, DER entitlements), each hashed.
     for (slot, what) in [
@@ -369,13 +458,26 @@ fn directory(
         (5, "entitlements"),
         (7, "DER entitlements"),
     ] {
-        if slot > special_slots {
-            continue;
-        }
-        let Some(expected) = slot_hash(true, slot as usize) else {
+        let present = blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
+        let expected = (slot <= special_slots).then(|| slot_hash(true, slot as usize));
+        let Some(expected) = expected else {
+            if present.is_some() {
+                checks.push(Check {
+                    name: "Special slots",
+                    status: Status::Fail,
+                    detail: format!("{name}: the {what} aren't signed"),
+                });
+            }
             continue;
         };
-        let present = blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
+        let Some(expected) = expected else {
+            checks.push(Check {
+                name: "Special slots",
+                status: Status::Fail,
+                detail: format!("{name}: the hash of the {what} lies outside the directory"),
+            });
+            continue;
+        };
         let zero = expected.iter().all(|&b| b == 0);
         match (present, zero) {
             (Some(b), _) => {
@@ -402,7 +504,7 @@ fn directory(
             (None, true) => {}
         }
     }
-    Some(d)
+    Ok(d)
 }
 
 /// The CMS signature of a code signature: it signs the primary code
@@ -474,6 +576,16 @@ fn cms_signature(
                 ),
             }
         });
+    } else if directories.len() > 1 {
+        // (It signs only the first.)
+        checks.push(Check {
+            name: "CDHashes",
+            status: Status::Warn,
+            detail: format!(
+                "it signs one code directory, and doesn't name the {} others",
+                directories.len() - 1
+            ),
+        });
     }
     let (status, summary) = summarize(&checks, Some(&signer), &timestamps);
     Signature {
@@ -494,6 +606,9 @@ fn cms_signature(
 fn verdict(c: &CodeSignature) -> (Status, String) {
     if let Some(f) = c.checks.iter().find(|x| x.status == Status::Fail) {
         return (Status::Fail, format!("{}: {}", f.name, f.detail));
+    }
+    if let Some(u) = c.checks.iter().find(|x| x.status == Status::Unknown) {
+        return (Status::Unknown, format!("{}: {}", u.name, u.detail));
     }
     match &c.signature {
         Some(s) if s.signer.is_some() => (s.status, s.summary.clone()),

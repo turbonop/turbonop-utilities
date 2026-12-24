@@ -604,6 +604,28 @@ pub fn traverse<T: Send, A: Send>(
     all
 }
 
+/// What `cell` holds, or else what `make` gives, for a `make` that splits
+/// its work over the pool. `OnceLock::get_or_init` mustn't have such a one: a
+/// pool thread that waits for the parts of its own `make` takes up other
+/// work meanwhile, and if that wants the same cell, it waits for a `make`
+/// that can't go on before it returns: forever. So no one waits here:
+/// threads that want it at once each make it, and the first's is kept. (Where
+/// several will, make it before they start.)
+pub fn once<T>(cell: &OnceLock<T>, make: impl FnOnce() -> T) -> &T {
+    if let Some(made) = cell.get() {
+        return made;
+    }
+    let made = make();
+    cell.get_or_init(|| made)
+}
+
+/// Whether this is one of the pool's threads: one that must not wait for
+/// what work on the pool gives, but by way of this crate (see [`once`]).
+pub fn on_pool() -> bool {
+    POOL.get()
+        .is_some_and(|p| p.current_thread_index().is_some())
+}
+
 /// `a` and `b`, run at once.
 pub fn join<A: Send, B: Send>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     if threads() < 2 {
@@ -753,6 +775,28 @@ mod tests {
         LIMIT_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Many threads that want one thing, which takes the pool to make, all
+    /// have it: no one waits for a `make` its own thread is in the middle of
+    /// (`OnceLock::get_or_init` hangs here).
+    #[test]
+    fn made_once_on_the_pool() {
+        for _ in 0..50 {
+            let cell = OnceLock::new();
+            let make = || {
+                let parts = map_range(64, 1, |i| {
+                    std::thread::yield_now();
+                    i as u64
+                });
+                parts.into_iter().sum::<u64>()
+            };
+            let seen = map_range(256, 1, |_| *once(&cell, make));
+            assert!(seen.iter().all(|&s| s == 64 * 63 / 2));
+            assert_eq!(cell.get(), Some(&(64 * 63 / 2)));
+        }
+        assert!(!on_pool());
+        assert!(threads() < 2 || join(on_pool, || ()).0);
     }
 
     /// [`kept`] keeps what a filter would, in order, across stretches and

@@ -467,7 +467,7 @@ static COMMANDS: &[Command] = &[
         summary: "one library, object, or section: its symbols, and its build",
         about: crate::part::ABOUT,
         options: crate::part::OPTIONS,
-        compares: false,
+        compares: true,
         run: Run::Parsed(crate::part::run),
     },
     Command {

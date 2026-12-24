@@ -1,7 +1,9 @@
 //! The sizes of each distinct set of labels, for a viewer to group.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
+use regex::Regex;
 use serde::{Serialize, Serializer};
 use turbonop_mmap::Mmap;
 use turbonop_program::maps::Files;
@@ -19,7 +21,8 @@ use crate::{Error, Session};
 /// "rows": [[label index per column..., file, vm]], "file", "vm"}`; with a
 /// base, `"diff": true`, each row `[label index..., file change, vm change,
 /// base file, base vm]`, and the totals' changes and base sizes
-/// (`"old_file"`, `"old_vm"`).
+/// (`"old_file"`, `"old_vm"`). With a filter, `"filtered"` is what it left
+/// out: `{"file", "vm"}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Table {
     /// The sources' names.
@@ -36,6 +39,9 @@ pub struct Table {
     pub total: RowSize,
     /// Whether it is a diff's.
     pub diff: bool,
+    /// What a filter left out, if there was one (of a diff: the new
+    /// build's).
+    pub filtered: Option<RowSize>,
 }
 
 /// A row's size.
@@ -57,9 +63,19 @@ const NONE: &str = "[None]";
 /// that), and their sizes.
 type Rows = Vec<(Vec<String>, i64, i64)>;
 
-/// The table of an image (or of what changed from its base) by `sources`,
-/// or, if none are given, by section, COFF group, object, library, and
-/// symbol (and mangled name, where names are).
+/// A build's rows (its images' together), what a filter left out of them,
+/// and what is to be said of them.
+#[derive(Default)]
+struct Build {
+    rows: Rows,
+    filtered: RowSize,
+    notes: Vec<String>,
+}
+
+/// The table of an image, or of several, summed (or of what changed from
+/// the base's), by `sources`, or, if none are given, by section, COFF group,
+/// object, library, and symbol (and mangled name, where names are). With
+/// `filter`: of only what some label of matches it, as [`super::report`]'s.
 ///
 /// # Errors
 ///
@@ -69,6 +85,7 @@ pub fn table(
     session: &Session,
     images: &Images<'_>,
     sources: &[DataSource],
+    filter: Option<&Regex>,
 ) -> Result<Noted<Table>, Error> {
     session.check()?;
     let path = images.image.image;
@@ -90,30 +107,49 @@ pub fn table(
     } else {
         sources.to_vec()
     };
-    let rows_of = |files: &Files<'_>| -> Result<(Rows, Vec<String>), Error> {
+    let rows_of = |first: &Files<'_>, more: &[PathBuf]| -> Result<Build, Error> {
         let mut reader = Reader::new(session, images);
-        let maps = customized(reader.maps(files, &sources)?, &sources);
-        let name = |l: Option<_>| l.map_or(NONE, |l| maps.labels.name(l)).to_string();
-        let rows = turbonop_size::rollup::table(&maps)
-            .into_iter()
-            .map(|(labels, f, v)| (labels.into_iter().map(name).collect(), f, v))
-            .collect();
-        Ok((rows, reader.notes))
+        let mut build = Build::default();
+        for files in std::iter::once(*first).chain(more.iter().map(|p| Files::of(p))) {
+            let maps = customized(reader.maps(&files, &sources)?, &sources);
+            let name = |l: Option<_>| l.map_or(NONE, |l| maps.labels.name(l));
+            // (Whether the filter matches each label: once for each.)
+            let mut matches = HashMap::new();
+            for (labels, file, vm) in turbonop_size::rollup::table(&maps) {
+                let kept = filter.is_none_or(|re| {
+                    let mut is = |l| *matches.entry(l).or_insert_with(|| re.is_match(name(l)));
+                    labels.iter().any(|&l| is(l))
+                });
+                if kept {
+                    let labels = labels.into_iter().map(|l| name(l).to_string());
+                    build.rows.push((labels.collect(), file, vm));
+                } else {
+                    build.filtered.file = build.filtered.file.saturating_add(file);
+                    build.filtered.vm = build.filtered.vm.saturating_add(vm);
+                }
+            }
+        }
+        build.notes = reader.notes;
+        Ok(build)
     };
     // (Both builds at once: each is read apart.)
     let (new, old) = std::thread::scope(|scope| {
         let old = images
             .base
             .as_ref()
-            .map(|base| scope.spawn(|| rows_of(base)));
-        let new = rows_of(&images.image);
+            .map(|base| scope.spawn(|| rows_of(base, images.more_bases)));
+        let new = rows_of(&images.image, images.more);
         let old = old.map(|thread| match thread.join() {
             Ok(rows) => rows,
             Err(panic) => std::panic::resume_unwind(panic),
         });
         (new, old)
     });
-    let (new, mut notes) = new?;
+    let Build {
+        rows: new,
+        filtered,
+        mut notes,
+    } = new?;
     let mut table = Table {
         columns: sources
             .iter()
@@ -127,6 +163,7 @@ pub fn table(
         sizes: Vec::new(),
         total: RowSize::default(),
         diff: old.is_some(),
+        filtered: filter.map(|_| filtered),
     };
     let mut index = HashMap::from([(NONE.to_string(), 0)]);
     match old.transpose()? {
@@ -140,7 +177,11 @@ pub fn table(
                 table.push(&mut index, labels, size);
             }
         }
-        Some((old, more)) => {
+        Some(Build {
+            rows: old,
+            notes: more,
+            ..
+        }) => {
             notes.extend(more);
             let mut before = summed(&old);
             let mut now = summed(&new);
@@ -217,6 +258,13 @@ impl Serialize for Table {
             old_file: Option<i64>,
             #[serde(skip_serializing_if = "Option::is_none")]
             old_vm: Option<i64>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            filtered: Option<Filtered>,
+        }
+        #[derive(Serialize)]
+        struct Filtered {
+            file: i64,
+            vm: i64,
         }
         struct Rows<'a>(&'a Table);
         impl Serialize for Rows<'_> {
@@ -247,6 +295,10 @@ impl Serialize for Table {
             vm: self.total.vm,
             old_file: base(self.total.old_file),
             old_vm: base(self.total.old_vm),
+            filtered: self.filtered.map(|f| Filtered {
+                file: f.file,
+                vm: f.vm,
+            }),
         }
         .serialize(serializer)
     }

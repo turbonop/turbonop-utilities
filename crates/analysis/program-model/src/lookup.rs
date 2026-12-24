@@ -9,9 +9,11 @@
 //! guessed: the [`NotFound`] lists them. A Rust name can be asked for as
 //! a PDB records it, too (`f<ref$<str$> >` for `f<&str>`).
 
+use std::collections::hash_map::Entry;
 use std::fmt;
 
-use turbonop_hash::Set as HashSet;
+use memchr::memmem::Finder;
+use turbonop_hash::{Map as HashMap, Set as HashSet};
 
 /// How closely a name answers to the one asked for (least: exactly).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +77,59 @@ impl<'n, T> Lookup<'n, T> {
         if self.addresses.insert(address) {
             self.found.push((address, shown.to_string(), item()));
         }
+    }
+
+    /// Offers every one of `items`: `of` gives an item's address and name.
+    /// (As [`Lookup::offer`] of each does, but on every core.)
+    pub fn offer_all<'i, I: Sync>(
+        &mut self,
+        items: &'i [I],
+        of: impl Fn(&'i I) -> (u64, &'i str) + Sync,
+        mut item: impl FnMut(usize) -> T,
+    ) {
+        for i in self.candidates(items, |i| of(i).1) {
+            let (address, shown) = of(&items[i]);
+            self.offer(address, shown, || item(i));
+        }
+    }
+
+    /// Offers every one of `items`, those of one name as one: `of` gives an
+    /// item's name.
+    pub fn offer_names<'i, I: Sync>(
+        &mut self,
+        items: &'i [I],
+        of: impl Fn(&'i I) -> &'i str + Sync,
+        mut item: impl FnMut(usize) -> T,
+    ) {
+        let mut ids: HashMap<&str, u64> = HashMap::default();
+        for i in self.candidates(items, &of) {
+            let shown = of(&items[i]);
+            let next = ids.len() as u64;
+            if let Entry::Vacant(new) = ids.entry(shown) {
+                new.insert(next);
+                self.offer(next, shown, || item(i));
+            }
+        }
+    }
+
+    /// Those of `items` that could answer, by index: whose names have the
+    /// one looked for in them.
+    fn candidates<'i, I: Sync>(
+        &self,
+        items: &'i [I],
+        of: impl Fn(&'i I) -> &'i str + Sync,
+    ) -> Vec<usize> {
+        let sought = [Some(self.name), self.respelled.as_deref()];
+        let sought: Vec<Finder<'_>> = sought.into_iter().flatten().map(Finder::new).collect();
+        let could = |i: &'i I| {
+            let shown = of(i).as_bytes();
+            sought.iter().any(|name| name.find(shown).is_some())
+        };
+        turbonop_par::map_range(items.len(), 4096, |i| could(&items[i]))
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, could)| could.then_some(i))
+            .collect()
     }
 
     /// Every item that answers, in the order offered.
@@ -347,6 +402,48 @@ mod tests {
             find("f", &[(1, "f<(a->*b)(int)>()"), (2, "f<x<y>>::g()")]),
             Ok(1)
         );
+    }
+
+    /// Offered all at once, the same are found as one by one.
+    #[test]
+    fn offered_at_once() {
+        let names: Vec<String> = (0..20_000)
+            .map(|i| match i % 5 {
+                0 => format!("ns{i}::f(int)"),
+                1 => format!("g<{i}>(f)"),
+                2 => "a::h<int>()".to_string(),
+                3 => format!("a::{{impl#{i}}}::run()"),
+                _ => format!("vtable for f{i}"),
+            })
+            .collect();
+        for name in [
+            "f",
+            "h",
+            "a::h",
+            "g<1>",
+            "g",
+            "",
+            "ns5::f",
+            "impl$3::run",
+            "x",
+        ] {
+            let mut each = Lookup::new(name);
+            let mut once_each = Lookup::new(name);
+            let mut ids = HashMap::default();
+            for (i, n) in names.iter().enumerate() {
+                each.offer(i as u64, n, || i);
+                let id = *ids.entry(n).or_insert(i as u64);
+                once_each.offer(id, n, || i);
+            }
+            let mut all = Lookup::new(name);
+            // (Each name's address is where it is among them.)
+            let numbered: Vec<(u64, &String)> = (0..).zip(&names).collect();
+            all.offer_all(&numbered, |n| (n.0, n.1), |i| i);
+            assert_eq!(all.all(), each.all(), "{name}");
+            let mut by_name = Lookup::new(name);
+            by_name.offer_names(&names, |n| n, |i| i);
+            assert_eq!(by_name.all(), once_each.all(), "{name}");
+        }
     }
 
     #[test]

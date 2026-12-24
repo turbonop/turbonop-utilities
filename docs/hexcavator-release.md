@@ -282,6 +282,9 @@ follows; each rule has a test. What's left is under each:
      libraries unloaded and loaded again (listed once); a button on the page
      to run the program, which would have to ask first.
 
+What `deps` still needs to know of the loaders is asked in
+[loader-questions.md](loader-questions.md).
+
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it
 couldn't look at, and doesn't call it missing.
@@ -332,8 +335,26 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
-- The Symbols page has a sunburst (since 2026-11-12), though it was decided
-  that it wouldn't: keep it, or not.
+- `deps`: extensions of the API set schema count only if they are registered
+  (`Session Manager\ApiSetSchemaExtensions`). Now every one in `System32`
+  does. On the running system, read the registry; for a copy of a system's
+  files, its `SYSTEM` hive, or say it is assumed.
+- `deps --protections` says nothing of shadow stacks for ARM64 Windows
+  programs: say they are off, and that an x64 program's marks do nothing
+  under emulation.
+
+## Names
+
+- **Bitcode becomes LLVM bitcode**: `turbonop-bitcode` and
+  `turbonop-bitcode-embedded` become `turbonop-llvm-bitcode` and
+  `turbonop-llvm-bitcode-embedded`, with their directories, test data, tools,
+  and fuzz target, and what the command line, the JSON, and the pages call
+  it.
+- **CIL becomes MSIL**: `turbonop-cil` becomes `turbonop-msil`, with its
+  directory, fuzz target, and what is shown (`disasm --json`'s `isa`). CIL is
+  ECMA-335's name, but too general a one, and MSIL is the one people know.
+  (The C++ compiler's own `.cil$` sections are something else, and keep
+  their name.)
 
 ## Code and tests
 

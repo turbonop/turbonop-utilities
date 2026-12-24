@@ -446,17 +446,19 @@ impl<'p, 'd> Side<'p, 'd> {
             return Cow::Borrowed(&[]);
         };
         let at = address - s.address;
-        // (No more zeros than a section of the largest images: a size in
-        // memory is what a damaged file says it is.)
+        // (No more zeros than a section of the largest images, past what the
+        // file really has: a section's sizes, in memory and in the file, are
+        // what a damaged file says they are.)
         const MOST_ZEROS: u64 = 1 << 26;
         let raw = s.file_size.saturating_sub(at).min(len);
-        let len = len.min(s.extent() - at).min(raw.saturating_add(MOST_ZEROS));
         let range = || {
             let start = usize::try_from(s.file_offset.checked_add(at)?).ok()?;
             self.data
                 .get(start..start.checked_add(usize::try_from(raw).ok()?)?)
         };
         let have = range().unwrap_or(&[]);
+        let most = (have.len() as u64).saturating_add(MOST_ZEROS);
+        let len = len.min(s.extent() - at).min(most);
         let len = usize::try_from(len).unwrap_or(0);
         if have.len() == len {
             return Cow::Borrowed(have);

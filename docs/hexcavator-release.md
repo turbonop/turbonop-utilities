@@ -23,7 +23,8 @@ release, and nothing is published to crates.io until we decide to.
 6. After all of that: bitcode in every command and page (its reader is
    done: TODO.md, *Managed and other non-native binaries*). .NET assemblies
    are in them all (done), but for ReadyToRun code by method; and so are
-   Java class files, JARs, and DEX files, but for `dump`, and APKs and AABs.
+   Java class files, JARs, DEX files, and packages (APKs, app bundles, AARs,
+   WARs, EARs, JMODs), but for `dump`.
 
 ## 1. Blockers
 

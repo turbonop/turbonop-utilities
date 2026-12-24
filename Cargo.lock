@@ -1387,6 +1387,7 @@ dependencies = [
  "hexcavator",
  "mimalloc",
  "serde_json",
+ "turbonop-android",
  "turbonop-archive",
  "turbonop-arm32",
  "turbonop-arm64",

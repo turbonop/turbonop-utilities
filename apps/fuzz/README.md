@@ -95,6 +95,7 @@ Without it, mutation is blind (but much faster per input).
 | `llvm-bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
 | `java` | Java class files: the constant pool and its lookups, every attribute, descriptors and signatures, bytecode, javap's text; `info` |
 | `zip` | ZIP archives and JARs: entries, extra fields, data descriptors, inflated data, manifests, multi-release layout, every class; `info` |
+| `android` | APKs, app bundles, AARs, WARs, EARs, JMODs, and JARs: compiled XML and resource tables (as they are, and damaged after they are inflated), signing blocks, every byte one part's, every method; `info`, `size`, `symbols` |
 | `clr` | .NET assemblies and portable PDBs: every table, heap, name, signature, method body and its IL, custom attribute, resource, and PDB record; `info` |
 | `dex` | Android DEX files (and 041 containers): every id, class, code item and its instructions (as dexdump renders them), payload, debug information, annotation and encoded value, hidden-API flag, call site, method handle, class size; `info` |
 | `pdb` | `pdb -all`, `types`, and every `DebugInfo` query: symbols, lines, inline sites, annotations, classes, variables, layouts, values |

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_image::AnyImage;
-use turbonop_metadata::{DebugKind, Facts, Format, Kind, Package};
+use turbonop_metadata::{Bytecode, DebugKind, Facts, Format, Kind};
 use turbonop_pe_image::directory;
 use turbonop_program::Opened;
 
@@ -56,10 +56,10 @@ pub struct Contents {
     pub facts: Facts,
     /// What it holds, as its format and kind have it, a line each.
     pub details: Vec<String>,
-    /// What an Android package says of itself: its name, version, API
-    /// levels, signatures, and sizes.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub package: Option<Package>,
+    /// What it says of itself, if it is a class file, a DEX file, or an
+    /// archive of them.
+    #[serde(flatten)]
+    pub bytecode: Bytecode,
     /// Whether a strip would take something from it: its debug information,
     /// or its symbols.
     pub strippable: bool,
@@ -93,9 +93,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 
 fn contents(session: &Session, path: &Path, data: &[u8]) -> Contents {
     let facts = Facts::of(path, data, session.slice());
+    let (details, bytecode) = turbonop_metadata::details_and_bytecode(data);
     Contents {
-        details: turbonop_metadata::details(data),
-        package: Package::of(data),
+        details,
+        bytecode,
         strippable: !turbonop_size::strip::ranges(data).is_empty(),
         commands: commands(session, path, data, &facts),
         facts,

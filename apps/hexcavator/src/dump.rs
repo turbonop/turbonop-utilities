@@ -41,6 +41,14 @@ nothing, the file header and sections. A Mach-O file's fixups (rebases and
 binds, and arm64e's signed pointers' keys and discriminators) are listed as
 llvm-objdump's --macho --dyld-info lists them, with --dyld-info.
 
+A Java class file is dumped as javap -v -p shows it, and an Android DEX file as
+dexdump does: its header and map, or with /symbols its classes, fields, and
+methods, and with /disasm the methods' instructions too. Of an archive (a JAR,
+an APK, an app bundle, any ZIP) the entries and an APK's signing block are
+listed; with /symbols or /disasm, the classes in it are dumped, of the archives
+in it too; and with /all, everything, an Android package's compiled XML and
+resource table as aapt2 dump shows them, and its native libraries.
+
 More is in `hexcavator help dump pdb`, `dump dwarf`, and `dump ltcg`.";
 
 /// Options that may be written with a leading `/` as well as `-`/`--`.

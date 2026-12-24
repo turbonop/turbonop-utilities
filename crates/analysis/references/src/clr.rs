@@ -23,6 +23,8 @@ pub struct Assembly<'d> {
     info: ClrInfo<'d>,
     /// Each method with IL, and field with initial data: its address.
     addresses: HashMap<Token, u64>,
+    /// Where its fields' initial data is.
+    data: turbonop_hash::Set<u64>,
 }
 
 /// A method's IL that refers to something in the image.
@@ -47,17 +49,29 @@ impl<'d> Assembly<'d> {
             .filter(|(_, m)| m.rva != 0)
             .map(|(rid, m)| (Token::new(TableId::MethodDef, rid), u64::from(m.rva)))
             .collect();
+        let mut data = turbonop_hash::Set::default();
         for (_, r) in md.tables().iter::<FieldRVARow>() {
             if r.rva != 0 {
+                data.insert(u64::from(r.rva));
                 addresses.insert(Token::new(TableId::Field, r.field), u64::from(r.rva));
             }
         }
-        Some(Self { info, addresses })
+        Some(Self {
+            info,
+            addresses,
+            data,
+        })
     }
 
     /// The image.
     pub fn image(&self) -> Option<&CliImage<'d>> {
         self.info.image()
+    }
+
+    /// Whether a field's initial data is at `address` (among the methods'
+    /// IL, as compilers put it).
+    pub fn is_data(&self, address: u64) -> bool {
+        self.data.contains(&address)
     }
 
     /// Its methods with IL, by address.

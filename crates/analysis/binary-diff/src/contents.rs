@@ -70,7 +70,8 @@ struct Images<'s, 'p, 'd, 'q, 'e> {
 
 /// Whether what `s` names at `address` is a function, not data.
 fn is_code(s: &Side<'_, '_>, address: u64) -> bool {
-    s.in_code(address)
+    let data = s.assembly.as_ref().is_some_and(|a| a.is_data(address));
+    s.in_code(address) && !data
 }
 
 fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part {

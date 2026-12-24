@@ -86,6 +86,10 @@ impl Held {
 /// relative displacements.)
 fn kinds(s: &Side<'_, '_>) -> Vec<(usize, Held)> {
     let mut v = Vec::new();
+    // (Nor of a .NET assembly, whose IL names things by tokens.)
+    if s.assembly.is_some() {
+        return v;
+    }
     // (Not of a position-independent image: the loader writes every address
     // its data hold, and says where; and a small number isn't one.)
     let fixed = s.image.mapping().is_some_and(|m| m.file_address != 0);

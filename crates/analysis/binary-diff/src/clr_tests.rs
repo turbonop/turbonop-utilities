@@ -6,7 +6,7 @@ use super::*;
 use std::path::{Path, PathBuf};
 
 use turbonop_cil::Operand;
-use turbonop_clr::tables::{MethodDefRow, TableId};
+use turbonop_clr::tables::{FieldRVARow, MethodDefRow, TableId};
 use turbonop_clr::{CliImage, Token};
 
 fn sample() -> PathBuf {
@@ -37,8 +37,13 @@ fn tokens(data: &[u8], cli: &CliImage<'_>) -> Vec<(u32, usize, Token)> {
     out
 }
 
-/// The parts of `Sample.dll`'s comparison with `other`.
+/// How the methods of `Sample.dll` and of `other` compare.
 fn functions(name: &str, other: &[u8]) -> Part {
+    part("functions", name, other)
+}
+
+/// The part `key` of `Sample.dll`'s comparison with `other`.
+fn part(key: &str, name: &str, other: &[u8]) -> Part {
     let dir = std::env::temp_dir().join(format!("turbonop-il-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let b = dir.join("Sample.dll");
@@ -49,7 +54,7 @@ fn functions(name: &str, other: &[u8]) -> Part {
         debug: [None, None],
         map: [None, None],
         rows: usize::MAX,
-        only: Some(vec!["functions".into()]),
+        only: Some(vec![key.into()]),
         equivalent: false,
     };
     let r = compare(&o, turbonop_macho::SliceChoice::default());
@@ -163,6 +168,26 @@ fn a_string_is_what_it_says_not_where_it_is() {
         line.ends_with("; names \"filtered\" | \"caught\")"),
         "{line}"
     );
+}
+
+#[test]
+fn a_fields_data_is_data() {
+    let data = std::fs::read(sample()).unwrap();
+    let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
+    let field = cli
+        .metadata()
+        .tables()
+        .iter::<FieldRVARow>()
+        .next()
+        .unwrap();
+    let mut other = data.clone();
+    // (In the file, `.text` is at 0x200; in memory, at 0x2000.)
+    other[field.1.rva as usize - 0x2000 + 0x200] ^= 1;
+    let p = part("data", "data", &other);
+    assert_eq!(p.differences, 1, "{:?}", p.lines);
+    assert!(p.lines[0].starts_with("<PrivateImplementationDetails>::"));
+    let p = functions("data-functions", &other);
+    assert_eq!(p.differences, 0, "{:?}", p.lines);
 }
 
 #[test]

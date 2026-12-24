@@ -30,6 +30,7 @@ pub mod index;
 pub mod inferred;
 pub mod layout;
 pub mod lcid;
+pub mod linkage;
 pub mod lookup;
 pub mod map;
 pub mod members;

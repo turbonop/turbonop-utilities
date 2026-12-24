@@ -178,7 +178,10 @@ headers apart), and symbols nearly all of them. These differ on purpose:
   by its `.dwo` file's name (that file isn't read).
 - **`inlines`** gives lines their symbols' table entries, relocations, unwind
   entries, and literals. Data with a name of its own, such as a table, is no
-  line's, whichever refers to it.
+  line's, whichever refers to it. (A PE image's lines have only their code.)
+- **`rawsymbols`** of a PE image are the linker's names (`?add@@YAHHH@Z`), from
+  the PDB's public symbols, the linker's map, or the image's own symbols; what
+  has none there (a `static` function) is named as in `symbols`.
 - **Mach-O**: static libraries are read; an object's sections have their
   segments' names; the assembler's `ltmp` labels aren't symbols.
 - **WebAssembly**: `symbols` has variables by name, if the module has DWARF or

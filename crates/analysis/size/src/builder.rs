@@ -265,9 +265,9 @@ pub(crate) trait Image<'d> {
         name
     }
 
-    /// The crate (for `source`) of a symbol whose name is only known as it is
-    /// shown, if it has one.
-    fn crate_of(
+    /// What `source` (the crates, or the mangled names) calls a symbol whose
+    /// name is only known as it is shown, if anything else.
+    fn name_for(
         &self,
         _source: Source,
         _crates: &Crates,
@@ -678,9 +678,8 @@ impl<'d> Builder<'_, 'd> {
             });
             let whose: Vec<Cow<'_, str>> = names
                 .map(|(name, address)| {
-                    source
-                        .is_crates()
-                        .then(|| image.crate_of(source, self.crates, name, address))
+                    (source.is_crates() || source == Source::RawSymbols)
+                        .then(|| image.name_for(source, self.crates, name, address))
                         .flatten()
                         .map_or(Cow::Borrowed(&**name), Cow::Owned)
                 })

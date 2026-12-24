@@ -19,6 +19,7 @@ fn base_of(data: &[u8]) -> (DualMap, Labels) {
         file_name: "x",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = maps(&image, inputs, &[]);
     (maps.base, maps.labels)
@@ -139,6 +140,7 @@ fn sources_fall_back_to_the_base() {
         file_name: "a.dll",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = maps(
         &image,
@@ -223,6 +225,7 @@ fn data_the_code_refers_to_is_the_functions() {
         file_name: "a.dll",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = maps(&image, inputs, &[Source::Symbols]);
     let vm = entries(&maps.sources[0].1.vm, &maps.labels);
@@ -306,6 +309,7 @@ fn referenced_data_stays_in_its_objects_contribution() {
         file_name: "a.dll",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = maps(&image, inputs, &[Source::Symbols]);
     let vm = entries(&maps.sources[0].1.vm, &maps.labels);

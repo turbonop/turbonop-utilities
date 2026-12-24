@@ -61,6 +61,7 @@ fn model_from_a_map() {
         file_name: "main.exe",
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = sources::maps(&image, inputs, Source::ALL);
     let rollup = Rollup::new(&maps);

@@ -80,6 +80,47 @@ fn sizes_by_symbol_and_compile_unit() {
     );
 }
 
+/// The names as the linker has them, where the file or its debug information
+/// says (a WebAssembly module's `name` section has them demangled).
+#[test]
+fn sizes_by_the_linkers_names() {
+    for (format, add, table) in [
+        ("exe", "?add@shop@@YAHHH@Z", "?price_table@shop@@3QBHB"),
+        ("elf", "_ZN4shop3addEii", "_ZN4shop11price_tableE"),
+        ("macho", "__ZN4shop3addEii", "__ZN4shop11price_tableE"),
+        ("wasm", "shop::add(int, int)", "shop::price_table"),
+    ] {
+        let out = ok(&["size", "-d", "rawsymbols", "-n", "0", "@"], format);
+        for name in [add, table] {
+            assert!(out.contains(&format!("    {name}\n")), "{format}: {out}");
+        }
+        assert!(
+            format == "wasm" || !out.contains("shop::add"),
+            "{format}: {out}"
+        );
+        // (Each shown name with the linker's, for a viewer.)
+        let names = ok(&["size", "--mangled", "@"], format);
+        let shown = if format == "exe" {
+            "shop::add(int, int)"
+        } else {
+            "shop::add()"
+        };
+        let pair = format!("{{\"name\":\"{shown}\",\"mangled\":\"{add}\"}}");
+        assert!(
+            format == "wasm" || names.contains(&pair),
+            "{format}: {names}"
+        );
+    }
+}
+
+#[test]
+fn sizes_by_line() {
+    each(
+        &["size", "-d", "inlines", "-n", "0", "@"],
+        &["shop.cpp:46\n", "shop.cpp:47\n", "shapes.cpp:", "shop.h:"],
+    );
+}
+
 #[test]
 fn what_was_inlined() {
     each(&["inlines", "@"], &["shop::clamp"]);

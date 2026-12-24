@@ -467,14 +467,17 @@ impl<'d> Image<'d> for CoffFile<'d> {
         out
     }
 
-    /// As the symbols' names say.
-    fn crate_of(
+    /// The crates are as the symbols' names say.
+    fn name_for(
         &self,
         source: Source,
         crates: &Crates,
         shown: &str,
         _: Option<u64>,
     ) -> Option<String> {
+        if !source.is_crates() {
+            return None;
+        }
         let mut name = String::new();
         let rust = turbonop_demangle::rust::demangle_into(shown, &mut name);
         let name = if rust { &name } else { shown };

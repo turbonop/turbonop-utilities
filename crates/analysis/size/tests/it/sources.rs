@@ -72,6 +72,7 @@ fn every_byte_is_labeled_once() {
             file_name: name,
             lines: None,
             crates: None,
+            linkage: None,
         };
         let maps = sources::maps(&image, inputs, Source::ALL);
         let len = image_data.len() as u64;
@@ -111,6 +112,7 @@ fn compilands_and_groups_agree_with_the_model() {
             file_name: name,
             lines: None,
             crates: None,
+            linkage: None,
         };
         let maps = sources::maps(&image, inputs, &[Source::CompileUnits, Source::Groups]);
         let rollup = Rollup::new(&maps);
@@ -163,6 +165,7 @@ fn a_diff_against_itself_is_empty() {
         file_name: name,
         lines: None,
         crates: None,
+        linkage: None,
     };
     let maps = sources::maps(&image, inputs, &[Source::Sections, Source::CompileUnits]);
     let rollup = Rollup::new(&maps);
@@ -198,6 +201,7 @@ fn exception_data_is_charged_to_its_function() {
             file_name: name,
             lines: None,
             crates: None,
+            linkage: None,
         };
         let maps = sources::maps(&image, inputs, &[Source::Symbols]);
         let map = &maps.sources[0].1;

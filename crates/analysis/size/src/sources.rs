@@ -15,6 +15,7 @@ use crate::crates::Crates;
 pub use crate::pe::maps;
 use crate::rangemap::{DualMap, Labels, RangeMap};
 use turbonop_program_model::Model;
+use turbonop_program_model::linkage::LinkageNames;
 use turbonop_program_model::symbols::Symbol;
 
 /// A data source.
@@ -108,14 +109,14 @@ impl Source {
             Source::Symbols => {
                 "symbols: functions, data, and the image's structures (ELF: names short)"
             }
-            Source::RawSymbols => "symbols, names as mangled (ELF; PE: as symbols)",
+            Source::RawSymbols => "symbols, names as mangled (as shown, where none is recorded)",
             Source::FullSymbols => "symbols, names demangled in full (ELF; PE: as symbols)",
             Source::CompileUnits => "compilands (object files), from the PDB",
             Source::ArMembers => "archive members (for an image, its compilands)",
             Source::Libraries => "libraries (archives), from the PDB",
             Source::InputFiles => "the input file",
             Source::Archs => "architectures (a universal file's slices)",
-            Source::Inlines => "source lines (file:line), from DWARF line tables",
+            Source::Inlines => "source lines (file:line), from line tables (PDB or DWARF)",
             Source::SourceFiles => {
                 "source files: code by the file its line tables name (PDB or DWARF)"
             }
@@ -177,6 +178,7 @@ impl Source {
                 | Source::ArMembers
                 | Source::Libraries
                 | Source::SourceFiles
+                | Source::Inlines
         )
     }
 }
@@ -372,11 +374,14 @@ pub struct Inputs<'a> {
     pub symbols: Option<&'a [Symbol]>,
     /// The input file's name.
     pub file_name: &'a str,
-    /// The line tables (for `sourcefiles`).
+    /// The line tables (for `sourcefiles` and `inlines`).
     pub lines: Option<&'a turbonop_debuginfo::SourceLines>,
     /// The program's crates (for `crates` and `crateorigins`; without them,
     /// symbols are told by their names alone).
     pub crates: Option<&'a Crates>,
+    /// The linker's names (for `rawsymbols`: without them, symbols are as
+    /// they are shown).
+    pub linkage: Option<&'a LinkageNames>,
 }
 
 /// Relabels `maps`' `libraries` source by `model`'s libraries (each of its

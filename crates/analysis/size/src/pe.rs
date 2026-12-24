@@ -43,6 +43,7 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
             .data_directory(directory::COM_DESCRIPTOR)
             .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0),
         described: OnceCell::new(),
+        linkage: OnceCell::new(),
     };
     let len = pe.data().len() as u64;
     let crates = inputs.crates.unwrap_or(&unread);
@@ -59,6 +60,8 @@ struct PeFile<'a, 'd> {
     is_managed: bool,
     /// See [`described`].
     described: OnceCell<turbonop_hash::Map<u64, u64>>,
+    /// The linker's name of each symbol that has one, by address.
+    linkage: OnceCell<turbonop_hash::Map<u64, &'a str>>,
 }
 
 impl PeFile<'_, '_> {
@@ -230,16 +233,29 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         let mut out = Vec::new();
         let model = self.inputs.model;
         match source {
-            Source::SourceFiles => {
+            Source::SourceFiles | Source::Inlines => {
                 let lines = self.inputs.lines?;
                 // (Spans may overlap: the first to cover a byte has it.)
                 let mut end = 0u64;
-                let ids: Vec<_> = lines.files.iter().map(|f| labels.intern(f)).collect();
+                let mut ids: turbonop_hash::Map<(u32, u32), Label> = turbonop_hash::Map::default();
+                let mut label = |file: u32, line: u32| {
+                    let name = lines.files.get(file as usize)?;
+                    // (All of a file's lines are one, for the source files.)
+                    let with_line = source == Source::Inlines;
+                    let key = (file, if with_line { line } else { 0 });
+                    Some(*ids.entry(key).or_insert_with(|| {
+                        if with_line {
+                            labels.intern(&format!("{name}:{line}"))
+                        } else {
+                            labels.intern(name)
+                        }
+                    }))
+                };
                 for s in &lines.spans {
                     let start = s.addr.max(end);
                     let stop = s.addr.saturating_add(s.size);
                     if stop > start {
-                        if let Some(&l) = ids.get(s.file as usize) {
+                        if let Some(l) = label(s.file, s.line) {
                             out.push((Place::Memory(start, stop), l));
                         }
                         end = stop;
@@ -280,8 +296,8 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         Some(out)
     }
 
-    /// What a symbol of the model is `source`'s, at `address`.
-    fn crate_of(
+    /// What `source` calls the symbol of the model at `address`.
+    fn name_for(
         &self,
         source: Source,
         crates: &Crates,
@@ -289,6 +305,12 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         address: Option<u64>,
     ) -> Option<String> {
         let at = address?;
+        if source == Source::RawSymbols {
+            let linkage = self.inputs.linkage?;
+            let symbols = self.inputs.symbols.unwrap_or_default();
+            let names = self.linkage.get_or_init(|| linkage.of(symbols));
+            return names.get(&at).map(|n| (*n).to_string());
+        }
         self.namespace(at)
             .filter(|_| source == Source::Crates)
             .or_else(|| {

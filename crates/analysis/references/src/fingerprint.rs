@@ -364,6 +364,9 @@ fn items(
 pub struct NearFamily {
     /// The template's name, its arguments elided: `Vector<>::grow()`.
     pub family: String,
+    /// The name of its largest function (a template can have several
+    /// families: each of another shape).
+    pub largest: String,
     /// Its functions, largest first.
     pub members: Vec<u32>,
     /// How many of them differ (by [`Mode::Foldable`] class): copies
@@ -443,6 +446,7 @@ pub fn near_identical(
             let largest = sizes.values().copied().max().unwrap_or(0);
             members.sort_by_key(|&n| (std::cmp::Reverse(x.size(n)), n));
             Some(NearFamily {
+                largest: x.names[*members.first()? as usize].clone(),
                 family: family.to_string(),
                 members,
                 versions: sizes.len(),
@@ -454,6 +458,7 @@ pub fn near_identical(
         b.saving
             .cmp(&a.saving)
             .then_with(|| a.family.cmp(&b.family))
+            .then_with(|| a.members.cmp(&b.members))
     });
     out
 }

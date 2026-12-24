@@ -45,10 +45,19 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let found = generics::compute(session, &request)?;
     let copies = args.has("copies");
     crate::out::notes(&found.notes);
-    crate::out::answer(args, found, |found| shown(found, copies))
+    // (As many crates of each as anyone reads, unless all is asked for.)
+    let crates = if request.limit == 0 {
+        usize::MAX
+    } else {
+        CRATES_NAMED
+    };
+    crate::out::answer(args, found, |found| shown(found, copies, crates))
 }
 
-fn shown(found: &Response, copies: bool) -> String {
+/// The crates named as each function's, unless all of a list is asked for.
+const CRATES_NAMED: usize = 5;
+
+fn shown(found: &Response, copies: bool, crates: usize) -> String {
     let mut out = String::new();
     if let Some(path) = &found.unnamed {
         return format!(
@@ -95,7 +104,7 @@ fn shown(found: &Response, copies: bool) -> String {
             0 => String::new(),
             n => format!("; {} more folded into others", num(n)),
         };
-        let _ = writeln!(out, "{:36}by {}{folded}", "", by(&f.instantiators));
+        let _ = writeln!(out, "{:36}by {}{folded}", "", by(&f.instantiators, crates));
         if copies {
             for c in &f.copies {
                 let _ = writeln!(
@@ -145,10 +154,12 @@ fn shown(found: &Response, copies: bool) -> String {
     out
 }
 
-/// `shop (3 copies, 800 bytes), pricing (...)`.
-fn by(crates: &[Instantiator]) -> String {
-    let each: Vec<String> = crates
+/// `shop (3 copies, 800 bytes), pricing (...)`: the first `most`, and how
+/// many more there are.
+fn by(crates: &[Instantiator], most: usize) -> String {
+    let mut each: Vec<String> = crates
         .iter()
+        .take(most)
         .map(|c| {
             format!(
                 "{} ({}, {} bytes)",
@@ -158,6 +169,13 @@ fn by(crates: &[Instantiator]) -> String {
             )
         })
         .collect();
+    if crates.len() > most {
+        let more = crates.len() - most;
+        each.push(format!(
+            "and {} more",
+            crate::out::counted(more, "crate", "crates")
+        ));
+    }
     each.join(", ")
 }
 
@@ -166,5 +184,24 @@ fn copies_of(n: usize) -> String {
         "1 copy".to_string()
     } else {
         format!("{} copies", num(n))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As many crates as asked for, and how many there are besides.
+    #[test]
+    fn crates_named() {
+        let of = |name: &str| Instantiator {
+            name: name.to_string(),
+            copy_count: 1,
+            size: 1200,
+        };
+        let all = [of("a"), of("b"), of("c")];
+        assert_eq!(by(&all, 1), "a (1 copy, 1,200 bytes), and 2 crates more");
+        assert!(by(&all, 2).ends_with(", and 1 crate more"));
+        assert!(by(&all, 3).ends_with("c (1 copy, 1,200 bytes)"));
     }
 }

@@ -1,9 +1,11 @@
-//! Data that nothing labels, charged to the code that refers to it.
+//! Data that nothing labels, charged to the code that refers to it, or to
+//! the data that points to it.
 
 use turbonop_hash::Map as HashMap;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_listing::disasm::{Arch, Reference, references_in_image};
 
+use crate::builder::Loaded;
 use crate::rangemap::{DualMap, Label};
 
 /// A symbol of an image, for what [`charge`] leaves out.
@@ -118,6 +120,11 @@ impl Code {
 /// (`[start, end)`, a section) it is in, whichever is first. Addresses in
 /// no loaded range are skipped.
 ///
+/// `pointers` are the pointers the image holds, in order: where one is, and
+/// what it points to. What they point to is then charged to whoever has the
+/// pointer (a table's strings, say, to the function that uses the table),
+/// and what that points to, and so on; and nothing charged runs on into it.
+///
 /// `pieces` (sorted by start, `[start, end)`; may be empty) are what the
 /// debug information says each object contributed: a reference never
 /// charges past the end of the piece it is in, nor into the next piece
@@ -126,23 +133,60 @@ pub fn charge(
     map: &mut DualMap,
     base: &DualMap,
     refs: &[Reference],
+    pointers: &[Reference],
     loaded: &[(u64, u64)],
     pieces: &[(u64, u64)],
 ) {
-    let mut wanted: Vec<(u64, Label)> = refs
-        .iter()
-        .filter(|r| map.vm.get(r.to).is_none())
-        .filter_map(|r| Some((r.to, map.vm.get(r.from)?.label)))
+    let mut loaded = loaded.to_vec();
+    loaded.sort_unstable();
+    let loaded_at = |at: u64| {
+        let after = loaded.partition_point(|&(start, _)| start <= at);
+        let last = loaded.get(after.checked_sub(1)?)?;
+        (at < last.1).then_some(last.1)
+    };
+    let unlabeled = |r: &&Reference| map.vm.get(r.to).is_none() && loaded_at(r.to).is_some();
+    let mut pointers: Vec<Reference> = pointers.iter().filter(unlabeled).copied().collect();
+    let mut starts: Vec<u64> = (refs.iter().filter(unlabeled))
+        .chain(&pointers)
+        .map(|r| r.to)
         .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let labels_of = |map: &DualMap, refs: &[Reference]| -> Vec<(u64, Label)> {
+        (refs.iter())
+            .filter(|r| map.vm.get(r.to).is_none())
+            .filter_map(|r| Some((r.to, map.vm.get(r.from)?.label)))
+            .collect()
+    };
+    let mut wanted = labels_of(map, refs);
+    while !wanted.is_empty() {
+        charge_wanted(map, base, wanted, &starts, loaded_at, pieces);
+        // (Each time, less is left.)
+        pointers.retain(|r| map.vm.get(r.to).is_none());
+        wanted = labels_of(map, &pointers);
+    }
+}
+
+/// Charges each of `wanted`, an address nothing labels, to the first label
+/// it is with: up to the next of `starts` (sorted), and as [`charge`] says.
+/// `loaded_at`: the end of the loaded range an address is in.
+fn charge_wanted(
+    map: &mut DualMap,
+    base: &DualMap,
+    mut wanted: Vec<(u64, Label)>,
+    starts: &[u64],
+    loaded_at: impl Fn(u64) -> Option<u64>,
+    pieces: &[(u64, u64)],
+) {
     // Stable: the first reference to an address stays first.
     wanted.sort_by_key(|w| w.0);
     wanted.dedup_by_key(|w| w.0);
-    for (i, &(to, label)) in wanted.iter().enumerate() {
-        let Some(&(_, mut end)) = loaded.iter().find(|(s, e)| to >= *s && to < *e) else {
+    for (to, label) in wanted {
+        let Some(mut end) = loaded_at(to) else {
             continue;
         };
-        if let Some(next) = wanted.get(i + 1) {
-            end = end.min(next.0);
+        if let Some(&next) = starts.get(starts.partition_point(|&s| s <= to)) {
+            end = end.min(next);
         }
         // The piece it is in ends it, or else the next piece's start.
         let p = pieces.partition_point(|&(s, _)| s <= to);
@@ -159,6 +203,28 @@ pub fn charge(
         }
         map.add_vm(to, end, label, base);
     }
+}
+
+/// The pointers the image `data` holds, that its relocations or fixups say
+/// are there, in order: but for those in the linker's own tables of them
+/// (one is every object's that uses it).
+pub fn pointers(data: &[u8], loaded: &[Loaded]) -> Vec<Reference> {
+    let Ok(image) = AnyImage::parse(data) else {
+        return Vec::new();
+    };
+    let tables: Vec<&Loaded> = loaded.iter().filter(|l| l.is_pointers).collect();
+    let slots = image.pointer_slots().into_iter();
+    let mut out: Vec<Reference> = slots
+        .filter(|s| !(tables.iter()).any(|t| (t.start..t.end).contains(&s.address)))
+        .filter_map(|s| {
+            Some(Reference {
+                from: s.address,
+                to: s.target?,
+            })
+        })
+        .collect();
+    out.sort_unstable_by_key(|r| (r.from, r.to));
+    out
 }
 
 /// Takes the references into `ranges` (`[start, end)`, in any order) out of
@@ -185,6 +251,46 @@ pub fn leave_out(
     };
     refs.retain(|r| within(r.to).is_none_or(|own| within(r.from) == Some(own)));
     merged
+}
+
+/// The module a symbol LLVM's ThinLTO made visible to others is of: what
+/// follows the last `.llvm.` of its name.
+fn promoted_from(name: &[u8]) -> Option<&[u8]> {
+    const MARK: &[u8] = b".llvm.";
+    let at = name.windows(MARK.len()).rposition(|w| w == MARK)?;
+    let id = &name[at + MARK.len()..];
+    (!id.is_empty() && id.iter().all(u8::is_ascii_digit)).then_some(id)
+}
+
+/// Charges the data that LLVM's ThinLTO made visible to other modules, and
+/// `map` labels nothing yet, to the compile unit it is of: local symbols
+/// so named (`anon.0f53.12.llvm.4457081080515065459`) end in the number of
+/// the module that defines them, and the functions of the same module, which
+/// the debug information gives a unit, in the same. (Not if those are of
+/// several units, as when identical functions were folded.)
+pub fn promoted(map: &mut DualMap, base: &DualMap, names: &[Named<'_>], moved: u64) {
+    let mut units: HashMap<&[u8], Option<Label>> = HashMap::default();
+    let mut wanted: Vec<(&[u8], u64, u64)> = Vec::new();
+    for n in names.iter().filter(|n| n.start < n.end) {
+        let Some(module) = promoted_from(n.name) else {
+            continue;
+        };
+        let (start, end) = (n.start.saturating_add(moved), n.end.saturating_add(moved));
+        match map.vm.get(start) {
+            Some(e) => {
+                units
+                    .entry(module)
+                    .and_modify(|u| *u = u.filter(|&u| u == e.label))
+                    .or_insert(Some(e.label));
+            }
+            None => wanted.push((module, start, end)),
+        }
+    }
+    for (module, start, end) in wanted {
+        if let Some(Some(unit)) = units.get(module) {
+            map.add_vm(start, end, *unit, base);
+        }
+    }
 }
 
 /// Whether the function `name` (mangled as Itanium's C++ ABI has it) is a
@@ -324,5 +430,90 @@ mod tests {
         let mut refs = vec![own, other];
         leave_out(&mut refs, [(0, 16), (16, 20)].into_iter());
         assert_eq!(refs.iter().map(|r| r.to).collect::<Vec<_>>(), [12]);
+    }
+    /// A map of memory (as far in the file) with nothing but `labeled`, and
+    /// its base.
+    fn mapped(labeled: &[(u64, u64, Label)], whole: Label) -> (DualMap, DualMap) {
+        let mut base = DualMap::default();
+        base.vm.add(0, 0x1000, whole);
+        let mut map = DualMap::default();
+        for &(start, end, label) in labeled {
+            map.add_vm(start, end, label, &base);
+        }
+        (map, base)
+    }
+
+    fn at(map: &DualMap, address: u64) -> Option<Label> {
+        map.vm.get(address).map(|e| e.label)
+    }
+
+    /// A table's strings are whose the table is, and what those point to;
+    /// what no one's data points to isn't its neighbor's.
+    #[test]
+    fn what_data_points_to() {
+        let mut labels = crate::rangemap::Labels::default();
+        let [a, b, whole] = ["a", "b", "whole"].map(|n| labels.intern(n));
+        let (mut map, base) = mapped(&[(0, 0x10, a), (0x10, 0x20, b)], whole);
+        let to = |from, to| Reference { from, to };
+        let refs = [to(4, 0x100)];
+        let pointers = [
+            to(0x18, 0x140),
+            to(0x100, 0x180),
+            to(0x108, 0x140), // (b's already.)
+            to(0x180, 0x1C0),
+            to(0x200, 0x1E0), // (From what is no one's.)
+            to(0x1C0, 0x100), // (Around.)
+            to(0x100, 0x800), // (To nowhere loaded.)
+        ];
+        // (In any order; one ends within another's range.)
+        let loaded = [(0x180, 0x300), (0x100, 0x180)];
+        charge(&mut map, &base, &refs, &pointers, &loaded, &[]);
+        for (address, whose) in [
+            (0x100, Some(a)),
+            (0x13F, Some(a)),
+            (0x140, Some(b)),
+            (0x17F, Some(b)),
+            (0x180, Some(a)),
+            (0x1C0, Some(a)),
+            (0x1DF, Some(a)),
+            (0x1E0, None),
+            (0x200, None),
+            (0x800, None),
+        ] {
+            assert_eq!(at(&map, address), whose, "{address:#x}");
+        }
+    }
+
+    /// What ThinLTO made visible is the unit's that has its module's
+    /// functions, if it is one.
+    #[test]
+    fn data_promoted_by_thin_lto() {
+        let mut labels = crate::rangemap::Labels::default();
+        let [a, b, whole] = ["a", "b", "whole"].map(|n| labels.intern(n));
+        let (mut map, base) = mapped(&[(0, 0x10, a), (0x10, 0x20, b), (0x20, 0x30, b)], whole);
+        let named = |start, end, name: &'static str| Named {
+            start,
+            end,
+            name: name.as_bytes(),
+            strong: true,
+        };
+        let names = [
+            named(0x100, 0x110, "anon.00ff.1.llvm.77"),
+            named(0, 0x10, "f.llvm.77"),
+            // (Two units' functions: folded.)
+            named(0x110, 0x120, "anon.00ff.2.llvm.88"),
+            named(0, 0x10, "g.llvm.88"),
+            named(0x10, 0x20, "h.llvm.88"),
+            // (No function; no module; no size.)
+            named(0x120, 0x130, "anon.00ff.3.llvm.99"),
+            named(0x130, 0x140, "anon.00ff.4.llvm."),
+            named(0x140, 0x150, "table.llvm.7x"),
+            named(0x150, 0x150, "none.llvm.77"),
+        ];
+        promoted(&mut map, &base, &names, 0);
+        assert_eq!(at(&map, 0x100), Some(a));
+        for address in [0x110, 0x120, 0x130, 0x140, 0x150] {
+            assert_eq!(at(&map, address), None, "{address:#x}");
+        }
     }
 }

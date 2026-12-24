@@ -4,6 +4,7 @@
 //! table: catch clauses, cleanups), and its personality routine.
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
+use turbonop_dwarf::exception_table;
 use turbonop_image::{AnyImage, ImageView};
 
 /// A function's frame description.
@@ -35,8 +36,8 @@ pub struct Description {
 
 /// What a linked ELF or Mach-O image has that describes its functions, each
 /// by itself: their FDEs, their entries in `.eh_frame_hdr`, and their LSDAs
-/// (each to the next, or its section's end; one that several functions share,
-/// after folding, is no one's). What functions share isn't there: CIEs, and
+/// (see [`ExceptionTables`]; one that several functions share, after folding,
+/// is no one's). What functions share isn't there: CIEs, and
 /// the entries of `__unwind_info` and `.ARM.exidx`, each of which is for all
 /// the functions up to the next.
 pub fn descriptions(image: &AnyImage<'_>) -> Vec<Description> {
@@ -71,31 +72,71 @@ pub fn descriptions(image: &AnyImage<'_>) -> Vec<Description> {
         }));
         lsdas.extend(compact_lsdas(image));
     }
-    // The LSDAs, by address.
-    let tables: Vec<(u64, u64)> = image
-        .sections()
-        .iter()
-        .filter(|s| s.name.starts_with(b".gcc_except_table") || s.name == b"__gcc_except_tab")
-        .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
-        .collect();
+    let tables = ExceptionTables::new(image, lsdas.iter().map(|l| l.0));
     lsdas.sort_unstable();
     lsdas.dedup();
     for (i, &(address, function)) in lsdas.iter().enumerate() {
-        let table = tables.iter().find(|t| (t.0..t.1).contains(&address));
-        let Some(&(_, end)) = table else { continue };
+        let size = tables.size(image, address);
         let next = lsdas.get(i + 1).map(|n| n.0);
         let shared = next == Some(address) || i > 0 && lsdas[i - 1].0 == address;
-        if !shared {
-            let end = next.map_or(end, |n| n.min(end));
+        if !shared && size > 0 {
             out.push(Description {
                 address,
-                size: end - address,
+                size,
                 function,
             });
         }
     }
     out
 }
+
+/// An image's sections of LSDAs, and where the LSDAs its functions use start.
+#[derive(Clone, Debug)]
+pub struct ExceptionTables {
+    /// Each section: `[start, end)`.
+    sections: Vec<(u64, u64)>,
+    /// Sorted, each once.
+    starts: Vec<u64>,
+}
+
+impl ExceptionTables {
+    /// Those of `image`, whose functions use the LSDAs at `lsdas` (in any
+    /// order).
+    pub fn new(image: &AnyImage<'_>, lsdas: impl Iterator<Item = u64>) -> Self {
+        let named = |n: &[u8]| n.starts_with(b".gcc_except_table") || n == b"__gcc_except_tab";
+        let sections = image.sections();
+        let sections = (sections.iter().filter(|s| named(s.name)))
+            .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
+            .collect();
+        let mut starts: Vec<u64> = lsdas.collect();
+        starts.sort_unstable();
+        starts.dedup();
+        Self { sections, starts }
+    }
+
+    /// The size of the LSDA at `address`: what it says itself (and what
+    /// aligns the next), as the table of a function the linker discarded can
+    /// follow it, which nothing refers to; or, if it isn't as compilers' are,
+    /// to the next, or its section's end. 0, if it is in none.
+    pub fn size(&self, image: &AnyImage<'_>, address: u64) -> u64 {
+        let section = |s: &&(u64, u64)| (s.0..s.1).contains(&address);
+        let Some(&(_, end)) = self.sections.iter().find(section) else {
+            return 0;
+        };
+        let next = self.starts.partition_point(|&s| s <= address);
+        let next = self.starts.get(next).copied().unwrap_or(end).min(end);
+        let most = next - address;
+        let pointer = image.arch().pointer_size().unwrap_or(8);
+        let said = image
+            .bytes_at(address, most)
+            .and_then(|data| exception_table::length(data, image.endian(), pointer))
+            .map(|n| n as u64);
+        said.map_or(most, |size| size.next_multiple_of(LSDA_ALIGNMENT).min(most))
+    }
+}
+
+/// What compilers align LSDAs to.
+const LSDA_ALIGNMENT: u64 = 4;
 
 /// The LSDAs that a Mach-O image's `__unwind_info` lists: each one's address,
 /// and its function's.

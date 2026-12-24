@@ -105,6 +105,7 @@ const MAX_ASSEMBLIES: usize = 256;
 mod load_flags {
     pub const DLL_LOAD_DIR: u64 = 0x100;
     pub const APPLICATION_DIR: u64 = 0x200;
+    pub const USER_DIRS: u64 = 0x400;
     pub const SYSTEM32: u64 = 0x800;
     pub const DEFAULT_DIRS: u64 = 0x1000;
     /// All that name directories (0x400: those a program adds itself, which
@@ -603,7 +604,10 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         return Resolved::Other(status.unwrap_or(Status::Missing { tried: Vec::new() }));
     }
     if !is_relative_name(name) {
-        return Resolved::Other(Status::Missing { tried: Vec::new() });
+        return match kind {
+            DepKind::RunTime => by_path(ctx, name),
+            _ => Resolved::Other(Status::Missing { tried: Vec::new() }),
+        };
     }
     // An API set: its host, as this loader imports it.
     if is_api_set_name(name) {
@@ -679,7 +683,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             // One of that name loaded already.
             Step::Loaded => {
                 if let Some(&m) = ctx.pe.names.get(&lower)
-                    && m < loader
+                    && (m < loader || ctx.started.contains(&m))
                 {
                     return Resolved::Module(m);
                 }
@@ -708,6 +712,49 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         }
     }
     attempt.end(searched)
+}
+
+/// The file at the path `name`, as LoadLibrary takes one: on this system, or
+/// in the Windows directory of the one given.
+fn by_path(ctx: &mut Ctx<'_>, name: &str) -> Resolved {
+    let unknown = |why: &str| Resolved::Other(Status::Unknown { why: why.into() });
+    let bytes = name.as_bytes();
+    let rest = match bytes {
+        [drive, b':', b'\\' | b'/', ..] if drive.is_ascii_alphabetic() => &name[3..],
+        [b'\\' | b'/', b'\\' | b'/' | b'?', ..] => {
+            return unknown("it is named by a path on another computer, or of a device");
+        }
+        _ => {
+            return unknown(
+                "it is named by a path from the current directory, which is the process's",
+            );
+        }
+    };
+    if !rest
+        .split(['/', '\\'])
+        .all(|p| p == ".." || is_relative_name(p))
+    {
+        return unknown("it is named by a path that isn't a file's");
+    }
+    let file = file_name(name);
+    let windows = under(Path::new(&rest.replace('\\', "/")), Path::new("Windows"));
+    let path = match (&ctx.sysroot, windows) {
+        (Some(root), Some(inside)) if inside.file_name().is_some() => {
+            // (A 32-bit program's System32 is its own system directory.)
+            let system = under(&inside, Path::new("System32"));
+            let (root, inside) = match (&ctx.pe.system, system) {
+                (Some(system), Some(rest)) if rest.file_name().is_some() => (system.clone(), rest),
+                _ => (root.clone(), inside),
+            };
+            let inside = inside.to_string_lossy().into_owned();
+            ctx.search.in_dir(&root, &file_name(&inside))
+        }
+        _ if ctx.pe.host => PathBuf::from(&file),
+        _ => return unknown("it is named by a path on the system's own disks, which aren't here"),
+    };
+    let mut attempt = Attempt::default();
+    let found = attempt.open(ctx, path, Found::Path);
+    found.unwrap_or_else(|| attempt.end(true))
 }
 
 /// The steps of a search in `directories`: what comes before any, then
@@ -792,7 +839,7 @@ type Directory = (Step, Option<PathBuf>, Found);
 fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> Vec<Directory> {
     let mut dirs = Vec::new();
     let system = ctx.pe.system.clone();
-    if kind == DepKind::Import
+    if matches!(kind, DepKind::Import | DepKind::RunTime)
         && let Some(local) = &ctx.pe.local
     {
         dirs.push((Step::Local, Some(local.clone()), Found::Local));
@@ -806,15 +853,34 @@ fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> Vec<Directory> {
             Found::AppDir
         },
     );
-    let flags = dependent_load_flags(ctx, loader).filter(|_| kind != DepKind::DelayLoad);
+    let flags = match kind {
+        // (Those LoadLibraryEx is given: a module's own are for what it
+        // links.)
+        DepKind::RunTime => ctx
+            .flags
+            .map(|f| u64::from(f) & load_flags::ANY)
+            .filter(|&f| f != 0),
+        DepKind::DelayLoad => None,
+        _ => dependent_load_flags(ctx, loader),
+    };
     if let Some(flags) = flags {
+        // (LoadLibraryEx's is the directory of the path it is given.)
         if flags & load_flags::DLL_LOAD_DIR != 0
+            && kind != DepKind::RunTime
             && let Some(path) = ctx.graph.modules[loader].status.path()
         {
             dirs.push((Step::LoadingDll, Some(directory_of(path)), Found::LoaderDir));
         }
         if flags & (load_flags::APPLICATION_DIR | load_flags::DEFAULT_DIRS) != 0 {
             dirs.push(application);
+        }
+        // (Those AddDllDirectory names are the program's to know: the ones
+        // given stand for them.)
+        if kind == DepKind::RunTime
+            && flags & (load_flags::USER_DIRS | load_flags::DEFAULT_DIRS) != 0
+        {
+            let given = ctx.options.dirs.iter();
+            dirs.extend(given.map(|d| (Step::Given, Some(d.clone()), Found::SearchDir)));
         }
         if flags & (load_flags::SYSTEM32 | load_flags::DEFAULT_DIRS) != 0 {
             dirs.push((Step::System, system, Found::SystemDir));
@@ -959,6 +1025,22 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
     }
 }
 
+/// Checks what module `first`, and those after it, import: loaded by name as
+/// the program runs, or by what is.
+pub(crate) fn check_loaded_later(ctx: &mut Ctx<'_>, first: usize) {
+    let mut m = first;
+    while m < ctx.graph.modules.len() {
+        check_module(ctx, m, |_| true, DepKind::DelayForwarder);
+        m += 1;
+    }
+}
+
+/// How many symbols module `m` exports.
+pub(crate) fn exports_count(ctx: &mut Ctx<'_>, m: usize) -> usize {
+    exports(ctx, m);
+    ctx.graph.modules[m].exports
+}
+
 /// Checks what module `m` imports by the kinds `these`; the forwarders that
 /// follows are of the kind `forwarder`.
 fn check_module(ctx: &mut Ctx<'_>, m: usize, these: impl Fn(DepKind) -> bool, forwarder: DepKind) {
@@ -974,8 +1056,11 @@ fn check_module(ctx: &mut Ctx<'_>, m: usize, these: impl Fn(DepKind) -> bool, fo
         let dep = &mut ctx.graph.modules[m].deps[d];
         let target = dep.module;
         // (A forwarder's were when it was followed.)
-        if matches!(dep.kind, DepKind::Forwarder | DepKind::DelayForwarder)
-            || !these(dep.kind)
+        // (And what is looked up as it runs, apart: `run_time`.)
+        if matches!(
+            dep.kind,
+            DepKind::Forwarder | DepKind::DelayForwarder | DepKind::RunTime
+        ) || !these(dep.kind)
             || ctx.loaded[target].is_none()
         {
             continue;
@@ -1004,7 +1089,7 @@ fn expand(ctx: &mut Ctx<'_>, m: usize) {
 
 /// Whether module `m` exports `import`, following forwarders (adding the
 /// DLLs they name to the graph, by `kind`).
-fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind) -> ImportStatus {
+pub(crate) fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind) -> ImportStatus {
     // The forwarders followed: each one's module, its dependency on the
     // next one's, what it asks of that, and its text.
     let mut chain: Vec<(usize, usize, Import, String)> = Vec::new();

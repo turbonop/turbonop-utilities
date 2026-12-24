@@ -1141,6 +1141,24 @@ def deps_checks(exe, shot):
     deep["modules"] = [dict(model, id=i, name=f"m{i}.dll", deps=[dict(module=i + 1, name=f"m{i + 1}.dll", kind="import", imports=[], missing=0)] if i < 4000 else []) for i in range(4001)]
     dom = render(None, html_page=page("var s = document.querySelector('.searchbox input'); s.value = 'm4000'; s.dispatchEvent(new Event('input')); document.body.setAttribute('data-rows', document.querySelector('table.deps').getAttribute('aria-rowcount') || document.querySelectorAll('table.deps tbody tr').length);", dict(message, graph=deep)))
     assert re.search(r'data-rows="\d+"', dom), "a deep graph"
+    # What is loaded by name as it runs: each call, how its name is known, and
+    # what it comes to; marked in the tree, and no fault where it isn't there.
+    by_name = os.path.join(REPO, "testdata", "deps", "dynamic")
+    program = os.path.join(by_name, "x64.exe")
+    dynamic = dict(message, file=program, graph=read("--sysroot", os.path.join(pe, "windows"), "--dynamic", program))
+    calls = dynamic["graph"]["modules"][0]["runTime"]["calls"]
+    dom = render(None, shot=shot("deps-by-name"), html_page=page("document.querySelector('[data-view=calls]').click();", dynamic))
+    text = text_of(dom)
+    assert dom.count("<tr") >= len(calls), text
+    for part in ("plugin_start", "certain", "possible", "not known", "LoadLibraryExA", "0x800", "nothing read here loads it"):
+        assert part in text, f"{part}: {text}"
+    dom = render(None, shot=shot("deps-dynamic"), html_page=page("", dynamic))
+    text = text_of(dom)
+    assert "[by name, as it runs]" in text and "[possibly by name, as it runs]" in text, text
+    assert "0 warnings" in text and '<tr class="grows' not in dom, text
+    dom = render(None, html_page=page("document.getElementById('dynamic').click();"))
+    assert '"dynamic":true' in posted_of(dom).rsplit('"command"', 1)[1], posted_of(dom)
+    assert "data-view=\"calls\"" not in dom, "a view of what wasn't looked for"
     # What can't be told, what goes round, and what is only optional.
     odd = json.loads(json.dumps(graph))
     odd["cycles"] = [[1, 2]]

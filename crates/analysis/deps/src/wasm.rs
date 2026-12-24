@@ -13,6 +13,8 @@ use turbonop_image::AnyImage;
 
 use crate::order::{Searched, Step, Taken};
 use crate::search::Reject;
+use turbonop_image::ImageView as _;
+
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Resolved, Status, Wanted};
 
 /// Module `m`, as read.
@@ -93,6 +95,18 @@ pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
             },
         })
         .collect()
+}
+
+/// How many symbols module `m` exports.
+pub(crate) fn exports_count(ctx: &Ctx<'_>, m: usize) -> usize {
+    module(ctx, m).map_or(0, |i| i.exports().len())
+}
+
+/// Whether module `m` exports `symbol`; `None` if it wasn't read.
+pub(crate) fn has_symbol(ctx: &Ctx<'_>, m: usize, symbol: &str) -> Option<bool> {
+    let image = module(ctx, m)?;
+    let mut exports = image.exports().into_iter();
+    Some(exports.any(|e| e.name.as_deref() == Some(symbol.as_bytes())))
 }
 
 /// Where `name` is, as `loader` names it: beside it (`name`, and for an

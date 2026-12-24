@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use turbonop_deps::order::Order;
+use turbonop_deps::run_time::Known;
 use turbonop_deps::{Built, DepKind, Graph, ImportStatus, Need, Severity, Status};
 use turbonop_explore::Session;
 use turbonop_explore::deps::{self, Request, Response};
 
 mod compare;
 mod csv;
+mod run_time;
 
 pub(crate) const ABOUT: &str = "\
 What an executable or library (PE, ELF, Mach-O, WebAssembly) loads, as a
@@ -65,6 +67,16 @@ the one in effect. A line of the file is a step, the first taken first:
                     WebAssembly: beside, given.
   # ...             a comment
 (What if a directory came first: --search \"directory C:\\x\" --search default.)
+
+--dynamic adds what the code of the program and its libraries (not the
+system's) gives LoadLibrary, GetModuleHandle, GetProcAddress, dlopen, dlsym,
+and their like: found by the same rules (a LoadLibraryEx's flags too), marked
+in the tree, and listed call by call. Each says how it is known: the call
+passes this constant; it does as far as can be seen (likely); a string that
+looks like a library's name where a call's own name isn't known (possible); or
+it isn't known, computed as the program runs. None is a problem of the
+program's, found or not. (x86, x64, ARM64, RISC-V, LoongArch, and WebAssembly
+code.) --follow-dynamic adds what those load in turn, and by name.
 
 --save writes the graph, whole, to a file that this opens on any machine in
 the program's place, without the files it names (--json's answer is one too).
@@ -141,6 +153,15 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "read what system libraries load too (and report their problems; default: they're \
          leaves, checked only for what they export)",
     ),
+    options::flag(
+        &["dynamic"],
+        "add what the code loads by name as it runs (LoadLibrary, dlopen), as far as it shows, \
+         and the symbols it looks up",
+    ),
+    options::flag(
+        &["follow-dynamic"],
+        "the same, and what those libraries load in turn",
+    ),
     options::flag(&["nosymbols"], "don't check imports against exports"),
     options::flag(
         &["csv"],
@@ -198,6 +219,8 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         api_sets: api_sets.as_deref(),
         symbols: !args.has("nosymbols"),
         system: args.has("system"),
+        run_time: args.has("dynamic") || args.has("follow-dynamic"),
+        follow_run_time: args.has("follow-dynamic"),
         facts: args.has("modules") || save.is_some() || (csv && !args.has("imports")),
         order,
     };
@@ -356,6 +379,7 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::UpwardDylib => "  [upward]",
         DepKind::Assembly => "  [assembly]",
         DepKind::OptionalAssembly => "  [optional assembly]",
+        DepKind::RunTime => "  [by name, as it runs]",
         // (How most are loaded: unmarked.)
         DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
@@ -443,6 +467,7 @@ fn as_text(found: &Response, a: &Shown) -> String {
                 .unwrap_or_default()
         );
         tree(g, a, &mut out);
+        run_time::calls(g, &mut out);
     }
     if !a.problems && !g.problems.is_empty() {
         out.push('\n');
@@ -637,6 +662,8 @@ struct Row<'g> {
     kind: DepKind,
     /// The dependency, whose imports are listed. (None: several's.)
     dep: Option<&'g turbonop_deps::Dep>,
+    /// Whether it is only what may be loaded by name.
+    possible: bool,
 }
 
 /// The image's dependencies, and theirs: each module's own once (later,
@@ -648,7 +675,7 @@ fn tree(g: &Graph, a: &Shown, out: &mut String) {
     let mut next = rows(g, a, 0, 1);
     while let Some(row) = next.pop() {
         let pad = "  ".repeat(row.depth);
-        line(g, &pad, &row.name, row.module, row.kind, &shown, out);
+        line(g, &pad, &row, &shown, out);
         if let Some(d) = row.dep {
             imports(a, &pad, d, out);
         }
@@ -667,12 +694,12 @@ fn rows<'g>(g: &'g Graph, a: &Shown, m: usize, depth: usize) -> Vec<Row<'g>> {
     let mut out = Vec::new();
     let mut hosts: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     let mut grouped: Vec<(usize, Vec<&str>)> = Vec::new();
-    for d in &g.modules[m].deps {
+    for (i, d) in g.modules[m].deps.iter().enumerate() {
         let t = &g.modules[d.module];
         // An API set whose host was found: with the others of that host.
         let api_set =
             turbonop_pe_image::apiset::is_api_set_name(&d.name) && t.status.path().is_some();
-        if api_set && !a.apisets {
+        if api_set && !a.apisets && d.kind != DepKind::RunTime {
             let at = *hosts.entry(d.module).or_insert(grouped.len());
             match grouped.get_mut(at) {
                 Some((_, names)) => names.push(&d.name),
@@ -693,6 +720,8 @@ fn rows<'g>(g: &'g Graph, a: &Shown, m: usize, depth: usize) -> Vec<Row<'g>> {
             module: d.module,
             kind: d.kind,
             dep: Some(d),
+            possible: g.modules[m].run_time.as_ref().and_then(|r| r.known(i))
+                == Some(Known::Possible),
         });
     }
     out.extend(grouped.into_iter().map(|(host, names)| {
@@ -708,21 +737,15 @@ fn rows<'g>(g: &'g Graph, a: &Shown, m: usize, depth: usize) -> Vec<Row<'g>> {
             module: host,
             kind: DepKind::Import,
             dep: None,
+            possible: false,
         }
     }));
     out.reverse();
     out
 }
 
-fn line(
-    g: &Graph,
-    pad: &str,
-    name: &str,
-    target: usize,
-    kind: DepKind,
-    shown: &[Option<usize>],
-    out: &mut String,
-) {
+fn line(g: &Graph, pad: &str, row: &Row<'_>, shown: &[Option<usize>], out: &mut String) {
+    let (name, target) = (&row.name, row.module);
     let t = &g.modules[target];
     let place = match shown[target] {
         // (Where its own are.)
@@ -732,7 +755,12 @@ fn line(
         }
         _ => where_is(&t.status, is_pe(g)),
     };
-    let _ = writeln!(out, "{pad}{name}  {place}{}", tag(kind));
+    let tag = if row.possible {
+        "  [possibly, by name as it runs]"
+    } else {
+        tag(row.kind)
+    };
+    let _ = writeln!(out, "{pad}{name}  {place}{tag}");
 }
 
 /// An edge's imported symbols (with -imports).

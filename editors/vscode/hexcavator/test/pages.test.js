@@ -217,15 +217,25 @@ test("Dependencies: asked as the page wants them, and a library's exports", asyn
   await p.says({ command: "refresh", system: true, facts: true });
   await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
   await p.says({ command: "exports", module: 2 });
+  // (What is loaded by name; and what that loads, which is nothing without.)
+  await p.says({ command: "refresh", dynamic: true });
+  await p.says({ command: "refresh", dynamic: true, follow: true });
+  await p.says({ command: "exports", module: 2, path: "/b/b.dll" });
+  await p.says({ command: "refresh", follow: true });
   assert.deepStrictEqual(of(), [
     ["deps", "-json", "/b/a.exe"],
     ["deps", "-json", "-system", "-modules", "/b/a.exe"],
     ["deps", "-json", "-system", "-exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "-json", "--dynamic", "/b/a.exe"],
+    ["deps", "-json", "--follow-dynamic", "/b/a.exe"],
+    ["deps", "-json", "--follow-dynamic", "-exports", "/b/b.dll", "/b/a.exe"],
+    ["deps", "-json", "/b/a.exe"],
   ]);
-  assert.deepStrictEqual(p.of("exports"), [{ kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] }]);
+  const exported = { kind: "exports", module: 2, exports: [{ name: "f", usedBy: ["a.exe"] }] };
+  assert.deepStrictEqual(p.of("exports"), [exported, exported]);
   answers.deps = () => Promise.reject(new Error("gone"));
   await p.says({ command: "exports", module: 3, path: "/b/c.dll" });
-  assert.deepStrictEqual(p.of("exports")[1], { kind: "exports", module: 3, failed: "gone" });
+  assert.deepStrictEqual(p.of("exports")[2], { kind: "exports", module: 3, failed: "gone" });
   p.dispose();
 });
 

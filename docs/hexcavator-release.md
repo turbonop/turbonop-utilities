@@ -238,11 +238,21 @@ follows; each rule has a test. What's left is under each:
    `--save-order`), a small text file; the graph saved (`--save`) and opened
    on another machine without the files, compared with another's
    (`deps <after> -- <before>`), and as text and CSV. All on the page too.
-7. **Dynamic dependencies.** From the file alone, names that code gives
-   `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
-   possible, not certain. Then by running the program, only when asked to:
-   what it loads, who asked, failed loads and lookups, and initializers that
-   fail, with the crates Procupine, the debugger, and Stackrabbit have.
+7. **Dynamic dependencies.**
+   - [x] From the file alone (`deps --dynamic`, and the page): what code
+     gives `LoadLibrary`, `GetModuleHandle`, `GetProcAddress`, `dlopen`,
+     `dlsym`, and their like, by the constants its calls pass, through
+     functions of its own too (`turbonop-references`' `loads`). Each says how
+     it is known: certain, likely, possible (a library's name near a call
+     whose own isn't known), or not known. Found by the same rules, apart
+     from the dependencies: never a problem of the program's; what they load
+     in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
+     code (said not to be read); classes by `CoCreateInstance`; directories
+     that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
+     memory between its load and its lookups (said not to be known).
+   - By running the program, only when asked to: what it loads, who asked,
+     failed loads and lookups, and initializers that fail, with the crates
+     Procupine, the debugger, and Stackrabbit have.
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it

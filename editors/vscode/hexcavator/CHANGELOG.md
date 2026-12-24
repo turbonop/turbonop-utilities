@@ -74,8 +74,9 @@ the command line; 3, it couldn't be done).
   marks (shadow stacks, and the rest), with the ones that prevent it. The
   search order can be changed, to see what would load; the graph saved, and
   opened on another machine without the libraries; and compared with another
-  build's or another machine's. (`hexcavator deps`: `--search`, `--order`,
-  `--save`, `--csv`, and `-- <base>`.)
+  build's or another machine's; and what the code loads by name as it runs
+  (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads

@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use turbonop_deps::{Built, Facts, Graph, Import, ImportStatus, Module, Need, Status};
+use turbonop_deps::{Built, DepKind, Facts, Graph, Import, ImportStatus, Module, Need, Status};
 use turbonop_image::Format;
 
 use super::form::{import_status, text};
@@ -342,7 +342,12 @@ impl<'g> Keyed<'g> {
                         gone: self.graph.modules[d.module].status.is_problem(),
                         importer: m,
                     };
-                    out.insert(key, imported);
+                    // (What is looked up by name too is imported.)
+                    if d.kind == DepKind::RunTime {
+                        out.entry(key).or_insert(imported);
+                    } else {
+                        out.insert(key, imported);
+                    }
                 }
             }
             for i in &module.unresolved {
@@ -491,6 +496,14 @@ fn between(before: &Response, side_before: Side, after: &Response, side_after: S
             "{unchecked} of the imports missing in one weren't checked in the other: whether \
              they were missing there isn't known"
         ));
+    }
+    let by_name = |g: &Graph| g.modules.iter().any(|m| m.run_time.is_some());
+    if by_name(&before.graph) != by_name(&after.graph) {
+        out.notes.push(
+            "only one of the two has what is loaded by name as the program runs (--dynamic): \
+             what the other loads so isn't known"
+                .into(),
+        );
     }
     if before.graph.modules[0].format != after.graph.modules[0].format {
         out.notes

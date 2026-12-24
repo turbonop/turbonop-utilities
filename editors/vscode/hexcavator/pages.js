@@ -857,21 +857,22 @@ function searchLines(graph) {
  */
 function depsPage(visit) {
   const { file } = visit.what;
-  // What the page asks for: system libraries' own, what files say of
-  // themselves, and the search order, if not the loader's (`search`, its
+  // What the page asks for: system libraries' own, what is loaded by name
+  // as the program runs (`dynamic`; `follow`, and what that loads), what
+  // files say of themselves, and the search order, if not the loader's (`search`, its
   // lines; or `order`, a file of them, till its answer says its lines).
   let asked = null;
-  const options = (a) => [...(a.system ? ["-system"] : []), ...(a.order ? ["--order", a.order] : (a.search || []).flatMap((line) => ["--search", line]))];
+  const options = (a) => [...(a.system ? ["-system"] : []), ...(a.follow ? ["--follow-dynamic"] : a.dynamic ? ["--dynamic"] : []), ...(a.order ? ["--order", a.order] : (a.search || []).flatMap((line) => ["--search", line]))];
   const load = (as) =>
     visit.show(async () => {
       const graph = await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...options(as), ...(as.facts ? ["-modules"] : []), file]);
       const search = as.order ? searchLines(graph) : as.search;
-      asked = { system: as.system, facts: as.facts, search };
+      asked = { ...as, order: undefined, search };
       return { kind: "deps", file, graph, search };
     });
   const ask = (m) => {
     const search = Array.isArray(m.search) && m.search.length && m.search.every((line) => isName(line) && !/[\r\n]/.test(line)) ? m.search : null;
-    asked = { system: !!m.system, facts: !!m.facts, search };
+    asked = { system: !!m.system, dynamic: !!m.dynamic, follow: !!m.dynamic && !!m.follow, facts: !!m.facts, search };
     return load(asked);
   };
   const pick = async (title, more) => ((await vscode.window.showOpenDialog({ title, canSelectMany: false, defaultUri: vscode.Uri.file(path.dirname(file)), ...more })) || [])[0];

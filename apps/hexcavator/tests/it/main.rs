@@ -12,6 +12,7 @@ mod batch;
 mod data;
 mod debugmap;
 mod deps;
+mod deps_dynamic;
 mod deps_graphs;
 mod deps_process;
 mod diff;

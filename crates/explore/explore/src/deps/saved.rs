@@ -11,15 +11,17 @@ use std::path::{Path, PathBuf};
 
 use turbonop_deps::order::{Searched, Step};
 use turbonop_deps::process::{Process, Protection, Reason, Requirement, Verdict};
+use turbonop_deps::run_time::{Call, Does, Known, Of};
 use turbonop_deps::{
     Built, Checksum, Dep, DepKind, Facts, Found, Graph, Import, ImportStatus, Module, Problem,
-    Severity, Status, System,
+    RunTime, Severity, Status, System,
 };
 use turbonop_image::Format;
 
 use super::Response;
 use super::form::{
-    Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm, ReasonForm,
+    CallForm, Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm, ReasonForm,
+    RunTimeForm,
 };
 
 /// The largest file read.
@@ -308,6 +310,7 @@ fn module(
         Format::Wasm,
         Format::Coff,
     ];
+    let deps = m.deps.len();
     Ok(Module {
         name: m.name.into_owned(),
         status,
@@ -343,6 +346,50 @@ fn module(
         followed: m.followed,
         system: m.system,
         facts: m.facts.map(facts).transpose()?,
+        run_time: m.run_time.map(|r| run_time(r, deps)).transpose()?,
+    })
+}
+
+/// What a module of so many dependencies loads by name.
+fn run_time(r: RunTimeForm<'_>, deps: usize) -> Result<RunTime, String> {
+    Ok(RunTime {
+        calls: r
+            .calls
+            .into_iter()
+            .map(|c| call(c, deps))
+            .collect::<Result<_, String>>()?,
+        uncalled: r.uncalled.into_iter().map(Cow::into_owned).collect(),
+        unread: owned(r.unread),
+    })
+}
+
+fn call(c: CallForm<'_>, deps: usize) -> Result<Call, String> {
+    Ok(Call {
+        does: word(&c.does, "thing a call does", Does::named)?,
+        routine: owned(c.routine),
+        address: c.address.0,
+        function: owned(c.function),
+        through: owned(c.through),
+        name: owned(c.name),
+        ordinal: c.ordinal,
+        known: word(&c.known, "way to know a name", Known::named)?,
+        flags: c
+            .flags
+            .map(|f| u32::try_from(f.0).map_err(|_| format!("{f} is no flags: they have 32 bits")))
+            .transpose()?,
+        unknown_flags: c.unknown_flags,
+        of: match (c.of.as_deref(), c.of_call) {
+            (None, _) => None,
+            (Some("call"), Some(at)) => Some(Of::Call(at.0)),
+            (Some("program"), _) => Some(Of::Program),
+            (Some("all"), _) => Some(Of::All),
+            (Some("unknown"), _) => Some(Of::Unknown),
+            (Some(other), _) => return Err(format!("'{other}' is nothing to look a symbol up in")),
+        },
+        dep: match c.dep {
+            Some(d) if d >= deps => return Err(format!("a call is of dependency {d} of {deps}")),
+            d => d,
+        },
     })
 }
 

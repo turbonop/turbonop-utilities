@@ -1152,6 +1152,11 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     }
     let rules = rules(ctx);
     let mut attempt = Attempt::default();
+    if kind == DepKind::RunTime && name.contains('/') && !name.starts_with(['/', '$']) {
+        return Resolved::Other(Status::Unknown {
+            why: "it is named by a path from the current directory, which is the process's".into(),
+        });
+    }
     // A path: as named (an absolute one under the system root).
     if kind == DepKind::Interpreter || name.contains('/') {
         let path = if rules == Rules::Musl || kind == DepKind::Interpreter {
@@ -1478,6 +1483,85 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
         }
         ctx.graph.modules[m].unresolved = missing;
     }
+}
+
+/// Checks what module `first`, and those after it, need of the others:
+/// loaded by name as the program runs, or by what is.
+pub(crate) fn check_loaded_later(ctx: &mut Ctx<'_>, first: usize) {
+    let count = ctx.graph.modules.len();
+    for m in first..count {
+        // (What it finds its symbols in: what the program started with, and
+        // what it loads itself.)
+        let mut scope: Vec<usize> = ctx.started.iter().copied().collect();
+        let mut seen = ctx.started.clone();
+        let mut queue = std::collections::VecDeque::from([m]);
+        seen.insert(m);
+        while let Some(o) = queue.pop_front() {
+            scope.push(o);
+            let deps = ctx.graph.modules[o].deps.iter();
+            let deps = deps.filter(|d| !d.kind.later()).map(|d| d.module);
+            queue.extend(deps.filter(|d| seen.insert(*d)));
+        }
+        scope.sort_unstable();
+        let all: Vec<Option<&Symbols>> = scope
+            .iter()
+            .map(|&o| ctx.loaded[o].as_ref().and_then(symbols_of))
+            .collect();
+        // (Loaded by another library, it finds that one's too: not known
+        // here to be missing.)
+        let told = scope.iter().zip(&all).all(|(_, s)| s.is_some())
+            && ctx.parent[m].is_none_or(|p| ctx.started.contains(&p));
+        let Some(own) = ctx.loaded[m].as_ref().and_then(symbols_of) else {
+            continue;
+        };
+        let mut found = Vec::new();
+        let mut missing = Vec::new();
+        for (name, version, weak) in &own.undefined {
+            let import = |status| Import {
+                name: Some(name.clone()),
+                ordinal: None,
+                version: version.clone(),
+                weak: *weak,
+                status,
+            };
+            let version = version.as_deref();
+            let of = |d: &crate::Dep| {
+                d.kind == DepKind::Needed
+                    && ctx.loaded[d.module]
+                        .as_ref()
+                        .and_then(symbols_of)
+                        .is_some_and(|s| defines(s, name, version))
+            };
+            if let Some(d) = ctx.graph.modules[m].deps.iter().position(of) {
+                found.push((d, import(ImportStatus::Found)));
+            } else if told
+                && !weak
+                && !scope
+                    .iter()
+                    .zip(&all)
+                    .any(|(&o, s)| o != m && s.is_some_and(|s| defines(s, name, version)))
+            {
+                missing.push(import(ImportStatus::Missing));
+            }
+        }
+        let module = &mut ctx.graph.modules[m];
+        for (d, import) in found {
+            module.deps[d].imports.push(import);
+        }
+        module.unresolved = missing;
+    }
+}
+
+/// How many symbols module `m` exports.
+pub(crate) fn exports_count(ctx: &Ctx<'_>, m: usize) -> usize {
+    let symbols = ctx.loaded.get(m).and_then(|l| symbols_of(l.as_ref()?));
+    symbols.map_or(0, |s| s.defined.len())
+}
+
+/// Whether module `m` defines `symbol`; `None` if it wasn't read.
+pub(crate) fn has_symbol(ctx: &Ctx<'_>, m: usize, symbol: &str) -> Option<bool> {
+    let symbols = ctx.loaded.get(m)?.as_ref().and_then(symbols_of)?;
+    Some(defines(symbols, symbol, None))
 }
 
 /// Checks the versions each object needs of its libraries against those

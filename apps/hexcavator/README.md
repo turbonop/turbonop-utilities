@@ -229,6 +229,7 @@ hexcavator deps --problems app.exe              # only what's missing (exit 1 if
 hexcavator deps --protections app.exe           # what its process gets and needs, and which modules prevent it
 hexcavator deps --modules app.exe               # each module once, with its version, link time, checksum, sizes...
 hexcavator deps --exports helper.dll app.exe    # what a library exports, and which modules use each
+hexcavator deps --dynamic app.exe               # what its code loads by name as it runs (LoadLibrary, dlopen), too
 hexcavator deps --program app.exe plugin.dll    # a library, as that program loads it
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
@@ -248,7 +249,10 @@ glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, the dyld
 shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
-libraries are leaves unless `--system`. `tools/deps` builds the test's
+libraries are leaves unless `--system`. What the code loads by name as it
+runs, and the symbols it looks up (`--dynamic`), are shown as far as its
+calls' arguments can be followed, each with how it is known, and are never
+counted as missing. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 ### Two images, or two PDBs, compared

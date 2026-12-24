@@ -7,4 +7,5 @@ mod elf;
 mod macho;
 mod order;
 mod pe;
+mod run_time;
 mod tree;

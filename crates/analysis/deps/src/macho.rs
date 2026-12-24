@@ -336,14 +336,23 @@ fn framework_part(name: &str) -> Option<&str> {
 }
 
 /// Where `name` (an install name) is, as `loader` loads it.
-pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, _kind: DepKind) -> Resolved {
+pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKind) -> Resolved {
     if name.is_empty() || name.contains('\0') {
         return Resolved::Other(Status::Missing { tried: Vec::new() });
     }
     let mut candidates: Vec<(PathBuf, Found)> = Vec::new();
     // (Whether a name or a run path is by a program that isn't given.)
     let mut by_program = name.starts_with(EXECUTABLE_PATH);
-    if let Some(rest) = name.strip_prefix("@rpath/") {
+    // (dlopen looks for a name without a path in the run paths, then in the
+    // current directory; and a path that isn't from the root is from there.)
+    let leaf = kind == DepKind::RunTime && !name.contains('/');
+    if kind == DepKind::RunTime && !leaf && !name.starts_with(['/', '@']) {
+        return Resolved::Other(Status::Unknown {
+            why: "it is named by a path from the current directory, which is the process's".into(),
+        });
+    }
+    let rest = name.strip_prefix("@rpath/").or(leaf.then_some(name));
+    if let Some(rest) = rest {
         // The loader's run paths, then its loaders'.
         let mut at = Some(loader);
         let mut steps = 0;
@@ -498,7 +507,23 @@ pub(crate) fn provider(ctx: &Ctx<'_>, m: usize, symbol: &[u8]) -> Option<usize> 
 
 /// Checks binds against the libraries they name.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
-    for m in 0..ctx.graph.modules.len() {
+    check_modules(ctx, 0..ctx.graph.modules.len());
+}
+
+/// How many symbols module `m` exports.
+pub(crate) fn exports_count(ctx: &Ctx<'_>, m: usize) -> usize {
+    exports(ctx, m).map_or(0, |e| e.count)
+}
+
+/// Whether module `m`, or one it re-exports, exports `symbol`; `None` if
+/// that can't be told.
+pub(crate) fn has_symbol(ctx: &Ctx<'_>, m: usize, symbol: &str) -> Option<bool> {
+    exported(ctx, m, symbol.as_bytes(), 0)
+}
+
+/// The same, of the `modules` given.
+pub(crate) fn check_modules(ctx: &mut Ctx<'_>, modules: std::ops::Range<usize>) {
+    for m in modules {
         if ctx.loaded[m].is_none() {
             continue;
         }

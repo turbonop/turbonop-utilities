@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize, Serializer};
 use turbonop_deps::order::{Searched, Step};
 use turbonop_deps::process::{Process, Protection, Reason, Requirement, Ways};
-use turbonop_deps::{Built, Dep, Facts, Graph, Import, ImportStatus, Need, Severity, Status};
+use turbonop_deps::run_time::{Call, Known, Of};
+use turbonop_deps::{
+    Built, Dep, Facts, Graph, Import, ImportStatus, Need, RunTime, Severity, Status,
+};
 
 use super::Response;
 use crate::Address;
@@ -232,6 +235,53 @@ pub(super) struct ModuleForm<'g> {
     pub unresolved: Vec<ImportForm<'g>>,
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     pub facts: Option<FactsForm<'g>>,
+    /// What it loads by name as it runs, if that was looked for.
+    #[serde(borrow, skip_serializing_if = "Option::is_none")]
+    pub run_time: Option<RunTimeForm<'g>>,
+}
+
+/// What a module loads, and looks up, by name as it runs.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "'de: 'g"))]
+pub(super) struct RunTimeForm<'g> {
+    #[serde(borrow)]
+    pub calls: Vec<CallForm<'g>>,
+    #[serde(borrow)]
+    pub uncalled: Vec<Cow<'g, str>>,
+    #[serde(borrow)]
+    pub unread: Option<Cow<'g, str>>,
+}
+
+/// A call that loads a library, finds one, or looks a symbol up; or a name
+/// one may be given (`known` is `possible`, and there is no `routine`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CallForm<'g> {
+    /// `loads`, `finds`, `findsBundle`, `looksUp`.
+    #[serde(borrow)]
+    pub does: Cow<'g, str>,
+    #[serde(borrow)]
+    pub routine: Option<Cow<'g, str>>,
+    pub address: Address,
+    #[serde(borrow)]
+    pub function: Option<Cow<'g, str>>,
+    #[serde(borrow)]
+    pub through: Option<Cow<'g, str>>,
+    #[serde(borrow)]
+    pub name: Option<Cow<'g, str>>,
+    pub ordinal: Option<u16>,
+    /// `certain`, `likely`, `possible`, `unknown`.
+    #[serde(borrow)]
+    pub known: Cow<'g, str>,
+    pub flags: Option<Address>,
+    pub unknown_flags: bool,
+    /// What a symbol is looked up in: `call` (what the one at `ofCall`
+    /// gave), `program`, `all`, `unknown`.
+    #[serde(borrow)]
+    pub of: Option<Cow<'g, str>>,
+    pub of_call: Option<Address>,
+    /// The dependency it comes to, by its place in `deps`.
+    pub dep: Option<usize>,
 }
 
 /// What a module's file says of it.
@@ -309,6 +359,10 @@ pub(super) struct DepForm<'g> {
     pub imports: Vec<ImportForm<'g>>,
     #[serde(skip_deserializing)]
     pub missing: usize,
+    /// How the name of one loaded as the program runs is known: `certain`,
+    /// `likely`, `possible`.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub known: Option<&'static str>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -508,13 +562,52 @@ fn module((id, m): (usize, &turbonop_deps::Module), need: Need) -> ModuleForm<'_
                 path: text(path),
             })
             .collect(),
-        deps: m.deps.iter().map(dep).collect(),
+        deps: m
+            .deps
+            .iter()
+            .enumerate()
+            .map(|(i, d)| dep(d, m.run_time.as_ref().and_then(|r| r.known(i))))
+            .collect(),
         unresolved: m.unresolved.iter().map(import).collect(),
         facts: m.facts.as_ref().map(facts),
+        run_time: m.run_time.as_ref().map(run_time),
     }
 }
 
-fn dep(d: &Dep) -> DepForm<'_> {
+fn run_time(r: &RunTime) -> RunTimeForm<'_> {
+    RunTimeForm {
+        calls: r.calls.iter().map(call).collect(),
+        uncalled: r.uncalled.iter().map(Cow::from).collect(),
+        unread: r.unread.as_deref().map(Cow::from),
+    }
+}
+
+fn call(c: &Call) -> CallForm<'_> {
+    let (of, of_call) = match c.of {
+        None => (None, None),
+        Some(Of::Call(at)) => (Some("call"), Some(Address(at))),
+        Some(Of::Program) => (Some("program"), None),
+        Some(Of::All) => (Some("all"), None),
+        Some(Of::Unknown) => (Some("unknown"), None),
+    };
+    CallForm {
+        does: c.does.name().into(),
+        routine: c.routine.as_deref().map(Cow::from),
+        address: Address(c.address),
+        function: c.function.as_deref().map(Cow::from),
+        through: c.through.as_deref().map(Cow::from),
+        name: c.name.as_deref().map(Cow::from),
+        ordinal: c.ordinal,
+        known: c.known.name().into(),
+        flags: c.flags.map(|f| Address(f.into())),
+        unknown_flags: c.unknown_flags,
+        of: of.map(Cow::from),
+        of_call,
+        dep: c.dep,
+    }
+}
+
+fn dep(d: &Dep, known: Option<Known>) -> DepForm<'_> {
     DepForm {
         name: (&d.name).into(),
         kind: d.kind.name().into(),
@@ -525,6 +618,7 @@ fn dep(d: &Dep) -> DepForm<'_> {
             .iter()
             .filter(|i| i.status.is_missing() && !i.weak)
             .count(),
+        known: known.map(Known::name),
     }
 }
 

@@ -150,7 +150,7 @@ directory, `System32`, an API set's host, a side-by-side assembly in
 that loads, and what's missing: libraries not found (or only for another
 architecture), and symbols imported that a library doesn't export. Whether
 it loads comes first, then the problems (click one to show its library in
-the tree), then what its process gets, in short. Three views:
+the tree), then what its process gets, in short. Its views:
 
 - **Tree**: each library's own are shown once (later, "(above, under ...)":
   double-click to go there).
@@ -161,6 +161,12 @@ the tree), then what its process gets, in short. Three views:
   it (shadow stacks, a stack that isn't executable, address randomization,
   library validation...), which modules prevent it and what loads them, and
   what happens when a library is loaded later.
+- **By name**, with **Loaded by name** on: each call of the program's code
+  that loads a library, finds one, or looks a symbol up by name as it runs
+  (`LoadLibrary`, `GetProcAddress`, `dlopen`, `dlsym`...), how the name is
+  known (certain, likely, possible, or not), and what it comes to. They are in
+  the tree too, marked, and aren't problems when they aren't there. **and what
+  those load** follows them.
 
 Select a library to see what's imported from it, the missing marked, beside
 all it exports, those used first, with the modules that use each. **System

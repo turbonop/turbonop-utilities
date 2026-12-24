@@ -12,6 +12,7 @@ use form::text;
 
 pub mod compare;
 mod form;
+mod run_time;
 mod saved;
 
 /// What is asked: the dependencies of `image`.
@@ -39,6 +40,12 @@ pub struct Request<'a> {
     pub symbols: bool,
     /// Whether what system libraries load is read too.
     pub system: bool,
+    /// Whether what modules load by name as they run (`LoadLibrary`,
+    /// `dlopen`), as far as their code shows, is looked for.
+    pub run_time: bool,
+    /// Whether what that loads in turn is read too (and so is what is loaded
+    /// by name).
+    pub follow_run_time: bool,
     /// Whether what each module's file says of it is read: its version, when
     /// it was linked, its checksum (of the whole file), its size.
     pub facts: bool,
@@ -57,6 +64,8 @@ impl<'a> Request<'a> {
             api_sets: None,
             symbols: true,
             system: false,
+            run_time: false,
+            follow_run_time: false,
             facts: false,
         }
     }
@@ -189,7 +198,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         return Ok(found);
     }
-    let graph = turbonop_deps::analyze(request.image, &options(session, request)?)?;
+    let graph = analyze(session, request, &options(session, request)?)?;
     Ok(Response {
         graph,
         program_given: request.program.is_some(),
@@ -212,6 +221,11 @@ fn saved_note(found: &Response, request: &Request<'_>) -> Option<String> {
         (request.api_sets.is_some(), "--apiset"),
         (!request.symbols, "--nosymbols"),
         (request.system, "--system"),
+        (
+            request.run_time && !found.graph.modules.iter().any(|m| m.run_time.is_some()),
+            "--dynamic",
+        ),
+        (request.follow_run_time, "--follow-dynamic"),
     ];
     let given: Vec<&str> = given.iter().filter(|g| g.0).map(|g| g.1).collect();
     let system = &found.graph.system;
@@ -295,7 +309,7 @@ pub fn exports(
         facts: false,
         ..options(session, request)?
     };
-    let graph = turbonop_deps::analyze(request.image, &options)?;
+    let graph = analyze(session, request, &options)?;
     let Some(found) = graph.exports else {
         return Ok(None);
     };
@@ -318,6 +332,27 @@ pub fn exports(
     }))
 }
 
+/// The graph `request` asks for, with what its modules load by name as they
+/// run if it asks for that too.
+fn analyze(session: &Session, request: &Request<'_>, options: &Options) -> Result<Graph, Error> {
+    if !request.run_time && !request.follow_run_time {
+        return Ok(turbonop_deps::analyze(request.image, options)?);
+    }
+    // (Cancelled, the rest are quick: none is read.)
+    let mut stopped = None;
+    let mut names = |subject: &turbonop_deps::run_time::Subject<'_>| {
+        run_time::names(session, subject).unwrap_or_else(|e| {
+            stopped.get_or_insert(e);
+            turbonop_deps::RunTime::default()
+        })
+    };
+    let graph = turbonop_deps::analyze_running(request.image, options, &mut names)?;
+    match stopped {
+        Some(e) => Err(e),
+        None => Ok(graph),
+    }
+}
+
 fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
     session.check()?;
     Ok(Options {
@@ -329,6 +364,7 @@ fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
         apiset: request.api_sets.map(Path::to_path_buf),
         symbols: request.symbols,
         system: request.system,
+        follow_run_time: request.follow_run_time,
         facts: request.facts,
         slice: session.slice(),
         ..Options::default()

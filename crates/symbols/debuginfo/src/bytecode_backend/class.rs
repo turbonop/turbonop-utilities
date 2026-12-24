@@ -5,7 +5,7 @@ use turbonop_java::bytecode::{self, Operand, array_type_name};
 use turbonop_java::constant_pool::Constant;
 use turbonop_java::types::java_name;
 use turbonop_java::{ClassFile, ConstantPool, Jar};
-use turbonop_zip::CENTRAL_HEADER_SIZE;
+use turbonop_zip::{CENTRAL_HEADER_SIZE, Entry};
 
 use super::{
     Body, Class, Contents, Control, Field, Handler, Instruction, Line, Local, META_INF_GROUP,
@@ -65,6 +65,31 @@ pub(super) fn contents_of_class(data: &[u8]) -> Contents {
     c
 }
 
+/// The largest class file read out of a JAR: far more than a compiler
+/// writes (a method's code is at most 64 KB), and little enough for every
+/// core to hold one.
+const LARGEST_CLASS: u64 = 64 << 20;
+
+/// Which of `entries` aren't read, and why: no more is than an archive of
+/// `length` bytes whose entries each have their own data can hold (many
+/// entries of the same data would be inflated again for each).
+fn not_read(entries: &[Entry<'_>], length: u64) -> Vec<Option<&'static str>> {
+    let mut packed = 0u64;
+    entries
+        .iter()
+        .map(|e| {
+            packed = packed.saturating_add(e.compressed_size);
+            if packed > length {
+                Some("not read: the archive's entries say they hold more than it does")
+            } else if e.uncompressed_size > LARGEST_CLASS {
+                Some("not read: too large for a class file")
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 /// What the JAR `jar` holds: its classes, and its other files.
 pub(super) fn contents_of_jar(jar: &Jar<'_>) -> Contents {
     let archive = jar.archive();
@@ -74,6 +99,7 @@ pub(super) fn contents_of_jar(jar: &Jar<'_>) -> Contents {
         .into_iter()
         .map(|c| (c.index, c.release))
         .collect();
+    let not_read = not_read(entries, archive.data().len() as u64);
     // Each class file read on its own, on every core; then all put together,
     // in the archive's order.
     let each = turbonop_par::map_range(entries.len(), 8, |i| {
@@ -85,7 +111,11 @@ pub(super) fn contents_of_jar(jar: &Jar<'_>) -> Contents {
         if let Some(&release) = classes.get(&i)
             && let Some(extent) = &extent
         {
-            match archive.read(entry) {
+            let data = match not_read[i] {
+                Some(why) => Err(why.to_string()),
+                None => archive.read(entry).map_err(|e| e.to_string()),
+            };
+            match data {
                 Ok(data) => match ClassFile::parse(&data) {
                     Ok(file) => {
                         let place = Place {
@@ -563,4 +593,30 @@ pub(super) fn references(
 /// The size of `m` in its class file.
 fn m_size(file: &ClassFile<'_>, m: &Method) -> u64 {
     file.methods.get(m.index as usize).map_or(0, |m| m.size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Entries that share their data, or are too large for a class, aren't
+    /// inflated.
+    #[test]
+    fn what_is_not_read_of_a_jar() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/java/mr.jar");
+        let data = std::fs::read(root).unwrap();
+        let jar = Jar::parse(&data).unwrap();
+        let mut entries = jar.archive().entries().to_vec();
+        let length = data.len() as u64;
+        assert!(not_read(&entries, length).iter().all(Option::is_none));
+        let shared = entries[1];
+        let packed = shared.compressed_size.max(1);
+        let many = usize::try_from(length / packed).unwrap() + 1;
+        entries.resize(entries.len() + many, shared);
+        let why = not_read(&entries, length);
+        assert!(why[0].is_none() && why[why.len() - 1].unwrap().contains("hold more"));
+        entries.truncate(1);
+        entries[0].uncompressed_size = LARGEST_CLASS + 1;
+        assert!(not_read(&entries, length)[0].unwrap().contains("too large"));
+    }
 }

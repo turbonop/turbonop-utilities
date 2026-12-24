@@ -99,30 +99,30 @@ fn kept() {
     assert_eq!(
         out.lines().skip(1).collect::<Vec<_>>(),
         [
-            "18 unreachable (320 of 10846 bytes)",
-            "         106 bytes code in sections that are not COMDATs (compile with /Gy)",
-            "          24 bytes data in sections that are not COMDATs (compile with /Gw)",
-            "         190 bytes that those refer to",
+            "18 unreachable (320 of 10,846 bytes)",
+            "          106 bytes code in sections that are not COMDATs (compile with /Gy)",
+            "           24 bytes data in sections that are not COMDATs (compile with /Gw)",
+            "          190 bytes that those refer to",
             "",
             "Unreachable, largest first (and why the linker kept it):",
-            "          66  dead_entry(int)  [not a COMDAT, dead.obj]",
-            "          36  const Ghost::`RTTI Complete Object Locator'  [from Ghost::Ghost(), dead.obj]",
-            "          36  Ghost::`RTTI Base Class Descriptor at (0,-1,0,64)'  [from Ghost::Ghost(), dead.obj]",
-            "          28  struct Ghost `RTTI Type Descriptor'  [from Ghost::Ghost(), dead.obj]",
-            "          24  Ghost::`vftable'  [from Ghost::Ghost(), dead.obj]",
-            "          20  Ghost::`RTTI Class Hierarchy Descriptor'  [from Ghost::Ghost(), dead.obj]",
-            "          20  Ghost::`RTTI Base Class Array'  [from Ghost::Ghost(), dead.obj]",
-            "          14  Ghost::Ghost()  [not a COMDAT, dead.obj]",
-            "          12  [unwind] dead_entry(int)  [not a COMDAT, dead.obj]",
-            "          12  [pdata] dead_entry(int)  [from dead_entry(int)]",
-            "           9  Ghost::area() const  [not a COMDAT, dead.obj]",
-            "           9  dead_helper(int)  [not a COMDAT, dead.obj]",
-            "           8  Ghost::name() const  [not a COMDAT, dead.obj]",
-            "           8  __real@3fe0000000000000  [from Ghost::area() const, dead.obj]",
-            "           6  `string': \"ghost\"  [from Ghost::name() const, dead.obj]",
-            "           4  __scrt_native_dllmain_reason  [not a COMDAT, utility.obj]",
-            "           4  _fltused  [not a COMDAT, fltused.obj]",
-            "           4  __scrt_debugger_hook_flag  [not a COMDAT, utility_desktop.obj]",
+            "           66  dead_entry(int)  [not a COMDAT, dead.obj]",
+            "           36  const Ghost::`RTTI Complete Object Locator'  [from Ghost::Ghost(), dead.obj]",
+            "           36  Ghost::`RTTI Base Class Descriptor at (0,-1,0,64)'  [from Ghost::Ghost(), dead.obj]",
+            "           28  struct Ghost `RTTI Type Descriptor'  [from Ghost::Ghost(), dead.obj]",
+            "           24  Ghost::`vftable'  [from Ghost::Ghost(), dead.obj]",
+            "           20  Ghost::`RTTI Class Hierarchy Descriptor'  [from Ghost::Ghost(), dead.obj]",
+            "           20  Ghost::`RTTI Base Class Array'  [from Ghost::Ghost(), dead.obj]",
+            "           14  Ghost::Ghost()  [not a COMDAT, dead.obj]",
+            "           12  [unwind] dead_entry(int)  [not a COMDAT, dead.obj]",
+            "           12  [pdata] dead_entry(int)  [from dead_entry(int)]",
+            "            9  Ghost::area() const  [not a COMDAT, dead.obj]",
+            "            9  dead_helper(int)  [not a COMDAT, dead.obj]",
+            "            8  Ghost::name() const  [not a COMDAT, dead.obj]",
+            "            8  __real@3fe0000000000000  [from Ghost::area() const, dead.obj]",
+            "            6  `string': \"ghost\"  [from Ghost::name() const, dead.obj]",
+            "            4  __scrt_native_dllmain_reason  [not a COMDAT, utility.obj]",
+            "            4  _fltused  [not a COMDAT, fltused.obj]",
+            "            4  __scrt_debugger_hook_flag  [not a COMDAT, utility_desktop.obj]",
         ]
     );
     let out = ok(&["why", "dead_helper"], &fixture("arm64"));
@@ -311,8 +311,8 @@ fn vtables() {
         assert_eq!(
             ok(&["refs", "-vtables"], &image),
             "9 vtables; 1 that no code refers to (8 bytes), largest first:\n\
-             \x20        8  Tag::`vftable'\n\
-             \x20             tag points to it\n",
+             \x20           8  Tag::`vftable'\n\
+             \x20                tag points to it\n",
             "{arch}"
         );
         assert!(
@@ -372,7 +372,7 @@ fn compare_builds() {
         "{text}"
     );
     assert!(
-        text.contains("Renamed (the same code, another name), largest first:\n        10  inner_renamed(int)\n            was inner(int)\n"),
+        text.contains("Renamed (the same code, another name), largest first:\n           10  inner_renamed(int)\n               was inner(int)\n"),
         "{text}"
     );
     // A build against itself: all unchanged.
@@ -406,12 +406,12 @@ fn compare_builds() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(" 1 renamed, 8 added, 0 removed"), "{text}");
     assert!(
-        text.contains("       +41  DllMain(HINSTANCE__*, unsigned long, void*)\n"),
+        text.contains("          +41  DllMain(HINSTANCE__*, unsigned long, void*)\n"),
         "{text}"
     );
     assert!(
         text.contains(
-            "        50  FunctionInStaticLib3(int)\n            was FunctionInStaticLib2(int)\n"
+            "           50  FunctionInStaticLib3(int)\n               was FunctionInStaticLib2(int)\n"
         ),
         "{text}"
     );
@@ -446,7 +446,7 @@ fn unlabeled_vtables() {
     let out = ok(&["refs", "-unreachable", "-n", "0"], &dll);
     assert_eq!(
         out,
-        "Unreachable, largest first (and why the linker kept it):\n           4  _fltused  [not a COMDAT, fltused.obj]\n           4  __scrt_native_dllmain_reason  [not a COMDAT, utility.obj]\n"
+        "Unreachable, largest first (and why the linker kept it):\n            4  _fltused  [not a COMDAT, fltused.obj]\n            4  __scrt_native_dllmain_reason  [not a COMDAT, utility.obj]\n"
     );
 }
 

@@ -50,7 +50,7 @@ fn pgo_facts() {
     assert_eq!(hot["pgo"]["optimized"], true);
     assert_eq!(hot["pgo"]["invocations"], 2000);
     assert!(hot["pgo"]["dynamicInstructions"].as_u64().unwrap() > 2000);
-    assert!(text(&pgo, "hot(int)").contains("Optimized by PGO, for speed: called 2000 times"));
+    assert!(text(&pgo, "hot(int)").contains("Optimized by PGO, for speed: called 2,000 times"));
     // Run once: counted, but not optimized with the profile.
     let cold = about(&pgo, "cold(int)");
     assert_eq!(cold["pgo"]["optimized"], false);

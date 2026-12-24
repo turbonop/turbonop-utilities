@@ -182,6 +182,10 @@ headers apart), and symbols nearly all of them. These differ on purpose:
 - **Data code refers to** goes to the function, unit, or line that does on
   ARM64 and in Mach-O files too, and stops where the next symbol, reference,
   or section does.
+- **Exception data**: a function has its exception table (its LSDA) as well as
+  its unwind entries, and in Mach-O files too. What functions share (CIEs,
+  `__unwind_info`, an exception table of functions folded together) is its
+  section's.
 - **ELF relocations**: each goes to the symbol it is for, the tables' first
   entries and `SHT_REL` tables' included; `.rela.plt` stays its section's.
 - **`compileunits`** has DWARF 5's tables of addresses, string offsets, and
@@ -189,7 +193,10 @@ headers apart), and symbols nearly all of them. These differ on purpose:
   by its `.dwo` file's name (that file isn't read).
 - **`inlines`** gives lines their symbols' table entries, relocations, unwind
   entries, and literals. Data with a name of its own, such as a table, is no
-  line's, whichever refers to it.
+  line's, whichever refers to it. (A PE image's lines have only their code.)
+- **`rawsymbols`** of a PE image are the linker's names (`?add@@YAHHH@Z`), from
+  the PDB's public symbols, the linker's map, or the image's own symbols; what
+  has none there (a `static` function) is named as in `symbols`.
 - **Mach-O**: static libraries are read; an object's sections have their
   segments' names; the assembler's `ltmp` labels aren't symbols.
 - **WebAssembly**: `symbols` has variables by name, if the module has DWARF or

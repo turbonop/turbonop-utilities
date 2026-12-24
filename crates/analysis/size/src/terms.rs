@@ -57,7 +57,9 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
         (Source::Symbols, Wasm) => {
             "functions, from the name section; data, from DWARF; C++ names without parameters"
         }
-        (Source::RawSymbols, Pe | Coff) => "the same as symbols: a PDB has names undecorated",
+        (Source::RawSymbols, Pe | Coff) => {
+            "the same, names as mangled (?run@app@@YAXXZ) where the PDB or the map records one"
+        }
         (Source::RawSymbols, Elf | MachO | Wasm) => "the same, names as mangled (_ZN3app3runEv)",
         (Source::FullSymbols, Pe | Coff) => "the same as symbols",
         (Source::FullSymbols, Elf | MachO | Wasm) => "the same, C++ names with their parameters",

@@ -277,7 +277,13 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     // same addresses their sizes. (Other symbols of such modules are shown:
     // a module all of whose code was folded into others' contributes
     // nothing, but its functions are folded names.)
-    let contributing: HashSet<u32> = debug.contributions()?.iter().map(|c| c.compiland).collect();
+    // (Only a PDB has thunks.)
+    let contributing: HashSet<u32> = if symbols.iter().any(|s| s.kind == DebugKind::Thunk) {
+        let contributions = debug.contributions()?;
+        contributions.iter().map(|c| c.compiland).collect()
+    } else {
+        HashSet::default()
+    };
     let (mut shown, hidden): (Vec<DebugSymbol>, Vec<DebugSymbol>) =
         symbols.into_iter().partition(|s| {
             s.kind != DebugKind::Thunk || s.compiland.is_none_or(|m| contributing.contains(&m))
@@ -313,41 +319,25 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
             }
         }
     });
-    // The exception handlers, by address (for the exception data's
-    // symbols, found while the rest are named).
-    let mut handlers: HashMap<u64, crate::eh::Handler> = HashMap::default();
-    for s in shown.iter().chain(&hidden) {
-        if matches!(
-            s.kind,
-            DebugKind::Function | DebugKind::Thunk | DebugKind::Public
-        ) {
-            let h = crate::eh::Handler::from_name(&s.name);
-            if h != crate::eh::Handler::Other {
-                handlers.insert(s.addr, h);
-            }
-        }
-    }
-    let image_pe = image
+    // What the image itself describes, found while the rest are named.
+    let pe = image
         .pe()
         .filter(|_| image.kind() != turbonop_image::FileType::Object);
-    if let Some(pe) = image_pe
-        && debug.is_none()
-    {
-        for (addr, h) in crate::eh::handlers_by_data(pe) {
-            handlers.entry(addr).or_insert(h);
-        }
-    }
+    let handlers = pe.map(|pe| {
+        let named = shown.iter().chain(&hidden).filter(|s| {
+            matches!(
+                s.kind,
+                DebugKind::Function | DebugKind::Thunk | DebugKind::Public
+            )
+        });
+        let named = named.map(|s| (s.name.as_str(), s.addr));
+        crate::structures::handlers(pe, named, debug.is_none())
+    });
     let scan = || {
-        image_pe.map(|pe| {
-            crate::eh::scan(pe, &|addr| {
-                handlers
-                    .get(&addr)
-                    .copied()
-                    .unwrap_or(crate::eh::Handler::Other)
-            })
-        })
+        let pe = pe.zip(handlers);
+        pe.map(|(pe, handlers)| crate::structures::Structures::scan(pe, handlers))
     };
-    let (scanned, from_debug) = turbonop_par::join(scan, || {
+    let (structures, from_debug) = turbonop_par::join(scan, || {
         // Publics undecorated (mangled by whichever scheme: Microsoft's, Rust's
         // and Swift's on Windows too, and Itanium's in a MinGW image's), each
         // once, on every core.
@@ -426,11 +416,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
         from_debug_symbols(&shown, &hidden, model, &make_display)
     });
 
-    // Symbols for what the image itself describes.
-    let Some(pe) = image
-        .pe()
-        .filter(|_| image.kind() != turbonop_image::FileType::Object)
-    else {
+    let Some(structures) = structures else {
         // (DWARF describes only what was compiled with it: the image's own
         // symbols name the rest, as a PDB's publics do; and an object's
         // symbols name what its CodeView doesn't.)
@@ -440,55 +426,20 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
             with_image_symbols(image, model, from_debug, Sizes::Measured)
         });
     };
-    // Targets are named by the canonical (non-folded) symbol holding them.
-    let canonical: Vec<&Symbol> = from_debug.iter().filter(|s| !s.folded).collect();
-    let context = Targets {
-        symbols: &canonical,
-        handlers,
-    };
-    // (Of an image with no debug information: the functions they are of are
-    // found last, and name them then.)
-    let described: HashMap<u64, u64> = scanned
-        .as_ref()
-        .filter(|_| debug.is_none())
-        .map(|s| s.targets().collect())
-        .unwrap_or_default();
-    let eh_symbols = scanned.map(|s| s.named(&context)).unwrap_or_default();
-    let pe_symbols = crate::pe_symbols::symbols(pe);
-    let rsrc_symbols = crate::rsrc::symbols(pe);
-
-    // Debug symbols in `.pdata` and the resource directory are not shown
-    // (the entries and resources are), nor those at the address of one of
-    // the image's own structures.
-    let pdata = pe
-        .data_directory(turbonop_pe_image::directory::EXCEPTION)
-        .map(|d| {
-            let start = u64::from(d.virtual_address.get());
-            (start, start + u64::from(d.size.get()))
-        });
-    let rsrc = crate::rsrc::resource_range(pe);
-    let outside =
-        |range: Option<(u64, u64)>, addr: u64| range.is_none_or(|(a, e)| addr < a || addr >= e);
-    let structures: HashSet<u64> = pe_symbols.iter().map(|s| s.addr).collect();
-    let mut out: Vec<Symbol> = from_debug
-        .into_iter()
-        .filter(|s| {
-            outside(pdata, s.addr) && outside(rsrc, s.addr) && !structures.contains(&s.addr)
-        })
-        .chain(eh_symbols)
-        .chain(pe_symbols)
-        .chain(rsrc_symbols)
-        .collect();
-    turbonop_par::sort_by(&mut out, |a, b| a.addr.cmp(&b.addr));
-    // (With DWARF, as MinGW builds an image: its COFF symbols and exports
-    // name what the DWARF doesn't, as a PDB's publics would.)
-    if debug.is_none() {
-        out = undescribed(image, model, out);
-        name_exception_data(&mut out, &described);
+    Ok(if debug.is_none() {
+        // (The functions its exception data describes are found last, and
+        // name it then.)
+        let described = structures.described();
+        let mut out = undescribed(image, model, structures.among(from_debug));
+        crate::structures::name_exception_data(&mut out, &described);
+        out
     } else if debug.pdb().is_none() {
-        out = with_image_symbols(image, model, out, Sizes::Measured);
-    }
-    Ok(out)
+        // (With DWARF, as MinGW builds an image: its COFF symbols and exports
+        // name what the DWARF doesn't, as a PDB's publics would.)
+        with_image_symbols(image, model, structures.among(from_debug), Sizes::Measured)
+    } else {
+        structures.among(from_debug)
+    })
 }
 
 /// The symbols of an image without debug information: `structures` (what
@@ -613,45 +564,47 @@ fn with_image_symbols(
             file_static: s.source == SymbolSource::SymbolTable && !s.global,
         });
     }
-    // A Mach-O image's C strings, each a literal of its own in a section
-    // of nothing else (its debug information leaves them out).
-    if image.macho().is_some() {
-        for sec in image.sections() {
-            let strings = u32::from(turbonop_macho::SectionType::CSTRING_LITERALS.0);
-            let Some(bytes) = (sec.raw_flags & 0xFF == strings)
-                .then(|| image.bytes_at(sec.address, sec.vm_size))
-                .flatten()
-            else {
-                continue;
-            };
-            let mut at = sec.address;
-            for s in bytes.split_inclusive(|&b| b == 0) {
-                let (start, size) = (at, s.len() as u64);
-                at = at.saturating_add(size);
-                // (Zeros between strings align the next.)
-                if s == [0] || overlaps(start, start.saturating_add(size)) || !seen.insert(start) {
-                    continue;
-                }
-                extra.push(Symbol {
-                    addr: start,
-                    size: Size {
-                        file: size,
-                        vm: size,
-                    },
-                    kind: SymbolKind::String,
-                    folded: false,
-                    name: literal_name(s, 1),
-                    compiland: None,
-                    file_static: false,
-                });
-            }
+    for (start, text) in c_strings(image) {
+        let size = text.len() as u64;
+        // (Zeros between strings align the next.)
+        if text == [0] || overlaps(start, start.saturating_add(size)) || !seen.insert(start) {
+            continue;
         }
+        extra.push(Symbol {
+            addr: start,
+            size: Size::new(size, size),
+            kind: SymbolKind::String,
+            folded: false,
+            name: literal_name(text, 1),
+            compiland: None,
+            file_static: false,
+        });
     }
     if !extra.is_empty() {
         symbols.extend(extra);
         symbols.sort_by_key(|s| s.addr);
     }
     symbols
+}
+
+/// A Mach-O image's C strings, each a literal of its own in a section of
+/// nothing else (its debug information leaves them out): where each is, and
+/// its bytes, its terminator too.
+fn c_strings<'d>(image: &AnyImage<'d>) -> impl Iterator<Item = (u64, &'d [u8])> {
+    let strings = u32::from(turbonop_macho::SectionType::CSTRING_LITERALS.0);
+    let sections = image
+        .sections()
+        .iter()
+        .filter(move |s| image.macho().is_some() && s.raw_flags & 0xFF == strings);
+    sections.flat_map(|s| {
+        let bytes = image.bytes_at(s.address, s.vm_size).unwrap_or_default();
+        let mut at = s.address;
+        bytes.split_inclusive(|&b| b == 0).map(move |text| {
+            let start = at;
+            at = at.saturating_add(text.len() as u64);
+            (start, text)
+        })
+    })
 }
 
 /// Gives the vtables that DWARF names (clang's; it doesn't say their
@@ -716,55 +669,6 @@ fn size_vtables(image: &AnyImage<'_>, symbols: &mut [DebugSymbol]) {
             }
         }
         s.size = (words > 2).then_some(words * width);
-    }
-}
-
-/// Names the exception data among `symbols` for the functions now found that
-/// it describes: `described` has each one's, by its address.
-fn name_exception_data(symbols: &mut [Symbol], described: &HashMap<u64, u64>) {
-    let functions: HashMap<u64, String> = symbols
-        .iter()
-        .filter(|s| !s.folded && matches!(s.kind, SymbolKind::Inferred | SymbolKind::Public))
-        .map(|s| (s.addr, s.name.clone()))
-        .collect();
-    for s in symbols {
-        let target = s
-            .kind
-            .prefix()
-            .and_then(|p| Some((p, described.get(&s.addr)?)));
-        if let Some((prefix, target)) = target
-            && let Some(name) = functions.get(target)
-        {
-            s.name = format!("{prefix} {name}");
-        }
-    }
-}
-
-/// Names targets by the debug information's symbols, and knows handlers by
-/// their names.
-struct Targets<'a> {
-    /// The canonical symbols, sorted by address.
-    symbols: &'a [&'a Symbol],
-    handlers: HashMap<u64, crate::eh::Handler>,
-}
-
-impl crate::eh::Context for Targets<'_> {
-    fn target_name(&self, addr: u64) -> Option<String> {
-        let i = self.symbols.partition_point(|s| s.addr <= addr);
-        // (A few back, for symbols inside others: data in code, say.)
-        let s = self.symbols[..i]
-            .iter()
-            .rev()
-            .take(8)
-            .find(|s| addr >= s.addr && addr - s.addr < s.size.vm.max(1))?;
-        Some(s.name.clone())
-    }
-
-    fn handler(&self, addr: u64) -> crate::eh::Handler {
-        self.handlers
-            .get(&addr)
-            .copied()
-            .unwrap_or(crate::eh::Handler::Other)
     }
 }
 

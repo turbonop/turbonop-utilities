@@ -1,7 +1,7 @@
 //! The size model of an image of any format, from its debug information
-//! (see [`crate::builder`]): a PE image's with its PDB as SizeBench has it,
-//! and every other's from its sections and what its debug information says
-//! each compiland contributed (DWARF's units' ranges and variables).
+//! (see [`crate::builder`]): what that says each compiland contributed (a
+//! PDB's section contributions, DWARF's units' ranges and variables), where
+//! the image has it. A PE image's with its PDB is as SizeBench has it.
 
 use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
@@ -11,10 +11,9 @@ use crate::Model;
 use crate::builder::{self, Identity, Origins};
 use crate::pe::PeImage;
 
-/// Whether `image` is linked, and `debug` its PDB.
-fn is_pdbs(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> bool {
-    // (An object's CodeView is read as a PDB, too.)
-    image.pe().is_some() && image.kind() != FileType::Object && debug.pdb().is_some()
+/// Whether `image` is a PE image (linked: an object is laid out by nothing).
+fn is_pe(image: &AnyImage<'_>) -> bool {
+    image.pe().is_some() && image.kind() != FileType::Object
 }
 
 /// The model of `image` with `debug`.
@@ -23,16 +22,25 @@ fn is_pdbs(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> bool {
 ///
 /// If the debug information is damaged.
 pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
-    let (origins, layout);
-    if is_pdbs(image, debug) {
-        origins = Origins::of(debug, Identity::ByName)?;
-        layout = PeImage::read(image)?.layout(&origins.groups);
+    // (An object's CodeView is read as a PDB, too.)
+    let has_pdb = is_pe(image) && debug.pdb().is_some();
+    let identity = if has_pdb {
+        Identity::ByName
     } else {
-        origins = Origins::of(debug, Identity::AsListed)?;
-        layout = crate::layout::layout(image, debug)?;
-    }
+        Identity::AsListed
+    };
+    let origins = Origins::of(debug, identity)?;
+    let layout = if is_pe(image) {
+        let mut pe = PeImage::read(image)?;
+        if !has_pdb {
+            pe.leave_out_debug_sections();
+        }
+        pe.layout(&origins.groups)
+    } else {
+        crate::layout::layout(image, debug)?
+    };
     let mut model = builder::build(layout, &origins);
-    if origins.identity == Identity::AsListed {
+    if identity == Identity::AsListed {
         crate::libraries::from_debug_map(image, &mut model);
     }
     Ok(model)
@@ -74,7 +82,7 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
     }) {
         return Err(Unsupported::Managed);
     }
-    let has_pdb = is_pdbs(image, debug);
+    let has_pdb = is_pe(image) && debug.pdb().is_some();
     let ids = image.debug_ids();
     // (An image with its own DWARF names no other file; nor need it.)
     if !debug.is_none() && !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
@@ -186,6 +194,46 @@ mod tests {
         let symbols = crate::symbols::build(&image, &debug, &m).unwrap();
         let add = symbols.iter().find(|s| s.name.contains("add(")).unwrap();
         assert_eq!(add.size, Size::new(0x15, 0x15));
+    }
+
+    /// A PE image is laid out the same whether a PDB or DWARF says what is
+    /// in it: its sections as their headers have them, `.reloc` too, but not
+    /// its DWARF; each `.pdata` entry is its function's compiland's.
+    #[test]
+    fn a_pe_image_with_dwarf() {
+        let data = testdata("mingw/unwound.exe");
+        let image = AnyImage::parse(&data).unwrap();
+        let debug = DebugInfo::parse(&data).unwrap();
+        let m = model(&image, &debug).unwrap();
+        let sections: Vec<(&str, Size, u64)> = m
+            .sections
+            .iter()
+            .map(|s| (s.name.as_str(), s.size, s.vm_padding))
+            .collect();
+        // (As `dump --headers` has them.)
+        let want = [
+            (".text", Size::new(0x200, 0xC1), 0x1000 - 0xC1),
+            (".rdata", Size::new(0x200, 0x38), 0x1000 - 0x38),
+            (".buildid", Size::new(0x200, 0x35), 0x1000 - 0x35),
+            (".data", Size::new(0x200, 0x410), 0x1000 - 0x410),
+            (".pdata", Size::new(0x200, 0x24), 0x1000 - 0x24),
+            (".reloc", Size::new(0x200, 0xC), 0x1000 - 0xC),
+        ];
+        assert_eq!(sections, want);
+        // Of the three functions, one is unwound.c's and two frames.c's.
+        let entries = |unit: &str| {
+            let unit = m.compilands.iter().position(|c| c.name.ends_with(unit));
+            let unit = unit.unwrap() as u32;
+            let pdata = m.totals(|p| (p.compiland == unit && p.section == 4).then_some(()));
+            pdata[&()].size
+        };
+        assert_eq!(entries("unwound.c"), Size::new(12, 12));
+        assert_eq!(entries("frames.c"), Size::new(24, 24));
+        // Nobody has more than there is.
+        for (s, t) in m.totals(|p| Some(p.section)) {
+            let all = m.sections[s as usize].size;
+            assert!(t.size.file <= all.file && t.size.vm <= all.vm, "{s}");
+        }
     }
 
     #[test]

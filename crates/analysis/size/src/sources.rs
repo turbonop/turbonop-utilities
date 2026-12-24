@@ -15,6 +15,7 @@ use crate::crates::Crates;
 pub use crate::pe::maps;
 use crate::rangemap::{DualMap, Labels, RangeMap};
 use turbonop_program_model::Model;
+use turbonop_program_model::linkage::LinkageNames;
 use turbonop_program_model::symbols::Symbol;
 
 /// A data source.
@@ -176,8 +177,8 @@ impl Source {
                 | Source::CompileUnits
                 | Source::ArMembers
                 | Source::Libraries
-                | Source::Inlines
                 | Source::SourceFiles
+                | Source::Inlines
         )
     }
 }
@@ -381,6 +382,9 @@ pub struct Inputs<'a> {
     /// The program's crates (for `crates` and `crateorigins`; without them,
     /// symbols are told by their names alone).
     pub crates: Option<&'a Crates>,
+    /// The linker's names (for `rawsymbols`: without them, symbols are as
+    /// they are shown).
+    pub linkage: Option<&'a LinkageNames>,
 }
 
 /// Relabels `maps`' `libraries` source by `model`'s libraries (each of its

@@ -897,10 +897,10 @@
   /** What the rows of a source are, to `ask` about: a section, group, object, or library. */
   const PART_KINDS = { sections: "section", groups: "group", compileunits: "object", libraries: "library" };
 
-  /** What part of the binary a row is, if it is one with a page of its own ("[...]" isn't). */
+  /** What part of the binary a row is, if it is one with a page of its own ("[...]" isn't, nor all of a Rust crate's objects, "shop-*.rcgu.o"). */
   function partKind(row, path) {
     const source = (report().sources || [])[path.length - 1];
-    return vscode && !summed() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
+    return vscode && !summed() && can("part") && isSymbolName(row.name) && !/^\[|-\*\.\w+(\.o)?$/.test(row.name) ? PART_KINDS[source] || null : null;
   }
 
   /** The button that opens a row's symbol (in its own column), or the page of the part it is. */

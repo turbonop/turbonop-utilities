@@ -685,7 +685,8 @@ function partDiff(json) {
       unsorted: true,
     });
   };
-  const ofPart = (of) => (name) => ({ part: name, kind: of, both: true, ...(within && (of === "object" || of === "library") ? { within: within.name, withinKind: within.kind } : {}) });
+  // (All of a Rust crate's objects, "shop-*.rcgu.o", have no page.)
+  const ofPart = (of) => (name) => (/-\*\.\w+(\.o)?$/.test(name) ? null : { part: name, kind: of, both: true, ...(within && (of === "object" || of === "library") ? { within: within.name, withinKind: within.kind } : {}) });
   list("Sections", json.sectionChanges, ofPart("section"));
   list("COFF groups", json.groupChanges, ofPart("group"));
   list("Libraries", json.libraryChanges, ofPart("library"));

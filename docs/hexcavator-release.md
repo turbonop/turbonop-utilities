@@ -158,19 +158,25 @@ it:
    `builder.rs`) writes every source for ELF, Mach-O, WebAssembly, COFF, and
    PE, over a list of inputs (a file, a library's members, a universal
    file's images); a format gives its layout, its symbols, and what it alone
-   has. PE's symbols are still written by its own file, from the program
-   model, so that SizeBench's numbers stay as they are: they go with item 5.
-   Bloaty's features are the goal, not its readers, nor its output byte for
-   byte; but see the rule below.
+   has. PE's symbols are the program model's, which gives SizeBench's
+   numbers. Bloaty's features are the goal, not its readers, nor its output
+   byte for byte; but see the rule below.
 4. **Fewer questions of format** (done). Facts are asked of the common views
    (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
    `DebugInfo::program_classes`, `layouts_name_types`); the places outside
    the dumps that still ask which format it is concern a table only that
    format has, or say something of its tools. Left of them: exports nothing
    uses, and exception handling's cost, in WebAssembly.
-5. **One program model.** PE with a PDB has a builder of its own
-   (`program-model`'s `pe.rs`), as SizeBench has it, and the rest another.
-   Last: SizeBench's numbers must stay as they are.
+5. **One program model** (done). One builder (`program-model`'s
+   `builder.rs`) makes it from a file's layout and what says where its bytes
+   are from: a PDB, DWARF, a linker's map, or .NET metadata. What a PE image
+   itself describes is named whichever it is, and SizeBench's numbers are as
+   they were. The model, symbols, and size sources of every fixture are
+   recorded (`testdata/golden/models.txt`). An ELF or Mach-O function's
+   unwind entries and exception table are its compiland's, as a PE image's
+   are; `__unwind_info` and `.ARM.exidx`, whose entries functions share, are
+   their sections'. Left: data that only a PE image's source lines refer to,
+   as other formats' lines have it.
 
 `turbonop-raise` is not part of this: Hexcavator doesn't use it.
 

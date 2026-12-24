@@ -317,13 +317,13 @@ impl<'d> Image<'d> for WasmFile<'d> {
         for n in m.names(NAME_DATA_SEGMENT) {
             let name = String::from_utf8_lossy(n.name).into_owned();
             segment_names.entry(n.index).or_insert_with(|| name.clone());
-            out.push(symbol(Name::Shown(name), n.offset, n.size, None));
+            out.push(symbol(Name::Shown(name.into()), n.offset, n.size, None));
         }
         let first = m.imported_functions();
         for f in functions {
             let name = name_of
                 .remove(&f.index)
-                .unwrap_or_else(|| Name::Shown(format!("func[{}]", f.index - first)));
+                .unwrap_or_else(|| Name::Shown(format!("func[{}]", f.index - first).into()));
             let address = addresses.get(&f.index).copied();
             out.push(symbol(name, f.offset, f.size, address));
         }
@@ -336,7 +336,7 @@ impl<'d> Image<'d> for WasmFile<'d> {
             let name = segment_names
                 .remove(&d.index)
                 .unwrap_or_else(|| format!("data[{}]", d.index));
-            out.push(symbol(Name::Shown(name), d.offset, d.size, None));
+            out.push(symbol(Name::Shown(name.into()), d.offset, d.size, None));
         }
         out
     }

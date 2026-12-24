@@ -265,7 +265,8 @@ follows; each rule has a test. What's left is under each:
      whose own isn't known), or not known. Found by the same rules, apart
      from the dependencies: never a problem of the program's; what they load
      in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
-     code (said not to be read); classes by `CoCreateInstance`; directories
+     code (said not to be read; ARM32's instruction set has none of the
+     traits analyses are written over, `turbonop_isa::Memory` and after); classes by `CoCreateInstance`; directories
      that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
      memory between its load and its lookups (said not to be known).
    - [x] By running the program, only when asked to on the command line
@@ -321,6 +322,19 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 - [x] A nightly benchmark (tools/benchmark): against the build of a week
   before, in turn, on Hexcavator's own PE, ELF, and WebAssembly builds. Left:
   a large Mach-O image.
+
+## Noticed, not done
+
+- `symbols` and `diff` don't read static libraries (they say so); `dump` has
+  no JSON.
+- An archive found beside an image isn't matched with its objects.
+- In code, a reference to bytes nothing names, less than 16 before a
+  function, counts as that function's.
+- ELF: a `pub static` table of a unit built with line tables only isn't
+  charged to its unit, whose debug information doesn't name it.
+- `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
+- The Symbols page has a sunburst (since 2026-11-12), though it was decided
+  that it wouldn't: keep it, or not.
 
 ## Code and tests
 

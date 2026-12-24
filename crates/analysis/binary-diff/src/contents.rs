@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 use turbonop_core::Arch;
 
+use turbonop_references::clr::Compared as Il;
+
 use crate::code::refers_elsewhere;
 use crate::fields::{self, Same};
 use crate::layout::hex;
@@ -37,6 +39,14 @@ impl Pair {
             size: [x.size, y.size],
         }
     }
+}
+
+/// What two copies that differ only in that refer to.
+enum Elsewhere {
+    /// The place each refers to.
+    Places(u64, u64),
+    /// What each's IL names.
+    Names([String; 2]),
 }
 
 /// How the two of a [`Pair`] compare.
@@ -357,7 +367,10 @@ impl Images<'_, '_, '_, '_, '_> {
             let keys = turbonop_par::map_balanced(&at, 64, |&(at, size)| -> Option<Key> {
                 let bytes = s.bytes(at, size);
                 let own = if self.code {
-                    masked::own(s, wasm, at, &bytes)
+                    match s.assembly.as_ref().and_then(|a| a.own(at)) {
+                        Some(own) => own,
+                        None => masked::own(s, wasm, at, &bytes),
+                    }
                 } else {
                     let mut own = bytes.into_owned();
                     let slots = blank(s, at, &mut own);
@@ -430,11 +443,12 @@ impl Images<'_, '_, '_, '_, '_> {
         let (x, y) = (self.a.bytes(ra, n), self.b.bytes(rb, n));
         let shown = |v: &[u8]| hex(v.get(i..(i + 8).min(v.len())).unwrap_or(&[]));
         let refers = match elsewhere {
-            Some((p, q)) => Some(format!(
+            Some(Elsewhere::Places(p, q)) => Some(format!(
                 "refers to {} | {}",
                 self.a.describe(p),
                 self.b.describe(q)
             )),
+            Some(Elsewhere::Names([p, q])) => Some(format!("names {p} | {q}")),
             None => o
                 .equivalent
                 .then(|| fields::refers_to(self.a, ra, &x, self.b, rb, &y, i))
@@ -447,15 +461,38 @@ impl Images<'_, '_, '_, '_, '_> {
         }
     }
 
+    /// How the IL of two .NET assemblies' methods compares, by what its
+    /// tokens name; none, if the two aren't that.
+    fn il_alike(&self, pair: &Pair, size: [u64; 2]) -> Option<(Same, Option<Elsewhere>)> {
+        let (a, b) = (self.a, self.b);
+        let [ra, rb] = pair.at;
+        let found = a.assembly.as_ref()?.compare(ra, b.assembly.as_ref()?, rb)?;
+        Some(match found {
+            Il::Same { named: false } => (Same::Unnamed, None),
+            Il::Same { named: true } if a.bytes(ra, size[0]) == b.bytes(rb, size[1]) => {
+                (Same::Identical, None)
+            }
+            Il::Same { named: true } => (Same::Moved, None),
+            Il::Different { offset, names } => {
+                (Same::Different(offset), names.map(Elsewhere::Names))
+            }
+        })
+    }
+
     /// How the two of a pair named `name` compare, their sizes, and, if they
     /// differ only in what the same bytes refer to, where each refers.
-    fn alike(&self, name: &str, pair: &Pair) -> (Same, [u64; 2], Option<(u64, u64)>) {
+    fn alike(&self, name: &str, pair: &Pair) -> (Same, [u64; 2], Option<Elsewhere>) {
         let (a, b) = (self.a, self.b);
         let [ra, rb] = pair.at;
         // A function's length from the unwind data, where it has one;
         // else no further than the next thing either image starts.
         let size = [a.extent(ra, pair.size[0]), b.extent(rb, pair.size[1])];
         let [sa, sb] = size;
+        if self.code
+            && let Some((same, elsewhere)) = self.il_alike(pair, size)
+        {
+            return (same, size, elsewhere);
+        }
         let equivalent = a.through_stubs;
         let masked = |x: &[u8], y: &[u8]| {
             masked::compare(
@@ -504,7 +541,7 @@ impl Images<'_, '_, '_, '_, '_> {
         }
         if x == y {
             return match refers_elsewhere(a, ra, b, rb, x) {
-                Some((at, p, q)) => (Same::Different(at), size, Some((p, q))),
+                Some((at, p, q)) => (Same::Different(at), size, Some(Elsewhere::Places(p, q))),
                 None => (Same::Identical, size, None),
             };
         }

@@ -195,6 +195,188 @@ impl<'d> Assembly<'d> {
     }
 }
 
+/// A piece of a method, as it is compared with another build's: what its
+/// header says, its locals, an exception clause, or an instruction.
+struct Piece {
+    /// From the start of the method's body (what isn't an instruction: 0).
+    offset: usize,
+    /// What it is, but for what it names.
+    own: Vec<u8>,
+    /// What it names, by name, not by its row: `Err` with the token, if its
+    /// metadata doesn't say.
+    names: Option<Result<String, Token>>,
+}
+
+/// How two builds' copies of a method compare.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Compared {
+    /// They do the same, by the same names.
+    Same {
+        /// Whether each token was named: one that isn't can't be told from
+        /// another build's.
+        named: bool,
+    },
+    /// They differ.
+    Different {
+        /// From this place in the first's body.
+        offset: usize,
+        /// What each names there, if they differ in that.
+        names: Option<[String; 2]>,
+    },
+}
+
+impl Assembly<'_> {
+    /// The pieces of the method whose body is at `address`: none, if it has
+    /// no IL that can be read.
+    fn pieces(&self, address: u64) -> Option<Vec<Piece>> {
+        let image = self.image()?;
+        let md = image.metadata();
+        let all = self.methods();
+        let i = all.binary_search_by_key(&address, |m| m.addr).ok()?;
+        let body = image.method_body(all[i].rid).ok()??;
+        let named = |token: Token| {
+            // (What `token_text` calls a name or signature that doesn't
+            // decode.)
+            let text = md.token_text(token, true);
+            text.filter(|t| !t.contains("undecodable")).ok_or(token)
+        };
+        let mut out = vec![Piece {
+            offset: 0,
+            own: [
+                &[u8::from(body.fat), u8::from(body.init_locals())][..],
+                &body.max_stack.to_le_bytes(),
+            ]
+            .concat(),
+            names: None,
+        }];
+        if !body.local_var_sig.is_null() {
+            out.push(Piece {
+                offset: 0,
+                own: b"locals".to_vec(),
+                names: Some(locals(md, body.local_var_sig).ok_or(body.local_var_sig)),
+            });
+        }
+        for c in &body.clauses {
+            let (own, names) = match c.kind {
+                ClauseKind::Catch(ty) => ("catch".to_string(), Some(named(ty))),
+                other => (format!("{other:?}"), None),
+            };
+            let places = [
+                c.try_offset,
+                c.try_length,
+                c.handler_offset,
+                c.handler_length,
+            ];
+            out.push(Piece {
+                offset: 0,
+                own: format!("{own} {places:?}").into_bytes(),
+                names,
+            });
+        }
+        let header = body.header_size as usize;
+        for i in instructions(body.code) {
+            let (offset, own, names) = match i {
+                Ok((offset, i)) => {
+                    let at = offset as usize;
+                    let end = at.saturating_add(i.len() as usize);
+                    match i.operand() {
+                        Operand::Token(token) => {
+                            let own = i.opcode().value().to_le_bytes().to_vec();
+                            (at, own, Some(named(Token(token))))
+                        }
+                        _ => {
+                            let bytes = body.code.get(at..end).unwrap_or_default();
+                            (at, bytes.to_vec(), None)
+                        }
+                    }
+                }
+                // (What isn't code: as it is.)
+                Err(turbonop_cil::Error::Unknown { offset, value }) => {
+                    (offset as usize, value.to_le_bytes().to_vec(), None)
+                }
+                Err(turbonop_cil::Error::Truncated { offset, .. }) => {
+                    let at = offset as usize;
+                    let rest = body.code.get(at..).unwrap_or_default();
+                    (at, rest.to_vec(), None)
+                }
+            };
+            out.push(Piece {
+                offset: header.saturating_add(offset),
+                own,
+                names,
+            });
+        }
+        Some(out)
+    }
+
+    /// Compares the method whose body is at `address` with the one at
+    /// `there` in `other`, another build: by what their tokens name, as a
+    /// build numbers the rows they are of as it likes. None, if either
+    /// has no IL that can be read.
+    pub fn compare(&self, address: u64, other: &Assembly<'_>, there: u64) -> Option<Compared> {
+        let (x, y) = (self.pieces(address)?, other.pieces(there)?);
+        let mut every = true;
+        for (p, q) in x.iter().zip(&y) {
+            let names = match (&p.names, &q.names) {
+                (Some(Ok(p)), Some(Ok(q))) => (p != q).then(|| [p.clone(), q.clone()]),
+                (None, None) => None,
+                _ => {
+                    every = false;
+                    None
+                }
+            };
+            if p.own != q.own || names.is_some() {
+                return Some(Compared::Different {
+                    offset: p.offset,
+                    names: names.filter(|_| p.own == q.own),
+                });
+            }
+        }
+        if x.len() != y.len() {
+            let next = x.get(y.len()).or(x.last());
+            return Some(Compared::Different {
+                offset: next.map_or(0, |p| p.offset),
+                names: None,
+            });
+        }
+        Some(Compared::Same { named: every })
+    }
+
+    /// What the method whose body is at `address` does, and what it names:
+    /// a hash, which another build's that is the same has too.
+    pub fn own(&self, address: u64) -> Option<u64> {
+        let mut own = Vec::new();
+        for p in self.pieces(address)? {
+            own.extend_from_slice(&(p.own.len() as u64).to_le_bytes());
+            own.extend_from_slice(&p.own);
+            match p.names {
+                Some(Ok(names)) => {
+                    own.extend_from_slice(names.as_bytes());
+                    own.push(0);
+                }
+                Some(Err(token)) => own.extend_from_slice(&token.0.to_le_bytes()),
+                None => {}
+            }
+        }
+        Some(turbonop_fingerprint::data(&own, own.len() as u64, &[]).local)
+    }
+}
+
+/// The types of a method's locals, whose signature `token` is, as IL names
+/// them: none, if they can't be read.
+fn locals(md: &Metadata<'_>, token: Token) -> Option<String> {
+    if token.table() != Some(TableId::StandAloneSig) {
+        return None;
+    }
+    let s = md.row::<StandAloneSigRow>(token.rid())?;
+    let types = signature::parse_local_sig(md.blob(s.signature).ok()?).ok()?;
+    let types: Vec<String> = types
+        .iter()
+        .map(|t| md.type_sig_name(t).ok())
+        .collect::<Option<_>>()?;
+    Some(format!("locals ({})", types.join(", ")))
+}
+
 /// What `token` names, as text (or its number, if nothing).
 fn name(md: &Metadata<'_>, token: Token, own: &mut Vec<u8>) {
     own.push(b'n');

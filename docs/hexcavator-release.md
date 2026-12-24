@@ -274,7 +274,9 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 447 MB).
 
 - [x] What analyses work out, kept between questions.
-- The index on disk, by default.
+- [x] The index of symbols on disk (`--cache`) stays something asked for:
+  measured, it saves `symbols` 1.4 s of 2.3 on clang.exe and the other
+  commands nothing, for 14 MB written for each program.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.

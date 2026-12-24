@@ -381,13 +381,18 @@ fn argument(what: &str, of: &str) -> &'static str {
         "size" => "4k",
         "cert" => "@root.cer",
         "id" => "VERSION/#1/1033",
+        // (A configuration of data sources.)
+        "text" if of == "size" => {
+            "custom_data_source: { name: \"kind\" base_data_source: \"sections\" \
+             rewrite: { pattern: \"^(.).*\" replacement: \"\\\\1\" } }"
+        }
         "regex" | "text" => "shop",
         "member" => "purevirt.obj",
         "parts" => "bytes,headers",
         "level" => "x86-64-v3",
         "library" => "KERNEL32.dll",
         "sql|xlsx" => "sql",
-        "section|group|object|library" => "section",
+        "section|group" | "section|group|object|library" => "section",
         "by" => "size",
         "command" => "size",
         "shell" => "powershell",
@@ -479,6 +484,7 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
                 let with = match (name, flag) {
                     ("resources", "--save") => &["--show", "VERSION/#1/1033"][..],
                     ("diff", "--by") => &["--sizes"],
+                    ("part", "--in-kind") => &["--in", ".text"],
                     ("init", "--calls" | "--callees") => &["--json"],
                     _ => &[],
                 };

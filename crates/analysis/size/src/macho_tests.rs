@@ -7,6 +7,7 @@ use turbonop_hash::Map as HashMap;
 
 use super::*;
 use crate::rangemap::sweep;
+use crate::sources::UNMAPPED;
 use turbonop_archive::{Archive, MemberKind};
 
 fn fixture(name: &str) -> Vec<u8> {
@@ -202,6 +203,25 @@ fn universal_files_by_arch() {
 /// Each image of a universal file is charged as if it were alone, whichever
 /// is at its own addresses (they are the same in both); around them there are
 /// the header and what aligns them.
+/// All of an image's memory is its architecture's, zero fill too: as an
+/// ELF file's is.
+#[test]
+fn an_images_memory_is_its_architectures() {
+    for (name, archs) in [
+        ("program-arm64", &["arm64"][..]),
+        ("program-universal", &["arm64", "x86_64"]),
+        ("libprogram-universal.a", &["arm64", "x86_64"]),
+    ] {
+        let data = fixture(name);
+        let maps = maps(&data, name, &[Source::Archs]).unwrap();
+        let (memory, _) = totals(&maps, 0);
+        let mut named: Vec<&str> = memory.keys().map(String::as_str).collect();
+        named.sort_unstable();
+        assert_eq!(named, archs, "{name}");
+        assert_eq!(memory.values().sum::<u64>(), maps.base.vm.total(), "{name}");
+    }
+}
+
 #[test]
 fn universal_files_are_their_images() {
     let data = fixture("program-universal");

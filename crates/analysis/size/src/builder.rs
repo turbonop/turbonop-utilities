@@ -120,6 +120,8 @@ pub(crate) enum Name<'d> {
     Raw(Cow<'d, [u8]>),
     /// As it is shown, whatever the source.
     Shown(String),
+    /// It names nothing (an assembler's label for a section's start).
+    None,
 }
 
 /// What an image names.
@@ -498,6 +500,7 @@ impl<'d> Builder<'_, 'd> {
                 let label = match &s.name {
                     Name::Raw(_) => shown.get(place[n]).copied(),
                     Name::Shown(name) => Some(self.labels.intern(name)),
+                    Name::None => None,
                 };
                 given.push(label);
                 let Some(label) = label else { continue };

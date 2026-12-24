@@ -46,15 +46,19 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_macho::{LoadCommandType, SectionType, section_flags, vm_protection};
+use turbonop_listing::disasm::Arch;
+use turbonop_macho::{
+    LoadCommand, LoadCommandType, Section, SectionType, Segment, section_flags, vm_protection,
+};
 use turbonop_macho::{MachO, SliceChoice, fat_archs, fat_header_size, fat_slice, is_fat};
 
-use crate::charging::{LeaveOut, Named};
+use crate::builder::{
+    self, Architecture, Entry, Extent, Format, Image, Input, Loaded, Name, Part, Place, Symbol,
+};
 use crate::crates::Crates;
-use crate::dwarf_units::DwarfInput;
+use crate::dwarf_units::{DwarfInput, DwarfSection};
 use crate::elf::{AR_HEADERS, AR_SYMBOLS};
-use crate::rangemap::{DualMap, Label, Labels, Starts};
-use crate::sources::{Maps, Source, UNMAPPED};
+use crate::sources::{Maps, Source};
 
 pub const MACHO_HEADERS: &str = "[Mach-O Headers]";
 /// The bytes between the sections of an object, whose segment has no name.
@@ -77,7 +81,7 @@ fn is_macho_archive(data: &[u8]) -> bool {
 
 /// One image: the whole file, a slice of a universal one, or a member of
 /// a static library (in either).
-struct Image<'d> {
+struct MachFile<'d> {
     m: MachO<'d>,
     /// Where it starts in the input.
     offset: u64,
@@ -87,9 +91,11 @@ struct Image<'d> {
     vm: u64,
     /// Its archive member name, if it is one.
     member: Option<String>,
+    /// Its image in the separate debug file (a dSYM or another).
+    debug: Option<MachO<'d>>,
 }
 
-impl Image<'_> {
+impl MachFile<'_> {
     /// An address of the image, as a map address.
     fn addr(&self, a: u64) -> u64 {
         a.saturating_add(self.vm)
@@ -101,512 +107,455 @@ impl Image<'_> {
         let s = at.min(len);
         (self.offset + s, self.offset + s + size.min(len - s))
     }
+
+    /// Its memory: from its first segment to the end of its last (start,
+    /// end, in the maps).
+    fn memory(&self) -> (u64, u64) {
+        let segments = self.m.segments();
+        let start = segments.iter().map(|s| s.vmaddr).min().unwrap_or(0);
+        let end = segments
+            .iter()
+            .map(|s| s.vmaddr.saturating_add(s.vmsize))
+            .max();
+        (self.addr(start), self.addr(end.unwrap_or(0)))
+    }
+
+    /// Its headers, and its segments or sections: bloaty's
+    /// `ParseLoadCommands` (or, for [`By::HeadersOnly`], just the header
+    /// overhead `ForEachLoadCommand` adds).
+    fn commands(&self, by: By, add: &mut dyn FnMut(&str, Extent)) {
+        let m = &self.m;
+        add(MACHO_HEADERS, (None, self.range(0, m.header().size)));
+        let segments = m.segments();
+        for lc in m.load_commands() {
+            match lc.cmd {
+                _ if by == By::HeadersOnly => {}
+                LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
+                    if let Some(seg) = segments.iter().find(|s| s.command == lc.index) {
+                        self.segment(seg, by, add);
+                    }
+                }
+                _ => {
+                    for (name, at, size) in self.linked_tables(lc) {
+                        add(name, (None, self.range(at, size)));
+                    }
+                }
+            }
+            let command = self.range(lc.offset, u64::from(lc.size));
+            add(MACHO_HEADERS, (None, command));
+        }
+    }
+
+    fn segment(&self, seg: &Segment<'_>, by: By, add: &mut dyn FnMut(&str, Extent)) {
+        let unmapped = seg.maxprot == vm_protection::VM_PROT_NONE;
+        if by == By::Segments && !seg.name.is_empty() {
+            let memory = (!unmapped).then(|| (self.addr(seg.vmaddr), seg.vmsize));
+            let bytes = self.range(seg.fileoff, seg.filesize);
+            add(&String::from_utf8_lossy(seg.name), (memory, bytes));
+            return;
+        }
+        for s in &seg.sections {
+            let (name, unmapped) = if by == By::Segments {
+                // An object's one segment has no name: its sections'
+                // segments, as they will be linked.
+                (String::from_utf8_lossy(s.segname).into_owned(), false)
+            } else {
+                (section_label(seg.name, s), unmapped)
+            };
+            let memory = (!unmapped).then(|| (self.addr(s.addr), s.size));
+            let bytes = self.range(u64::from(s.offset), s.file_size());
+            add(&name, (memory, bytes));
+        }
+    }
+
+    /// The link-edit tables a load command locates: each one's name, where
+    /// it is, and its size.
+    fn linked_tables(&self, lc: &LoadCommand<'_>) -> Vec<(&'static str, u64, u64)> {
+        let m = &self.m;
+        let table = |name, at: u32, size: u64| (name, u64::from(at), size);
+        match lc.cmd {
+            LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
+                let Some(info) = turbonop_macho_image::DyldInfo::read(m, lc) else {
+                    return Vec::new();
+                };
+                [
+                    (info.rebase, "Rebase Info"),
+                    (info.bind, "Binding Info"),
+                    (info.weak_bind, "Weak Binding Info"),
+                    (info.lazy_bind, "Lazy Binding Info"),
+                    (info.export, "Export Info"),
+                ]
+                .map(|((at, size), name)| table(name, at, u64::from(size)))
+                .to_vec()
+            }
+            LoadCommandType::SYMTAB => {
+                let Some(st) = m.symtab() else {
+                    return Vec::new();
+                };
+                let symbols = u64::from(st.nsyms) * m.nlist_size();
+                vec![
+                    table("Symbol Table", st.symoff, symbols),
+                    table("String Table", st.stroff, u64::from(st.strsize)),
+                ]
+            }
+            LoadCommandType::DYSYMTAB => {
+                let Some(d) = m.dysymtab() else {
+                    return Vec::new();
+                };
+                // bloaty sizes the module table with 64-bit entries,
+                // whatever the image.
+                let module = if m.header().is64 { 56 } else { 52 };
+                [
+                    (d.tocoff, d.ntoc, 8, "Table of Contents"),
+                    (d.modtaboff, d.nmodtab, module, "Module Table"),
+                    (d.extrefsymoff, d.nextrefsyms, 4, "Referenced Symbol Table"),
+                    (
+                        d.indirectsymoff,
+                        d.nindirectsyms,
+                        4,
+                        "Indirect Symbol Table",
+                    ),
+                    (d.extreloff, d.nextrel, 8, "External Relocation Entries"),
+                    (d.locreloff, d.nlocrel, 8, "Local Relocation Entries"),
+                ]
+                .map(|(at, n, size, name)| table(name, at, u64::from(n) * size))
+                .to_vec()
+            }
+            cmd => {
+                let name = match cmd {
+                    LoadCommandType::CODE_SIGNATURE => "Code Signature",
+                    LoadCommandType::SEGMENT_SPLIT_INFO => "Segment Split Info",
+                    LoadCommandType::FUNCTION_STARTS => "Function Start Addresses",
+                    LoadCommandType::DATA_IN_CODE => "Table of Non-instructions",
+                    LoadCommandType::DYLIB_CODE_SIGN_DRS => "Code Signing DRs",
+                    LoadCommandType::LINKER_OPTIMIZATION_HINT => "Optimization Hints",
+                    LoadCommandType::DYLD_CHAINED_FIXUPS => "Chained Fixups",
+                    LoadCommandType::DYLD_EXPORTS_TRIE => "Exports Trie",
+                    _ => return Vec::new(),
+                };
+                let data = m.linkedit_data(lc);
+                data.map(|(at, size)| table(name, at, u64::from(size)))
+                    .into_iter()
+                    .collect()
+            }
+        }
+    }
+
+    /// bloaty's `AddMachOFallback`.
+    fn fallback(&self, add: &mut dyn FnMut(&str, Extent)) {
+        for seg in self.m.segments() {
+            if seg.maxprot == vm_protection::VM_PROT_NONE {
+                continue;
+            }
+            for s in &seg.sections {
+                let name = format!("[{}]", section_label(seg.name, s));
+                let bytes = self.range(u64::from(s.offset), s.file_size());
+                add(&name, (Some((self.addr(s.addr), s.size)), bytes));
+            }
+            // (Between an object's sections: what aligns them.)
+            let name = if seg.name.is_empty() {
+                SECTION_ALIGNMENT.to_string()
+            } else {
+                format!("[{}]", String::from_utf8_lossy(seg.name))
+            };
+            let bytes = self.range(seg.fileoff, seg.filesize);
+            add(&name, (Some((self.addr(seg.vmaddr), seg.vmsize)), bytes));
+        }
+    }
 }
 
-/// How `commands_into` labels segments.
+/// How [`MachFile::commands`] names what they locate.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum By {
     Segments,
     Sections,
-    /// Only the headers (the symbols source).
+    /// Only the headers.
     HeadersOnly,
 }
 
-struct Builder<'d> {
-    images: Vec<Image<'d>>,
-    fat_header: Option<u64>,
-    /// Each architecture's part of the input: (offset, size, name).
-    slices: Vec<(u64, u64, String)>,
-    /// Archive structures: (offset, size, label name).
-    ar_ranges: Vec<(u64, u64, &'static str)>,
-    /// Whether any input is an archive (whose objects' DWARF, unrelocated,
-    /// isn't read).
-    archive: bool,
-    labels: Labels,
-    len: u64,
-    /// See [`Maps::inferred`].
-    inferred: bool,
+/// Whether a section holds code.
+fn is_code(s: &Section<'_>) -> bool {
+    s.flags & (section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS)
+        != 0
 }
 
-fn add_file(map: &mut DualMap, (s, e): (u64, u64), l: Label, base: Option<&DualMap>) {
-    if s >= e {
-        return;
-    }
-    match base {
-        Some(b) => {
-            map.add_file(s, e, l, b);
-        }
-        None => map.file.add(s, e, l),
-    }
+/// The section of `m` that `address` is in.
+fn section_at<'a, 'd>(m: &'a MachO<'d>, address: u64) -> Option<&'a Section<'d>> {
+    let mut sections = m.sections().iter();
+    sections.find(|s| address >= s.addr && address - s.addr < s.size)
 }
 
-impl Builder<'_> {
-    /// bloaty's `ParseLoadCommands` (or, for symbols, just the header
-    /// overhead `ForEachLoadCommand` adds).
-    fn commands_into(&mut self, map: &mut DualMap, by: By, base: Option<&DualMap>) {
-        let headers = self.labels.intern(MACHO_HEADERS);
-        if let Some(n) = self.fat_header {
-            add_file(map, (0, n.min(self.len)), headers, base);
-        }
-        for img in &self.images {
-            let m = &img.m;
-            add_file(map, img.range(0, m.header().size), headers, base);
-            let segments = m.segments();
-            for lc in m.load_commands() {
-                if by != By::HeadersOnly {
-                    match lc.cmd {
-                        LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
-                            if let Some(seg) = segments.iter().find(|s| s.command == lc.index) {
-                                let unmapped = seg.maxprot == vm_protection::VM_PROT_NONE;
-                                if by == By::Segments && seg.name.is_empty() {
-                                    // An object's one segment has no name:
-                                    // its sections' segments, as they will
-                                    // be linked.
-                                    for s in &seg.sections {
-                                        let name = String::from_utf8_lossy(s.segname);
-                                        let l = self.labels.intern(&name);
-                                        let (fs, fe) =
-                                            img.range(u64::from(s.offset), s.file_size());
-                                        range(map, img.addr(s.addr), s.size, fs, fe - fs, l);
-                                    }
-                                } else if by == By::Segments {
-                                    let l = self.labels.intern(&String::from_utf8_lossy(seg.name));
-                                    let (fs, fe) = img.range(seg.fileoff, seg.filesize);
-                                    if unmapped {
-                                        add_file(map, (fs, fe), l, base);
-                                    } else {
-                                        range(
-                                            map,
-                                            img.addr(seg.vmaddr),
-                                            seg.vmsize,
-                                            fs,
-                                            fe - fs,
-                                            l,
-                                        );
-                                    }
-                                } else {
-                                    for s in &seg.sections {
-                                        let name = section_label(seg.name, s);
-                                        let l = self.labels.intern(&name);
-                                        let (fs, fe) =
-                                            img.range(u64::from(s.offset), s.file_size());
-                                        if unmapped {
-                                            add_file(map, (fs, fe), l, base);
-                                        } else {
-                                            range(map, img.addr(s.addr), s.size, fs, fe - fs, l);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        LoadCommandType::DYLD_INFO | LoadCommandType::DYLD_INFO_ONLY => {
-                            if let Some(info) = turbonop_macho_image::DyldInfo::read(m, lc) {
-                                for ((off, size), name) in [
-                                    (info.rebase, "Rebase Info"),
-                                    (info.bind, "Binding Info"),
-                                    (info.weak_bind, "Weak Binding Info"),
-                                    (info.lazy_bind, "Lazy Binding Info"),
-                                    (info.export, "Export Info"),
-                                ] {
-                                    let l = self.labels.intern(name);
-                                    add_file(
-                                        map,
-                                        img.range(u64::from(off), u64::from(size)),
-                                        l,
-                                        base,
-                                    );
-                                }
-                            }
-                        }
-                        LoadCommandType::SYMTAB => {
-                            if let Some(st) = m.symtab() {
-                                let l = self.labels.intern("Symbol Table");
-                                add_file(
-                                    map,
-                                    img.range(
-                                        u64::from(st.symoff),
-                                        u64::from(st.nsyms) * m.nlist_size(),
-                                    ),
-                                    l,
-                                    base,
-                                );
-                                let l = self.labels.intern("String Table");
-                                add_file(
-                                    map,
-                                    img.range(u64::from(st.stroff), u64::from(st.strsize)),
-                                    l,
-                                    base,
-                                );
-                            }
-                        }
-                        LoadCommandType::DYSYMTAB => {
-                            if let Some(d) = m.dysymtab() {
-                                // bloaty sizes the module table with 64-bit
-                                // entries, whatever the image.
-                                let module = if m.header().is64 { 56 } else { 52 };
-                                for (off, n, size, name) in [
-                                    (d.tocoff, d.ntoc, 8, "Table of Contents"),
-                                    (d.modtaboff, d.nmodtab, module, "Module Table"),
-                                    (d.extrefsymoff, d.nextrefsyms, 4, "Referenced Symbol Table"),
-                                    (
-                                        d.indirectsymoff,
-                                        d.nindirectsyms,
-                                        4,
-                                        "Indirect Symbol Table",
-                                    ),
-                                    (d.extreloff, d.nextrel, 8, "External Relocation Entries"),
-                                    (d.locreloff, d.nlocrel, 8, "Local Relocation Entries"),
-                                ] {
-                                    let l = self.labels.intern(name);
-                                    add_file(
-                                        map,
-                                        img.range(u64::from(off), u64::from(n) * size),
-                                        l,
-                                        base,
-                                    );
-                                }
-                            }
-                        }
-                        cmd => {
-                            let name = match cmd {
-                                LoadCommandType::CODE_SIGNATURE => "Code Signature",
-                                LoadCommandType::SEGMENT_SPLIT_INFO => "Segment Split Info",
-                                LoadCommandType::FUNCTION_STARTS => "Function Start Addresses",
-                                LoadCommandType::DATA_IN_CODE => "Table of Non-instructions",
-                                LoadCommandType::DYLIB_CODE_SIGN_DRS => "Code Signing DRs",
-                                LoadCommandType::LINKER_OPTIMIZATION_HINT => "Optimization Hints",
-                                LoadCommandType::DYLD_CHAINED_FIXUPS => "Chained Fixups",
-                                LoadCommandType::DYLD_EXPORTS_TRIE => "Exports Trie",
-                                _ => "",
-                            };
-                            if !name.is_empty()
-                                && let Some((off, size)) = m.linkedit_data(lc)
-                            {
-                                let l = self.labels.intern(name);
-                                add_file(map, img.range(u64::from(off), u64::from(size)), l, base);
-                            }
-                        }
-                    }
-                }
-                add_file(map, img.range(lc.offset, u64::from(lc.size)), headers, base);
-            }
-        }
-    }
-
-    /// The archives' own structures.
-    fn ar_into(&mut self, map: &mut DualMap, base: Option<&DualMap>) {
-        for &(at, size, name) in &self.ar_ranges {
-            let l = self.labels.intern(name);
-            add_file(map, (at, at.saturating_add(size).min(self.len)), l, base);
-        }
-    }
-
-    /// bloaty's `AddMachOFallback` (`base` is `None` for the base map
-    /// itself).
-    fn fallback_into(&mut self, map: &mut DualMap, base: Option<&DualMap>) {
-        for img in &self.images {
-            for seg in img.m.segments() {
-                if seg.maxprot == vm_protection::VM_PROT_NONE {
-                    continue;
-                }
-                let segname = String::from_utf8_lossy(seg.name);
-                for s in &seg.sections {
-                    let l = self
-                        .labels
-                        .intern(&format!("[{}]", section_label(seg.name, s)));
-                    let (fs, fe) = img.range(u64::from(s.offset), s.file_size());
-                    range(map, img.addr(s.addr), s.size, fs, fe - fs, l);
-                }
-                // (Between an object's sections: what aligns them.)
-                let l = self.labels.intern(&if segname.is_empty() {
-                    SECTION_ALIGNMENT.to_string()
-                } else {
-                    format!("[{segname}]")
-                });
-                let (fs, fe) = img.range(seg.fileoff, seg.filesize);
-                range(map, img.addr(seg.vmaddr), seg.vmsize, fs, fe - fs, l);
-            }
-        }
-        let l = self.labels.intern(UNMAPPED);
-        add_file(map, (0, self.len), l, base);
-    }
-
-    /// bloaty's `ParseSymbols`, names as `source` asks. Of a
-    /// stripped image, `debug`'s (a dSYM has the symbol table), or what the
-    /// image still shows.
-    fn symbols_into(
-        &mut self,
-        map: &mut DualMap,
-        base: &DualMap,
-        source: Source,
-        crates: &Crates,
-        debug: Option<&[u8]>,
-    ) {
-        let mut demangler = Demangler::new();
-        // (The crates are one image's, at its addresses.)
-        let alone = self.images.len() == 1 && !self.archive;
-        let mut buf = String::new();
-        for img in &self.images {
-            let m = &img.m;
-            let stripped = img.member.is_none() && stripped(m);
-            if stripped {
-                if let Some(d) = debug.and_then(|d| debug_image(d, m, m.uuid())) {
-                    for (s, end) in extents(&d) {
-                        if is_section_label(s.name) {
-                            continue;
-                        }
-                        let name = crate::naming::shown_one(
-                            (s.name, alone.then_some(s.n_value)),
-                            source,
-                            crates,
-                            &mut demangler,
-                            &mut buf,
-                        );
-                        let l = self.labels.intern(&name);
-                        map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
-                    }
-                } else {
-                    for (start, end, name) in crate::stripped::labels(m.data(), source, crates) {
-                        self.inferred = true;
-                        let l = self.labels.intern(&name);
-                        map.add_vm(img.addr(start), img.addr(end), l, base);
-                    }
-                }
-            }
-            let Some(st) = m.symtab() else { continue };
-            const CODE: u32 =
-                section_flags::S_ATTR_PURE_INSTRUCTIONS | section_flags::S_ATTR_SOME_INSTRUCTIONS;
-            let code: Vec<(u64, u64)> = m
-                .sections()
-                .iter()
-                .filter(|s| s.flags & CODE != 0)
-                .map(|s| (s.addr, s.addr.saturating_add(s.size)))
-                .collect();
-            for (s, end) in extents(m) {
-                // (The assembler's label for a section's start names
-                // nothing: `ltmp14` would be a section of debug data.)
-                if is_section_label(s.name) {
-                    continue;
-                }
-                let raw = String::from_utf8_lossy(s.name);
-                buf.clear();
-                let ok = match source {
-                    Source::Symbols => demangler.demangle_short_into(&raw, &mut buf),
-                    Source::FullSymbols | Source::Crates | Source::CrateOrigins => {
-                        demangler.demangle_symbol_into(&raw, &mut buf)
-                    }
-                    _ => false,
-                };
-                let name: &str = if ok { &buf } else { &raw };
-                let whose = source
-                    .is_crates()
-                    .then(|| crates.label(source, name, Some(&raw), alone.then_some(s.n_value)))
-                    .flatten();
-                let l = self.labels.intern(whose.as_deref().unwrap_or(name));
-                // (What is left in a stripped image's says where its
-                // functions are, not where they end.)
-                if !stripped || !code.iter().any(|&(a, b)| (a..b).contains(&s.n_value)) {
-                    map.add_vm(img.addr(s.n_value), img.addr(end), l, base);
-                }
-                // The entry and its name go to whoever has the address.
-                if let Some(e) = map.vm.get(img.addr(s.n_value)) {
-                    let at = u64::from(st.symoff) + s.index as u64 * m.nlist_size();
-                    add_file(map, img.range(at, m.nlist_size()), e.label, Some(base));
-                    let name_at = u64::from(st.stroff) + u64::from(s.strx);
-                    add_file(
-                        map,
-                        img.range(name_at, s.name.len() as u64 + 1),
-                        e.label,
-                        Some(base),
-                    );
-                }
-            }
-        }
-    }
-}
-
-impl Builder<'_> {
-    /// Data that nothing in `map` labels yet, referred to by code, to
-    /// whoever has the code, but for what `but` leaves out. Archive members'
-    /// code is unrelocated, so it is not read.
-    fn references_into(&mut self, map: &mut DualMap, base: &DualMap, but: LeaveOut) {
-        let mut refs = Vec::new();
-        for img in &self.images {
-            if img.member.is_some() {
-                continue;
-            }
-            let m = &img.m;
-            let arch = m.header().cputype.arch();
-            if !matches!(
-                arch,
-                turbonop_listing::disasm::Arch::X64 | turbonop_listing::disasm::Arch::Arm64
-            ) {
-                continue;
-            }
-            let sections = m.sections();
-            let code = |s: &turbonop_macho::Section<'_>| {
-                s.flags
-                    & (section_flags::S_ATTR_PURE_INSTRUCTIONS
-                        | section_flags::S_ATTR_SOME_INSTRUCTIONS)
-                    != 0
-            };
-            refs.clear();
-            for (sym, end) in extents(m) {
-                let Some(s) = sections
-                    .iter()
-                    .find(|x| sym.n_value >= x.addr && sym.n_value - x.addr < x.size)
-                else {
-                    continue;
-                };
-                if !code(s) {
-                    continue;
-                }
-                let at = u64::from(s.offset) + (sym.n_value - s.addr);
-                let (Ok(start), Ok(stop)) = (
-                    usize::try_from(at),
-                    usize::try_from(at + (end - sym.n_value)),
-                ) else {
-                    continue;
-                };
-                if let Some(bytes) = m.data().get(start..stop) {
-                    // (Mach-O code is position-independent: see
-                    // `disasm::code_mode`.)
-                    turbonop_listing::disasm::references(arch, true, bytes, sym.n_value, &mut refs);
-                }
-            }
-            let mut pieces = if but == LeaveOut::Nothing {
-                Vec::new()
+/// What the symbol table of `m` names.
+fn symbols_of<'d>(m: &MachO<'d>) -> Vec<Symbol<'d>> {
+    use turbonop_macho::nlist;
+    extents(m)
+        .into_iter()
+        .map(|(s, end)| Symbol {
+            // (The assembler's label for a section's start names nothing:
+            // `ltmp14` would be a section of debug data.)
+            name: if is_section_label(s.name) {
+                Name::None
             } else {
-                let names = names_of(m);
-                crate::charging::leave_out(&mut refs, but.ranges(&names))
+                Name::Raw(s.name.into())
+            },
+            place: Place::Memory(s.n_value, end),
+            is_function: section_at(m, s.n_value).is_some_and(is_code),
+            strong: s.n_type & (nlist::N_EXT | nlist::N_PEXT) != 0
+                && s.n_desc & nlist::N_WEAK_DEF == 0,
+        })
+        .collect()
+}
+
+impl<'d> Image<'d> for MachFile<'d> {
+    fn data(&self) -> &'d [u8] {
+        self.m.data()
+    }
+
+    fn arch(&self) -> Arch {
+        self.m.header().cputype.arch()
+    }
+
+    fn is_wide(&self) -> bool {
+        self.m.header().is64
+    }
+
+    fn symbols(&self) -> Vec<Symbol<'d>> {
+        symbols_of(&self.m)
+    }
+
+    fn is_stripped(&self) -> bool {
+        self.member.is_none() && stripped(&self.m)
+    }
+
+    fn debug_symbols(&self) -> Option<Vec<Symbol<'d>>> {
+        self.debug.as_ref().map(symbols_of)
+    }
+
+    fn abi_name<'n>(&self, name: &'n [u8]) -> &'n [u8] {
+        name.strip_prefix(b"_").unwrap_or(name)
+    }
+
+    fn loaded(&self) -> Vec<Loaded> {
+        self.m
+            .sections()
+            .iter()
+            .map(|s| Loaded {
+                start: s.addr,
+                end: s.addr.saturating_add(s.size),
+                is_pointers: matches!(
+                    s.kind(),
+                    SectionType::NON_LAZY_SYMBOL_POINTERS | SectionType::LAZY_SYMBOL_POINTERS
+                ),
+            })
+            .collect()
+    }
+
+    fn bytes(&self, start: u64, end: u64) -> Option<&'d [u8]> {
+        let section = section_at(&self.m, start)?;
+        let at = u64::from(section.offset) + (start - section.addr);
+        let (from, to) = (at, at.checked_add(end.checked_sub(start)?)?);
+        let data = self.m.data();
+        data.get(usize::try_from(from).ok()?..usize::try_from(to).ok()?)
+    }
+
+    /// The symbol table's entries, and their names.
+    fn entries(&self, add: &mut dyn FnMut(Entry)) {
+        let Some(st) = self.m.symtab() else { return };
+        for s in self.m.symbols().iter().filter(|s| is_defined(s)) {
+            let of_section = is_section_label(s.name);
+            let mut entry = |at, size| {
+                add(Entry {
+                    of_section,
+                    ..Entry::new(s.n_value, at, size)
+                });
             };
-            // (From here, at the maps' addresses.)
-            for r in &mut refs {
-                (r.from, r.to) = (img.addr(r.from), img.addr(r.to));
-            }
-            for (start, end) in &mut pieces {
-                (*start, *end) = (img.addr(*start), img.addr(*end));
-            }
-            // (The linker's tables of addresses are no line's.)
-            let theirs = |s: &turbonop_macho::Section<'_>| {
-                but == LeaveOut::Named
-                    && matches!(
-                        s.kind(),
-                        SectionType::NON_LAZY_SYMBOL_POINTERS | SectionType::LAZY_SYMBOL_POINTERS
-                    )
-            };
-            let loaded: Vec<(u64, u64)> = sections
-                .iter()
-                .filter(|s| !theirs(s))
-                .map(|s| (img.addr(s.addr), img.addr(s.addr.saturating_add(s.size))))
-                .collect();
-            crate::charging::charge(map, base, &refs, &loaded, &pieces);
+            let size = self.m.nlist_size();
+            entry(u64::from(st.symoff) + s.index as u64 * size, size);
+            // (The name, and its terminator.)
+            let name_at = u64::from(st.stroff) + u64::from(s.strx);
+            entry(name_at, s.name.len() as u64 + 1);
         }
     }
 
-    /// Vtables, to the compile unit that defines them.
-    fn vtables_into(&self, map: &mut DualMap, base: &DualMap) {
-        for img in &self.images {
-            crate::charging::vtables(
-                map,
-                base,
-                img.m.data(),
-                img.m.header().is64,
-                &names_of(&img.m),
-                img.vm,
-            );
-        }
+    fn dwarf(&self, offset: u64, moved: u64) -> Vec<DwarfInput<'_>> {
+        // (A debug file's bytes are not the input's to charge.)
+        let debug = self.debug.iter().map(|d| (d, None));
+        debug
+            .chain([(&self.m, Some(offset))])
+            .map(|(m, in_input)| DwarfInput {
+                endian: m.endian(),
+                sections: dwarf_sections(m, in_input),
+                code_at: None,
+                moved,
+                first_section: first_section(&self.m),
+                thread_storage: Some(0),
+                data_at: Vec::new(),
+            })
+            .collect()
     }
+}
 
-    /// `compileunits`: the DWARF of each image (its own `__DWARF`, or the
-    /// matching image of `debug`, a dSYM or other debug file).
-    fn compile_units_into(&mut self, map: &mut DualMap, base: &DualMap, debug: Option<&[u8]>) {
-        for i in 0..self.images.len() {
-            let img = &self.images[i];
-            let input = dwarf_input(img, debug);
-            let sizes = crate::charging::sizes(&names_of(&img.m));
-            crate::dwarf_units::compile_units(
-                &input,
-                &sizes,
-                self.len,
-                &mut self.labels,
-                map,
-                base,
-            );
-        }
-    }
-
-    /// Symbol table entries and names, to whoever has the address.
-    fn symbol_entries_into(&mut self, map: &mut DualMap, base: &DualMap) {
-        for img in &self.images {
-            let m = &img.m;
-            if let Some(st) = m.symtab() {
-                for s in m.symbols() {
-                    if !is_defined(&s) {
-                        continue;
-                    }
-                    if let Some(e) = map.vm.get(img.addr(s.n_value)) {
-                        let at = u64::from(st.symoff) + s.index as u64 * m.nlist_size();
-                        add_file(map, img.range(at, m.nlist_size()), e.label, Some(base));
-                        let name_at = u64::from(st.stroff) + u64::from(s.strx);
-                        add_file(
-                            map,
-                            img.range(name_at, s.name.len() as u64 + 1),
-                            e.label,
-                            Some(base),
-                        );
-                    }
-                }
+/// The DWARF sections of `m`; `in_input`: where it starts in the input, if
+/// it is in it.
+fn dwarf_sections<'d>(m: &MachO<'d>, in_input: Option<u64>) -> Vec<DwarfSection<'d>> {
+    let mut out: Vec<DwarfSection<'d>> = Vec::new();
+    for s in m.sections() {
+        let start = s.offset as usize;
+        let Some((name, gnu)) =
+            turbonop_debuginfo::decompress::debug_name(s.sectname, b"__debug_", b"__zdebug_")
+        else {
+            continue;
+        };
+        let size = usize::try_from(s.file_size()).unwrap_or(usize::MAX);
+        let Some(bytes) = m.data().get(start..start.saturating_add(size)) else {
+            continue;
+        };
+        if gnu {
+            // Compressed: not the file's bytes to charge.
+            if let Some(d) = turbonop_debuginfo::decompress::gnu_zdebug(bytes) {
+                out.push((name, d.into(), None));
             }
+        } else {
+            let at = in_input.map(|offset| offset + u64::from(s.offset));
+            out.push((name, bytes.into(), at));
+        }
+    }
+    out
+}
+
+/// A Mach-O file, a static library of them, or a universal file of either.
+#[derive(Default)]
+struct MachInput<'d> {
+    images: Vec<MachFile<'d>>,
+    /// A universal file's header table's size.
+    fat_header: Option<u64>,
+    /// Each architecture's part of the input: (offset, size, name), and its
+    /// images (first, and one past the last).
+    slices: Vec<(u64, u64, String, (usize, usize))>,
+    /// Archive structures: (offset, size, label name).
+    archive: Vec<(u64, u64, &'static str)>,
+}
+
+impl MachInput<'_> {
+    fn commands(&self, by: By, add: &mut dyn FnMut(&str, Extent)) {
+        if let Some(n) = self.fat_header {
+            add(MACHO_HEADERS, (None, (0, n)));
+        }
+        for i in &self.images {
+            i.commands(by, add);
+        }
+    }
+
+    fn fallback(&self, add: &mut dyn FnMut(&str, Extent)) {
+        for i in &self.images {
+            i.fallback(add);
         }
     }
 }
 
-impl<'d> Builder<'d> {
+impl<'d> Format<'d> for MachInput<'d> {
+    fn parts(&self, part: Part, add: &mut dyn FnMut(&str, Extent)) {
+        match part {
+            Part::Archive => {
+                for &(at, size, name) in &self.archive {
+                    add(name, (None, (at, at.saturating_add(size))));
+                }
+            }
+            Part::Segments => {
+                self.commands(By::Segments, add);
+                self.fallback(add);
+            }
+            Part::Unsegmented => {}
+            Part::Sections => self.commands(By::Sections, add),
+            Part::Headers => self.commands(By::HeadersOnly, add),
+            Part::Fallback => self.fallback(add),
+        }
+    }
+
+    fn inputs(&self) -> Vec<Input<'_, 'd>> {
+        self.images
+            .iter()
+            .map(|i| Input {
+                image: i,
+                offset: i.offset,
+                moved: i.vm,
+                memory: i.memory(),
+                member: i.member.clone(),
+            })
+            .collect()
+    }
+
+    fn architectures(&self) -> Vec<Architecture> {
+        self.slices
+            .iter()
+            .map(|(at, size, name, (first, last))| Architecture {
+                name: name.clone(),
+                bytes: (*at, at.saturating_add(*size)),
+                memory: self
+                    .images
+                    .get(*first..*last)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(MachFile::memory)
+                    .collect(),
+            })
+            .collect()
+    }
+}
+
+impl<'d> MachInput<'d> {
     /// Adds a Mach-O file, or a static library of them, at `offset` in the
     /// input. `own`: whether its addresses are the maps' as they are, if it
-    /// is no library.
-    fn add_input(&mut self, data: &'d [u8], offset: u64, own: bool) -> Result<()> {
+    /// is no library. `debug`: a separate debug file.
+    fn add_input(
+        &mut self,
+        data: &'d [u8],
+        offset: u64,
+        own: bool,
+        debug: Option<&'d [u8]>,
+    ) -> Result<()> {
         // Image i (counted across the input) at i << 40.
         let moved = |b: &Self| (b.images.len() as u64 + 1) << 40;
         if !Archive::is_archive(data) {
             let m = MachO::parse(data)?;
             let vm = if own { 0 } else { moved(self) };
-            self.images.push(Image {
+            let debug = debug.and_then(|d| debug_image(d, &m, m.uuid()));
+            self.images.push(MachFile {
                 m,
                 offset,
                 vm,
                 member: None,
+                debug,
             });
             return Ok(());
         }
         let ar = Archive::parse(data)?;
-        self.archive = true;
-        self.ar_ranges.push((offset, 8, AR_HEADERS));
+        self.archive.push((offset, 8, AR_HEADERS));
         for m in ar.members() {
             let start = offset + m.header_offset;
             let data_at = offset + m.data_offset;
             let size = m.data.len() as u64;
             let end = data_at + size;
-            self.ar_ranges.push((start, data_at - start, AR_HEADERS));
-            self.ar_ranges
+            self.archive.push((start, data_at - start, AR_HEADERS));
+            self.archive
                 .push((end, (offset + m.end()).saturating_sub(end), AR_HEADERS));
             match m.kind {
                 MemberKind::SymbolTable | MemberKind::EcSymbolTable | MemberKind::XfgHashMap => {
-                    self.ar_ranges.push((data_at, size, AR_SYMBOLS));
+                    self.archive.push((data_at, size, AR_SYMBOLS));
                 }
-                MemberKind::LongNames => self.ar_ranges.push((data_at, size, AR_HEADERS)),
+                MemberKind::LongNames => self.archive.push((data_at, size, AR_HEADERS)),
                 MemberKind::File => match MachO::parse(m.data) {
                     Ok(macho) => {
                         let vm = moved(self);
-                        self.images.push(Image {
+                        self.images.push(MachFile {
                             m: macho,
                             offset: data_at,
                             vm,
                             member: Some(String::from_utf8_lossy(&m.name).into_owned()),
+                            debug: None,
                         });
                     }
-                    Err(_) => self.ar_ranges.push((data_at, size, AR_NON_MACHO)),
+                    Err(_) => self.archive.push((data_at, size, AR_NON_MACHO)),
                 },
             }
         }
@@ -621,50 +570,6 @@ fn first_section(m: &MachO<'_>) -> u64 {
     }
     let placed = m.sections().iter().filter(|s| s.segname != b"__DWARF");
     placed.map(|s| s.addr).min().unwrap_or(0)
-}
-
-/// An image's DWARF: from the matching image of `debug` (a dSYM or other
-/// debug file), or its own `__DWARF` sections, whose bytes are then the
-/// input's.
-fn dwarf_input<'d>(img: &Image<'d>, debug: Option<&'d [u8]>) -> DwarfInput<'d> {
-    let debug = debug.and_then(|d| debug_image(d, &img.m, img.m.uuid()));
-    let (dwarf_image, in_input) = match &debug {
-        Some(d) => (d, false),
-        None => (&img.m, true),
-    };
-    let mut input = DwarfInput {
-        endian: dwarf_image.endian(),
-        sections: Vec::new(),
-        code_at: None,
-        moved: img.vm,
-        first_section: first_section(&img.m),
-        thread_storage: Some(0),
-        data_at: Vec::new(),
-    };
-    for s in dwarf_image.sections() {
-        let start = s.offset as usize;
-        let Some((name, gnu)) =
-            turbonop_debuginfo::decompress::debug_name(s.sectname, b"__debug_", b"__zdebug_")
-        else {
-            continue;
-        };
-        let Some(bytes) = dwarf_image
-            .data()
-            .get(start..start.saturating_add(usize::try_from(s.file_size()).unwrap_or(usize::MAX)))
-        else {
-            continue;
-        };
-        if gnu {
-            // Compressed: not the file's bytes to charge.
-            if let Some(d) = turbonop_debuginfo::decompress::gnu_zdebug(bytes) {
-                input.sections.push((name, d.into(), None));
-            }
-        } else {
-            let at = in_input.then(|| img.offset + u64::from(s.offset));
-            input.sections.push((name, bytes.into(), at));
-        }
-    }
-    input
 }
 
 /// The image of a debug file (thin or universal) that goes with `m`: by
@@ -742,21 +647,6 @@ fn extents<'d>(m: &MachO<'d>) -> Vec<(turbonop_macho::Nlist<'d>, u64)> {
     out
 }
 
-/// What the symbol table of `m` names.
-fn names_of<'d>(m: &MachO<'d>) -> Vec<Named<'d>> {
-    use turbonop_macho::nlist;
-    extents(m)
-        .into_iter()
-        .map(|(s, end)| Named {
-            start: s.n_value,
-            end,
-            name: s.name.strip_prefix(b"_").unwrap_or(s.name),
-            strong: s.n_type & (nlist::N_EXT | nlist::N_PEXT) != 0
-                && s.n_desc & nlist::N_WEAK_DEF == 0,
-        })
-        .collect()
-}
-
 /// Whether `name` is a label LLVM's assembler puts at a section's start:
 /// `ltmp` and a number.
 fn is_section_label(name: &[u8]) -> bool {
@@ -777,11 +667,6 @@ fn section_label(segment: &[u8], s: &turbonop_macho::Section<'_>) -> String {
         String::from_utf8_lossy(seg),
         String::from_utf8_lossy(s.sectname)
     )
-}
-
-/// A dual range in a map: memory and file, as bloaty's `AddRange`.
-fn range(map: &mut DualMap, vm: u64, vm_size: u64, file: u64, file_size: u64, l: Label) {
-    map.add_range(vm, vm_size.min(u64::MAX - vm), file, file_size, l);
 }
 
 /// bloaty's `--disassemble`: the function `name` (as the symbol table has
@@ -906,18 +791,9 @@ pub fn maps_with_debug(
     crates: &Crates,
     slice: SliceChoice,
 ) -> Result<Maps> {
-    let mut b = Builder {
-        images: Vec::new(),
-        fat_header: None,
-        slices: Vec::new(),
-        ar_ranges: Vec::new(),
-        archive: false,
-        labels: Labels::default(),
-        len: data.len() as u64,
-        inferred: false,
-    };
+    let mut input = MachInput::default();
     if let Some(archs) = fat_archs(data) {
-        b.fat_header = Some(fat_header_size(data));
+        input.fat_header = Some(fat_header_size(data));
         let chosen = fat_slice(data, slice).map(|(a, _)| a.offset);
         for a in archs {
             let (Ok(s), Ok(n)) = (usize::try_from(a.offset), usize::try_from(a.size)) else {
@@ -926,144 +802,29 @@ pub fn maps_with_debug(
             let Some(slice) = data.get(s..s.saturating_add(n).min(data.len())) else {
                 continue;
             };
-            let arch = a.cputype.arch_name(a.cpusubtype);
-            if b.add_input(slice, a.offset, chosen == Some(a.offset))
-                .is_ok()
-            {
-                b.slices.push((a.offset, slice.len() as u64, arch));
+            let name = a.cputype.arch_name(a.cpusubtype);
+            let first = input.images.len();
+            let own = chosen == Some(a.offset);
+            if input.add_input(slice, a.offset, own, debug).is_ok() {
+                let images = (first, input.images.len());
+                let size = slice.len() as u64;
+                input.slices.push((a.offset, size, name, images));
             }
         }
-        if b.images.is_empty() && b.ar_ranges.is_empty() {
+        if input.images.is_empty() && input.archive.is_empty() {
             return Err(Error::new(ErrorKind::Malformed, 0, "universal file"));
         }
     } else {
-        b.add_input(data, 0, true)?;
-        let arch = b.images.first().map_or_else(
+        input.add_input(data, 0, true, debug)?;
+        let name = input.images.first().map_or_else(
             || String::from("unknown"),
             |i| i.m.header().cputype.arch_name(i.m.header().cpusubtype),
         );
-        b.slices.push((0, data.len() as u64, arch));
+        let images = (0, input.images.len());
+        input.slices.push((0, data.len() as u64, name, images));
     }
-
-    let mut base = DualMap::default();
-    b.ar_into(&mut base, None);
-    b.commands_into(&mut base, By::Segments, None);
-    b.fallback_into(&mut base, None);
-    base.vm.compress();
-    base.file.compress();
-
-    let mut sections = DualMap::default();
-    b.commands_into(&mut sections, By::Sections, None);
-    let headers = b.labels.intern(MACHO_HEADERS);
-    let starts = Starts::of(&sections, |l| l != headers, []);
-
-    let mut out = Vec::new();
-    for &source in sources {
-        let mut map = DualMap::default();
-        // An architecture or the input file owns its archive structures too.
-        if !matches!(source, Source::Archs | Source::InputFiles) {
-            b.ar_into(&mut map, Some(&base));
-        }
-        match source {
-            Source::Segments => b.commands_into(&mut map, By::Segments, Some(&base)),
-            Source::Sections => b.commands_into(&mut map, By::Sections, Some(&base)),
-            Source::Symbols
-            | Source::RawSymbols
-            | Source::FullSymbols
-            | Source::Crates
-            | Source::CrateOrigins => {
-                b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-                b.symbols_into(&mut map, &base, source, crates, debug);
-                b.references_into(&mut map, &base, LeaveOut::Nothing);
-            }
-            Source::ArMembers => {
-                // Each member's bytes, and the memory of its sections.
-                for i in 0..b.images.len() {
-                    let Some(name) = b.images[i].member.clone() else {
-                        continue;
-                    };
-                    let l = b.labels.intern(&name);
-                    let img = &b.images[i];
-                    for s in img.m.sections() {
-                        let (fs, fe) = img.range(u64::from(s.offset), s.file_size());
-                        range(&mut map, img.addr(s.addr), s.size, fs, fe - fs, l);
-                    }
-                    for s in img.m.segments() {
-                        let (fs, fe) = img.range(s.fileoff, s.filesize);
-                        range(&mut map, img.addr(s.vmaddr), s.vmsize, fs, fe - fs, l);
-                    }
-                    let r = img.range(0, img.m.data().len() as u64);
-                    add_file(&mut map, r, l, Some(&base));
-                }
-                let l = b.labels.intern(file_name);
-                map.fill_from(&base, |_| l);
-            }
-            Source::InputFiles => {
-                let l = b.labels.intern(file_name);
-                map.fill_from(&base, |_| l);
-            }
-            Source::Archs => {
-                for i in 0..b.slices.len() {
-                    let (at, size) = (b.slices[i].0, b.slices[i].1);
-                    let name = b.slices[i].2.clone();
-                    let l = b.labels.intern(&name);
-                    add_file(&mut map, (at, at + size), l, Some(&base));
-                }
-            }
-            Source::CompileUnits => {
-                b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-                if !b.archive {
-                    b.compile_units_into(&mut map, &base, debug);
-                    b.references_into(&mut map, &base, LeaveOut::Strong);
-                    b.vtables_into(&mut map, &base);
-                    // (Last, so that the data only references give a unit
-                    // brings its entries along.)
-                    b.symbol_entries_into(&mut map, &base);
-                }
-            }
-            Source::Inlines | Source::SourceFiles => {
-                b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-                if !b.archive {
-                    for img in &b.images {
-                        let input = dwarf_input(img, debug);
-                        if source == Source::Inlines {
-                            crate::dwarf_units::inlines(&input, &mut b.labels, &mut map, &base);
-                        } else {
-                            crate::dwarf_units::source_files(
-                                &input,
-                                &mut b.labels,
-                                &mut map,
-                                &base,
-                            );
-                        }
-                    }
-                    b.references_into(&mut map, &base, LeaveOut::Named);
-                    // (A symbol's entry describes a function: no line of it,
-                    // but all of one file.)
-                    if source == Source::SourceFiles {
-                        b.symbol_entries_into(&mut map, &base);
-                    }
-                }
-            }
-            // PE notions.
-            Source::Groups | Source::Libraries => {
-                b.commands_into(&mut map, By::HeadersOnly, Some(&base));
-            }
-        }
-        b.fallback_into(&mut map, Some(&base));
-        map.vm.compress();
-        map.file.compress();
-        out.push((source, map));
-    }
-    Ok(Maps {
-        inferred: b.inferred,
-        labels: b.labels,
-        base,
-        sources: out,
-        file_size: data.len() as u64,
-        absorb_padding: true,
-        starts,
-    })
+    let len = data.len() as u64;
+    Ok(builder::maps(&input, len, file_name, sources, crates))
 }
 
 #[cfg(test)]

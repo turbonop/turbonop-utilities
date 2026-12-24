@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Control, Owner};
 use turbonop_dex::Dex;
 use turbonop_java::ClassFile;
@@ -244,6 +245,41 @@ fn a_class_s_instructions_are_javap_s() {
         assert_eq!(theirs.next(), None, "{}", path.display());
     }
     assert!(checked > 1000, "{checked}");
+}
+
+/// A method's lines are of all of its instructions, from the first that has
+/// one to the last.
+#[test]
+fn lines_are_of_every_instruction_after_the_first() {
+    for path in [
+        testdata("dex/Sample-035.dex"),
+        testdata("java/main/fixture/Everything.class"),
+    ] {
+        let data = std::fs::read(&path).unwrap();
+        let debug = DebugInfo::parse(&data).unwrap();
+        let info = debug.bytecode().unwrap();
+        let lines = debug.source_lines().unwrap();
+        let mut checked = 0;
+        for m in &info.contents().methods {
+            let Some(body) = info.body(m) else { continue };
+            let Some(first) = body.lines.first() else {
+                continue;
+            };
+            let (start, end) = (m.code, m.code + u64::from(m.code_size));
+            let mut at = start + u64::from(first.offset);
+            for s in lines
+                .spans
+                .iter()
+                .filter(|s| (start..end).contains(&s.addr))
+            {
+                assert_eq!(s.addr, at, "{}", m.name);
+                at += s.size;
+            }
+            assert_eq!(at, end, "{}", m.name);
+            checked += 1;
+        }
+        assert!(checked > 10, "{}", path.display());
+    }
 }
 
 /// What each method calls, and the fields it uses.

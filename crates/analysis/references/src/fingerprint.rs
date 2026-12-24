@@ -277,9 +277,11 @@ fn items(
         .flatten();
     let bytecode = match x.linker {
         crate::xref::Linker::Bytecode => {
-            turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data()).ok()
+            turbonop_debuginfo::bytecode_backend::BytecodeInfo::parse(image.data())
+                .map(|info| crate::bytecode::codes(&info))
+                .unwrap_or_default()
         }
-        _ => None,
+        _ => turbonop_hash::Map::default(),
     };
     // (Each node's fingerprint is its own: on every core, a few at a time.
     // Nodes are by address, and code, whose cost is nearly all of it, is
@@ -334,10 +336,9 @@ fn items(
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
         }
         if x.linker == crate::xref::Linker::Bytecode && node.code {
-            let item = bytecode
-                .as_ref()
-                .and_then(|b| crate::bytecode::code(b, node.start));
-            return item
+            return bytecode
+                .get(&node.start)
+                .cloned()
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
         }
         if node.code {

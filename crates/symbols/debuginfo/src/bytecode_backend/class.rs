@@ -384,9 +384,8 @@ fn text(cp: &ConstantPool<'_>, i: &bytecode::Instruction) -> String {
     }
 }
 
-/// `method`'s code, in the class file `data`.
-pub(super) fn body(data: &[u8], method: &Method) -> Option<Body> {
-    let file = ClassFile::parse(data).ok()?;
+/// `method`'s code, in the class file `file`.
+pub(super) fn body(file: &ClassFile<'_>, method: &Method) -> Option<Body> {
     let cp = &file.constant_pool;
     let code = file.methods.get(method.index as usize)?.code()?;
     let mut instructions = Vec::new();

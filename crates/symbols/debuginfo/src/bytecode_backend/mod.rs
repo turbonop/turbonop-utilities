@@ -29,7 +29,7 @@ use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_dex::Dex;
 use turbonop_hash::Map as HashMap;
 use turbonop_image::BytecodeKind;
-use turbonop_java::Jar;
+use turbonop_java::{ClassFile, Jar};
 
 use crate::{
     Compiland, Contribution, Frame, FunctionVariables, LineSpan, Place, Recorded, SourceLines,
@@ -511,7 +511,7 @@ impl<'data> BytecodeInfo<'data> {
         let source = match kind {
             BytecodeKind::Dex => Source::Dex(Dex::parse_all(data)?),
             BytecodeKind::Class => {
-                turbonop_java::ClassFile::parse(data)?;
+                ClassFile::parse(data)?;
                 Source::Class(data)
             }
             BytecodeKind::Jar => Source::Jar(Box::new(Jar::parse(data)?)),
@@ -574,12 +574,51 @@ impl<'data> BytecodeInfo<'data> {
         }
         match &self.source {
             Source::Dex(all) => dex::body(all.get(method.unit as usize)?, method),
-            Source::Class(data) => class::body(data, method),
+            Source::Class(data) => class::body(&ClassFile::parse(data).ok()?, method),
             Source::Jar(jar) => {
                 let entry = jar.archive().entries().get(method.unit as usize)?;
-                class::body(&jar.archive().read(entry).ok()?, method)
+                let data = jar.archive().read(entry).ok()?;
+                class::body(&ClassFile::parse(&data).ok()?, method)
             }
         }
+    }
+
+    /// What `f` makes of each method that has code, and its code, in the
+    /// order of [`Contents::methods`]: each class file is read once, on
+    /// every core.
+    pub fn each_body<T: Send>(&self, f: impl Fn(&Method, Body) -> T + Sync) -> Vec<T> {
+        /// The most methods of a class that are one core's work.
+        const TOGETHER: usize = 256;
+        let methods = &self.contents().methods;
+        // (A class's methods are side by side.)
+        let of_one = methods
+            .chunk_by(|a, b| a.unit == b.unit)
+            .flat_map(|c| c.chunks(TOGETHER));
+        let of_one: Vec<&[Method]> = of_one.collect();
+        let of_class = |data: &[u8], methods: &[Method]| -> Vec<T> {
+            let Ok(file) = ClassFile::parse(data) else {
+                return Vec::new();
+            };
+            let with_code = methods.iter().filter(|m| m.has_code);
+            with_code
+                .filter_map(|m| Some(f(m, class::body(&file, m)?)))
+                .collect()
+        };
+        let found = turbonop_par::map_balanced(&of_one, 4, |methods| match &self.source {
+            Source::Dex(_) => methods
+                .iter()
+                .filter_map(|m| Some(f(m, self.body(m)?)))
+                .collect(),
+            Source::Class(data) => of_class(data, methods),
+            Source::Jar(jar) => {
+                let unit = methods.first().map_or(0, |m| m.unit as usize);
+                let entry = jar.archive().entries().get(unit);
+                entry
+                    .and_then(|e| jar.archive().read(e).ok())
+                    .map_or_else(Vec::new, |data| of_class(&data, methods))
+            }
+        });
+        found.into_iter().flatten().collect()
     }
 
     /// The method whose code `addr` is in.
@@ -812,17 +851,15 @@ impl<'data> BytecodeInfo<'data> {
                     .saturating_add(share(u64::from(offset), packed, whole))
             }
         };
-        let last = method.addr.saturating_add(method.size.saturating_sub(1));
-        at.clamp(method.addr, last.max(method.addr))
+        // (Where it ends may be where the method does.)
+        let is_end = offset >= method.code_size;
+        let last = method.size.saturating_sub(u64::from(!is_end));
+        at.clamp(method.addr, method.addr.saturating_add(last))
     }
 
     pub(crate) fn source_lines(&self) -> SourceLines {
         let contents = self.contents();
-        let with_code: Vec<&Method> = contents.methods.iter().filter(|m| m.has_code).collect();
-        let per = turbonop_par::map(&with_code, 16, |m| {
-            let Some(body) = self.body(m) else {
-                return Vec::new();
-            };
+        let per = self.each_body(|m, body| {
             let source = contents.classes[m.class as usize].source.clone();
             body.lines
                 .into_iter()

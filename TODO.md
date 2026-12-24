@@ -656,8 +656,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `refs` does).
   - **What a method overrides**: `refs` has the method an instruction names,
     or the one it is inherited from, and not what overrides it.
-  - **A JAR's class is decompressed for each of its methods** that is asked
-    for (source lines, comparison): once would do.
   - **The native libraries bytecode loads** (`System.loadLibrary`), in
     `deps`.
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)

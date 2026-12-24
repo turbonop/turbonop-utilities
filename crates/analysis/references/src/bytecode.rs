@@ -1,14 +1,24 @@
 //! What the methods of a file of bytecode do, to compare: their
 //! instructions, with what they name by name.
 
-use turbonop_debuginfo::bytecode_backend::BytecodeInfo;
+use turbonop_debuginfo::bytecode_backend::{Body, BytecodeInfo};
 use turbonop_fingerprint::Item;
+use turbonop_hash::Map;
 
 /// The fingerprint of the method whose code is at `address`: its
 /// instructions, where each goes (from itself), and its handlers. (What it
 /// calls is part of it by name: a method whose callee changed is the same.)
 pub fn code(info: &BytecodeInfo<'_>, address: u64) -> Option<Item> {
-    let body = info.body(info.method_at(address)?)?;
+    Some(of_body(info, &info.body(info.method_at(address)?)?))
+}
+
+/// [`code`], of every method, by address.
+pub fn codes(info: &BytecodeInfo<'_>) -> Map<u64, Item> {
+    let all = info.each_body(|m, body| (m.size > 0).then(|| (m.addr, of_body(info, &body))));
+    all.into_iter().flatten().collect()
+}
+
+fn of_body(info: &BytecodeInfo<'_>, body: &Body) -> Item {
     let mut own = Vec::new();
     for i in &body.instructions {
         // (A method's number is its place in a table: the name is what it
@@ -32,5 +42,5 @@ pub fn code(info: &BytecodeInfo<'_>, address: u64) -> Option<Item> {
     // (What didn't decode, as it is.)
     let decoded = body.instructions.last().map_or(0, |i| i.offset + i.size);
     own.extend_from_slice(body.bytes.get(decoded as usize..).unwrap_or_default());
-    Some(turbonop_fingerprint::data(&own, own.len() as u64, &[]))
+    turbonop_fingerprint::data(&own, own.len() as u64, &[])
 }

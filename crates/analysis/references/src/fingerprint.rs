@@ -150,8 +150,9 @@ fn alike(x: &Xref, candidates: &[(u32, &[u8])], nodes: usize) -> (Vec<bool>, Vec
     let found: Vec<Option<Option<u64>>> =
         turbonop_par::map_balanced(candidates, BATCH, |(n, code)| {
             let start = x.graph.nodes()[*n as usize].start;
-            (of_size.get(&code.len()).copied() > Some(1))
-                .then(|| turbonop_fingerprint::shape(x.arch, x.mode, code, x.code_entry(start)))
+            (of_size.get(&code.len()).copied() > Some(1)).then(|| {
+                turbonop_fingerprint::shape(x.arch_of(*n), x.mode, code, x.code_entry(start))
+            })
         });
     // (Code without a shape: alike by its size alone.)
     let mut of_shape: rustc_hash::FxHashMap<(usize, Option<u64>), u32> =
@@ -328,8 +329,11 @@ fn items(
         if let Some(wasm) = wasm.as_ref().filter(|_| node.code) {
             return wasm.code(bytes(node.start, node.end), graph);
         }
-        // (Never as the processor's its header names: it is IL.)
-        if x.linker == crate::xref::Linker::Managed && node.code {
+        // (Never as the processor's its header names: it is IL, but for what
+        // is compiled from it.)
+        let arch = x.arch_of(n);
+        let is_il = x.linker == crate::xref::Linker::Managed && arch == x.arch;
+        if is_il && node.code {
             let item = managed.as_ref().and_then(|m| m.code(node.start, graph));
             return item
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
@@ -341,14 +345,14 @@ fn items(
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));
         }
         if node.code {
-            let absolute: Vec<(u64, u64)> = if x.arch == Arch::X86 {
+            let absolute: Vec<(u64, u64)> = if arch == Arch::X86 {
                 here.iter().map(|&(s, _, t)| (s, t)).collect()
             } else {
                 Vec::new()
             };
-            let image_base = (x.arch == Arch::X64).then_some(0);
+            let image_base = (arch == Arch::X64).then_some(0);
             apart(code(
-                x.arch,
+                arch,
                 x.mode,
                 bytes(node.start, node.end),
                 x.code_entry(node.start),
@@ -449,7 +453,7 @@ pub fn near_identical(
             }
             let known = folds.shapes.get(n as usize).copied().flatten();
             let shape = known.or_else(|| {
-                turbonop_fingerprint::shape(x.arch, x.mode, code, x.code_entry(node.start))
+                turbonop_fingerprint::shape(x.arch_of(n), x.mode, code, x.code_entry(node.start))
             })?;
             Some((family, shape))
         });

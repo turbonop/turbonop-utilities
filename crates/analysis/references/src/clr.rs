@@ -68,6 +68,11 @@ impl<'d> Assembly<'d> {
         self.info.image()
     }
 
+    /// It as debug information.
+    pub fn info(&self) -> &ClrInfo<'d> {
+        &self.info
+    }
+
     /// Whether a field's initial data is at `address` (among the methods'
     /// IL, as compilers put it).
     pub fn is_data(&self, address: u64) -> bool {

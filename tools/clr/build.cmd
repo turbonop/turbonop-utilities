@@ -9,6 +9,8 @@ rem                         ResGen.cs writes, and notes.txt) and a linked one;
 rem   Sample.pdb            its portable PDB;
 rem   Sample.Extra.netmodule (Extra.cs) a module;
 rem   Hello.exe             (Hello.cs) a 32-bit program;
+rem   ReadyToRun.dll        (ReadyToRun.cs) a 64-bit program that readytorun.py
+rem                         gives native code, as a ReadyToRun image has it;
 rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata's
 rem                         view of a file, which the tests run on the machine's
 rem                         framework assemblies when there is a dotnet to run it;
@@ -50,11 +52,14 @@ copy /y "%~dp0linked.txt" linked.txt >nul || exit /b 1
     /resource:Sample.Strings.resources /resource:notes.txt,Sample.notes.txt,private ^
     /linkresource:linked.txt,Sample.linked.txt "%~dp0Sample.cs" || exit /b 1
 %CS% /target:exe /platform:x86 /debug- /out:Hello.exe "%~dp0Hello.cs" || exit /b 1
+mkdir il || exit /b 1
+%CS% /target:exe /platform:x64 /debug- /out:il\ReadyToRun.dll "%~dp0ReadyToRun.cs" || exit /b 1
+python "%~dp0readytorun.py" il\ReadyToRun.dll ReadyToRun.dll || exit /b 1
 
 %CS% /target:exe /debug- /out:ClrDump.dll "%~dp0ClrDump.cs" || exit /b 1
 echo %RUNTIMECONFIG%> ClrDump.runtimeconfig.json
 
-for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe) do (
+for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe ReadyToRun.dll) do (
     copy /y %%f "%OUT%\%%f" >nul || exit /b 1
     dotnet ClrDump.dll %%f > "%OUT%\%%f.dump.txt" || exit /b 1
 )

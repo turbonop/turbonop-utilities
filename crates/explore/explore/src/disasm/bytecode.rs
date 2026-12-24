@@ -42,11 +42,7 @@ pub(super) fn disassembly(
     let Some(body) = info.body(method) else {
         let why = if method.has_code { UNREAD } else { NO_BODY };
         let text = format!("{name}:\n  // {why}\n");
-        return Ok(Disassembly {
-            name,
-            isa,
-            body: Body::Text { text },
-        });
+        return Ok(Disassembly::plain(name, isa, Body::Text { text }));
     };
     let listing = listing(&body, name.clone(), body.start);
     // (Its class file's or DEX file's, if that is in an archive.)
@@ -73,19 +69,14 @@ pub(super) fn disassembly(
     }
     let text = (labels != Labels::Blocks)
         .then(|| text(info.is_of_dex(method), &body, &name, places.as_ref()));
-    Ok(Disassembly {
-        isa,
-        body: Body::Code(Box::new(Code {
-            heading: heading(&body, &listing, moved),
-            address: body.start,
-            size: body.bytes.len(),
-            sources: places,
-            variables,
-            text,
-            listing,
-        })),
-        name,
-    })
+    let code = Code {
+        heading: heading(&body, &listing, moved),
+        sources: places,
+        variables,
+        text,
+        ..Code::of(listing, body.start, body.bytes.len())
+    };
+    Ok(Disassembly::plain(name, isa, Body::Code(Box::new(code))))
 }
 
 /// The method `name`'s listing as text, without where its instructions are

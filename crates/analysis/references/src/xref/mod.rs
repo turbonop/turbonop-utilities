@@ -157,6 +157,8 @@ pub struct Xref {
     pub linker: Linker,
     /// The instruction set of the image's code.
     pub arch: Arch,
+    /// That of a .NET image's native code, if it has any beside its IL.
+    pub native: Option<Arch>,
     /// How its code is read (its words' byte order, MIPS's flags).
     pub mode: turbonop_isa_code::Mode,
     /// Which of its code is 32-bit ARM's T32.
@@ -212,10 +214,29 @@ pub enum Kept {
 }
 
 impl Xref {
+    /// The instruction set of node `n`'s code: the image's, but of a .NET
+    /// method's native code.
+    pub fn arch_of(&self, n: u32) -> Arch {
+        let is_native = self.kinds.get(n as usize) == Some(&Some(SymbolKind::NativeCode));
+        self.native.filter(|_| is_native).unwrap_or(self.arch)
+    }
+
+    /// Whether the code at `address` is 32-bit ARM's T32: what the image
+    /// says, and a .NET image's native code for that machine, all of it.
+    pub fn is_thumb(&self, address: u64) -> bool {
+        match self.native {
+            Some(Arch::Arm) => {
+                let node = self.graph.node_at(address);
+                node.is_some_and(|n| self.arch_of(n) == Arch::Arm)
+            }
+            _ => self.thumb.at(address),
+        }
+    }
+
     /// `address`, its low bit set if the code there is 32-bit ARM's T32, as
     /// what decodes it expects.
     pub fn code_entry(&self, address: u64) -> u64 {
-        self.thumb.entry(address)
+        address | u64::from(self.is_thumb(address))
     }
 
     /// Every node's index.
@@ -779,6 +800,7 @@ fn finish(
     Ok(Xref {
         linker,
         arch,
+        native: None,
         mode,
         thumb: turbonop_image::ThumbCode::default(),
         graph,

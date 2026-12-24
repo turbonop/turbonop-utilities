@@ -29,6 +29,13 @@ they record are `R:\...`):
 - `Sample.Extra.netmodule` (`Extra.cs`): a module without a manifest.
 - `Hello.exe` (`Hello.cs`): a 32-bit program (PE32, `32BITREQUIRED`, an
   entry point).
+- `ReadyToRun.dll` (`ReadyToRun.cs`): a program with native code beside its
+  IL. `tools/clr/readytorun.py` adds it, machine code written by hand and
+  the tables that a ReadyToRun image (version 9.1) says what it is by, laid
+  out as .NET's "ReadyToRun File Format" documents them: two instantiations
+  of a generic method, a `finally` that is a function of its own, import
+  cells, fixups, and the IL each piece of code is of. Nothing runs it (its
+  garbage collection information is a placeholder).
 - `oracle/ClrDump.dll` (`tools/clr/ClrDump.cs`): the oracle, which
   dumps a file's metadata as System.Reflection.Metadata reads it
   (method bodies decoded with System.Reflection.Emit's opcodes,
@@ -39,3 +46,9 @@ they record are `R:\...`):
   `crates/formats/clr/tests/oracle.rs` reproduces from turbonop-clr (and
   its IL from turbonop-msil) line for line; `opcodes.txt`, Reflection.Emit's
   CIL opcode table, which `crates/isa/msil/tests/it/reflection.rs` checks.
+
+`tools/clr/NativeEntries.cs` isn't a fixture but another oracle, run by
+hand: it runs some of the framework, and prints the entry point of each
+method whose native code the runtime took from an image (its
+`R2RGetEntryPoint` event), to compare with what turbonop-clr reads of the
+same images. `tools/clr/compare_entries.py` compares them.

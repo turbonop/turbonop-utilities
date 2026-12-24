@@ -49,6 +49,59 @@ pub fn template_family(name: &str) -> Option<String> {
     (out.len() < name.len()).then_some(out)
 }
 
+/// The name of a .NET method's native code with its type arguments emptied
+/// (`Ns.List`1<int32>::Add(!0)` becomes `Ns.List`1<>::Add(!0)`), if it has
+/// any: its parameters stay, which its overloads differ by. (The names a
+/// compiler gives have none, `<>c::<Main>b__0_0`; nor does an interface's
+/// in a method's, `IEnumerable<int32>.GetEnumerator`.)
+pub fn dotnet_family(name: &str) -> Option<String> {
+    // The arguments not inside others: (start, end), with their brackets;
+    // and where the method's name starts, and its parameters.
+    let mut lists: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut open = 0;
+    let mut method = 0;
+    let mut end = name.len();
+    for (i, c) in name.char_indices() {
+        match c {
+            '(' if depth == 0 => {
+                end = i;
+                break;
+            }
+            '<' => {
+                if depth == 0 {
+                    open = i;
+                }
+                depth += 1;
+            }
+            '>' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    lists.push((open, i + 1));
+                }
+            }
+            ':' if depth == 0 && name[..i].ends_with(':') => method = i + 1,
+            _ => {}
+        }
+    }
+    lists.retain(|&(start, after)| {
+        let is_name = name[..start].is_empty() || name[..start].ends_with(['.', '/', ':']);
+        !is_name && (after <= method || after == end)
+    });
+    if lists.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(name.len());
+    let mut from = 0;
+    for (start, after) in lists {
+        out.push_str(&name[from..start]);
+        out.push_str("<>");
+        from = after;
+    }
+    out.push_str(&name[from..]);
+    Some(out)
+}
+
 /// A function's demangled name without its parameters or its return type,
 /// which a template's has in the Itanium C++ ABI: `int f<int>(int)` is
 /// `f<int>`.
@@ -129,6 +182,33 @@ pub fn strip_parameters(name: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotnet_families() {
+        for (name, family) in [
+            ("A.List`1<int32>::Add(!0)", Some("A.List`1<>::Add(!0)")),
+            (
+                "A.Map`2<class B`1<int32>, int32>/Entry::Get<string>(!!0) [funclet 1]",
+                Some("A.Map`2<>/Entry::Get<>(!!0) [funclet 1]"),
+            ),
+            ("A.P::Same<int32>(!!0)", Some("A.P::Same<>(!!0)")),
+            ("A.P::Same(class B`1<int32>)", None),
+            ("A.P/<>c::<Main>b__0_0(int32)", None),
+            (
+                "A.P/<It>d__1`1<int32>::MoveNext()",
+                Some("A.P/<It>d__1`1<>::MoveNext()"),
+            ),
+            ("A.P::B.IEnumerable<int32>.GetEnumerator()", None),
+            (
+                "A.Q`1<int32>::B.IEnumerable<T>.GetEnumerator()",
+                Some("A.Q`1<>::B.IEnumerable<T>.GetEnumerator()"),
+            ),
+            ("<", None),
+            (">::(", None),
+        ] {
+            assert_eq!(dotnet_family(name).as_deref(), family, "{name}");
+        }
+    }
 
     #[test]
     fn parameters() {

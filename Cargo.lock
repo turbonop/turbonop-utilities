@@ -1026,8 +1026,10 @@ dependencies = [
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-isa",
  "turbonop-msil",
  "turbonop-par",

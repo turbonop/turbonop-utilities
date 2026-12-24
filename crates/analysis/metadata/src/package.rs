@@ -1,5 +1,4 @@
-//! What an archive of Java's or Android's bytecode says of itself: a JAR's
-//! manifest and classes; an Android package's name, version, API levels,
+//! What an Android package says of itself: its name, version, API levels,
 //! and signatures.
 
 use std::collections::BTreeMap;
@@ -13,7 +12,7 @@ use turbonop_java::jar::SignatureFileKind;
 use turbonop_signature::CertInfo;
 use turbonop_signature::cms::SignedData;
 use turbonop_signature::x509::Certificate;
-use turbonop_zip::{Archive, method};
+use turbonop_zip::Archive;
 
 use crate::summary::count;
 
@@ -47,13 +46,13 @@ pub struct Package {
     /// The permissions it asks for.
     pub permissions: Vec<String>,
     /// How many of each it has.
-    pub activities: usize,
-    /// See `activities`.
-    pub services: usize,
-    /// See `activities`.
-    pub receivers: usize,
-    /// See `activities`.
-    pub providers: usize,
+    pub activity_count: usize,
+    /// See `activity_count`.
+    pub service_count: usize,
+    /// See `activity_count`.
+    pub receiver_count: usize,
+    /// See `activity_count`.
+    pub provider_count: usize,
     /// Its DEX files, by path.
     pub dex_files: Vec<DexFile>,
     /// What its native libraries are for, and their sizes.
@@ -77,9 +76,9 @@ pub struct DexFile {
     /// Its path.
     pub path: String,
     /// The classes it defines.
-    pub classes: u64,
+    pub class_count: u64,
     /// The methods it names, its own and others': 65,536 at most.
-    pub methods: u64,
+    pub method_count: u64,
 }
 
 /// The native libraries of a package for one ABI.
@@ -89,7 +88,7 @@ pub struct Abi {
     /// Its name: `arm64-v8a`.
     pub name: String,
     /// How many there are.
-    pub libraries: usize,
+    pub library_count: usize,
     /// What they take in the package.
     pub size: u64,
     /// Their sizes.
@@ -155,7 +154,12 @@ impl Package {
         let table = read("resources.arsc");
         let table = table.as_ref().and_then(|t| Table::parse(t).ok());
         let manifest = Manifest::parse(&read(manifest)?, table.as_ref()).ok()?;
-        let [activities, services, receivers, providers] = manifest.components;
+        let [
+            activity_count,
+            service_count,
+            receiver_count,
+            provider_count,
+        ] = manifest.components;
         let mut out = Self {
             name: manifest.package,
             split: manifest.split,
@@ -168,10 +172,10 @@ impl Package {
             debuggable: manifest.debuggable,
             extract_native_libs: manifest.extract_native_libs,
             permissions: manifest.permissions,
-            activities,
-            services,
-            receivers,
-            providers,
+            activity_count,
+            service_count,
+            receiver_count,
+            provider_count,
             dex_files: dex_files(&archive),
             native_libraries: abis(&archive),
             signatures: signatures(data, &archive),
@@ -188,7 +192,7 @@ impl Package {
     }
 
     /// It, a line for each thing it says.
-    fn lines(&self) -> Vec<String> {
+    pub(crate) fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut line = format!("package {}", self.name);
         if let Some(split) = &self.split {
@@ -214,10 +218,10 @@ impl Package {
             out.push(format!("API level: {}", levels.join(", ")));
         }
         let parts: Vec<String> = [
-            (self.activities, "activity", "activities"),
-            (self.services, "service", "services"),
-            (self.receivers, "receiver", "receivers"),
-            (self.providers, "provider", "providers"),
+            (self.activity_count, "activity", "activities"),
+            (self.service_count, "service", "services"),
+            (self.receiver_count, "receiver", "receivers"),
+            (self.provider_count, "provider", "providers"),
         ]
         .iter()
         .filter(|(n, ..)| *n > 0)
@@ -236,15 +240,15 @@ impl Package {
             out.push(format!(
                 "{}: classes: {}; methods named: {}, of at most 65,536",
                 d.path,
-                num(d.classes),
-                num(d.methods)
+                num(d.class_count),
+                num(d.method_count)
             ));
         }
         for a in &self.native_libraries {
             let mut line = format!(
                 "native libraries for {}: {}, {} bytes",
                 a.name,
-                a.libraries,
+                a.library_count,
                 num(a.size)
             );
             if a.size != a.unpacked_size {
@@ -328,8 +332,8 @@ fn dex_files(archive: &Archive<'_>) -> Vec<DexFile> {
         let header = turbonop_dex::header::Header::parse(&start, 0).ok()?;
         Some(DexFile {
             path: e.name().into_owned(),
-            classes: u64::from(header.class_defs_size),
-            methods: u64::from(header.method_ids_size),
+            class_count: u64::from(header.class_defs_size),
+            method_count: u64::from(header.method_ids_size),
         })
     })
     .collect()
@@ -351,11 +355,11 @@ fn abis(archive: &Archive<'_>) -> Vec<Abi> {
         }
         let of = all.entry(abi.to_string()).or_insert_with(|| Abi {
             name: abi.to_string(),
-            libraries: 0,
+            library_count: 0,
             size: 0,
             unpacked_size: 0,
         });
-        of.libraries += 1;
+        of.library_count += 1;
         of.size = of.size.saturating_add(e.compressed_size);
         of.unpacked_size = of.unpacked_size.saturating_add(e.uncompressed_size);
     }
@@ -434,115 +438,20 @@ fn jar_signatures(data: &[u8]) -> Vec<Signature> {
         .collect()
 }
 
-/// What the archive `data` holds, of whichever kind it is, a line each.
-pub(crate) fn details(data: &[u8], archive: Archive<'_>) -> Vec<String> {
-    let mut out = Vec::new();
-    let before = match archive.base() {
-        0 => String::new(),
-        base => format!(", after {} bytes of other data", num(base)),
-    };
-    out.push(format!(
-        "{}, {} bytes uncompressed{before}",
-        count(archive.len(), "entry", "entries"),
-        num(unpacked(&archive)),
-    ));
-    let entries = archive.entries().iter();
-    let stored = entries.filter(|e| e.method == method::STORED && e.uncompressed_size > 0);
-    let (files, size) = stored.fold((0, 0u64), |(n, size), e| {
-        (n + 1, size.saturating_add(e.compressed_size))
+/// The signing block of the archive `data`, if it has one, as a line.
+pub(crate) fn signing_block_line(data: &[u8]) -> Option<String> {
+    let archive = Archive::parse(data).ok()?;
+    let start = archive.central_directory().start;
+    let block = SigningBlock::find(data, start).ok()??;
+    let parts = block.parts.iter().map(|p| {
+        let what =
+            signing::name(p.id).map_or_else(|| format!("part {:#010x}", p.id), str::to_string);
+        format!("{what} ({} bytes)", num(p.value.len()))
     });
-    if files > 0 {
-        let what = count(files, "file", "files");
-        out.push(format!("not compressed: {what}, {} bytes", num(size)));
-    }
-    let package = Package::of(data);
-    let is_package = package.is_some();
-    out.extend(package.iter().flat_map(Package::lines));
-    if let Ok(Some(block)) = SigningBlock::find(data, archive.central_directory().start) {
-        let parts: Vec<String> = block
-            .parts
-            .iter()
-            .map(|p| {
-                let what = signing::name(p.id)
-                    .map_or_else(|| format!("part {:#010x}", p.id), str::to_string);
-                format!("{what} ({} bytes)", num(p.value.len()))
-            })
-            .collect();
-        let size = block.range.end - block.range.start;
-        out.push(format!(
-            "signing block, {} bytes: {}",
-            num(size),
-            parts.join(", ")
-        ));
-    }
-    out.extend(jar_details(archive, is_package));
-    out
-}
-
-/// What the archive has as a JAR: its manifest's main class, classes and
-/// packages, versions, signatures (but a package's, which [`Package`] has).
-fn jar_details(archive: Archive<'_>, is_package: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    let jar = turbonop_java::Jar::from_archive(archive);
-    if let Some(e) = jar.manifest_error() {
-        out.push(format!("manifest unreadable: {e}"));
-    }
-    if let Some(m) = jar.manifest() {
-        if let Some(c) = m.main_class() {
-            out.push(format!("Main-Class: {c}"));
-        }
-        if let Some(c) = m.created_by() {
-            out.push(format!("Created-By: {c}"));
-        }
-    }
-    let classes = jar.read_classes();
-    if !classes.is_empty() {
-        let packages = jar.package_sizes().len();
-        let majors: Vec<u16> = classes
-            .iter()
-            .filter_map(|(_, s)| s.as_ref().ok().map(|s| s.major_version))
-            .collect();
-        let unreadable = classes.len() - majors.len();
-        let range = match (majors.iter().min(), majors.iter().max()) {
-            (Some(lo), Some(hi)) => {
-                let name = |m: u16| {
-                    turbonop_java::java_version_name(m)
-                        .map_or_else(|| format!("version {m}"), |v| format!("Java {v}"))
-                };
-                if lo == hi {
-                    format!(", class version {lo} ({})", name(*lo))
-                } else {
-                    format!(
-                        ", class versions {lo} to {hi} ({} to {})",
-                        name(*lo),
-                        name(*hi)
-                    )
-                }
-            }
-            _ => String::new(),
-        };
-        out.push(format!(
-            "{} classes in {packages} packages{range}",
-            classes.len()
-        ));
-        if unreadable > 0 {
-            out.push(format!("{unreadable} classes unreadable"));
-        }
-        if let Some((_, Ok(_))) = classes
-            .iter()
-            .find(|(c, _)| c.class_name == "module-info" && c.release.is_none())
-        {
-            out.push("modular JAR (module-info.class)".into());
-        }
-    }
-    if jar.is_multi_release() {
-        let r: Vec<String> = jar.releases().iter().map(ToString::to_string).collect();
-        out.push(format!("multi-release: versions {}", r.join(", ")));
-    }
-    let sigs = jar.signature_files();
-    if !is_package && !sigs.is_empty() {
-        let names: Vec<&str> = sigs.iter().map(|s| s.path.as_str()).collect();
-        out.push(format!("signed: {}", names.join(", ")));
-    }
-    out
+    let parts: Vec<String> = parts.collect();
+    Some(format!(
+        "signing block, {} bytes: {}",
+        num(block.range.end - block.range.start),
+        parts.join(", ")
+    ))
 }

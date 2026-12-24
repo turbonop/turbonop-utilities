@@ -24,7 +24,7 @@ release, and nothing is published to crates.io until we decide to.
    done: TODO.md, *Managed and other non-native binaries*). .NET assemblies
    are in them all (done), but for ReadyToRun code by method; and so are
    Java class files, JARs, DEX files, and packages (APKs, app bundles, AARs,
-   WARs, EARs, JMODs), but for `dump`.
+   WARs, EARs, JMODs).
 
 ## 1. Blockers
 

@@ -75,13 +75,14 @@ the command line; 3, it couldn't be done).
   .NET (or .NET Framework) finds them, and the native libraries its P/Invokes
   name; a version that won't do, and types and functions that aren't there.
   `--dotnet-root` says where .NET is installed.
-- Java class files, JARs, and Android DEX files in every command and page but
-  `dump`: methods, fields, and the metadata of each, by class and package, with
+- Java class files, JARs, and Android DEX files in every command and page:
+  methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,
   source lines, and locals' names; references as instructions name them; and
-  comparison by what methods do, not by their numbers. In a JAR, what the archive
-  spends on each entry is apart, and the sizes of a compressed class's methods
-  are said to be shares of its size, not measurements.
+  comparison by what methods do, not by their numbers. `hexcavator dump` writes
+  them as `javap` and `dexdump` do, and lists an archive's entries. In a JAR, what
+  the archive spends on each entry is apart, and the sizes of a compressed class's
+  methods are said to be shares of its size, not measurements.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
   JMODs likewise: every byte of the archive charged once, to a class or method of
   its DEX files and of the archives in it, a native library, a resource, the

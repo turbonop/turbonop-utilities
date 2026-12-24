@@ -1162,6 +1162,7 @@ dependencies = [
 name = "turbonop-dump"
 version = "0.0.7"
 dependencies = [
+ "turbonop-android",
  "turbonop-archive",
  "turbonop-arm64",
  "turbonop-codeview",
@@ -1170,12 +1171,14 @@ dependencies = [
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
+ "turbonop-dex",
  "turbonop-dwarf",
  "turbonop-elf",
  "turbonop-elf-image",
  "turbonop-global-alloc",
  "turbonop-image",
  "turbonop-isa",
+ "turbonop-java",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-member",
@@ -1187,6 +1190,7 @@ dependencies = [
  "turbonop-program",
  "turbonop-wasm",
  "turbonop-x86",
+ "turbonop-zip",
 ]
 
 [[package]]

@@ -3,6 +3,7 @@
 //! dumps them, byte for byte against its committed output.
 
 use crate::dump;
+use turbonop_dex::dexdump;
 
 use std::path::PathBuf;
 
@@ -24,9 +25,13 @@ fn crlf_to_lf(b: &[u8]) -> Vec<u8> {
 }
 
 fn check(name: &str) {
+    check_with(name, &format!("{name}.txt"), &dexdump::Options::ALL);
+}
+
+fn check_with(name: &str, expected: &str, options: &dexdump::Options) {
     let data = std::fs::read(testdata(name)).unwrap();
-    let theirs = crlf_to_lf(&std::fs::read(testdata(&format!("{name}.txt"))).unwrap());
-    let ours = dump::dump(name, &data);
+    let theirs = crlf_to_lf(&std::fs::read(testdata(expected)).unwrap());
+    let ours = dexdump::render(name, &data, options).unwrap();
     if let Some(d) = dump::first_difference(&ours, &theirs) {
         panic!("{name} differs from dexdump at {d}");
     }
@@ -55,4 +60,12 @@ fn dex_039_matches_dexdump() {
 #[test]
 fn dex_041_matches_dexdump() {
     check("Sample-041.dex");
+}
+
+/// Without its options, dexdump leaves out more than headers: where the
+/// parts are, and the instructions.
+#[test]
+fn without_options_matches_dexdump() {
+    let options = dexdump::Options::default();
+    check_with("Handmade-039.dex", "Handmade-039.dex.plain.txt", &options);
 }

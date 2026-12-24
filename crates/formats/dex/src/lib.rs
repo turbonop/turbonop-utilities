@@ -18,6 +18,7 @@
 //!   instructions, values, and types rendered as `dexdump` writes them,
 //!   indices resolved to names; [`names`]: types and members as Java
 //!   writes them.
+//! - [`dexdump`]: whole files as `dexdump` writes them, with its options.
 //! - [`size`]: each class's and method's bytes, for size by package,
 //!   class, and method.
 //!
@@ -35,7 +36,9 @@
 //!   dumps d8's fixtures (testdata/dex, built by tools/dex/build.cmd), and
 //!   `tests/it/fixtures_handmade.rs` (CI) the hand-made ones (every
 //!   opcode, payload, debug opcode, value kind, and hidden-API flag, which
-//!   `tests/it/writer` writes), byte for byte as its committed output.
+//!   `tests/it/writer` writes), byte for byte as its committed output; and
+//!   one without options. (All 16 combinations of the four options were
+//!   compared once, by hand, on four of the files.)
 //! - dexdump live (private, the extended tests in hexcavator-private's
 //!   `dex`): a container only d8 at large sizes writes, and d8's own jar,
 //!   thousands of classes.
@@ -51,6 +54,7 @@ pub mod annotations;
 pub mod class_data;
 pub mod code;
 pub mod debug;
+pub mod dexdump;
 pub mod header;
 pub mod hiddenapi;
 pub mod insn;

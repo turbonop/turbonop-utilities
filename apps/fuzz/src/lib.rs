@@ -560,11 +560,12 @@ fn wasm(data: &[u8], s: &Scratch) {
 }
 
 /// Java class files: the constant pool and every lookup, attributes,
-/// signatures and descriptors, bytecode, javap's text; `info`.
+/// signatures and descriptors, bytecode, javap's text; `info`, `dump`.
 fn java(data: &[u8], s: &Scratch) {
     java_class(data);
     let f = s.file("input-java.bin", data);
     hexcavator(&["info", &f]);
+    hexcavator(&["dump", "/all", &f]);
 }
 
 fn java_class(data: &[u8]) {
@@ -612,7 +613,8 @@ fn java_class(data: &[u8]) {
 }
 
 /// ZIP archives and JARs: every entry's headers, extra fields, data
-/// (inflated, CRC checked); a JAR's manifest, layout, and classes; `info`.
+/// (inflated, CRC checked); a JAR's manifest, layout, and classes; `info`,
+/// `dump`.
 fn zip(data: &[u8], s: &Scratch) {
     if let Ok(a) = turbonop_zip::Archive::parse(data) {
         for e in a.entries() {
@@ -635,6 +637,7 @@ fn zip(data: &[u8], s: &Scratch) {
     }
     let f = s.file("input-zip.bin", data);
     hexcavator(&["info", &f]);
+    hexcavator(&["dump", "/all", &f]);
 }
 
 fn bitcode(data: &[u8], s: &Scratch) {
@@ -788,7 +791,7 @@ fn clr(data: &[u8], s: &Scratch) {
 /// Android DEX files: every id, class's data, code item and its
 /// instructions (rendered), payload, debug information, annotation,
 /// encoded value, hidden-API flag, call site, and method handle; sizes;
-/// `info`.
+/// `info`, `dump`.
 fn dex(data: &[u8], s: &Scratch) {
     use turbonop_dex::text::{self, Style};
     use turbonop_dex::{Dex, annotations, debug::DebugInfoItem, insn, size};
@@ -883,6 +886,8 @@ fn dex(data: &[u8], s: &Scratch) {
     }
     let f = s.file("input-dex.bin", data);
     hexcavator(&["info", &f]);
+    hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "/symbols", &f]);
 }
 
 fn pdb(data: &[u8], s: &Scratch) {

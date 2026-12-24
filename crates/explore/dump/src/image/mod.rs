@@ -3,9 +3,12 @@
 //! PE images and COFF objects are dumped as `dumpbin` dumps them, closely
 //! enough that the two can be compared line by line; what dumpbin does not
 //! read (DOS, NE, LE/LX), in the same style; and ELF, Mach-O, and
-//! WebAssembly files, and archives of them, as `llvm-readobj` does.
+//! WebAssembly files, and archives of them, as `llvm-readobj` does. Java's
+//! class files are dumped as `javap` does, Android's DEX files as `dexdump`,
+//! and its compiled resources as `aapt2`.
 
 mod arm64_unwind;
+mod bytecode;
 mod coff_symbols;
 mod debug;
 mod disasm;
@@ -188,6 +191,27 @@ pub fn dump(
             }
             continue;
         }
+        // Java's and Android's, and the archives they are in.
+        if let Ok(map) = turbonop_member::open(path)
+            && bytecode::is_shown(&map)
+        {
+            let none = bytecode::out_of_place(options);
+            if !none.is_empty() {
+                note(&format!(
+                    "warning: {path}: it has nothing that these show: {}",
+                    none.join("; ")
+                ));
+            }
+            let mut notes = Vec::new();
+            let result = bytecode::dump(out, options, path, &map, &mut notes)?;
+            out.flush()?;
+            notes.iter().for_each(|n| note(n));
+            if let Err(e) = result {
+                note(&e.to_string());
+                ok = false;
+            }
+            continue;
+        }
         // (llvm-readobj's parts are ELF's, Mach-O's, and WebAssembly's.)
         if options.readobj.any() && !options.all && !warned_readobj {
             warned_readobj = true;
@@ -217,6 +241,7 @@ pub fn dump(
         || paths.iter().all(|p| {
             turbonop_member::open(p).is_ok_and(|m| {
                 readobj_file(options, p, &m).is_none()
+                    && !bytecode::is_shown(&m)
                     && !turbonop_coff_object::ltcg::LtcgObject::is_ltcg(&m)
             })
         })

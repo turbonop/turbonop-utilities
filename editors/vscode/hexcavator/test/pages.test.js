@@ -576,6 +576,19 @@ test("a page's link opens it again", async () => {
   last().dispose();
 });
 
+test("where nothing opens a link, none is copied", async () => {
+  const { env } = require("vscode");
+  await pages.openPage("init", { file: process.platform === "win32" ? "c:\\b\\a.exe" : "/b/a.exe" });
+  await last().turn(true);
+  const scheme = env.uriScheme;
+  made.copied = null;
+  env.uriScheme = "";
+  await made.commands["hexcavator.copyLink"]();
+  env.uriScheme = scheme;
+  assert.strictEqual(made.copied, null);
+  last().dispose();
+});
+
 test("a report's link has all its files", () => {
   const p = process.platform === "win32" ? "c:/" : "/";
   const what = { file: `${p}a.exe`, base: `${p}b.exe`, more: [`${p}c&d.exe`, `${p}e.exe`], moreBases: [`${p}f.exe`], given: { "debug-file": `${p}a.debug` } };

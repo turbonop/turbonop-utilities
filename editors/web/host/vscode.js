@@ -1462,7 +1462,8 @@ code { font-family: var(--vscode-editor-font-family); color: var(--vscode-textPr
       },
       openExternal: async (u) => window.open(String(u), "_blank", "noopener"),
       appName: "Hexcavator for the web",
-      uriScheme: "vscode",
+      // (No link leads here: a file is only this page's, by a path of its own.)
+      uriScheme: "",
       shell: "",
       uiKind: 2,
     },

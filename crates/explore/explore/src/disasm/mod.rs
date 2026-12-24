@@ -364,27 +364,31 @@ fn compared(one: &str, two: &str) -> Compared {
 
 /// A function's listing, by its name as [`disassembly_of`] finds it; else
 /// as the debug information has it (an ELF symbol table's `total(Order
-/// const&)` is DWARF's `total(const Order&)`).
+/// const&)` is DWARF's `total(const Order&)`), whose name for it it then has.
 fn disassembly(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
     let why = match disassembly_of(session, request) {
         Ok(found) => return Ok(found),
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(why) => why,
     };
-    let raw = || -> Option<String> {
+    let raw = || -> Option<(String, String)> {
         let opened = session.open(request.image, request.debug).ok()?;
         let program = opened.program().ok()?;
         let found = crate::about::find(program.symbols().ok()?, request.function).ok()?;
-        crate::symbol_diff::raw_name(&program.image, found.first()?.addr)
+        let symbol = found.first()?;
+        let raw = crate::symbol_diff::raw_name(&program.image, symbol.addr)?;
+        Some((raw, symbol.name.clone()))
     };
-    let Some(raw) = raw() else {
+    let Some((raw, name)) = raw() else {
         return Err(why);
     };
     let request = Request {
         function: &raw,
         ..*request
     };
-    disassembly_of(session, &request).map_err(|_| why)
+    let mut found = disassembly_of(session, &request).map_err(|_| why)?;
+    found.name = name;
+    Ok(found)
 }
 
 fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {

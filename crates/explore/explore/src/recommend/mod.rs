@@ -94,8 +94,21 @@ pub struct Response {
 pub struct CargoProfile {
     /// The settings it shows.
     pub settings: Vec<Shown>,
+    /// The crates compiled in several codegen units, the most units first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub codegen_units: Vec<CodegenUnits>,
     /// Those it doesn't.
     pub not_shown: Vec<&'static str>,
+}
+
+/// A crate compiled in several codegen units.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodegenUnits {
+    /// The crate.
+    pub name: String,
+    /// How many, at least.
+    pub unit_count: u32,
 }
 
 /// One recommendation.
@@ -249,6 +262,12 @@ fn response(gathered: Gathered, importers_cut: bool, limit: usize) -> Response {
 fn cargo_profile(settings: &Settings) -> CargoProfile {
     CargoProfile {
         settings: settings.shown(),
+        codegen_units: (settings.codegen_units.iter())
+            .map(|(name, unit_count)| CodegenUnits {
+                name: name.clone(),
+                unit_count: *unit_count,
+            })
+            .collect(),
         not_shown: settings.unsaid(),
     }
 }

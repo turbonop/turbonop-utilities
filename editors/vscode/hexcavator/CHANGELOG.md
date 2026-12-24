@@ -39,6 +39,9 @@ the command line; 3, it couldn't be done).
 - Two builds of a Rust program compared by object: a crate's objects are
   compared together (`shop-*.rcgu.o`), as their names, with a build's hashes in
   them, aren't the same in both; each was removed and added.
+- `generics` and `recommend` name the crates that matter most in their text
+  (`--limit 0` and the JSON have all), and `recommend` says which functions of
+  one name share their code.
 - A link copied from a Symbols page has its grouping, its filter, and whether
   it is as if stripped.
 - Sizes and counts as text have thousands separators, in every command. (JSON

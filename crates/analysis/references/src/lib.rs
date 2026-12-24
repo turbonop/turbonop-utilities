@@ -13,6 +13,7 @@ use turbonop_global_alloc as _;
 pub mod compiled;
 pub mod exceptions;
 pub mod fingerprint;
+mod initializer_lists;
 pub mod panics;
 pub mod startup;
 pub mod wasm_fingerprint;

@@ -30,6 +30,7 @@ use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_pe_image::directory;
 use turbonop_pe_image::load_config::field;
 
+use crate::model::in_sections;
 use crate::range::{self, Range};
 use crate::{
     Compiland, Group, GroupOrigin, Library, Model, NO_GROUP, Piece, Section, Size, TableKind,
@@ -583,17 +584,26 @@ pub fn build(inputs: &PeInputs) -> Model {
     let group_index = range::Lookup::new(&group_ranges);
     let group_at = |addr: u64| group_index.first_containing(&group_ranges, addr);
 
+    let has_named_groups = inputs.groups.iter().any(|g| g.size > 0);
     let mut pieces = Vec::new();
     for c in &inputs.contributions {
         // lld-link writes empty contributions (DIA doesn't report them).
         if c.size == 0 || in_pdata(c.addr, c.size) {
             continue;
         }
-        let Some(gi) = group_at(c.addr) else {
+        // (Where the debug information has groups, what is in none is no
+        // one's, as SizeBench has it. A stripped PDB has none, but still says
+        // what each object contributed.)
+        let group = group_at(c.addr);
+        if group.is_none() && has_named_groups {
             continue;
-        };
+        }
         let Some(compiland) = compiland_for(c.compiland as usize, &mut libraries, &mut compilands)
         else {
+            continue;
+        };
+        let Some(gi) = group else {
+            pieces.extend(in_sections(&sections, c.addr, c.size, compiland));
             continue;
         };
         let g = &groups[gi];
@@ -1044,12 +1054,27 @@ mod tests {
     fn empty_inputs() {
         let m = build(&PeInputs::default());
         assert!(m.sections.is_empty() && m.groups.is_empty() && m.pieces.is_empty());
-        // Sections and contributions but no groups: nothing is attributed.
+        // Sections and contributions but no groups, as a stripped PDB has:
+        // each contribution is its section's, what is past the section's
+        // bytes in the file in memory only.
         let mut i = inputs();
         i.groups.clear();
         let m = build(&i);
         assert_eq!(m.sections.len(), 3);
-        assert!(m.pieces.is_empty());
+        assert!(m.groups.is_empty());
+        assert!(m.pieces.iter().all(|p| p.group == NO_GROUP));
+        let data: Vec<Range> = (m.pieces.iter().filter(|p| p.section == 1))
+            .map(|p| p.range)
+            .collect();
+        assert_eq!(
+            data,
+            [
+                Range::new(0x2000, 0x40, false),
+                Range::new(0x2100, 0x100, false),
+                Range::new(0x2200, 0x700, true),
+            ]
+        );
+        assert_eq!(m.pieces.iter().filter(|p| p.section == 2).count(), 2);
     }
 
     #[test]

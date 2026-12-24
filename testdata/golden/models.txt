@@ -1,5 +1,5 @@
 # Each fixture's lists: how long each is, its size in the file and in memory,
-# and its hash (crates/analysis/program/tests/it/models.rs).
+# and its hash (crates/analysis/program/tests/models.rs).
 arm32/eh-linux sections 11 0x152 0xe6e 1deb7007d64f29ea
 arm32/eh-linux groups 0 0x0 0x0 cbf29ce484222325
 arm32/eh-linux compilands 1 0x0 0x0 dc2138d6b13b9aff
@@ -573,7 +573,7 @@ four-formats/shop-v2.macho symbols 42 0xf80 0x2f84 03b60569fb674bdc
 four-formats/shop-v2.macho.dwarf sections 7 0x0 0x303c 227d8604c90b48e0
 four-formats/shop-v2.macho.dwarf groups 0 0x0 0x0 cbf29ce484222325
 four-formats/shop-v2.macho.dwarf compilands 3 0x0 0x0 d6b878af3b5c333b
-four-formats/shop-v2.macho.dwarf pieces 17 0xeec 0x2ef0 3fbb3cf3d85fb5de
+four-formats/shop-v2.macho.dwarf pieces 17 0x0 0x2ef0 9241293ed9bbdaee
 four-formats/shop-v2.macho.dwarf symbols 41 0x0 0x2ec8 8d77690be405e435
 four-formats/shop-v2.wasm sections 4 0xf3a 0x2f3e 98c73e480758326b
 four-formats/shop-v2.wasm groups 0 0x0 0x0 cbf29ce484222325
@@ -612,7 +612,7 @@ four-formats/shop.macho symbols 41 0xf20 0x1f24 5bc5c9399a1aa0e3
 four-formats/shop.macho.dwarf sections 7 0x0 0x1ffc 5e9515c3d93532d9
 four-formats/shop.macho.dwarf groups 0 0x0 0x0 cbf29ce484222325
 four-formats/shop.macho.dwarf compilands 3 0x0 0x0 d6b878af3b5c333b
-four-formats/shop.macho.dwarf pieces 17 0xe8c 0x1e90 72df328c5c7ce5c5
+four-formats/shop.macho.dwarf pieces 17 0x0 0x1e90 5e8ee19ab3932009
 four-formats/shop.macho.dwarf symbols 40 0x0 0x1e68 301499feff0ea28f
 four-formats/shop.wasm sections 4 0xec9 0x1ecd a385759f655ffb44
 four-formats/shop.wasm groups 0 0x0 0x0 cbf29ce484222325
@@ -699,23 +699,23 @@ lines/lines.exe size:crates 461 0x2600 0x21a0 8684061939cc6f22
 lines/lines.exe size:crateorigins 461 0x2600 0x21a0 96f73ba06fb4e074
 lines/stripped.exe sections 3 0x400 0x1a7 c18fe614c76119d8
 lines/stripped.exe groups 5 0x135 0x135 fbd4371f19769e77
-lines/stripped.exe compilands 1 0x0 0x0 dd6d8cf57da23840
-lines/stripped.exe pieces 5 0x135 0x135 845bc0027b1eb0b0
-lines/stripped.exe symbols 8 0x135 0x135 96c1a2bf3dbc6d7e
+lines/stripped.exe compilands 2 0x0 0x0 286b1cd9994f7165
+lines/stripped.exe pieces 9 0x195 0x199 261c8d6bd1f05d12
+lines/stripped.exe symbols 8 0x17d 0x181 8d9e3c9fb770f8f2
 lines/stripped.exe size:sections 13 0x800 0x5a7 70dbcd7474ce24a0
 lines/stripped.exe size:segments 13 0x800 0x5a7 70dbcd7474ce24a0
 lines/stripped.exe size:groups 25 0x800 0x5a7 5e5f73305a9ce649
-lines/stripped.exe size:symbols 33 0x800 0x5a7 0e3f75a7c9266fb5
-lines/stripped.exe size:rawsymbols 33 0x800 0x5a7 0e3f75a7c9266fb5
-lines/stripped.exe size:fullsymbols 33 0x800 0x5a7 0e3f75a7c9266fb5
-lines/stripped.exe size:compileunits 21 0x800 0x5a7 9071b562c557eca7
-lines/stripped.exe size:armembers 21 0x800 0x5a7 9071b562c557eca7
-lines/stripped.exe size:libraries 21 0x800 0x5a7 9ab12405eb39ef39
+lines/stripped.exe size:symbols 37 0x800 0x5a7 991299c3e1967b57
+lines/stripped.exe size:rawsymbols 37 0x800 0x5a7 991299c3e1967b57
+lines/stripped.exe size:fullsymbols 37 0x800 0x5a7 991299c3e1967b57
+lines/stripped.exe size:compileunits 21 0x800 0x5a7 ba7bd2344530c48e
+lines/stripped.exe size:armembers 21 0x800 0x5a7 ba7bd2344530c48e
+lines/stripped.exe size:libraries 21 0x800 0x5a7 0988692f1750b516
 lines/stripped.exe size:inlines 13 0x800 0x5a7 d13743e45e60ac03
 lines/stripped.exe size:sourcefiles 13 0x800 0x5a7 d13743e45e60ac03
 lines/stripped.exe size:archs 9 0x800 0x5a7 9cce40ba11823a11
-lines/stripped.exe size:crates 33 0x800 0x5a7 0e3f75a7c9266fb5
-lines/stripped.exe size:crateorigins 33 0x800 0x5a7 0e3f75a7c9266fb5
+lines/stripped.exe size:crates 37 0x800 0x5a7 15e5bd831ab7a765
+lines/stripped.exe size:crateorigins 37 0x800 0x5a7 77b572665c072d1a
 macho/libsecond-arm64.dylib sections 2 0xec 0xec ce533c7cccb37fff
 macho/libsecond-arm64.dylib groups 0 0x0 0x0 cbf29ce484222325
 macho/libsecond-arm64.dylib compilands 0 0x0 0x0 cbf29ce484222325
@@ -784,7 +784,7 @@ macho/program-arm64 symbols 12 0x1e0 0x11e4 84eba9457b80ab38
 macho/program-arm64.dwarf sections 7 0x0 0x11e4 a7d46a4b3161db06
 macho/program-arm64.dwarf groups 0 0x0 0x0 cbf29ce484222325
 macho/program-arm64.dwarf compilands 2 0x0 0x0 eb86f91310431fed
-macho/program-arm64.dwarf pieces 7 0x1c4 0x11c8 0f4ca9613ce1ad47
+macho/program-arm64.dwarf pieces 7 0x0 0x11c8 3f4d28375528f7bb
 macho/program-arm64.dwarf symbols 10 0x0 0x11c8 6596dab0e9e34e77
 macho/program-arm64.o sections 6 0x30 0x1034 d4ddae316d79f75e
 macho/program-arm64.o groups 0 0x0 0x0 cbf29ce484222325
@@ -804,7 +804,7 @@ macho/program-arm64e-universal symbols 12 0x1e0 0x11e4 4ae1b5431d4967aa
 macho/program-arm64e.dwarf sections 7 0x0 0x11e8 d8e34442e8680bcd
 macho/program-arm64e.dwarf groups 0 0x0 0x0 cbf29ce484222325
 macho/program-arm64e.dwarf compilands 2 0x0 0x0 eb86f91310431fed
-macho/program-arm64e.dwarf pieces 7 0x1c8 0x11cc 1111482aec09ef9c
+macho/program-arm64e.dwarf pieces 7 0x0 0x11cc 7466da1179cb5752
 macho/program-arm64e.dwarf symbols 10 0x0 0x11cc ff1624bad4e04408
 macho/program-universal sections 7 0x1ee 0x11f2 5f68c8101dd685bf
 macho/program-universal groups 0 0x0 0x0 cbf29ce484222325
@@ -819,7 +819,7 @@ macho/program-x86_64 symbols 12 0x1c0 0x11c4 940f81a717002dd4
 macho/program-x86_64.dwarf sections 7 0x0 0x11f2 392ddb5cb0836bf2
 macho/program-x86_64.dwarf groups 0 0x0 0x0 cbf29ce484222325
 macho/program-x86_64.dwarf compilands 2 0x0 0x0 eb86f91310431fed
-macho/program-x86_64.dwarf pieces 7 0x1bc 0x11c0 8db520b5c958b0b5
+macho/program-x86_64.dwarf pieces 7 0x0 0x11c0 407871414d92714d
 macho/program-x86_64.dwarf symbols 10 0x0 0x11a8 118d5bd74cd8468d
 macho/program-x86_64.o sections 6 0x30 0x1034 f7e935992be2f0ae
 macho/program-x86_64.o groups 0 0x0 0x0 cbf29ce484222325
@@ -829,7 +829,7 @@ macho/program-x86_64.o symbols 6 0xba 0x10be abe7c06684acc72c
 macho/ptrauth-arm64e.dwarf sections 2 0x0 0x28 320231df76c6d0ab
 macho/ptrauth-arm64e.dwarf groups 0 0x0 0x0 cbf29ce484222325
 macho/ptrauth-arm64e.dwarf compilands 1 0x0 0x0 74ed523e361ee9d6
-macho/ptrauth-arm64e.dwarf pieces 2 0x8 0x28 f33d7a10bf3a7f5a
+macho/ptrauth-arm64e.dwarf pieces 2 0x0 0x28 e57ff1e9d4f782b6
 macho/ptrauth-arm64e.dwarf symbols 2 0x0 0x28 a7115d7e2a8c1411
 macho/ptrauth-arm64e.dylib sections 2 0x8 0x28 78958a6f58aa52f3
 macho/ptrauth-arm64e.dylib groups 0 0x0 0x0 cbf29ce484222325
@@ -939,7 +939,7 @@ mingw/program-stripped.exe size:crateorigins 44 0x1000 0x4da f48dc73ac1c03c3a
 mingw/program.debug sections 4 0x35 0xc6 dfae9a7be26bdd53
 mingw/program.debug groups 0 0x0 0x0 cbf29ce484222325
 mingw/program.debug compilands 1 0x0 0x0 fe695df2c3d7e195
-mingw/program.debug pieces 5 0x55 0x55 0990354b0a60d889
+mingw/program.debug pieces 5 0x0 0x55 9814b450a451073f
 mingw/program.debug symbols 7 0x35 0x8a 880060841549bf69
 mingw/program.debug size:sections 30 0x1200 0x795 de8e6c96ec123fdf
 mingw/program.debug size:segments 30 0x1200 0x795 de8e6c96ec123fdf
@@ -1697,7 +1697,7 @@ sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) sectio
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) groups 31 0x2e25 0x2e25 71f19f6cb3477978
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) compilands 27 0x0 0x0 83674a56a626406b
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) pieces 239 0x295d 0x295d 85f618a25afb1dab
-sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) symbols 237 0x2349 0x2951 67b16146154add91
+sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) symbols 237 0x2951 0x2951 79ed9fc98726b531
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) size:sections 27 0x3c00 0x3225 cc00aa706a0d4990
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) size:segments 27 0x3c00 0x3225 cc00aa706a0d4990
 sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64CustomAlign.dll(map) size:groups 75 0x3c00 0x3225 e8857b2da5bb9b35
@@ -1925,12 +1925,12 @@ vtables/vtables-x64.exe size:crateorigins 749 0x3600 0x313a 1964e45163ee96bf
 wasm/data-pic.wasm sections 3 0x163 0x1a3 974554dd63e5b36c
 wasm/data-pic.wasm groups 0 0x0 0x0 cbf29ce484222325
 wasm/data-pic.wasm compilands 1 0x0 0x0 cab88599c3b231c3
-wasm/data-pic.wasm pieces 7 0x189 0x189 f2db2521563d022b
+wasm/data-pic.wasm pieces 7 0x149 0x189 ded49298ad2fb7f1
 wasm/data-pic.wasm symbols 9 0x15b 0x19b 6eec47003155c684
 wasm/data-shared.wasm sections 4 0x194 0x1d4 92943675bbb0f690
 wasm/data-shared.wasm groups 0 0x0 0x0 cbf29ce484222325
 wasm/data-shared.wasm compilands 1 0x0 0x0 cab88599c3b231c3
-wasm/data-shared.wasm pieces 7 0x166 0x166 afb045ca5cd9dcf8
+wasm/data-shared.wasm pieces 7 0x126 0x166 2b1a1f583ed8104e
 wasm/data-shared.wasm symbols 8 0x191 0x1d1 c85d6bf4d83d2750
 wasm/data.o sections 8 0x16c 0x16c adaecfa9fa50fa61
 wasm/data.o groups 0 0x0 0x0 cbf29ce484222325

@@ -45,8 +45,8 @@ fn compiland_of(source: &MapSource) -> (String, String) {
 }
 
 /// The inputs to [`crate::pe::build`] from an image and its map, and the
-/// map's symbols with their sizes.
-pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)> {
+/// map's symbols with their sizes in memory.
+fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)> {
     let mut inputs = extract_image(image)?;
     let section_rva = |section: u16| -> Option<u64> {
         let s = inputs.sections.get(usize::from(section).checked_sub(1)?)?;
@@ -113,8 +113,6 @@ pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symb
             compiland,
             characteristics: group.characteristics,
         });
-        let zero_fill = group.characteristics & sc::CNT_UNINITIALIZED_DATA != 0
-            && group.characteristics & sc::CNT_INITIALIZED_DATA == 0;
         let len = end - rva;
         let name = if s.name.starts_with('?') {
             demangler
@@ -125,11 +123,8 @@ pub fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symb
         };
         symbols.push(Symbol {
             addr: rva,
-            size: if zero_fill {
-                Size::new(0, len)
-            } else {
-                Size::new(len, len)
-            },
+            // (How much is in the file, the model says.)
+            size: Size::new(len, len),
             kind: if s.function {
                 SymbolKind::Function
             } else {
@@ -149,6 +144,10 @@ pub fn model(image: &AnyImage<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)
     if image.coff().is_none() {
         return Err(Error::new(ErrorKind::Unsupported, 0, "not a PE image"));
     }
-    let (inputs, symbols) = inputs(image, map)?;
-    Ok((crate::pe::build(&inputs), symbols))
+    let (inputs, mut symbols) = inputs(image, map)?;
+    let model = crate::pe::build(&inputs);
+    for s in &mut symbols {
+        s.size = model.size_of(s.addr, s.size.vm).unwrap_or(s.size);
+    }
+    Ok((model, symbols))
 }

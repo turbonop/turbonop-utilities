@@ -10,5 +10,4 @@ mod every_byte;
 #[path = "../../../../symbols/symbol-server/tests/it/local.rs"]
 mod local;
 mod locate;
-mod models;
 mod split_dwarf;

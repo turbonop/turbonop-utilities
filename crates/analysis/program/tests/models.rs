@@ -6,6 +6,11 @@
 //! long to keep; those of a fixture that differs (or all, when the record is
 //! written) are in `target/tmp/models`, to compare with those of a checkout
 //! from before.
+//!
+//! (A program of its own: another test here is of what the process keeps in
+//! memory, which this one would replace.)
+
+use turbonop_global_alloc as _;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

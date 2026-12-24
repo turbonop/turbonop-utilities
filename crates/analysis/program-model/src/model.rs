@@ -124,6 +124,37 @@ fn wasm_bss(sections: &[Section], debug: &DebugInfo<'_>) -> Result<Option<Sectio
     }))
 }
 
+/// The pieces of `compiland`'s contribution at `addr` to an image without
+/// groups: its bytes in the file, and those past the end of its section's
+/// there, which are only in memory. None is past its section's end.
+pub(crate) fn in_sections(
+    sections: &[Section],
+    addr: u64,
+    size: u64,
+    compiland: u32,
+) -> impl Iterator<Item = Piece> {
+    let section = crate::section_at(sections, addr);
+    section.into_iter().flat_map(move |i| {
+        let s = &sections[i];
+        let end = s.addr.saturating_add(s.size.vm);
+        let size = size.min(end.saturating_sub(addr));
+        let file = s.file_len(addr).min(size);
+        let parts = [
+            Range::new(addr, file, false),
+            Range::new(addr.saturating_add(file), size - file, true),
+        ];
+        parts
+            .into_iter()
+            .filter(|r| r.len > 0)
+            .map(move |range| Piece {
+                range,
+                compiland,
+                section: u32::try_from(i).unwrap_or(u32::MAX),
+                group: NO_GROUP,
+            })
+    })
+}
+
 /// Builds the model of a non-PE image from its sections and `debug`.
 pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     let names = section_names(image);
@@ -189,24 +220,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         if c.size == 0 || c.compiland as usize >= compilands.len() {
             continue;
         }
-        // The section holding it.
-        let i = sections.partition_point(|s| s.addr <= c.addr);
-        let Some(si) = i.checked_sub(1) else { continue };
-        let s = &sections[si];
-        if c.addr - s.addr >= s.size.vm {
-            continue;
-        }
-        let zero_fill = s.flags.contains(SectionFlags::ZERO_FILL);
-        pieces.push(Piece {
-            range: Range::new(
-                c.addr,
-                c.size.min(s.addr.saturating_add(s.size.vm) - c.addr),
-                zero_fill,
-            ),
-            compiland: c.compiland,
-            section: u32::try_from(si).unwrap_or(u32::MAX),
-            group: NO_GROUP,
-        });
+        pieces.extend(in_sections(&sections, c.addr, c.size, c.compiland));
     }
     pieces.sort_by_key(|p| (p.range.addr, p.range.len, p.compiland));
     Ok(Model {
@@ -271,6 +285,48 @@ mod tests {
         assert_eq!(code, 0x70 + 3 + 0x32 + 0x30 + 0x21);
         let bss_index = names.iter().position(|n| *n == ".bss").unwrap() as u32;
         assert!(m.pieces.iter().any(|p| p.section == bss_index));
+    }
+
+    /// The part of a section past its bytes in the file is in memory only,
+    /// whichever flags the section has, and so are the variables in it.
+    #[test]
+    fn a_sections_end_can_be_zero_filled() {
+        let mut data = testdata("mingw/program.exe");
+        let header = data.windows(8).position(|w| w == b".data\0\0\0").unwrap();
+        data[header + 16..header + 20].copy_from_slice(&8u32.to_le_bytes());
+        let image = AnyImage::parse(&data).unwrap();
+        let debug = DebugInfo::parse(&data).unwrap();
+        let m = model(&image, &debug).unwrap();
+        let section = m.sections.iter().position(|s| s.name == ".data").unwrap() as u32;
+        assert_eq!(m.sections[section as usize].size.file, 8);
+        let by = m.totals(|p| (p.section == section).then_some(()));
+        assert_eq!(by[&()].size, Size::new(8, 16));
+        let symbols = crate::symbols::build(&image, &debug, &m).unwrap();
+        let at = m.sections[section as usize].addr;
+        let table = symbols.iter().find(|s| s.addr == at).unwrap();
+        assert_eq!(table.size, Size::new(8, 16), "{table:?}");
+    }
+
+    /// A stripped PDB has no COFF groups, but its contributions, and so what
+    /// each object has, and how long its publics are.
+    #[test]
+    fn a_stripped_pdb_has_its_objects() {
+        let data = testdata("lines/stripped.exe");
+        let pdb = testdata("lines/stripped.pdb");
+        let image = AnyImage::parse(&data).unwrap();
+        let debug = DebugInfo::parse(&pdb).unwrap();
+        let m = model(&image, &debug).unwrap();
+        assert!(!m.has_named_groups());
+        let object = m
+            .compilands
+            .iter()
+            .position(|c| c.name.ends_with("stripped.obj"))
+            .unwrap() as u32;
+        let code = m.totals(|p| (p.compiland == object && p.section == 0).then_some(()));
+        assert_eq!(code[&()].size, Size::new(0x15 + 0x33, 0x15 + 0x33));
+        let symbols = crate::symbols::build(&image, &debug, &m).unwrap();
+        let add = symbols.iter().find(|s| s.name.contains("add(")).unwrap();
+        assert_eq!(add.size, Size::new(0x15, 0x15));
     }
 
     #[test]

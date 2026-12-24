@@ -2,7 +2,7 @@
 //! testdata/linkopts's libexp*.so (and exp-main, which imports exp_used)
 //! and macho-plain (an executable exporting its global symbols).
 
-use turbonop_advice::exports::{Exporter, Imports, exports, imports_of, recommend};
+use turbonop_advice::exports::{Exporter, Imports, exports, imports_from, imports_of, recommend};
 use turbonop_image::AnyImage;
 
 fn read(name: &str) -> Vec<u8> {
@@ -170,4 +170,126 @@ fn pe_exports_and_importers() {
         r.advice
     );
     assert_eq!(r.saving, 22 * 38);
+}
+
+fn wasm(name: &str) -> Vec<u8> {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/wasm/exports");
+    std::fs::read(dir.join(name)).unwrap()
+}
+
+/// What stopping the exports of `library` that aren't among `imported`
+/// would save, by name; none if it isn't recommended.
+fn wasm_unused(library: &[u8], imported: &[&str]) -> Vec<(String, u64)> {
+    let image = AnyImage::parse(library).unwrap();
+    let imports = Imports {
+        importers: 1,
+        names: imported.iter().map(|n| n.as_bytes().to_vec()).collect(),
+    };
+    let name = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    let recs = recommend(&exports(&image).unwrap(), Some(&imports), &name);
+    let mut found = recs.into_iter().filter(|r| r.kind == "visibility");
+    let Some(r) = found.next() else {
+        return Vec::new();
+    };
+    assert_eq!(r.saving, r.examples.iter().map(|e| e.1).sum::<u64>());
+    r.examples
+}
+
+/// A WebAssembly module's exports: each one's entry in the export section
+/// (its name and its length, its kind, and its index), and, of those not
+/// imported, the functions kept for them alone.
+#[test]
+fn wasm_exports_and_what_they_keep() {
+    let data = wasm("library.wasm");
+    let image = AnyImage::parse(&data).unwrap();
+    let ex = exports(&image).unwrap();
+    assert_eq!(ex.exporter, Exporter::Wasm);
+    // (Not its memory, nor _initialize: they are its host's.)
+    let list: Vec<(&[u8], u64)> = ex.list.iter().map(|e| (e.name, e.table)).collect();
+    assert_eq!(
+        list,
+        [
+            (&b"used"[..], 1 + 4 + 1 + 1),
+            (b"unused", 1 + 6 + 1 + 1),
+            (b"another_unused", 1 + 14 + 1 + 1),
+        ]
+    );
+    // Not `shared`, which `used` calls too, nor `indirect`, in a table.
+    let names = |found: Vec<(String, u64)>| -> Vec<String> {
+        let mut names: Vec<String> = found.into_iter().map(|e| e.0).collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(
+        names(wasm_unused(&data, &["used"])),
+        ["another_unused", "deepest", "helper", "unused"]
+    );
+    // One of the two that call `helper`: the other keeps it.
+    // (And what is then left to save is too little to say.)
+    assert!(wasm_unused(&data, &["used", "another_unused"]).is_empty());
+    // All imported: nothing. None: what `used` alone calls too.
+    assert!(wasm_unused(&data, &["used", "unused", "another_unused"]).is_empty());
+    assert!(names(wasm_unused(&data, &[])).contains(&"shared".to_string()));
+    // Without names, by their indices.
+    let unnamed = wasm_unused(&wasm("library-unnamed.wasm"), &["used"]);
+    assert_eq!(unnamed.len(), 4);
+    let known = |n: &str| n == "unused" || n == "another_unused" || n.starts_with("function[");
+    assert!(unnamed.iter().all(|e| known(&e.0)), "{unnamed:?}");
+}
+
+/// Without importers, nothing is said of what is unused: a host may use any
+/// of it.
+#[test]
+fn wasm_without_importers() {
+    let data = wasm("library.wasm");
+    let image = AnyImage::parse(&data).unwrap();
+    let name = |n: &[u8]| String::from_utf8_lossy(n).into_owned();
+    assert!(recommend(&exports(&image).unwrap(), None, &name).is_empty());
+    // An object's exports are its link's to decide.
+    let object = std::fs::read(format!(
+        "{}/../../../testdata/wasm/data.o",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    assert!(exports(&AnyImage::parse(&object.unwrap()).unwrap()).is_none());
+}
+
+/// If any code can't be read, what it calls isn't known: no function is
+/// said to be there for an export alone.
+#[test]
+fn wasm_code_that_can_t_be_read() {
+    let mut data = wasm("library.wasm");
+    let last = {
+        let image = AnyImage::parse(&data).unwrap();
+        let functions = image.wasm().unwrap().functions();
+        let f = functions.last().unwrap();
+        usize::try_from(f.offset + f.size).unwrap() - 1
+    };
+    assert_eq!(data[last], 0x0B);
+    data[last] = 0xFF;
+    // (The entries alone are too little to say.)
+    assert!(wasm_unused(&data, &["used"]).is_empty());
+}
+
+#[test]
+fn wasm_importers() {
+    let library = wasm("library.wasm");
+    let image = AnyImage::parse(&library).unwrap();
+    let ex = exports(&image).unwrap();
+    let of = |importer: &[u8], name: &[u8]| imports_from(importer, &ex, Some(name));
+    let importer = wasm("importer.wasm");
+    // It imports from "library", as its file is named.
+    let used = Some(vec![b"used".to_vec()]);
+    assert_eq!(of(&importer, b"library.wasm"), used);
+    // A host may name modules otherwise: what is exported here may be what
+    // it imports.
+    assert_eq!(of(&importer, b"renamed.wasm"), used);
+    // One that imports nothing, or isn't a module.
+    let startup = std::fs::read(format!(
+        "{}/../../../testdata/wasm/startup.wasm",
+        env!("CARGO_MANIFEST_DIR")
+    ));
+    assert!(of(&startup.unwrap(), b"library.wasm").is_none());
+    assert!(of(&read("exp-main"), b"library.wasm").is_none());
+    assert!(of(b"not an image", b"library.wasm").is_none());
 }

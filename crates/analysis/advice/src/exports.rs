@@ -2,7 +2,8 @@
 //! (see [`recommend`]): each export's entry in the dynamic symbol table,
 //! its name, its hash entries, and its version (ELF), its share of the
 //! exports trie (Mach-O), or its export address table entry, its name's
-//! pointer and ordinal, and its name (PE); and, in an ELF shared object, the library's calls
+//! pointer and ordinal, and its name (PE), or its export section's entry,
+//! and the functions kept for it alone (WebAssembly); and, in an ELF shared object, the library's calls
 //! to its own exported functions, which go through the PLT (a PLT entry, a
 //! GOT slot, and a relocation each) because another library might replace
 //! them.
@@ -12,7 +13,10 @@
 //! a C++ library's inline functions and template instantiations (vague
 //! linkage: weak definitions). The rest are hidable when the importers
 //! given (the executables and libraries that load the image) don't import
-//! them ([`Imports`]).
+//! them ([`Imports`]). (A WebAssembly module's may be its host's to call,
+//! which no file shows: that is said.)
+
+mod wasm;
 
 use rustc_hash::FxHashSet;
 use turbonop_image::ImageView;
@@ -54,6 +58,8 @@ pub enum Exporter {
     MachOExecutable,
     /// A PE image with an export table (a DLL, usually).
     Pe,
+    /// A WebAssembly module.
+    Wasm,
 }
 
 /// An image's exports.
@@ -64,6 +70,8 @@ pub struct Exports<'d> {
     /// file name), a Mach-O install name (if any).
     pub name: Option<&'d [u8]>,
     pub list: Vec<Export<'d>>,
+    /// A WebAssembly module's functions' calls.
+    calls: Option<wasm::Calls<'d>>,
 }
 
 /// The JUMP_SLOT relocation type of `machine`.
@@ -96,7 +104,9 @@ fn linker_defined(name: &[u8]) -> bool {
 }
 
 /// An image's exports, if it's an ELF shared object (or PIE) with a
-/// dynamic symbol table, or a Mach-O image with an exports trie.
+/// dynamic symbol table, a Mach-O image with an exports trie, a PE image
+/// with an export table, or a WebAssembly module (without those its host
+/// uses by convention: its memory, `_start`, ...).
 pub fn exports<'d>(image: &turbonop_image::AnyImage<'d>) -> Option<Exports<'d>> {
     if image.elf().is_some() {
         // (An object has no dynamic symbols to export.)
@@ -108,6 +118,9 @@ pub fn exports<'d>(image: &turbonop_image::AnyImage<'d>) -> Option<Exports<'d>> 
     }
     if let Some(pe) = image.pe() {
         return pe_exports(image, pe);
+    }
+    if let Some(m) = image.wasm() {
+        return wasm::exports(m);
     }
     None
 }
@@ -151,6 +164,7 @@ fn pe_exports<'d>(
         exporter: Exporter::Pe,
         name: table.dll_name(),
         list,
+        calls: None,
     })
 }
 
@@ -269,6 +283,7 @@ fn elf_exports<'d>(image: &turbonop_elf_image::ImageFile<'d>) -> Option<Exports<
         exporter: Exporter::ElfShared,
         name,
         list,
+        calls: None,
     })
 }
 
@@ -338,6 +353,7 @@ fn macho_exports<'d>(m: &turbonop_macho_image::ImageFile<'d>) -> Option<Exports<
         exporter,
         name,
         list,
+        calls: None,
     })
 }
 
@@ -349,6 +365,23 @@ pub struct Imports {
     pub importers: usize,
     /// The names they import (as they name them).
     pub names: FxHashSet<Vec<u8>>,
+}
+
+/// What an importer (`data`, an image of the same format) imports of the
+/// image that exports `exports`, named `name`: see [`imports_of`]. A
+/// WebAssembly module's importers are those that import from a module of its
+/// name, or anything of a name it exports: the names its host gives modules
+/// aren't in any file.
+pub fn imports_from(
+    data: &[u8],
+    exports: &Exports<'_>,
+    name: Option<&[u8]>,
+) -> Option<Vec<Vec<u8>>> {
+    if exports.exporter != Exporter::Wasm {
+        return imports_of(data, name);
+    }
+    let image = turbonop_image::AnyImage::parse(data).ok()?;
+    wasm::imports_from(image.wasm()?, exports, name)
 }
 
 /// What an importer (`data`, an ELF or Mach-O image) imports of the image
@@ -447,7 +480,8 @@ pub fn imports_of(data: &[u8], name: Option<&[u8]>) -> Option<Vec<Vec<u8>>> {
 /// - `visibility`: the rest of its exports, those `imports` (if given)
 ///   don't name (`-fvisibility=hidden`, a version script, or an exported
 ///   symbols list); for a Mach-O executable, which exports its global
-///   symbols by default, all of them unless given.
+///   symbols by default, all of them unless given; for a WebAssembly
+///   module, with the functions kept for them alone.
 pub fn recommend(
     exports: &Exports<'_>,
     imports: Option<&Imports>,
@@ -515,7 +549,19 @@ pub fn recommend(
             .iter()
             .filter(|e| !e.vague && imports.is_none_or(|i| !imported(i, e)))
             .collect();
-        let saving: u64 = hidable.iter().map(|e| e.table).sum();
+        // (And what a WebAssembly module's linker would drop with them.)
+        let mut examples = examples(&hidable, &|e| e.table);
+        let kept = exports.calls.as_ref().map(|c| c.kept_for(&hidable));
+        let dropped = kept.as_ref().map_or(0, Vec::len);
+        if let Some(kept) = kept {
+            let mut sizes: rustc_hash::FxHashMap<String, u64> = examples.into_iter().collect();
+            for (function, size) in kept {
+                *sizes.entry(name(&function)).or_default() += size;
+            }
+            examples = sizes.into_iter().collect();
+        }
+        examples.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let saving: u64 = examples.iter().map(|e| e.1).sum();
         if saving >= MIN_SAVING {
             let by = |i: &Imports| match i.importers {
                 0 => "any importer (none of those given loads it)".to_string(),
@@ -531,6 +577,16 @@ pub fn recommend(
                     "stop exporting what isn't imported (its __declspec(dllexport), or its .def file's EXPORTS entry): {} exports aren't imported by {}",
                     hidable.len(),
                     by(i)
+                )),
+                (Exporter::Wasm, Some(i)) => Some(format!(
+                    "stop exporting what isn't imported (wasm-ld's --export and --export-dynamic, or export_name attributes; in Rust, #[no_mangle]), if its host doesn't use it either, which no file shows: {} exports aren't imported by {}{}",
+                    hidable.len(),
+                    by(i),
+                    match dropped {
+                        0 => String::new(),
+                        1 => ", and 1 function is there for them alone".to_string(),
+                        n => format!(", and {n} functions are there for them alone"),
+                    }
                 )),
                 (Exporter::ElfShared, Some(i)) => Some(format!(
                     "compile with -fvisibility=hidden, marking what's imported visible (or link with a version script exporting only it): {} exported symbols aren't imported by {}",
@@ -550,7 +606,7 @@ pub fn recommend(
                     kind: "visibility",
                     advice,
                     saving,
-                    examples: examples(&hidable, &|e| e.table),
+                    examples,
                 });
             }
         }

@@ -922,6 +922,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-size",
  "turbonop-wasm",
+ "turbonop-wasm-isa",
  "turbonop-xref",
 ]
 

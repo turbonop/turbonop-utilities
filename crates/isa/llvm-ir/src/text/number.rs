@@ -301,10 +301,30 @@ fn decimal(format: &Format, bits: Bits, precision: u32) -> Option<String> {
     ))
 }
 
-/// The six digits, and the power of ten of the first, nearest `m * 2^k`, if
-/// `m * 2^k` is the value nearest them. (`boundary`: the next lower value is
-/// half as far as the next higher.)
+/// How many decimal digits of `m * 2^k` LLVM rounds to six, if it doesn't
+/// round all: `power` is the first's power of ten. (It first divides by a
+/// power of ten that leaves at least 20 bits, dropping the remainder.)
+fn digits_kept(m: u128, k: i32, power: i32) -> Option<i32> {
+    let zeros = m.trailing_zeros();
+    let (m, k) = (m >> zeros, k + zeros.cast_signed());
+    let half = |shift: u32| u64::try_from(m >> shift & u128::from(u64::MAX)).unwrap_or(0);
+    let mut n = Natural::from_words(&[half(0), half(64)]);
+    // An integer, by a power of ten: `m * 5^-k`, `10^-k` times as large.
+    let below = (-k).max(0);
+    for _ in 0..below / 13 {
+        n.multiply(5u32.pow(13));
+    }
+    n.multiply(5u32.pow((below % 13).unsigned_abs()));
+    let bits = i32::try_from(n.bit_length()).ok()? + k.max(0);
+    let dropped = (bits - 20).max(0) * 59 / 196;
+    (dropped > 0).then_some(power + 1 + below - dropped)
+}
+
+/// The six digits, and the power of ten of the first, that LLVM rounds
+/// `m * 2^k` to, if `m * 2^k` is the value nearest them. (`boundary`: the
+/// next lower value is half as far as the next higher.)
 fn six_digits(m: u128, k: i32, boundary: bool) -> Option<(u32, i32)> {
+    let significand = m;
     let half = |shift: u32| u64::try_from(m >> shift & u128::from(u64::MAX)).unwrap_or(0);
     let m = Natural::from_words(&[half(0), half(64)]);
     // log10(2), in 2^-32ths: near enough to be one off at most.
@@ -341,7 +361,10 @@ fn six_digits(m: u128, k: i32, boundary: bool) -> Option<(u32, i32)> {
                 q = candidate;
             }
         }
-        if n.distance(&d.times(q)).times(2).compare(&d) != Ordering::Less {
+        // (LLVM may have no seventh digit to round by.)
+        if n.distance(&d.times(q)).times(2).compare(&d) != Ordering::Less
+            && digits_kept(significand, k, power).is_none_or(|digits| digits > 6)
+        {
             q += 1;
         }
         let digits = d.times(q);
@@ -405,6 +428,11 @@ mod tests {
         let single = |v: f32| float(&Type::Float, &[u64::from(v.to_bits())]).unwrap();
         assert_eq!(single(0.1), "1.000000e-01");
         assert_eq!(single(16_777_216.0), "f0x4B800000");
+        // Those LLVM cuts to 999999 before it rounds, and one it doesn't.
+        assert_eq!(single(0.01), "f0x3C23D70A");
+        assert_eq!(single(0.0001), "f0x38D1B717");
+        assert_eq!(single(0.001), "1.000000e-03");
+        assert_eq!(float(&Type::Half, &[0x211F]).unwrap(), "1.000210e-02");
         assert_eq!(float(&Type::Half, &[0x3C00]).unwrap(), "1.000000e+00");
         assert_eq!(float(&Type::BFloat, &[0x3F80]).unwrap(), "1.000000e+00");
         assert_eq!(
@@ -433,9 +461,12 @@ mod tests {
             for m in [0, 1, 0x8_0000_0000_0000, 0xF_FFFF_FFFF_FFFF] {
                 let v = f64::from_bits(e << 52 | m);
                 let s = format!("{v:.5e}");
+                let is_rounded_up = format!("{v:.30e}")[..7] != s[..7];
                 let expected = (s.parse::<f64>() == Ok(v)).then_some(());
                 let ours = decimal(&ieee(53, 11), [v.to_bits(), 0], 53);
-                assert_eq!(ours.as_ref().map(|_| ()), expected, "{v:e}");
+                if ours.is_some() || !is_rounded_up {
+                    assert_eq!(ours.as_ref().map(|_| ()), expected, "{v:e}");
+                }
                 if let Some(ours) = ours {
                     assert_eq!(ours.parse::<f64>(), Ok(v));
                 }

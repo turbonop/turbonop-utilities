@@ -26,6 +26,15 @@
 //! modules is llvm-dis's (LLVM 24), every line of it, but for what
 //! [`text`] says it leaves out; and that damaged ones' ends.
 //!
+//! By hand (`llvm_test_inputs` there, 2026-12-24): the same of LLVM's own
+//! test inputs, all of `llvm/test`'s Assembler, Bitcode, DebugInfo, Feature,
+//! Linker, LTO, ThinLTO, and Verifier directories, and some of Transforms'
+//! and CodeGen's, @COUNT@ modules, after LLVM's upgrade of old ones
+//! (llvm-dis's text, assembled again). All are alike but one, where LLVM
+//! renames a block called `phi.constexpr`, a name its reader keeps for
+//! itself. The text of old bitcode as it is, not upgraded, is checked only
+//! by eye: llvm-dis can't write it.
+//!
 //! # Provenance
 //!
 //! The text is written as `AsmWriter.cpp` and `Attributes.cpp` write it,

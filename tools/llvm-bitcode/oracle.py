@@ -23,6 +23,8 @@ BITCODE = [
     "every.bc",
     "embed-darwin.bc",
 ]
+# Those of text: the IR only.
+TEXT = ["rare.bc"]
 # Files with more than one module, and other bitstreams: the dump only
 # (llvm-dis writes one module).
 MULTI = ["multi.bc", "warn.dia", "embed.opt.bitstream"]
@@ -51,7 +53,7 @@ def write(path: Path, text: str) -> None:
 def main() -> int:
     bin_dir = Path(sys.argv[1])
     out = Path(sys.argv[2])
-    for name in BITCODE:
+    for name in BITCODE + TEXT:
         subprocess.run(
             [str(bin_dir / "llvm-dis.exe"), name, "-o", name + ".ll"],
             cwd=out,

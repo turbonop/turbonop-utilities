@@ -5,7 +5,7 @@ use turbonop_llvm_bitcode::tables::*;
 use turbonop_llvm_module::MetadataNode;
 
 use super::Writer;
-use super::attribute::sign_rotated;
+use super::attribute::{sign_rotated, zigzag};
 use super::metadata::*;
 use super::names;
 
@@ -444,7 +444,7 @@ impl Writer<'_, '_, '_> {
                     } else {
                         self.bound_field("count", node(1));
                     }
-                    self.signed_field("lowerBound", sign_rotated(at(2)));
+                    self.signed_field("lowerBound", zigzag(at(2)));
                 }
                 _ => {
                     for (i, name) in ["count", "lowerBound", "upperBound", "stride"]
@@ -549,9 +549,9 @@ impl Writer<'_, '_, '_> {
             self.out.push(&super::number::wide_integer(&words, width));
         } else if unsigned {
             self.out
-                .format(format_args!("{}", sign_rotated(at(1)).cast_unsigned()));
+                .format(format_args!("{}", zigzag(at(1)).cast_unsigned()));
         } else {
-            self.out.format(format_args!("{}", sign_rotated(at(1))));
+            self.out.format(format_args!("{}", zigzag(at(1))));
         }
         if unsigned {
             self.bool_field("isUnsigned", true, None);

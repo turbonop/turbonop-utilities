@@ -393,6 +393,14 @@ pub(super) fn sign_rotated(v: u64) -> i64 {
     }
 }
 
+/// A value of a debug information record that has its sign in its low bit,
+/// a negative one's bits inverted: -1 is 1. (A [`sign_rotated`] one is
+/// negated: -1 is 3.)
+pub(super) fn zigzag(v: u64) -> i64 {
+    let half = (v >> 1).cast_signed();
+    if v & 1 == 0 { half } else { !half }
+}
+
 /// `v` as a signed integer of `width` bits, in decimal, `true` or `false`
 /// for one bit.
 pub(super) fn plain_integer(v: u64, width: u32) -> alloc::string::String {
@@ -400,4 +408,18 @@ pub(super) fn plain_integer(v: u64, width: u32) -> alloc::string::String {
         return alloc::string::String::from(if v & 1 != 0 { "true" } else { "false" });
     }
     alloc::format!("{}", integer(v, width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sign_rotated, zigzag};
+
+    #[test]
+    fn signs() {
+        // (As bitcode from before LLVM 11 has an enumerator's value.)
+        assert_eq!([0, 1, 2, 3].map(zigzag), [0, -1, 1, -2]);
+        assert_eq!(zigzag(u64::MAX), i64::MIN);
+        assert_eq!(zigzag(u64::MAX - 1), i64::MAX);
+        assert_eq!([0, 1, 2, 3].map(sign_rotated), [0, i64::MIN, 1, -1]);
+    }
 }

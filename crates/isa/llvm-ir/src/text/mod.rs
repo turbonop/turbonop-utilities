@@ -8,7 +8,7 @@
 //! it, so [`ModuleText::new`] walks the module once.
 //!
 //! What it leaves out of llvm-dis's text: the comments LLVM adds to some
-//! NVVM intrinsics' arguments, to `gc.relocate`, and to an `llvm.*`
+//! intrinsics' arguments (`/* nan */ i32 3`), to `gc.relocate`, and to an `llvm.*`
 //! function it doesn't know (`; Unknown intrinsic`), use-list orders
 //! (`uselistorder`, which llvm-dis writes only when asked), and ThinLTO
 //! summaries (`^0 = ...`). Old bitcode is written as it is: LLVM's reader
@@ -232,7 +232,7 @@ impl<'a, 'd> ModuleText<'a, 'd> {
             text.number_attributes();
             text.numbering = Numbering::new(&text);
         }
-        text.find_structures();
+        text.find_structures(style == Style::Assembly);
         Some(text)
     }
 

@@ -1065,6 +1065,11 @@ llvm-bitcode/multi.bc groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/multi.bc compilands 17 0x0 0x0 5ea72c98a2e04f85
 llvm-bitcode/multi.bc pieces 454 0x4a60 0x4a60 3fea6ea595939e81
 llvm-bitcode/multi.bc symbols 454 0x4a60 0x4a60 ee48ddcb7ad0020e
+llvm-bitcode/rare.bc sections 15 0xd90 0xd90 762e50709c5fe488
+llvm-bitcode/rare.bc groups 0 0x0 0x0 cbf29ce484222325
+llvm-bitcode/rare.bc compilands 15 0x0 0x0 26405f86f6c12907
+llvm-bitcode/rare.bc pieces 62 0xd90 0xd90 a9602d6a90780c8d
+llvm-bitcode/rare.bc symbols 62 0xd90 0xd90 ce8f8a0ec7a682bc
 llvm-bitcode/shapes-linux.bc sections 18 0x4410 0x4410 8f5d840ad038c38f
 llvm-bitcode/shapes-linux.bc groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/shapes-linux.bc compilands 18 0x0 0x0 04f0fffd3b45d7a0

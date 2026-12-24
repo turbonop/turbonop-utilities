@@ -4,12 +4,15 @@
 use alloc::vec::Vec;
 use std::collections::HashSet;
 
+use turbonop_llvm_bitcode::bitstream::low32;
+use turbonop_llvm_bitcode::tables::*;
 use turbonop_llvm_module::types::llvm_name;
 use turbonop_llvm_module::{
-    AliasKind, Attribute, Constant, ConstantKind, FunctionBody, MetadataNode, Module, Opcode,
-    Operand, Type, ValueRef,
+    AliasKind, Attribute, Constant, ConstantKind, FunctionBody, FunctionRecords, MetadataNode,
+    Module, Opcode, Operand, Record, Type, ValueRef,
 };
 
+use super::instruction::Details;
 use super::metadata::node_operands;
 use super::{ModuleText, Writer};
 
@@ -156,6 +159,8 @@ impl<'t> Writer<'t, '_, '_> {
 /// (`TypeFinder`).
 struct Finder<'a, 'd> {
     module: &'a Module<'d>,
+    /// The bitstream, to read functions' debug records of.
+    stream: Option<&'a [u8]>,
     types: HashSet<u32>,
     /// Constants met: the body (none for the module's), and value ID.
     constants: HashSet<(Option<usize>, u32)>,
@@ -166,8 +171,11 @@ struct Finder<'a, 'd> {
 
 impl ModuleText<'_, '_> {
     /// Finds and numbers the structures.
-    pub(super) fn find_structures(&mut self) {
+    /// Finds [`structures`](ModuleText::structures); those only debug
+    /// records name too, if `with_records`, which takes reading them.
+    pub(super) fn find_structures(&mut self, with_records: bool) {
         let mut f = Finder {
+            stream: with_records.then_some(self.stream),
             module: self.module,
             types: HashSet::new(),
             constants: HashSet::new(),
@@ -235,6 +243,9 @@ impl Finder<'_, '_> {
         for (i, _, node) in &body.instruction_attachments {
             attachments.entry(*i).or_default().push(*node);
         }
+        let records = self.stream.map(|s| m.function_records(s, body));
+        let records = records.unwrap_or_default();
+        let details = Details::new(m, body, &records);
         for (index, i) in (0u32..).zip(&body.instructions) {
             if let Some(t) = i.ty {
                 self.ty(scope, t);
@@ -267,6 +278,49 @@ impl Finder<'_, '_> {
             for node in attachments.get(&index).into_iter().flatten() {
                 self.node(scope, *node);
             }
+            for r in details.debug_records(index) {
+                self.debug_record(scope, &records, r);
+            }
+        }
+    }
+
+    /// The values debug record `r` says a variable is in.
+    fn debug_record(&mut self, scope: Option<usize>, records: &FunctionRecords, r: &Record) {
+        let ops = records.ops(r);
+        let at = |i: usize| low32(ops.get(i).copied().unwrap_or(0));
+        match r.code {
+            FUNC_CODE_DEBUG_RECORD_LABEL => {}
+            FUNC_CODE_DEBUG_RECORD_VALUE_SIMPLE => {
+                let v = if self.module.version >= 1 {
+                    r.next.wrapping_sub(at(3))
+                } else {
+                    at(3)
+                };
+                self.value(scope, v);
+            }
+            FUNC_CODE_DEBUG_RECORD_ASSIGN => {
+                self.location(scope, at(3));
+                self.location(scope, at(6));
+            }
+            _ => self.location(scope, at(3)),
+        }
+    }
+
+    /// The value metadata `id` is, or the values it lists.
+    fn location(&mut self, scope: Option<usize>, id: u32) {
+        let m = self.module;
+        let node = match (id as usize).checked_sub(m.metadata.nodes.len()) {
+            None => m.metadata.get(id),
+            Some(i) => self.body_of(scope).and_then(|b| b.metadata.get(i)),
+        };
+        match node {
+            Some(MetadataNode::Value { value, .. }) => self.value(scope, *value),
+            Some(MetadataNode::Node { code, ops }) if *code == METADATA_ARG_LIST => {
+                for id in ops.clone() {
+                    self.metadata(scope, low32(id));
+                }
+            }
+            _ => {}
         }
     }
 
@@ -276,34 +330,38 @@ impl Finder<'_, '_> {
 
     fn ty(&mut self, scope: Option<usize>, id: u32) {
         let m = self.module;
+        // (A type the reader made, of the module's, isn't one of them.)
         let mut made = HashSet::new();
-        let mut stack = alloc::vec![id];
-        while let Some(id) = stack.pop() {
-            let t = if let Some(i) = (id as usize).checked_sub(m.types.len()) {
-                // A type the reader made, of the module's.
-                if !made.insert(id) {
-                    continue;
-                }
-                scope
-                    .and_then(|s| m.bodies.get(s))
-                    .and_then(|b| b.extra_types.get(i))
+        let mut is_new = |types: &mut HashSet<u32>, id: u32| {
+            if (id as usize) < m.types.len() {
+                types.insert(id)
             } else {
-                if !self.types.insert(id) {
-                    continue;
-                }
-                m.types.get(id)
+                made.insert(id)
+            }
+        };
+        let mut stack = Vec::new();
+        if is_new(&mut self.types, id) {
+            stack.push(id);
+        }
+        let mut within = Vec::new();
+        while let Some(id) = stack.pop() {
+            let t = match (id as usize).checked_sub(m.types.len()) {
+                None => m.types.get(id),
+                Some(i) => scope
+                    .and_then(|s| m.bodies.get(s))
+                    .and_then(|b| b.extra_types.get(i)),
             };
             let Some(t) = t else { continue };
             if matches!(t, Type::Struct { name: Some(_), .. }) {
                 self.found.push(id);
             }
-            let before = stack.len();
-            contained(t, |e| {
-                if e as usize >= m.types.len() || !self.types.contains(&e) {
+            contained(t, |e| within.push(e));
+            // (A type it contains more than once is in its last place.)
+            while let Some(e) = within.pop() {
+                if is_new(&mut self.types, e) {
                     stack.push(e);
                 }
-            });
-            stack[before..].reverse();
+            }
         }
     }
 

@@ -797,9 +797,10 @@ answers of a bitcode file. What's left:
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer
   has expanded into instructions, intrinsics' new signatures and
-  attributes) isn't applied. Over LLVM's own test inputs (bitcode from
-  3.2 on: `llvm_test_inputs` in the crate's tests, run by hand), those
-  are the only differences from llvm-dis.
+  attributes) isn't applied, so an old file's text isn't llvm-dis's, and
+  is checked against it only by eye. Once LLVM has upgraded them, its own
+  test inputs' text is the same (`llvm_test_inputs` in turbonop-llvm-ir's
+  tests, run by hand; its Evidence section has the counts).
 - **The module hash.** `MODULE_CODE_HASH` is read, not checked
   (llvm-bcanalyzer's `--check-hash`: SHA-1 of the string table and the
   module block).

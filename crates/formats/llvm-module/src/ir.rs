@@ -197,6 +197,16 @@ fn alignment(e: u64) -> Option<u64> {
         .then(|| 1u64.wrapping_shl(low32(e - 1)))
 }
 
+/// Module-level inline assembly, assembled for one target.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssemblyFragment {
+    /// What it's assembled for, where it isn't the module's target: names
+    /// (`target_features`, `target_cpu`) and values.
+    pub properties: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Its text: every line ends with a newline.
+    pub text: Vec<u8>,
+}
+
 /// A comdat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comdat<'d> {
@@ -588,7 +598,7 @@ pub struct Module<'d> {
     /// The source file's name.
     pub source_filename: Vec<u8>,
     /// Module-level inline assembly.
-    pub asm: Vec<u8>,
+    pub asm: Vec<AssemblyFragment>,
     /// Section names (globals' `section` indexes them).
     pub section_names: Vec<Vec<u8>>,
     /// Garbage collector names.
@@ -848,6 +858,8 @@ struct ModuleReader<'a, 'd> {
     strtab: &'d [u8],
     m: &'a mut Module<'d>,
     pending: Pending,
+    /// What the next module-level assembly is assembled for.
+    assembly_properties: Vec<(Vec<u8>, Vec<u8>)>,
     /// Whether types are typed pointers (old bitcode).
     typed_pointers: bool,
     /// The types' IDs, for interning (made when first needed).
@@ -878,6 +890,7 @@ fn read_module<'d>(
             width: c.abbrev_width(),
             info: Arc::clone(c.block_info()),
         },
+        assembly_properties: Vec::new(),
         typed_pointers: false,
         type_index: None,
     };
@@ -1120,6 +1133,20 @@ impl<'d> ModuleReader<'_, 'd> {
         )
     }
 
+    /// Adds module-level assembly: to the fragment before, if it's for the
+    /// same target.
+    fn assembly(&mut self, mut text: Vec<u8>, properties: Vec<(Vec<u8>, Vec<u8>)>) {
+        match text.last() {
+            None => return,
+            Some(b'\n') => {}
+            Some(_) => text.push(b'\n'),
+        }
+        match self.m.asm.last_mut() {
+            Some(last) if last.properties == properties => last.text.extend(text),
+            _ => self.m.asm.push(AssemblyFragment { properties, text }),
+        }
+    }
+
     fn strtab_slice(&self, off: u64, size: u64) -> Option<Name<'d>> {
         let len = self.strtab.len() as u64;
         (off <= len && size <= len - off)
@@ -1156,11 +1183,17 @@ impl<'d> ModuleReader<'_, 'd> {
             MODULE_CODE_VERSION => self.m.version = op(0),
             MODULE_CODE_TRIPLE => self.m.triple = chars(ops),
             MODULE_CODE_DATALAYOUT => self.m.datalayout = chars(ops),
-            MODULE_CODE_ASM => {
-                if !self.m.asm.is_empty() {
-                    self.m.asm.push(b'\n');
+            MODULE_CODE_ASM_PROPERTY => {
+                let property = chars(ops);
+                let mut parts = property.splitn(2, |&c| c == 0);
+                if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+                    self.assembly_properties
+                        .push((name.to_vec(), value.to_vec()));
                 }
-                self.m.asm.extend(chars(ops));
+            }
+            MODULE_CODE_ASM => {
+                let properties = core::mem::take(&mut self.assembly_properties);
+                self.assembly(chars(ops), properties);
             }
             MODULE_CODE_SECTIONNAME => self.m.section_names.push(chars(ops)),
             MODULE_CODE_DEPLIB => self.m.dependent_libraries.push(chars(ops)),

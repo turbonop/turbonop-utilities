@@ -192,7 +192,7 @@ impl<'d> Writer<'_, '_, 'd> {
                 let field = after(self.module(), ops, 0, 0);
                 self.atomic(field(0), field(1));
             }
-            Opcode::Alloca => self.alloca(i.named_type, operands, ops),
+            Opcode::Alloca => self.alloca(i.ty, i.named_type, operands, ops),
             Opcode::Ret if operands.is_empty() => self.out.push("ret void"),
             Opcode::Br => {
                 self.out.push("br ");
@@ -675,7 +675,15 @@ impl<'d> Writer<'_, '_, 'd> {
         ));
     }
 
-    fn alloca(&mut self, named: Option<u32>, operands: &[Operand], ops: &[u64]) {
+    /// The address space of pointer type `ty`.
+    fn address_space(&self, ty: Option<u32>) -> Option<u32> {
+        match self.find_type(ty?)? {
+            Type::Pointer { address_space, .. } => Some(*address_space),
+            _ => None,
+        }
+    }
+
+    fn alloca(&mut self, ty: Option<u32>, named: Option<u32>, operands: &[Operand], ops: &[u64]) {
         let field = |i: usize| ops.get(i).copied().unwrap_or(0);
         let packed = field(3);
         self.out.push("alloca ");
@@ -704,8 +712,9 @@ impl<'d> Writer<'_, '_, 'd> {
         }
         // The alignment's low five bits, and three more.
         self.aligned(packed & 0x1F | (packed >> 8 & 7) << 5);
-        if ops.len() == 5 && field(4) != 0 {
-            self.out.format(format_args!(", addrspace({})", field(4)));
+        // (The pointer's: the record has it only if it isn't the layout's.)
+        if let Some(space) = self.address_space(ty).filter(|&s| s != 0) {
+            self.out.format(format_args!(", addrspace({space})"));
         }
     }
 

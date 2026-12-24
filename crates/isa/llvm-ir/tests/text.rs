@@ -85,6 +85,7 @@ fn a_modules_text_is_llvm_diss() {
     for name in [
         "kinds.bc",
         "every.bc",
+        "rare.bc",
         "shapes-linux.bc",
         "shapes-windows.bc",
         "kinds-thin.bc",
@@ -110,8 +111,11 @@ fn a_modules_text_is_llvm_diss() {
 }
 
 /// The text of every `.ll` and `.bc` file under `$TURBONOP_LLVM_BITCODE`
-/// (LLVM's own test inputs, which can't be committed here), as bitcode that
-/// `$TURBONOP_LLVM_BIN`'s llvm-as makes, against its llvm-dis's. Run by hand:
+/// (LLVM's own test inputs, which can't be committed here) against that of
+/// `$TURBONOP_LLVM_BIN`'s llvm-dis. LLVM's reader rewrites old bitcode as it
+/// reads it, which ours doesn't: so what's compared is the bitcode llvm-as
+/// makes of llvm-dis's text of a file, which has nothing left to rewrite.
+/// Run by hand:
 ///
 /// ```text
 /// TURBONOP_LLVM_BITCODE=<llvm-project>/llvm/test/Assembler
@@ -148,6 +152,7 @@ fn llvm_test_inputs() {
     let compare = |thread: usize| {
         let name = format!("{}/input{thread}.bc", env!("CARGO_TARGET_TMPDIR"));
         let temporary = PathBuf::from(name);
+        let source = temporary.with_extension("ll");
         while let Some(p) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
             let data = if p.extension().is_some_and(|x| x == "ll") {
                 run("llvm-as", p)
@@ -155,6 +160,16 @@ fn llvm_test_inputs() {
                 std::fs::read(p).ok()
             };
             let Some(data) = data else { continue };
+            std::fs::write(&temporary, &data).unwrap();
+            // (Read whatever it is, old or damaged, without a panic.)
+            let _ = std::hint::black_box(written(&data));
+            let Some(theirs) = run("llvm-dis", &temporary) else {
+                continue;
+            };
+            std::fs::write(&source, &theirs).unwrap();
+            let Some(data) = run("llvm-as", &source) else {
+                continue;
+            };
             std::fs::write(&temporary, &data).unwrap();
             let Some(theirs) = run("llvm-dis", &temporary) else {
                 continue;
@@ -166,6 +181,7 @@ fn llvm_test_inputs() {
             }
         }
         let _ = std::fs::remove_file(&temporary);
+        let _ = std::fs::remove_file(&source);
     };
     std::thread::scope(|s| {
         let compare = &compare;
@@ -177,19 +193,57 @@ fn llvm_test_inputs() {
     println!("{alike} of {compared} the same");
 }
 
-/// How the text of bitcode `data` differs from llvm-dis's, `theirs`.
+/// The text of `data`'s first module, or what's wrong with it.
+fn written(data: &[u8]) -> String {
+    let bitcode = match Bitcode::parse(data) {
+        Ok(b) => b,
+        Err(e) => return e.to_string(),
+    };
+    let mut out = String::new();
+    if let Some(text) = ModuleText::new(&bitcode, 0, Style::Assembly) {
+        text.write("input.bc", &mut |s| out.push_str(s));
+    }
+    out
+}
+
+/// llvm-dis's `text` without the comments it adds of what it knows of
+/// intrinsics (see [`turbonop_llvm_ir::text`]).
+fn without_comments(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines().filter(|l| *l != "; Unknown intrinsic") {
+        let mut rest = match line.find("@llvm.experimental.gc.relocate") {
+            Some(_) => line.split(" ; (").next().unwrap_or(line),
+            None => line,
+        };
+        while line.contains("@llvm.")
+            && let Some((before, after)) = rest.split_once("/* ")
+            && let Some((_, after)) = after.split_once(" */ ")
+        {
+            out += before;
+            rest = after;
+        }
+        out += rest;
+        out.push('\n');
+    }
+    out
+}
+
+/// How the text of bitcode `data` differs from llvm-dis's, `theirs`, but for
+/// the comments LLVM adds.
 fn first_difference(data: &[u8], theirs: &[u8]) -> Option<String> {
     let theirs = String::from_utf8_lossy(theirs).replace("\r\n", "\n");
     let end = theirs.find("\n^0 = ").unwrap_or(theirs.len());
-    let theirs = with_attributes_in_place(theirs[..end].trim_end());
+    let theirs = without_comments(theirs[..end].trim_end());
+    let theirs = with_attributes_in_place(&theirs);
     // (Its name is the path's, whatever that is.)
-    let theirs = theirs.split_once('\n').map_or("", |(_, rest)| rest);
-    let ours = match Bitcode::parse(data) {
-        Ok(_) => text(data, "input.bc", Style::Assembly),
-        Err(e) => e.to_string(),
-    };
+    let mut theirs = theirs.split_once('\n').map_or("", |(_, rest)| rest);
+    let ours = written(data);
     let ours = with_attributes_in_place(&ours);
     let ours = ours.split_once('\n').map_or("", |(_, rest)| rest);
+    // (llvm-dis gives a module that names no source file its own input's.)
+    if !ours.starts_with("source_filename") && theirs.starts_with("source_filename") {
+        theirs = theirs.split_once('\n').map_or("", |(_, rest)| rest);
+    }
     let (count, _) = differences(ours, theirs);
     if count == 0 {
         return None;

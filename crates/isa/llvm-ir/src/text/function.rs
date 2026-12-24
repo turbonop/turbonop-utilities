@@ -198,6 +198,8 @@ impl<'d> Writer<'_, '_, 'd> {
     /// A calling convention other than C's.
     pub(super) fn calling_convention(&mut self, convention: u32) {
         match names::calling_convention(u64::from(convention)) {
+            // (LLVM writes a space after these two's, and one more.)
+            Some(n @ ("avr_intrcc" | "avr_signalcc")) => self.out.format(format_args!("{n} ")),
             Some(n) => self.out.push(n),
             None => self.out.format(format_args!("cc{convention}")),
         }

@@ -188,6 +188,36 @@ impl<'t> Writer<'t, '_, '_> {
         self.out.push(if vector { ">" } else { "]" });
     }
 
+    /// Whether value `v` is an integer or a floating-point number.
+    fn is_number(&self, v: u32) -> bool {
+        self.constant_of(v).is_some_and(|c| {
+            matches!(
+                c.kind,
+                ConstantKind::Integer(_)
+                    | ConstantKind::WideInteger(_)
+                    | ConstantKind::Byte(_)
+                    | ConstantKind::WideByte(_)
+                    | ConstantKind::Float(_)
+            )
+        })
+    }
+
+    /// The number a shuffle of vector `v` by `mask` has in every element:
+    /// how a scalable vector says it, its first element's shuffled to all.
+    fn splatted(&self, v: u32, mask: u32) -> Option<u32> {
+        let kind = |v: u32| self.constant_of(v).map(|c| &c.kind);
+        let is_zero =
+            |v: u32| matches!(kind(v), Some(ConstantKind::Null | ConstantKind::Integer(0)));
+        match kind(v)? {
+            ConstantKind::InsertElement([_, element, index])
+                if is_zero(mask) && is_zero(*index) && self.is_number(*element) =>
+            {
+                Some(*element)
+            }
+            _ => None,
+        }
+    }
+
     fn aggregate(&mut self, ty: u32, elements: &[u32]) {
         let (open, close) = match self.find_type(ty) {
             Some(Type::Struct { packed, .. }) => match (packed, elements.is_empty()) {
@@ -199,16 +229,7 @@ impl<'t> Writer<'t, '_, '_> {
             Some(Type::Vector { .. }) => {
                 if let Some(&first) = elements.first()
                     && elements.iter().all(|&e| e == first)
-                    && self.constant_of(first).is_some_and(|c| {
-                        matches!(
-                            c.kind,
-                            ConstantKind::Integer(_)
-                                | ConstantKind::WideInteger(_)
-                                | ConstantKind::Byte(_)
-                                | ConstantKind::WideByte(_)
-                                | ConstantKind::Float(_)
-                        )
-                    })
+                    && self.is_number(first)
                 {
                     self.out.push("splat (");
                     self.typed_value(first);
@@ -303,6 +324,12 @@ impl<'t> Writer<'t, '_, '_> {
             K::InsertElement(v) => {
                 self.out.push("insertelement (");
                 self.list(v, ", ", |w, &v| w.typed_value(v));
+            }
+            K::ShuffleVector([a, _, mask]) if self.splatted(*a, *mask).is_some() => {
+                self.out.push("splat (");
+                if let Some(v) = self.splatted(*a, *mask) {
+                    self.typed_value(v);
+                }
             }
             K::ShuffleVector([a, b, mask]) => {
                 self.out.push("shufflevector (");

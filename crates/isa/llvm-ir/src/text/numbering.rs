@@ -126,6 +126,8 @@ pub(super) struct Numbering {
     numbers: HashMap<Node, u32>,
     /// The nodes, in the order of their numbers.
     pub(super) order: Vec<Node>,
+    /// The numbers of functions' locations that others' can be the same as.
+    of_all: HashMap<Location, u32>,
     /// Each body's instructions' locations.
     locations: Vec<Locations>,
     /// How many nodes the module's own metadata has: the IDs after are
@@ -202,6 +204,17 @@ impl Numbering {
         }
     }
 
+    /// The location a function's node `key` is, if another function's can be
+    /// the same: it isn't distinct, and names only the module's nodes.
+    fn location_of_all(&self, key: Node, code: u32, ops: &[u64]) -> Option<Location> {
+        key.0.filter(|_| code == METADATA_LOCATION)?;
+        let location: Location = core::array::from_fn(|i| ops.get(i).copied().unwrap_or(0));
+        let shared = self.shared as u64;
+        // (Its scope's ID, and one more than that of where it's inlined.)
+        let is_shared = location[0] == 0 && location[3] < shared && location[4] <= shared;
+        is_shared.then_some(location)
+    }
+
     fn visit_all(&mut self, m: &Module<'_>, body: Option<usize>, nodes: &[u32]) {
         for &id in nodes {
             self.visit(m, body, id);
@@ -223,8 +236,19 @@ impl Numbering {
             if matches!(code, METADATA_EXPRESSION | METADATA_ARG_LIST) {
                 continue;
             }
-            stack.extend(node_operands(code, ops).into_iter().rev());
-            self.numbers.insert(key, low32(self.order.len() as u64));
+            let next = low32(self.order.len() as u64);
+            // One location in two functions is one node.
+            let location = self.location_of_all(key, code, ops);
+            let operands = node_operands(code, ops);
+            if let Some(location) = location {
+                let number = *self.of_all.entry(location).or_insert(next);
+                if number != next {
+                    self.numbers.insert(key, number);
+                    continue;
+                }
+            }
+            stack.extend(operands.into_iter().rev());
+            self.numbers.insert(key, next);
             self.order.push(key);
         }
     }

@@ -140,8 +140,22 @@ impl<'d> Writer<'_, '_, 'd> {
             }
         }
         if !m.asm.is_empty() {
-            self.out.push("\nmodule asm\n");
-            let mut asm = m.asm.as_slice();
+            self.out.push("\n");
+        }
+        for fragment in &m.asm {
+            self.out.push("module asm");
+            for (i, (name, value)) in fragment.properties.iter().enumerate() {
+                self.out.push(if i == 0 { "(" } else { ", " });
+                self.out.push(&alloc::string::String::from_utf8_lossy(name));
+                self.out.push(": ");
+                self.out.quoted(value);
+            }
+            self.out.push(if fragment.properties.is_empty() {
+                "\n"
+            } else {
+                ")\n"
+            });
+            let mut asm = fragment.text.as_slice();
             while !asm.is_empty() {
                 let end = asm.iter().position(|&c| c == b'\n');
                 let (line, rest) = match end {

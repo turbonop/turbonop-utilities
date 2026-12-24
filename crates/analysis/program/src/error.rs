@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use turbonop_program_model::pe::Unsupported;
+use turbonop_program_model::model::Unsupported;
 
 /// Why a program couldn't be opened or analyzed. Each names the file it is
 /// about; as text, it reads `path: what` (as the command line prints it).

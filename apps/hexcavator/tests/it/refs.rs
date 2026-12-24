@@ -1708,11 +1708,16 @@ fn linker_thunks() {
     }
 }
 
-/// A stripped PDB says where functions start and not where they end, nor
-/// which object each came from: what they refer to is still found.
+/// A stripped PDB says where functions start and not where they end, but
+/// what each object contributed; nor where the runtime's lists of initializers
+/// are, but its variables around them: what they refer to is still found.
 #[test]
 fn functions_without_sizes() {
     for image in ["frames-fp", "frames-fpo"] {
+        let init = ok(&["init"], &testdata(&format!("x86fpo/{image}.exe")));
+        for called in ["pre_c_initialization()", "pre_cpp_initialization()"] {
+            assert!(init.contains(called), "{image}: {called}: {init}");
+        }
         let v = summary(&[], &testdata(&format!("x86fpo/{image}.exe")));
         let (count, nodes) = (
             v["unreachableCount"].as_u64().unwrap(),

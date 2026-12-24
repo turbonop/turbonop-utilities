@@ -4,7 +4,7 @@
 use turbonop_advice::findings;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_program_model::{pe, symbols};
+use turbonop_program_model::{model, symbols};
 
 fn root() -> String {
     format!("{}/../../../testdata/sizebench", env!("CARGO_MANIFEST_DIR"))
@@ -29,7 +29,7 @@ fn duplicate_data_matches_sizebench() {
         let pdb_data = std::fs::read(format!("{bin}/{name}.pdb")).unwrap();
         let image = AnyImage::parse(&image_data).unwrap();
         let debug = DebugInfo::parse(&pdb_data).unwrap();
-        let model = pe::model(&image, &debug).unwrap();
+        let model = model::model(&image, &debug).unwrap();
         let syms = symbols::build(&image, &debug, &model).unwrap();
         // (Symbols name the debug information's modules.)
         let modules = debug.compilands().unwrap();

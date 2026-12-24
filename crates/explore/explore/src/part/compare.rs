@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use turbonop_program_model::Size;
+use turbonop_size::rust_builds;
 
 use super::{Build, Kind, Match, Missing, Place, Request, Response, Share, examine, last};
 use crate::size::Named;
@@ -308,8 +309,12 @@ fn named_of(all: &[Named]) -> Items {
 
 /// What differs between `old` and `new`. `files`: they are files' names, so
 /// that one elsewhere, if it is the only one with its file's name, is the
-/// same one.
-fn changes(mut old: Items, new: Items, files: bool) -> Changes {
+/// same one; and a Rust crate's, which have a build's hash in their names,
+/// are compared together.
+fn changes(mut old: Items, mut new: Items, files: bool) -> Changes {
+    if files {
+        pair_rust_builds(&mut old, &mut new);
+    }
     let mut out = Changes::default();
     let mut add = |name: String, was, kind, before: Option<Total>, after: Option<Total>| {
         let state = match (before, after) {
@@ -366,6 +371,26 @@ fn changes(mut old: Items, new: Items, files: bool) -> Changes {
         .sort_by(|a, b| (Reverse(moved(a)), &a.name).cmp(&(Reverse(moved(b)), &b.name)));
     out.changed_count = out.changed.len();
     out
+}
+
+/// Has the files a build's hash is in the name of, and that only one of `old`
+/// and `new` has, be one of their crate's in each.
+fn pair_rust_builds(old: &mut Items, new: &mut Items) {
+    let names = |all: &Items| -> Vec<String> { all.keys().map(|k| k.0.clone()).collect() };
+    let (before, after) = (names(old), names(new));
+    let pairs = rust_builds::paired(
+        before.iter().map(String::as_str),
+        after.iter().map(String::as_str),
+    );
+    for (name, any) in pairs {
+        for side in [&mut *old, &mut *new] {
+            if let Some(size) = side.remove(&(name.to_string(), None)) {
+                let one = side.entry((any.clone(), None)).or_default();
+                one.size += size.size;
+                one.copy_count += size.copy_count;
+            }
+        }
+    }
 }
 
 /// The names in `all` by their files' names (`None`: several have it).
@@ -433,6 +458,34 @@ mod tests {
         assert_eq!((found.changed_count, found.same_count), (4, 1));
         // (Of what are no files, a name is all there is.)
         assert_eq!(changes(items(&old), items(&new), false).changed_count, 7);
+    }
+
+    /// A Rust crate's objects of two builds, whose names are never the same.
+    #[test]
+    fn a_crates_objects_are_compared_together() {
+        let old = [
+            (
+                "shop-a4e97fb23164d66b.shop.36c822adaf339e28-cgu.0.rcgu.o",
+                10,
+            ),
+            (
+                "shop-a4e97fb23164d66b.shop.36c822adaf339e28-cgu.1.rcgu.o",
+                5,
+            ),
+        ];
+        let new = [(
+            "shop-b432f2583442b491.20wcsc6tfn85jvzdfanlh6ybu.1hp8xkl.rcgu.o",
+            16,
+        )];
+        let found = changes(items(&old), items(&new), true);
+        assert_eq!(found.changed_count, 1);
+        let one = &found.changed[0];
+        assert_eq!((&*one.name, one.state), ("shop-*.rcgu.o", State::Changed));
+        let of = |t: Option<Total>| t.map(|t| (t.size.vm, t.copy_count));
+        assert_eq!(
+            (of(one.before), of(one.after)),
+            (Some((15, 2)), Some((16, 1)))
+        );
     }
 
     /// Those of one name are counted together.

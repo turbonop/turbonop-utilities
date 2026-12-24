@@ -9,6 +9,7 @@ use turbonop_program_model::table::COLUMNS;
 use turbonop_query::Value;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::num;
 
 pub(crate) const ABOUT: &str = "\
 An image's symbols (from its PDB or DWARF), as a table to filter, group,
@@ -91,10 +92,15 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
 /// As an aligned table: numbers right, the rest left, then how many rows
 /// matched.
 fn table_text(out: &Response) -> String {
+    // (A line's number isn't how many of anything.)
+    let cell = |(value, column): (&Value, &String)| match value {
+        Value::Int(n) if column != "line" => num(n),
+        value => value.text().into_owned(),
+    };
     let cells: Vec<Vec<String>> = out
         .rows
         .iter()
-        .map(|r| r.iter().map(|v| v.text().into_owned()).collect())
+        .map(|r| r.iter().zip(&out.columns).map(cell).collect())
         .collect();
     let width = |i: usize| {
         cells
@@ -135,7 +141,7 @@ fn table_text(out: &Response) -> String {
     let _ = writeln!(
         text,
         "({} symbol{} match{})",
-        out.match_count,
+        num(out.match_count),
         if out.match_count == 1 { "" } else { "s" },
         if out.match_count == 1 { "es" } else { "" },
     );

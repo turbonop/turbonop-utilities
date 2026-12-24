@@ -93,7 +93,7 @@ fn answer(
         question,
     };
     let found = references::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, text)
 }
 
@@ -115,15 +115,13 @@ pub(crate) fn run_comparison(
         limit: args.limit()?,
     };
     let found = references::compare(session, &request)?;
-    for note in &found.notes {
-        crate::out::note(Some(note));
-    }
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, comparison)
 }
 
 /// `response` as text; of a summary, `only` what is unreachable.
 fn text(response: &Response, only: bool) -> String {
-    let inferred = response.note.is_some();
+    let inferred = !response.notes.is_empty();
     match &response.found {
         Found::Summary(s) => summary(s, inferred, only),
         Found::Of(r) => references_text(r),
@@ -171,7 +169,7 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
     let _ = writeln!(
         out,
         "{} functions and data, {} references, {} roots",
-        s.nodes, s.references, s.roots
+        s.node_count, s.reference_count, s.root_count
     );
     if let Some(why) = &s.unreachable_unknown {
         let _ = writeln!(out, "What is unreachable can't be known: {why}");
@@ -184,7 +182,7 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
         s.unreachable_size.unwrap_or(0),
         s.size
     );
-    let Some(kept) = s.kept.filter(|_| !inferred) else {
+    let Some(kept) = s.kept_sizes.filter(|_| !inferred) else {
         return;
     };
     let (code, data, comdat, unknown) = match s.linker {
@@ -211,8 +209,8 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
         (kept.code_not_comdat, code),
         (kept.data_not_comdat, data),
         (kept.referenced_by_those, "that those refer to"),
-        (kept.comdat, comdat),
-        (kept.unknown, unknown),
+        (kept.in_comdats, comdat),
+        (kept.not_known, unknown),
     ] {
         if bytes > 0 {
             let _ = writeln!(out, "  {bytes:>10} bytes {what}");
@@ -252,7 +250,7 @@ fn references_text(r: &References) -> String {
 fn why(w: &Why) -> String {
     let mut out = String::new();
     let name = &w.node.name;
-    if let Some(root) = &w.root {
+    if let Some(root) = &w.kept_by {
         let _ = writeln!(out, "{name}:");
         let _ = writeln!(out, "  {}  ({})", root.name, root.reason);
         for step in w.chain.iter().flatten() {
@@ -284,10 +282,12 @@ fn vtables(v: &Vtables) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} vtables; {} that no code refers to ({} bytes), largest first:",
-        v.vtables, v.without_code, v.without_code_size
+        "{}; {} that no code refers to ({} bytes), largest first:",
+        crate::out::counted(v.vtable_count, "vtable", "vtables"),
+        v.without_code_count,
+        v.without_code_size
     );
-    for t in &v.list {
+    for t in &v.without_code {
         let _ = writeln!(
             out,
             "  {:>8}  {}{}",
@@ -301,7 +301,7 @@ fn vtables(v: &Vtables) -> String {
         );
         referrers(&mut out, "              ", &t.referrers);
     }
-    crate::out::more(&mut out, v.list.len(), v.without_code);
+    crate::out::more(&mut out, v.without_code.len(), v.without_code_count);
     out
 }
 
@@ -310,10 +310,11 @@ fn identical(found: &Identical) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} groups of identical functions the linker didn't fold ({} bytes would be saved), largest saving first:",
-        found.groups, found.saving
+        "{} of identical functions the linker didn't fold ({} bytes would be saved), largest saving first:",
+        crate::out::counted(found.group_count, "group", "groups"),
+        found.saving
     );
-    for g in &found.list {
+    for g in &found.groups {
         let _ = writeln!(
             out,
             "  {:>8}  {} x {} bytes:",
@@ -325,7 +326,7 @@ fn identical(found: &Identical) -> String {
             let _ = writeln!(out, "              {name}");
         }
     }
-    crate::out::more(&mut out, found.list.len(), found.groups);
+    crate::out::more(&mut out, found.groups.len(), found.group_count);
     out
 }
 
@@ -334,7 +335,7 @@ fn comparison(c: &Comparison) -> String {
     let _ = writeln!(
         out,
         "Functions: {} unchanged, {} changed, {} renamed, {} added, {} removed",
-        c.unchanged, c.changed_count, c.renamed_count, c.added_count, c.removed_count
+        c.unchanged_count, c.changed_count, c.renamed_count, c.added_count, c.removed_count
     );
     if !c.renamed.is_empty() {
         let _ = writeln!(

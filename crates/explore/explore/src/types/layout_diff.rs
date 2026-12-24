@@ -18,7 +18,7 @@ pub struct LayoutDiff {
     /// Its name.
     pub name: String,
     /// Whether anything of its layout changed.
-    pub changed: bool,
+    pub differs: bool,
     /// What it was; none, if only the new build has it.
     pub before: Option<Outline>,
     /// What it is; none, if only the old build has it.
@@ -37,7 +37,7 @@ pub struct LayoutDiff {
 #[allow(missing_docs)]
 pub struct Outline {
     pub size: u64,
-    pub union: bool,
+    pub is_union: bool,
     pub waste: u64,
     pub padding: u64,
     pub bit_padding: u64,
@@ -46,7 +46,7 @@ pub struct Outline {
 
 /// What became of a part, or a variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Change {
     /// Only the new build has it.
     Added,
@@ -239,7 +239,7 @@ fn compare(
     }
     let outline = |l: &Layout| Outline {
         size: l.size,
-        union: l.union,
+        is_union: l.is_union,
         waste: l.waste,
         padding: l.padding,
         bit_padding: l.bit_padding,
@@ -249,7 +249,7 @@ fn compare(
     let differs = |p: &PartDiff| !p.changes.is_empty();
     LayoutDiff {
         name: after.or(before).map(|l| l.name.clone()).unwrap_or_default(),
-        changed: before_outline != after_outline
+        differs: before_outline != after_outline
             || parts.iter().any(differs)
             || variant_parts.iter().any(|v| {
                 v.discriminant.as_ref().is_some_and(differs)

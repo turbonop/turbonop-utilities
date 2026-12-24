@@ -79,8 +79,8 @@ const BECAME = {
   moved: "moved",
   resized: "resized",
   retyped: "another type",
-  typeChanged: "its type's layout changed",
-  whenChanged: "live for other values",
+  "type-changed": "its type's layout changed",
+  "when-changed": "live for other values",
 };
 
 /** What `changes` make of a row: its mark. */
@@ -121,7 +121,7 @@ function layoutDiff(json) {
       afterText: placeText(d.after),
       size: is.size,
       sizeText: fromTo(extent(was), extent(is)),
-      part: is.kind === "member" ? is.name : `[${is.kind}]`,
+      part: is.kind === "member" ? is.name : `[${is.kind.replace("-", " ")}]`,
       type: fromTo(was.type, is.type),
       laidOut: laidOut(is),
       gone: !d.after,
@@ -155,7 +155,7 @@ function layoutDiff(json) {
     notes.push("Added: the old build doesn't have it.");
   } else if (!after) {
     notes.push("Removed: the new build doesn't have it.");
-  } else if (!json.changed) {
+  } else if (!json.differs) {
     notes.push("Its layout is the same in both builds.");
   }
   return {
@@ -190,7 +190,7 @@ function layoutDiff(json) {
  * which refers to the same things.
  */
 function templates(json) {
-  const list = json.list || [];
+  const list = json.templates || [];
   const instances = [];
   for (const t of list) {
     const bodies = t.bodies || [];
@@ -215,7 +215,7 @@ function templates(json) {
   }
   return {
     summary: [
-      { label: "Templates", value: json.templates },
+      { label: "Templates", value: json.templateCount },
       { label: "Size", value: json.size, size: true },
       { label: "Folding would save", value: json.saving, size: true },
     ],
@@ -227,10 +227,10 @@ function templates(json) {
         columns: [
           sizeColumn("saving", "Saving", { title: "What folding the identical instances would save" }),
           sizeColumn("size", "Size", { title: "The code of all its instances" }),
-          numberColumn("instances", "Instances", { title: "By name; a name's overloads are one template's" }),
-          numberColumn("copies", "Copies", { title: "Those with code of their own" }),
-          numberColumn("distinct", "Distinct", { title: "The copies that would be left with the identical ones folded" }),
-          numberColumn("similarity", "Alike", { title: "The bytes that are equal at equal offsets, from one copy to the next", text: (r) => (typeof r.similarity === "number" ? `${Math.round(r.similarity / 10)}%` : "") }),
+          numberColumn("instanceCount", "Instances", { title: "By name; a name's overloads are one template's" }),
+          numberColumn("copyCount", "Copies", { title: "Those with code of their own" }),
+          numberColumn("distinctCount", "Distinct", { title: "The copies that would be left with the identical ones folded" }),
+          numberColumn("similarity", "Alike", { title: "The bytes that are equal at equal offsets, from one copy to the next", text: (r) => (typeof r.similarity === "number" ? `${Math.round(r.similarity * 100)}%` : "") }),
           textColumn("name", "Template", { mono: true, link: (r) => ({ filter: r.name }) }),
         ],
         rows: list,
@@ -269,13 +269,16 @@ const DIFFERS = {
   data: "data",
 };
 
+/** Where what `it` is of is in the source, to open. */
+const sourceLink = (it) => (it.source ? { file: it.source, line: it.line || 1 } : null);
+
 /** One symbol, before and after (hexcavator about <new> <name> -- <old>). */
 function aboutDiff(json) {
   const { before, after } = json;
   const differs = json.differences || [];
   const [b, a] = [before || {}, after || {}];
   const bytes = (s) => (s.file === undefined ? "" : s.file === s.vm ? formatBytes(s.vm) : `${s.file.toLocaleString()} bytes in the file, ${s.vm.toLocaleString()} in memory`);
-  const line = (s) => (s.source ? `${s.source.file}:${s.source.line}` : "");
+  const line = (s) => (s.source ? `${s.source}:${s.line}` : "");
   const symbol = (name, base) => (isOfSymbol(name) ? { name, base } : null);
   const placed = (s) => s.placement || {};
   // (Each: what it is, the difference that says it is another, and it in each.)
@@ -288,9 +291,9 @@ function aboutDiff(json) {
     ["COFF group", "group", placed(b).group, placed(a).group],
     ["Compiland", "compiland", placed(b).compiland, placed(a).compiland],
     ["Library", "library", placed(b).library, placed(a).library],
-    ["Source", "source", line(b), line(a), b.source, a.source],
+    ["Source", "source", line(b), line(a), sourceLink(b), sourceLink(a)],
     ["Folded into", "folding", b.foldedInto, a.foldedInto, symbol(b.foldedInto, true), symbol(a.foldedInto, false)],
-    ["Copies of its name", "", b.copies > 1 ? b.copies.toLocaleString() : "", a.copies > 1 ? `${a.copies.toLocaleString()} (one of them compared)` : ""],
+    ["Copies of its name", "", b.copyCount > 1 ? b.copyCount.toLocaleString() : "", a.copyCount > 1 ? `${a.copyCount.toLocaleString()} (one of them compared)` : ""],
   ];
   const rows = facts
     .filter(([, , was, is]) => was || is)
@@ -321,12 +324,12 @@ function aboutDiff(json) {
   if (code) {
     const listing = code.listing;
     if (listing) {
-      summary.push({ label: "Code alike", value: `${Math.round(listing.similarity / 10)}% of ${listing.before.toLocaleString()} → ${listing.after.toLocaleString()} lines` });
-      const marks = { "+": "added", "-": "removed" };
+      summary.push({ label: "Code alike", value: `${Math.round(listing.similarity * 100)}% of ${listing.oldLineCount.toLocaleString()} → ${listing.newLineCount.toLocaleString()} lines` });
+      const marks = { new: "added", old: "removed" };
       tables.push({
         title: "Its code, addresses left out",
         columns: [markColumn, textColumn("line", "Instruction", { mono: true })],
-        rows: listing.lines.map(([mark, text]) => ({ mark: marks[mark] || "", line: text })),
+        rows: listing.lines.map((l) => ({ mark: marks[l.in] || "", line: l.text })),
         mark: (r) => r.mark,
         unsorted: true,
       });
@@ -339,12 +342,12 @@ function aboutDiff(json) {
     if (code.references.length) {
       tables.push({
         title: "What its code refers to",
-        columns: [textColumn("before", "Before", { link: (r) => symbol(r.before, true) }), textColumn("after", "After", { link: (r) => symbol(r.after, false) })],
+        columns: [textColumn("old", "Before", { link: (r) => symbol(r.old, true) }), textColumn("new", "After", { link: (r) => symbol(r.new, false) })],
         rows: code.references,
       });
     }
-    if (code.unnamed) {
-      notes.push(`It refers to ${plural(code.unnamed, "place")} no symbol names (a jump table, say), whose contents aren't compared.`);
+    if (code.unnamedCount) {
+      notes.push(`It refers to ${plural(code.unnamedCount, "place")} no symbol names (a jump table, say), whose contents aren't compared.`);
     }
   }
   const data = json.data;
@@ -358,7 +361,7 @@ function aboutDiff(json) {
     if (data.bytes.length) {
       tables.push({
         title: "Bytes that differ",
-        columns: [offset, sizeColumn("size", "Size"), textColumn("before", "Before", { mono: true }), textColumn("after", "After", { mono: true })],
+        columns: [offset, sizeColumn("size", "Size"), textColumn("old", "Before", { mono: true }), textColumn("new", "After", { mono: true })],
         rows: data.bytes,
         unsorted: true,
       });
@@ -369,8 +372,8 @@ function aboutDiff(json) {
         title: "Pointers that point elsewhere",
         columns: [
           offset,
-          textColumn("before", "Before", { text: (r) => shown(r.before), link: (r) => symbol(r.before, true) }),
-          textColumn("after", "After", { text: (r) => shown(r.after), link: (r) => symbol(r.after, false) }),
+          textColumn("old", "Before", { text: (r) => shown(r.old), link: (r) => symbol(r.old, true) }),
+          textColumn("new", "After", { text: (r) => shown(r.new), link: (r) => symbol(r.new, false) }),
         ],
         rows: data.pointers,
       });
@@ -403,15 +406,15 @@ function copyTables(copies) {
     {
       title: "Functions it is inlined into",
       empty: "It is inlined into none.",
-      columns: [sizeColumn("bytes", "Size", { title: "Its copies' own bytes there" }), numberColumn("copies", "Copies"), into],
+      columns: [sizeColumn("size", "Size", { title: "Its copies' own bytes there" }), numberColumn("copyCount", "Copies"), into],
       rows: copies.functions || [],
     },
     {
       title: "Each copy",
       columns: [
-        sizeColumn("bytes", "Size", { title: "Its own bytes" }),
-        sizeColumn("whole", "With what is in it", { title: "Its bytes, and those of what is inlined into it" }),
-        numberColumn("ranges", "Pieces", { title: "In how many places its code is" }),
+        sizeColumn("size", "Size", { title: "Its own bytes" }),
+        sizeColumn("wholeSize", "With what is in it", { title: "Its bytes, and those of what is inlined into it" }),
+        numberColumn("rangeCount", "Pieces", { title: "In how many places its code is" }),
         textColumn("address", "Address", { mono: true }),
         into,
         textColumn("through", "Inlined through", { title: "The inlined function that this copy is directly in, if any", link: (r) => (r.through ? { inlinee: r.through } : null) }),
@@ -425,17 +428,17 @@ function copyTables(copies) {
 function inlines(json) {
   return {
     summary: [
-      { label: "Functions", value: json.inlinees },
-      { label: "Copies", value: json.sites },
-      { label: "Size", value: json.bytes, size: true },
+      { label: "Functions", value: json.inlineeCount },
+      { label: "Copies", value: json.siteCount },
+      { label: "Size", value: json.size, size: true },
     ],
-    notes: json.note ? [json.note] : ["A copy's size is its own code's, not that of what is inlined into it. Select a function to see where each copy is."],
+    notes: json.notes ? json.notes : ["A copy's size is its own code's, not that of what is inlined into it. Select a function to see where each copy is."],
     tables: [
       {
         title: "Inlined functions",
         empty: "Nothing is recorded as inlined.",
-        columns: [sizeColumn("bytes", "Size"), numberColumn("copies", "Copies"), numberColumn("functions", "Functions", { title: "How many functions they are in" }), textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) })],
-        rows: json.list || [],
+        columns: [sizeColumn("size", "Size"), numberColumn("copyCount", "Copies"), numberColumn("functionCount", "Functions", { title: "How many functions they are in" }), textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) })],
+        rows: json.inlinees || [],
       },
     ],
   };
@@ -445,9 +448,9 @@ function inlines(json) {
 function copies(json) {
   return {
     summary: [
-      { label: "Copies", value: json.copies },
+      { label: "Copies", value: json.copyCount },
       { label: "In functions", value: json.functionCount },
-      { label: "Size", value: json.bytes, size: true },
+      { label: "Size", value: json.size, size: true },
     ],
     notes: [],
     tables: copyTables(json),
@@ -456,7 +459,7 @@ function copies(json) {
 
 /** Everything known of one symbol, or why it isn't there (hexcavator about). */
 function about(json) {
-  const notes = json.note ? [json.note] : [];
+  const notes = [...(json.notes || [])];
   const facts = [];
   const add = (what, value, link) => value && facts.push({ what, value, link: link || null });
   /** @type {any[]} */
@@ -476,7 +479,7 @@ function about(json) {
     add("COFF group", p.group && p.groupDescription ? `${p.group} (${p.groupDescription})` : p.group, { part: p.group, kind: "group" });
     add("Object", p.compiland, { part: p.compiland, kind: "object" });
     add("Library", p.library, { part: p.library, kind: "library" });
-    add("Source", json.source && `${json.source.file}:${json.source.line}`, json.source);
+    add("Source", json.source && `${json.source}:${json.line}`, sourceLink(json));
     add("Folded into", json.foldedInto, { about: json.foldedInto });
   }
   add("Class", json.memberOf, { type: json.memberOf });
@@ -497,8 +500,8 @@ function about(json) {
       unsorted: true,
     });
   }
-  if ((json.folded || []).length) {
-    tables.push({ title: "Folded into it", columns: [textColumn("name", "Name", { link: (r) => leads("function", r.name) })], rows: json.folded.map((name) => ({ name })) });
+  if ((json.foldedNames || []).length) {
+    tables.push({ title: "Folded into it", columns: [textColumn("name", "Name", { link: (r) => leads("function", r.name) })], rows: json.foldedNames.map((name) => ({ name })) });
   }
   if ((json.blocks || []).length > 1) {
     tables.push({
@@ -508,16 +511,16 @@ function about(json) {
       unsorted: true,
     });
   }
-  if ((json.inlined || []).length) {
+  if ((json.inlinedFunctions || []).length) {
     tables.push({
       title: "Inlined into it",
       columns: [
         sizeColumn("size", "Size"),
-        numberColumn("copies", "Copies"),
+        numberColumn("copyCount", "Copies"),
         numberColumn("depth", "Depth", { title: "How many inlined functions the outermost copy is in (0: directly in this one)" }),
         textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) }),
       ],
-      rows: json.inlined,
+      rows: json.inlinedFunctions,
     });
   }
   if (json.inlinedCopies) {
@@ -532,14 +535,14 @@ function part(json) {
   const share = (n, of) => (of ? `${((100 * n) / of).toFixed(1)}%` : "none");
   const { within } = json;
   const summary = [
-    { label: "File", value: json.size.file, size: true },
-    { label: "Memory", value: json.size.vm, size: true },
-    { label: "Of the binary's sections", value: share(json.size.vm, json.of.vm) },
-    ...(isFile ? [] : [{ label: "Known to be some object's", value: share(json.attributed.vm, json.size.vm) }]),
-    { label: "Has a symbol", value: share(json.named, json.size.vm) },
+    { label: "File", value: json.file, size: true },
+    { label: "Memory", value: json.vm, size: true },
+    { label: "Of the binary's sections", value: share(json.vm, json.of.vm) },
+    ...(isFile ? [] : [{ label: "Known to be some object's", value: share(json.attributed.vm, json.vm) }]),
+    { label: "Has a symbol", value: share(json.namedSize, json.vm) },
   ];
   const kinds = KIND_NAMES;
-  const notes = [json.note, within ? `Only what of this ${kinds[json.kind]} is in ${within.name}.` : "", isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
+  const notes = [...(json.notes || []), within ? `Only what of this ${kinds[json.kind]} is in ${within.name}.` : "", isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
   const sizes = [sizeColumn("file", "File"), sizeColumn("vm", "Memory")];
   const isPlace = (kind) => kind === "section" || kind === "group";
   // (Of an object or library and a section or group: that share, by itself.)
@@ -553,7 +556,7 @@ function part(json) {
       ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : []),
       ...shares(kind),
     ],
-    rows: rows.map((r) => ({ ...r, ...r.size })),
+    rows,
   });
   const tables = [];
   const list = (title, kind, rows) => (rows || []).length && tables.push(named(title, kind, rows));
@@ -561,17 +564,17 @@ function part(json) {
     tables.push({ title: "Of the same name", columns: [textColumn("kind", "Kind", { text: (r) => kinds[r.kind], link: (r) => ({ part: json.name, kind: r.kind }) })], rows: json.also.map((kind) => ({ kind })) });
   }
   if (within) {
-    const whole = (name, kind, size, description) => ({ name, kind, description: description || "", file: size.file, vm: size.vm, share: json.size.vm / (size.vm || 1) });
+    const whole = (name, kind, size, description) => ({ name, kind, description: description || "", file: size.file, vm: size.vm, share: json.vm / (size.vm || 1) });
     tables.push({
       title: "What it is a share of",
       columns: [
-        numberColumn("share", "Share", { title: "This share, of all its bytes in memory", text: (r) => share(json.size.vm, r.vm) }),
+        numberColumn("share", "Share", { title: "This share, of all its bytes in memory", text: (r) => share(json.vm, r.vm) }),
         ...sizes,
         textColumn("kind", "Kind", { text: (r) => kinds[r.kind] }),
         textColumn("name", "Name", { link: (r) => ({ part: r.name, kind: r.kind }) }),
         textColumn("description", "What it holds"),
       ],
-      rows: [whole(within.name, within.kind, within.size, within.description), whole(json.name, json.kind, within.part)],
+      rows: [whole(within.name, within.kind, within, within.description), whole(json.name, json.kind, within.partTotal)],
       unsorted: true,
     });
   }
@@ -597,7 +600,7 @@ function part(json) {
       textColumn("kind", "Kind"),
       textColumn("name", "Name", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) }),
       textColumn("folded", "Folding", { text: (r) => (r.folded ? "folded into another" : "") }),
-      ...(json.kind === "object" ? [] : [textColumn("object", "Object", { link: (r) => (r.object ? { part: r.object, kind: "object" } : null) })]),
+      ...(json.kind === "object" ? [] : [textColumn("compiland", "Object", { link: (r) => (r.compiland ? { part: r.compiland, kind: "object" } : null) })]),
     ],
     rows: json.symbols || [],
   });
@@ -608,7 +611,7 @@ function part(json) {
 function buildColumns(kind) {
   const whole = kind === "object";
   return [
-    ...(whole ? [] : [numberColumn("objects", "Objects", { title: "Linked: some may have left no bytes in the binary" })]),
+    ...(whole ? [] : [numberColumn("objectCount", "Objects", { title: "Linked: some may have left no bytes in the binary" })]),
     textColumn("compiler", "Compiler", { text: (r) => r.compiler || "(not recorded)" }),
     textColumn("language", "Language", { text: (r) => r.language || "(not recorded)" }),
     ...(whole
@@ -626,26 +629,26 @@ function partDiff(json) {
   const { before, after } = json;
   const kind = KIND_NAMES[json.kind];
   const within = (after || before || {}).within;
-  const none = { size: { file: 0, vm: 0 }, of: { vm: 0 } };
+  const none = { file: 0, vm: 0 };
   const [b, a] = [before || none, after || none];
   const both = (was, is) => (was === is ? formatSize(is) : `${formatSize(was)} → ${formatSize(is)} (${is > was ? "+" : "−"}${formatSize(Math.abs(is - was))})`);
   const summary = [
-    { label: "File", value: both(b.size.file, a.size.file) },
-    { label: "Memory", value: both(b.size.vm, a.size.vm) },
+    { label: "File", value: both(b.file, a.file) },
+    { label: "Memory", value: both(b.vm, a.vm) },
   ];
   const states = {
     added: `Added: the old build doesn't have this ${kind}.`,
     removed: `Removed: the new build doesn't have this ${kind}.`,
     changed: `Changed: this ${kind}, and what of it differs.`,
-    sameSizes: `This ${kind} and all in it have the same sizes in both builds. (Their code may still differ.)`,
+    "same-sizes": `This ${kind} and all in it have the same sizes in both builds. (Their code may still differ.)`,
   };
   const notes = [
     states[json.state],
     json.absence ? `In the ${json.state === "added" ? "old" : "new"} build: ${json.absence}.` : "",
     within ? `Only what of it is in ${within.name}.` : "",
     before && after && before.name !== after.name ? `In the old build: ${before.name}` : "",
-    before && before.note ? `In the old build: ${before.note}` : "",
-    after && after.note ? `In the new build: ${after.note}` : "",
+    ...((before && before.notes) || []).map((note) => `In the old build: ${note}`),
+    ...((after && after.notes) || []).map((note) => `In the new build: ${note}`),
   ].filter(Boolean);
   const tables = [];
   const list = (title, found, link, isSymbols) => {
@@ -653,13 +656,13 @@ function partDiff(json) {
     if (!all.length) {
       return;
     }
-    const zero = { file: 0, vm: 0, copies: 0 };
+    const zero = { file: 0, vm: 0, copyCount: 0 };
     const rows = all.map((c) => {
       const [was, is] = [c.before || zero, c.after || zero];
-      return { mark: c.state, name: c.name, was: c.was || "", kind: c.kind || "", file: is.file - was.file, fileBefore: was.file, fileAfter: is.file, vm: is.vm - was.vm, vmBefore: was.vm, vmAfter: is.vm, copies: c.before && c.after ? is.copies - was.copies : 0, copiesText: fromTo(was.copies, is.copies) };
+      return { mark: c.state, name: c.name, was: c.oldName || "", kind: c.kind || "", file: is.file - was.file, fileBefore: was.file, fileAfter: is.file, vm: is.vm - was.vm, vmBefore: was.vm, vmAfter: is.vm, copies: c.before && c.after ? is.copyCount - was.copyCount : 0, copiesText: fromTo(was.copyCount, is.copyCount) };
     });
     tables.push({
-      title: `${title} that differ (${found.same.toLocaleString()} have the same size)`,
+      title: `${title} that differ (${found.sameCount.toLocaleString()} have the same size)`,
       columns: [
         markColumn,
         sizeColumn("file", "File change", { signed: true }),
@@ -680,16 +683,16 @@ function partDiff(json) {
     });
   };
   const ofPart = (of) => (name) => ({ part: name, kind: of, both: true, ...(within && (of === "object" || of === "library") ? { within: within.name, withinKind: within.kind } : {}) });
-  list("Sections", json.sections, ofPart("section"));
-  list("COFF groups", json.groups, ofPart("group"));
-  list("Libraries", json.libraries, ofPart("library"));
-  list("Objects", json.objects, ofPart("object"));
-  list("Symbols", json.symbols, (name) => (isOfSymbol(name) ? { about: name, both: true } : null), true);
-  if ((json.builds || []).length) {
+  list("Sections", json.sectionChanges, ofPart("section"));
+  list("COFF groups", json.groupChanges, ofPart("group"));
+  list("Libraries", json.libraryChanges, ofPart("library"));
+  list("Objects", json.objectChanges, ofPart("object"));
+  list("Symbols", json.symbolChanges, (name) => (isOfSymbol(name) ? { about: name, both: true } : null), true);
+  if ((json.buildChanges || []).length) {
     tables.push({
       title: "Built differently",
       columns: [markColumn, ...buildColumns(json.kind)],
-      rows: json.builds.map((r) => ({ ...r, mark: r.state })),
+      rows: json.buildChanges.map((r) => ({ ...r, mark: r.state })),
       mark: (r) => r.mark,
       unsorted: true,
     });
@@ -697,9 +700,9 @@ function partDiff(json) {
   return { summary, notes, tables };
 }
 
-/** What a Rust command's answer says of itself: `note`, and that there is no Rust. */
+/** What a Rust command's answer says of itself: its notes, and that there is no Rust. */
 const rustNotes = (json) => [
-  json.note,
+  ...(json.notes || []),
   json.rust === false ? "There is no Rust in it, as far as its symbols and debug information say." : "",
   json.unnamed ? `There is Rust in it (it names the source file ${json.unnamed}), but nothing names its functions: what is below isn't known, not none.` : "",
 ].filter(Boolean);
@@ -707,8 +710,8 @@ const rustNotes = (json) => [
 /** A Rust program's generic functions, by what all their copies take (hexcavator generics). */
 function generics(json) {
   const functions = json.functions || [];
-  const by = (list) => (list || []).map((c) => `${c.crate} (${plural(c.copies, "copy", "copies")}, ${formatBytes(c.size)})`).join("; ");
-  const copies = functions.flatMap((f) => (f.list || []).map((c) => ({ ...c, by: c.by || "", function: f.name, crate: f.crate })));
+  const by = (list) => (list || []).map((c) => `${c.crate} (${plural(c.copyCount, "copy", "copies")}, ${formatBytes(c.size)})`).join("; ");
+  const copies = functions.flatMap((f) => (f.copies || []).map((c) => ({ ...c, by: c.instantiatedBy || "", function: f.name, crate: f.crate })));
   const notes = [...rustNotes(json)];
   if (functions.length) {
     notes.push("Each generic function, with all its copies. Select one to show only the rows with its name, its copies among them.");
@@ -716,13 +719,13 @@ function generics(json) {
   if (functions.some((f) => !f.certain)) {
     notes.push("Those marked ~ have only a name in common: the older mangling has no type arguments, and two versions of a crate can have one name.");
   }
-  if (json.unsaid && json.unsaid.functions) {
-    notes.push(`${plural(json.unsaid.functions, "more function")} (${formatBytes(json.unsaid.size)}) may be generic, for all their names say: of an impl used with one type. They aren't listed.`);
+  if (json.unsaid && json.unsaid.functionCount) {
+    notes.push(`${plural(json.unsaid.functionCount, "more function")} (${formatBytes(json.unsaid.size)}) may be generic, for all their names say: of an impl used with one type. They aren't listed.`);
   }
   return {
     summary: [
       { label: "Generic functions", value: functions.length },
-      { label: "Copies", value: json.copies },
+      { label: "Copies", value: json.copyCount },
       { label: "Size", value: json.size, size: true },
       { label: "Of all functions", value: json.codeSize, size: true },
     ],
@@ -733,19 +736,19 @@ function generics(json) {
         empty: "It has no generic functions.",
         columns: [
           sizeColumn("size", "Size", { title: "Of all its copies" }),
-          numberColumn("copies", "Copies"),
-          numberColumn("instantiations", "Different", { title: "How many of its copies differ in their arguments: the rest are the same one, compiled in more than one crate" }),
-          numberColumn("folded", "Folded", { title: "How many more the linker folded into others with the same code" }),
-          sizeColumn("largest", "Largest", { title: "Its largest copy" }),
+          numberColumn("copyCount", "Copies"),
+          numberColumn("instantiationCount", "Different", { title: "How many of its copies differ in their arguments: the rest are the same one, compiled in more than one crate" }),
+          numberColumn("foldedCount", "Folded", { title: "How many more the linker folded into others with the same code" }),
+          sizeColumn("largestSize", "Largest", { title: "Its largest copy" }),
           textColumn("name", "Function", { mono: true, text: (f) => (f.certain ? "" : "~") + f.name, link: (f) => ({ filter: f.name }) }),
           textColumn("crate", "Crate"),
-          textColumn("by", "Compiled for", { title: "The crates that caused it to be compiled", text: (f) => by(f.by) }),
+          textColumn("instantiators", "Compiled for", { title: "The crates that caused it to be compiled", text: (f) => by(f.instantiators) }),
         ],
         rows: functions,
       },
       {
         title: "Crates that caused them",
-        columns: [sizeColumn("size", "Size"), numberColumn("copies", "Copies"), textColumn("crate", "Crate", { link: (c) => ({ filter: c.crate }) })],
+        columns: [sizeColumn("size", "Size"), numberColumn("copyCount", "Copies"), textColumn("crate", "Crate", { link: (c) => ({ filter: c.crate }) })],
         rows: json.crates || [],
       },
       {
@@ -767,19 +770,19 @@ function generics(json) {
 /** What a Rust program's panics cost it (hexcavator panics). */
 function panics(json) {
   const all = [
-    ["Functions that do nothing but panic", json.functions],
-    [`Other functions' code on the way to one (${plural(json.calls || 0, "call")})`, json.code],
+    ["Functions that do nothing but panic", json.panicFunctions],
+    [`Other functions' code on the way to one (${plural(json.callCount || 0, "call")})`, json.code],
     ["More functions that nothing else reaches", json.reachedFunctions],
     ["Data that nothing else reaches (at most)", json.reachedData],
   ].filter(([, c]) => c);
   const notes = [...rustNotes(json)];
   if (json.locations && json.locations.count) {
     notes.push(
-      `The panics are given ${plural(json.locations.count, "source location")} (${formatBytes(json.locations.size)}), in ${plural(json.distinctFiles, "file")} (${formatBytes(json.files.size)}, in ${plural(json.files.count, "copy", "copies")} of their names).`
+      `The panics are given ${plural(json.locations.count, "source location")} (${formatBytes(json.locations.size)}), in ${plural(json.distinctFileCount, "file")} (${formatBytes(json.locationFiles.size)}, in ${plural(json.locationFiles.count, "copy", "copies")} of their names).`
     );
   }
   const symbol = textColumn("name", "Function", { link: (r) => (isOfSymbol(r.name) ? { name: r.name } : null) });
-  const calls = numberColumn("calls", "Calls", { title: "Calls of what only panics" });
+  const calls = numberColumn("callCount", "Calls", { title: "Calls of what only panics" });
   const address = textColumn("address", "Address", { mono: true });
   const crate = textColumn("crate", "Crate");
   return {
@@ -796,12 +799,12 @@ function panics(json) {
           numberColumn("locations", "Locations", { title: "Source locations its panics are given" }),
           textColumn("crate", "Crate", { link: (c) => ({ filter: c.crate }) }),
         ],
-        rows: (json.crates || []).map((c) => ({ crate: c.crate, calls: c.calls, size: c.code.size, functions: c.code.count, locations: c.locations.count })),
+        rows: (json.crates || []).map((c) => ({ crate: c.crate, callCount: c.callCount, size: c.code.size, functions: c.code.count, locations: c.locations.count })),
       },
       { title: "By what is called", columns: [calls, symbol], rows: json.kinds || [] },
       {
         title: "Functions that can panic",
-        columns: [sizeColumn("code", "Code for it", { title: "Its code on the way to a panic" }), calls, sizeColumn("size", "Of its size"), symbol, address, crate],
+        columns: [sizeColumn("codeSize", "Code for it", { title: "Its code on the way to a panic" }), calls, sizeColumn("size", "Of its size"), symbol, address, crate],
         rows: json.callers || [],
       },
       { title: "Functions only panics need", columns: [sizeColumn("size", "Size"), symbol, address, crate], rows: json.only || [] },
@@ -815,8 +818,8 @@ const FUTURES_OF = { function: "async fn", block: "async block", closure: "async
 function futures(json) {
   const all = json.futures || [];
   const known = new Set(all.map((f) => f.name));
-  const isWait = (s) => typeof s.at === "object" && s.at !== null;
-  const when = (s) => (isWait(s) ? `wait ${s.at.wait}` : s.at === "start" ? "at its start" : s.at === "end" ? `at its end (${s.name})` : s.name);
+  const isWait = (s) => s.at === "wait";
+  const when = (s) => (isWait(s) ? `wait ${s.wait}` : s.at === "start" ? "at its start" : s.at === "end" ? `at its end (${s.name})` : s.name);
   const held = [];
   for (const f of all) {
     // (What it holds once finished is only what the compiler left there.)
@@ -851,7 +854,7 @@ function futures(json) {
           textColumn("name", "Future", { link: (f) => ({ type: f.name }) }),
           textColumn("kind", "Of", { text: (f) => FUTURES_OF[f.kind] || f.kind }),
           textColumn("crate", "Crate"),
-          textColumn("file", "Source", { text: (f) => (f.file ? `${f.file}:${f.line || 1}` : ""), link: (f) => (f.file ? { file: f.file, line: f.line || 1 } : null) }),
+          textColumn("source", "Source", { text: (f) => (f.source ? `${f.source}:${f.line || 1}` : ""), link: sourceLink }),
         ],
         rows: all.map((f) => ({ ...f, waits: f.states.filter(isWait).length })),
         type: (f) => f.name,
@@ -882,7 +885,7 @@ function recommend(json) {
   const change = { mono: false, link: (r) => ({ filter: r.advice }) };
   return {
     summary: [{ label: "Saving", value: json.saving, size: true }],
-    notes: [json.note, "Select a change to show only what it would remove or shrink."].filter(Boolean),
+    notes: [...(json.notes || []), "Select a change to show only what it would remove or shrink."].filter(Boolean),
     tables: [
       {
         title: "Changes",
@@ -908,18 +911,18 @@ function findingsDiff(json) {
     empty: found && found.known === false ? "Not compared: what was read of the builds doesn't record them." : "The same in both builds.",
     columns: [
       sizeColumn("change", "Change", { signed: true }),
-      sizeColumn("base", "Before"),
+      sizeColumn("old", "Before"),
       sizeColumn("new", "After"),
-      numberColumn("baseCount", `${of} before`),
+      numberColumn("oldCount", `${of} before`),
       numberColumn("newCount", `${of} after`),
       textColumn("name", "Name", { link }),
     ],
-    rows: ((found || {}).changes || []).map((r) => ({ ...r, change: (r.new || 0) - (r.base || 0) })),
+    rows: ((found || {}).changes || []).map((r) => ({ ...r, change: (r.new || 0) - (r.old || 0) })),
     // (The largest change first, as hexcavator gives them.)
     unsorted: true,
   });
-  const [data, templates, virtuals] = [json.duplicate_data, json.template_families, json.wasteful_virtuals];
-  const total = (label, found) => ({ label, value: found ? fromTo(formatSize(found.base || 0), formatSize(found.new || 0)) : "" });
+  const [data, templates, virtuals] = [json.duplicateData, json.templateFamilies, json.wastefulVirtuals];
+  const total = (label, found) => ({ label, value: found ? fromTo(formatSize(found.old || 0), formatSize(found.new || 0)) : "" });
   return {
     summary: [total("Duplicate data", data), total("Wasteful virtuals", virtuals), total("Template families", templates)],
     notes: json.notes || [],

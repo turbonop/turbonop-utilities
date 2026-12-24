@@ -140,15 +140,15 @@ test("a symbol before and after: a function's code, and what it refers to", () =
 });
 
 test("a symbol before and after: a datum's bytes and pointers, and names", () => {
-  const side = { name: "g", kind: "data", rva: "0x10", address: "0x10", file: 0, vm: 8, placement: { section: ".data" }, source: null, foldedInto: null, copies: 2 };
+  const side = { name: "g", kind: "data", rva: "0x10", address: "0x10", file: 0, vm: 8, placement: { section: ".data" }, source: null, foldedInto: null, copyCount: 2 };
   const answer = SHAPES.aboutDiff({
     name: "g",
     state: "changed",
     differences: ["data"],
     before: side,
     after: side,
-    code: { sameInstructions: true, references: [{ before: "f_old", after: "[section .text]" }], unnamed: 2, listing: null },
-    data: { compared: 8, differing: 1, bytes: [{ offset: 16, size: 1, before: "00", after: "ff" }], pointers: [{ offset: 0, before: null, after: "f" }] },
+    code: { sameInstructions: true, references: [{ old: "f_old", new: "[section .text]" }], unnamedCount: 2, listing: null },
+    data: { compared: 8, differing: 1, bytes: [{ offset: 16, size: 1, old: "00", new: "ff" }], pointers: [{ offset: 0, old: null, new: "f" }] },
   });
   assert.deepStrictEqual(texts(titled(answer, "Bytes that differ")), [["0x10", "1", "00", "ff"]]);
   const pointers = titled(answer, "Pointers that point elsewhere");
@@ -188,7 +188,7 @@ test("one symbol: what is known of it, each part of that leading on", () => {
     const copies = followed(file, link(inlined, clamp, "Function"));
     const each = titled(copies, "Each copy");
     assert.strictEqual(each.rows.length, copies.summary[0].value, format);
-    assert.strictEqual(each.rows.filter((r) => r.function === "run(int)").reduce((n, r) => n + r.bytes, 0), clamp.size, format);
+    assert.strictEqual(each.rows.filter((r) => r.function === "run(int)").reduce((n, r) => n + r.size, 0), clamp.size, format);
   }
 });
 
@@ -231,7 +231,7 @@ test("an object's share of a section, from the page of either", () => {
     const places = titled(object, "Sections it is in");
     assert.deepStrictEqual(link(places, places.rows.find((r) => r.name === name), "Its share"), question, format);
     const share = followed(shop(format), question);
-    assert.strictEqual(share.summary[1].value, row.size.vm, format);
+    assert.strictEqual(share.summary[1].value, row.vm, format);
     const of = titled(share, "What it is a share of");
     assert.deepStrictEqual(of.rows.map((r) => r.name), [name, row.name]);
     assert.ok(texts(of).every((r) => /%$/.test(r[0])), format);
@@ -320,7 +320,7 @@ test("Rust's generic functions, with every copy", () => {
     assert.ok(functions.rows.length >= 3, f);
     for (const g of functions.rows) {
       const mine = copies.rows.filter((c) => c.function === g.name && c.crate === g.crate);
-      assert.strictEqual(mine.length, g.copies, `${f}: ${g.name}`);
+      assert.strictEqual(mine.length, g.copyCount, `${f}: ${g.name}`);
       assert.strictEqual(mine.reduce((n, c) => n + c.size, 0), g.size, `${f}: ${g.name}`);
     }
     assert.ok(titled(answer, "Crates that caused them").rows.some((c) => c.crate === "shop"), f);
@@ -338,7 +338,7 @@ test("what Rust's panics cost", () => {
     assert.strictEqual(parts.rows.reduce((n, r) => n + r.size, 0), size.value, f);
     const callers = titled(answer, "Functions that can panic");
     assert.ok(callers.rows.length > 0 && callers.rows.every((r) => link(callers, r, "Function").name === r.name), f);
-    assert.ok(titled(answer, "By crate").rows.some((c) => c.crate === "shop" && c.calls > 0), f);
+    assert.ok(titled(answer, "By crate").rows.some((c) => c.crate === "shop" && c.callCount > 0), f);
     assert.ok(titled(answer, "Functions only panics need").rows.length > 0, f);
   }
 });

@@ -32,7 +32,7 @@ pub struct Request<'a> {
 
 /// What became of the symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum State {
     /// Only the new build has it.
     Added,
@@ -48,7 +48,7 @@ pub enum State {
 
 /// Something of a symbol that differs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 #[allow(missing_docs)]
 pub enum Difference {
     Name,
@@ -91,19 +91,20 @@ pub struct Side {
     /// Where it is, and what it is from.
     pub placement: Placement,
     /// The source line it is defined at.
+    #[serde(flatten)]
     pub source: Option<SourceLine>,
     /// The one it is folded into (whose bytes it shares).
     pub folded_into: Option<String>,
     /// How many of the name the image has (a `static` in each of several
     /// objects): this is one of them.
-    pub copies: usize,
+    pub copy_count: usize,
 }
 
 /// A line of a source file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SourceLine {
     /// The file.
-    pub file: String,
+    pub source: String,
     /// The line.
     pub line: u32,
 }
@@ -153,7 +154,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let old = session.open_or_infer(base.image, base.debug)?;
     let notes = [&new, &old]
         .into_iter()
-        .filter_map(crate::session::note)
+        .flat_map(crate::session::notes)
         .collect();
     let (new, old) = (new.program()?, old.program()?);
     let (news, olds) = (new.symbols()?, old.symbols()?);
@@ -294,9 +295,9 @@ fn side(program: &Program<'_>, it: &Found<'_>) -> Result<Side, Error> {
         file: sum(|s| s.size.file),
         vm: sum(|s| s.size.vm),
         placement: about::placement(program.model()?, main.addr),
-        source: source.map(|(file, line)| SourceLine { file, line }),
+        source: source.map(|(file, line)| SourceLine { source: file, line }),
         folded_into: folded_into.map(|s| s.name.clone()),
-        copies: it.copies,
+        copy_count: it.copies,
     })
 }
 
@@ -330,7 +331,7 @@ fn both(
     let place = |s: &Side| {
         s.source
             .as_ref()
-            .map(|l| (file_name(&l.file).to_string(), l.line))
+            .map(|l| (file_name(&l.source).to_string(), l.line))
     };
     let (p, q) = (&before.placement, &after.placement);
     let differences: Vec<Difference> = [

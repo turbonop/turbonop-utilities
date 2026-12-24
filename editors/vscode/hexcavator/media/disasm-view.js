@@ -353,7 +353,7 @@
 
   function renderSource(body) {
     const l = listing();
-    const files = l.files || [];
+    const files = l.sources || [];
     const sources = state.message.sources || [];
     const of = blockOfLines();
     const rows = [];
@@ -362,7 +362,7 @@
     }
     let last = null;
     l.lines.forEach((line, i) => {
-      const src = line.source;
+      const src = line.sourceIndex === undefined ? null : [line.sourceIndex, line.line];
       const key = src ? src.join(":") : "";
       if (key !== last) {
         last = key;

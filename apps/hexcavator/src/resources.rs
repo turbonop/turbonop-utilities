@@ -42,9 +42,9 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "with --show: write it to the file instead: an icon or cursor group as an .ico or .cur file, a bitmap as a .bmp file, the rest as stored",
     ),
     options::value(
-        &["limit", "n"],
-        "<bytes>",
-        "the most bytes to show of what isn't decoded (default 4096; 64 KB as JSON; 0: all)",
+        &["max"],
+        "<size>",
+        "the most of what isn't decoded to give (default 4k; 0: all)",
     ),
     options::flag(
         &["json"],
@@ -54,11 +54,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let save = args.value("save").map(Path::new);
-    let most = match (args.has("limit"), args.has("json")) {
-        (true, _) => args.limit()?,
-        (false, true) => 1 << 16,
-        (false, false) => 4096,
-    };
+    let most = args.size("max")?.unwrap_or(4096);
     let question = match (args.value("show"), save) {
         (None, Some(_)) => return Err(options::misused("--save needs --show <id>")),
         (Some(id), Some(_)) => Question::File(id),
@@ -75,10 +71,10 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         std::fs::write(save, &file.bytes).map_err(|e| format!("{}: {e}", save.display()))?;
     }
     crate::out::answer(args, found, |found| match found {
-        Response::List(l) => list(&l.file, l.items.iter(), l.truncated),
+        Response::List(l) => list(&l.path, l.items.iter(), l.truncated),
         Response::Item(item) => detail(item),
         Response::All(l) => {
-            let mut out = list(&l.file, l.items.iter().map(|i| &i.entry), l.truncated);
+            let mut out = list(&l.path, l.items.iter().map(|i| &i.entry), l.truncated);
             for item in &l.items {
                 out.push('\n');
                 out.push_str(&detail(item));
@@ -144,7 +140,7 @@ fn detail(item: &Item) -> String {
                     i.width,
                     i.height,
                     i.bits,
-                    i.bytes,
+                    i.size,
                     if i.png { " (PNG)" } else { "" }
                 );
             }

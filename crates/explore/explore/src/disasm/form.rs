@@ -14,10 +14,14 @@ impl Serialize for Code {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let l = &self.listing;
         let label = |n: usize| l.label_name(n);
+        let place = |line: usize| {
+            let sources = self.sources.as_ref()?;
+            sources.lines.get(line).copied().flatten()
+        };
         CodeForm {
             address: Address(self.address),
             size: self.size,
-            files: self.sources.as_ref().map_or(&[], |s| &s.files),
+            sources: self.sources.as_ref().map_or(&[], |s| &s.files),
             lines: l
                 .lines
                 .iter()
@@ -36,10 +40,8 @@ impl Serialize for Code {
                     },
                     label: line.label.map(label),
                     target: line.target.map(Address),
-                    source: self
-                        .sources
-                        .as_ref()
-                        .and_then(|s| s.lines.get(i).copied().flatten()),
+                    source_index: place(i).map(|p| p.0),
+                    line: place(i).map(|p| p.1),
                 })
                 .collect(),
             blocks: l
@@ -92,7 +94,7 @@ struct CodeForm<'a> {
     address: Address,
     size: usize,
     /// The source files, each once.
-    files: &'a [String],
+    sources: &'a [String],
     lines: Vec<LineForm<'a>>,
     blocks: Vec<BlockForm>,
     rest: Option<RestForm>,
@@ -111,9 +113,11 @@ struct LineForm<'a> {
     label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<Address>,
-    /// Its file (of `files`), and its line there.
+    /// Its source file (its index in `sources`), and its line there.
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<(usize, u32)>,
+    source_index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
 }
 
 #[derive(Serialize)]

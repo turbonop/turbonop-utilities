@@ -67,7 +67,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          x86-64-v3, x86-64-v4, power9, power10, z13 to z16 (default: the machine's baseline)",
     ),
     options::value(
-        &["apiset"],
+        &["apiset-schema"],
         "<file>",
         "the API set schema (apisetschema.dll; default: the system's)",
     ),
@@ -101,8 +101,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "read what system libraries load too (and report their problems; default: they're \
          leaves, checked only for what they export)",
     ),
-    options::flag(&["nosymbols"], "don't check imports against exports"),
-    options::flag(&["json"], "the graph as JSON"),
+    options::flag(&["no-symbols"], "don't check imports against exports"),
+    options::JSON,
 ];
 
 /// How the graph is shown.
@@ -116,7 +116,7 @@ struct Shown {
 }
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset"));
+    let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset-schema"));
     let program = args.path("program");
     let cpu = args.value("cpu");
     if let Some(level) = cpu.filter(|c| !turbonop_deps::is_processor_level(c)) {
@@ -134,7 +134,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         directories: args.values("L").map(PathBuf::from).collect(),
         cpu,
         api_sets: api_sets.as_deref(),
-        symbols: !args.has("nosymbols"),
+        symbols: !args.has("no-symbols"),
         system: args.has("system"),
         facts: args.has("modules"),
     };
@@ -191,7 +191,7 @@ fn where_is(status: &Status, pe: bool) -> String {
             known: true,
         } => "API set, NO HOST on this system".into(),
         Status::ApiSet { .. } => {
-            "API set (no schema to resolve it: give --sysroot or --apiset)".into()
+            "API set (no schema to resolve it: give --sysroot or --apiset-schema)".into()
         }
         Status::SharedCache => "(in the dyld shared cache)".into(),
         Status::Unsearched => "(a system library: not searched)".into(),

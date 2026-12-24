@@ -254,7 +254,7 @@ impl Parser<'_> {
                     message: format!("'{}' is not text: ~ and !~ match text", col.name),
                 });
             }
-            (_, Kind::Int) => match number(&text) {
+            (_, Kind::Int | Kind::Address) => match number(&text) {
                 Some(n) => Literal::Int(n),
                 None => return bad(format!("'{}' is a number: '{text}' is not one", col.name)),
             },
@@ -354,7 +354,8 @@ pub fn parse(text: &str, columns: &[Column]) -> Result<Query, Error> {
                 return p.err(format!("'{w}' is not a number"));
             };
             p.pos += 1;
-            q.limit = Some(n);
+            // (0: all of them, as the commands' own --limit has it.)
+            q.limit = Some(if n == 0 { usize::MAX } else { n });
         } else if p.peek() == Some(&Tok::Close) {
             return p.err("a ')' with no '('");
         } else {

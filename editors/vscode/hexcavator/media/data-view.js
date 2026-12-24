@@ -95,7 +95,7 @@
   let hexRows = null;
 
   function renderTree(box) {
-    const root = data().value;
+    const root = data().decoded;
     if (!root) {
       box.append(el("p", { class: "note" }, "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
       return;
@@ -294,13 +294,13 @@
         )
       );
     }
-    if (data().read < data().size) {
-      box.append(el("p", { class: "note" }, `The first ${data().read.toLocaleString()} of ${data().size.toLocaleString()} bytes. `, el("a", { href: "#", id: "readall", onclick: (e) => { e.preventDefault(); post({ command: "readAll", size: data().size }); } }, "Read all of them")));
+    if (data().read < data().vm) {
+      box.append(el("p", { class: "note" }, `The first ${data().read.toLocaleString()} of ${data().vm.toLocaleString()} bytes. `, el("a", { href: "#", id: "readall", onclick: (e) => { e.preventDefault(); post({ command: "readAll", size: data().vm }); } }, "Read all of them")));
     }
   }
 
   function findByKey(key) {
-    let v = data().value;
+    let v = data().decoded;
     if (!v) {
       return null;
     }
@@ -334,13 +334,13 @@
       r.classList.remove("hot");
     }
     const info = $("byteinfo");
-    if (offset < 0 || !data().value) {
+    if (offset < 0 || !data().decoded) {
       if (info) {
         info.textContent = "";
       }
       return;
     }
-    leafCache = leafCache || leaves(data().value);
+    leafCache = leafCache || leaves(data().decoded);
     // The deepest value holding the byte: its row (if shown) and its path.
     const hit = leafCache.filter((l) => l.v.size > 0 && offset >= l.v.offset && offset < l.v.offset + l.v.size).pop();
     if (!hit) {
@@ -360,7 +360,7 @@
   }
 
   function pathOf(key) {
-    let v = data().value;
+    let v = data().decoded;
     const names = [];
     for (const part of key.split("/").slice(1)) {
       v = v.children[Number(part)];
@@ -386,7 +386,7 @@
     leafCache = null;
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name", title: d.name }, d.name), el("span", { class: "path", title: m.file }, baseName(m.file))),
-      el("div", { class: "facts muted" }, [d.section, `${d.size} bytes`, d.fileSize < d.size ? `${d.fileSize} in the file` : null, d.address, d.value ? d.value.type : d.kind].filter(Boolean).join(" · ")),
+      el("div", { class: "facts muted" }, [d.section, `${d.vm} bytes`, d.file < d.vm ? `${d.file} in the file` : null, d.address, d.decoded ? d.decoded.type : d.kind].filter(Boolean).join(" · ")),
       el(
         "div",
         { class: "actions" },

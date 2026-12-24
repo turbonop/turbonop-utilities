@@ -11,6 +11,12 @@ fn object<K: Into<String>>(members: impl IntoIterator<Item = (K, Value)>) -> Val
     Value::Object(members.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
 
+/// The name of what `source` has at an address `at` tells of.
+fn range<'a>(at: &'a Value, source: &str) -> Option<&'a str> {
+    let ranges = at["ranges"].as_array().unwrap();
+    ranges.iter().find(|r| r["dataSource"] == source)?["name"].as_str()
+}
+
 fn testdata(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata")
@@ -158,7 +164,7 @@ fn image_session() {
     assert!(sizes.windows(2).all(|w| w[0] >= w[1]), "{sizes:?}");
     // A name search.
     let found = result(&r[3]);
-    assert!(found.get("matched").unwrap().as_u64().unwrap() >= 1);
+    assert!(found.get("matchCount").unwrap().as_u64().unwrap() >= 1);
     let first = &found.get("rows").unwrap().as_array().unwrap()[0];
     assert!(
         first
@@ -171,16 +177,7 @@ fn image_session() {
     );
     // What's at the start of .text.
     let at = result(&r[4]);
-    assert_eq!(
-        at.get("sources")
-            .unwrap()
-            .get("sections")
-            .unwrap()
-            .get("label")
-            .unwrap()
-            .as_str(),
-        Some(".text")
-    );
+    assert_eq!(range(&at, "sections"), Some(".text"));
     assert!(!at.get("symbols").unwrap().as_array().unwrap().is_empty());
     // Nothing is mapped far away: a tool error, not a protocol error.
     let nothing = r[5].get("result").unwrap();
@@ -212,7 +209,7 @@ fn library_session() {
             object([
                 ("image", path()),
                 ("address", Value::from(8u32)),
-                ("file", Value::from(true)),
+                ("file-offset", Value::from(true)),
             ]),
         ),
     ]);
@@ -234,16 +231,7 @@ fn library_session() {
     let named = &result(&r[1])["total"]["children"];
     assert!(!named.as_array().unwrap().is_empty(), "{named}");
     let at = result(&r[2]);
-    assert_eq!(
-        at.get("sources")
-            .unwrap()
-            .get("sections")
-            .unwrap()
-            .get("label")
-            .unwrap()
-            .as_str(),
-        Some("[AR Headers]")
-    );
+    assert_eq!(range(&at, "sections"), Some("[AR Headers]"));
 }
 
 #[test]
@@ -278,19 +266,9 @@ fn elf_session() {
         .collect();
     assert!(names.contains(&"LOAD #2 [RX]"), "{names:?}");
     let symbols = result(&r[1]);
-    assert_eq!(symbols.get("matched").unwrap().as_u64(), Some(1));
+    assert_eq!(symbols.get("matchCount").unwrap().as_u64(), Some(1));
     let at = result(&r[2]);
-    let sources = at.get("sources").unwrap();
-    let label = |s: &str| {
-        sources
-            .get(s)
-            .unwrap()
-            .get("label")
-            .unwrap()
-            .as_str()
-            .unwrap()
-            .to_string()
-    };
+    let label = |s: &str| range(&at, s).unwrap().to_string();
     assert_eq!(label("sections"), ".text");
     assert_eq!(label("segments"), "LOAD #2 [RX]");
     assert_eq!(label("symbols"), "_start");
@@ -308,10 +286,10 @@ fn findings_session() {
         ),
     ]);
     let f = result(&r[0]);
-    let dups = f.get("duplicate_data").unwrap();
+    let dups = f.get("duplicateData").unwrap();
     assert_eq!(dups.get("count").unwrap().as_i64(), Some(2));
-    assert!(f.get("template_families").is_some());
-    let virtuals = f.get("wasteful_virtuals").unwrap();
+    assert!(f.get("templateFamilies").is_some());
+    let virtuals = f.get("wastefulVirtuals").unwrap();
     assert_eq!(virtuals.get("count").unwrap().as_i64(), Some(6));
     let text = r[1]
         .get("result")
@@ -357,7 +335,7 @@ fn symbols_queries() {
         ),
     ]);
     let v = result(&r[0]);
-    assert_eq!(v["matched"], 2);
+    assert_eq!(v["matchCount"], 2);
     assert_eq!(v["rows"][0]["name"], "inner(int)");
     assert_eq!(v["rows"][1]["name"], "outer(int)");
     let v = result(&r[1]);
@@ -425,7 +403,7 @@ fn why_and_recommend_tools() {
     ]);
     let v = result(&r[0]);
     assert_eq!(v["reached"], true);
-    assert_eq!(v["root"]["reason"], "the entry point");
+    assert_eq!(v["keptBy"]["reason"], "the entry point");
     assert_eq!(
         v["chain"].as_array().unwrap().last().unwrap()["name"],
         "Square::area() const"
@@ -486,7 +464,7 @@ fn why_and_recommend_tools_beyond_pe() {
     assert!(kinds.contains(&"gc") && kinds.contains(&"icf"), "{v}");
     let v = result(&r[2]);
     assert_eq!(v["reached"], true, "{v}");
-    assert_eq!(v["root"]["reason"], "the entry point", "{v}");
+    assert_eq!(v["keptBy"]["reason"], "the entry point", "{v}");
     let v = result(&r[3]);
     assert_eq!(v["toolchain"], "apple");
     assert!(
@@ -496,7 +474,7 @@ fn why_and_recommend_tools_beyond_pe() {
     // No debug information: the image's structure only (RELR); and `why` of
     // what the image doesn't name.
     let v = result(&r[4]);
-    assert_eq!(v["debug"], false);
+    assert_eq!(v["hasDebug"], false);
     assert_eq!(v["recommendations"][0]["kind"], "relr", "{v}");
     let e = r[5].get("result").unwrap();
     assert_eq!(e["isError"], true, "{e}");
@@ -530,32 +508,25 @@ fn every_tool_beyond_pe() {
             ),
         ]);
         let v = result(&r[0]);
-        assert_eq!(v["matched"], 1, "{image}: {v}");
+        assert_eq!(v["matchCount"], 1, "{image}: {v}");
         assert_eq!(v["rows"][0]["kind"], "function", "{image}: {v}");
         let v = result(&r[1]);
-        assert!(v.get("duplicate_data").is_some(), "{image}: {v}");
+        assert!(v.get("duplicateData").is_some(), "{image}: {v}");
         let v = result(&r[2]);
-        assert_eq!(v["matched"], 1, "{image}: {v}");
-        // (A number, which `at` takes as one.)
-        let address = v["rows"][0]["rva"].as_u64().unwrap();
+        assert_eq!(v["matchCount"], 1, "{image}: {v}");
+        let address = v["rows"][0]["rva"].as_str().unwrap();
         // What's at the function: its section, symbol, and compile unit.
         let r = session(&[(
             "at",
             object([("image", p(image)), ("address", Value::from(address))]),
         )]);
         let v = result(&r[0]);
-        let sources = &v["sources"];
         assert!(
-            sources["symbols"]["label"]
-                .as_str()
-                .unwrap()
-                .contains("unused1"),
+            range(&v, "symbols").unwrap().contains("unused1"),
             "{image}: {v}"
         );
         assert!(
-            sources["compileunits"]["label"]
-                .as_str()
-                .is_some_and(|l| !l.is_empty()),
+            range(&v, "compileunits").is_some_and(|l| !l.is_empty()),
             "{image}: {v}"
         );
     }
@@ -584,7 +555,7 @@ fn symbolize_session() {
         ),
         ("symbolize", object([("address", Value::from(vec!["0x1"]))])),
     ]);
-    let a = result(&r[0])["result"].as_array().unwrap();
+    let a = result(&r[0])["addresses"].as_array().unwrap();
     assert_eq!(a.len(), 2);
     assert_eq!(a[0]["frames"][0]["function"], "square");
     assert_eq!(a[0]["frames"][2]["function"], "third");
@@ -617,7 +588,7 @@ fn recommend_with_importers() {
         ("recommend", object([("image", p("linkopts/libexp.so"))])),
     ]);
     let v = result(&r[0]);
-    assert_eq!(v["importers"], 1, "{v}");
+    assert_eq!(v["importerCount"], 1, "{v}");
     assert!(
         v["recommendations"]
             .as_array()
@@ -627,7 +598,7 @@ fn recommend_with_importers() {
         "{v}"
     );
     let v = result(&r[1]);
-    assert!(v["importers"].is_null(), "{v}");
+    assert!(v["importerCount"].is_null(), "{v}");
     assert!(
         !v["recommendations"]
             .as_array()

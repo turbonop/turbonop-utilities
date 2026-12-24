@@ -18,7 +18,7 @@ use crate::{Error, Session};
 
 /// What became of a part, or of something in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum State {
     /// Only the new build has it.
     Added,
@@ -50,19 +50,19 @@ pub struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<Side>,
     /// The sections it is in, of which it has more or less.
-    pub sections: Changes,
+    pub section_changes: Changes,
     /// The COFF groups, likewise.
-    pub groups: Changes,
+    pub group_changes: Changes,
     /// The libraries it is of, or made of.
-    pub libraries: Changes,
+    pub library_changes: Changes,
     /// Its objects.
-    pub objects: Changes,
+    pub object_changes: Changes,
     /// Its symbols.
-    pub symbols: Changes,
+    pub symbol_changes: Changes,
     /// How its objects were built, where that isn't the same in both.
-    pub builds: Vec<BuildChange>,
+    pub build_changes: Vec<BuildChange>,
     /// How many of those there are.
-    pub build_count: usize,
+    pub build_change_count: usize,
 }
 
 /// A part in one of two builds.
@@ -72,6 +72,7 @@ pub struct Side {
     /// Its name there.
     pub name: String,
     /// Its size.
+    #[serde(flatten)]
     pub size: Size,
     /// The size of all that image's sections.
     pub of: Size,
@@ -80,30 +81,32 @@ pub struct Side {
     pub within: Option<Share>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What differs of one list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Changes {
     /// What was added or removed, or has another size; what changed the most
     /// first.
     pub changed: Vec<Change>,
     /// How many there are.
-    pub count: usize,
+    pub changed_count: usize,
     /// How many are the same in both.
-    pub same: usize,
+    pub same_count: usize,
 }
 
 /// One thing of a part, before and after.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Change {
     /// Its name (the new build's, if both have it).
     pub name: String,
     /// The base's name for it, if that is another: a file elsewhere.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub was: Option<String>,
+    pub old_name: Option<String>,
     /// A symbol's kind (`function`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<&'static str>,
@@ -119,12 +122,13 @@ pub struct Change {
 
 /// How large something is, all of its name together.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Total {
     /// Their size.
     #[serde(flatten)]
     pub size: Size,
     /// How many have the name.
-    pub copies: usize,
+    pub copy_count: usize,
 }
 
 /// A way of building that only one of two builds has.
@@ -234,7 +238,7 @@ fn compared(
     let differs = size(&before) != size(&after)
         || [&sections, &groups, &libraries, &objects, &symbols]
             .iter()
-            .any(|c| c.count > 0);
+            .any(|c| c.changed_count > 0);
     let state = match (&before, &after) {
         (None, _) => State::Added,
         (_, None) => State::Removed,
@@ -262,7 +266,7 @@ fn compared(
         size: r.size,
         of: r.of,
         within: r.within,
-        note: r.note,
+        notes: r.notes,
     };
     Comparison {
         kind,
@@ -271,13 +275,13 @@ fn compared(
         absence: absence.filter(|_| !both),
         before: before.map(side),
         after: after.map(side),
-        sections,
-        groups,
-        libraries,
-        objects,
-        symbols,
-        builds,
-        build_count,
+        section_changes: sections,
+        group_changes: groups,
+        library_changes: libraries,
+        object_changes: objects,
+        symbol_changes: symbols,
+        build_changes: builds,
+        build_change_count: build_count,
     }
 }
 
@@ -289,7 +293,7 @@ fn total<'a>(all: impl Iterator<Item = (&'a str, Option<&'static str>, Size)>) -
     for (name, kind, size) in all {
         let one = out.entry((name.to_string(), kind)).or_default();
         one.size += size;
-        one.copies += 1;
+        one.copy_count += 1;
     }
     out
 }
@@ -313,13 +317,13 @@ fn changes(mut old: Items, new: Items, files: bool) -> Changes {
             (_, None) => State::Removed,
             (b, a) if b != a => State::Changed,
             _ => {
-                out.same += 1;
+                out.same_count += 1;
                 return;
             }
         };
         out.changed.push(Change {
             name,
-            was,
+            old_name: was,
             kind,
             state,
             before,
@@ -360,7 +364,7 @@ fn changes(mut old: Items, new: Items, files: bool) -> Changes {
     };
     out.changed
         .sort_by(|a, b| (Reverse(moved(a)), &a.name).cmp(&(Reverse(moved(b)), &b.name)));
-    out.count = out.changed.len();
+    out.changed_count = out.changed.len();
     out
 }
 
@@ -415,7 +419,7 @@ mod tests {
         ];
         let found = changes(items(&old), items(&new), true);
         let all: Vec<(&str, Option<&str>, State)> = (found.changed.iter())
-            .map(|c| (&*c.name, c.was.as_deref(), c.state))
+            .map(|c| (&*c.name, c.old_name.as_deref(), c.state))
             .collect();
         assert_eq!(
             all,
@@ -426,19 +430,19 @@ mod tests {
                 ("z/lib.rs", None, State::Added),
             ]
         );
-        assert_eq!((found.count, found.same), (4, 1));
+        assert_eq!((found.changed_count, found.same_count), (4, 1));
         // (Of what are no files, a name is all there is.)
-        assert_eq!(changes(items(&old), items(&new), false).count, 7);
+        assert_eq!(changes(items(&old), items(&new), false).changed_count, 7);
     }
 
     /// Those of one name are counted together.
     #[test]
     fn copies_of_a_name() {
         let found = changes(items(&[("f", 4), ("f", 4)]), items(&[("f", 8)]), false);
-        assert_eq!(found.changed[0].before.map(|s| s.copies), Some(2));
+        assert_eq!(found.changed[0].before.map(|s| s.copy_count), Some(2));
         assert_eq!(found.changed[0].state, State::Changed);
         assert_eq!(
-            changes(items(&[("f", 4)]), items(&[("f", 4)]), false).same,
+            changes(items(&[("f", 4)]), items(&[("f", 4)]), false).same_count,
             1
         );
     }

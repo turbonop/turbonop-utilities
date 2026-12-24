@@ -22,27 +22,29 @@ pub struct Request<'a> {
 
 /// The source files code came from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Response {
     /// How many there are.
-    pub files: usize,
+    pub file_count: usize,
     /// The bytes of code from them all.
-    pub bytes: u64,
+    pub size: u64,
     /// The files, the most bytes first, to the limit.
-    pub list: Vec<File>,
+    pub files: Vec<File>,
     /// Why it lists none, if that is for want of a record of them.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A source file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct File {
     /// Its path.
-    pub file: String,
+    pub source: String,
     /// The bytes of code from it.
-    pub bytes: u64,
+    pub size: u64,
     /// How many of its lines have code.
-    pub lines: usize,
+    pub line_count: usize,
 }
 
 /// One source file's code, by line.
@@ -50,9 +52,9 @@ pub struct File {
 #[serde(rename_all = "camelCase")]
 pub struct Lines {
     /// Its path.
-    pub file: String,
+    pub source: String,
     /// The bytes of code from it.
-    pub bytes: u64,
+    pub size: u64,
     /// How many of its lines have code.
     pub line_count: usize,
     /// Those lines, the most bytes first, to the limit.
@@ -65,7 +67,7 @@ pub struct Line {
     /// Its number.
     pub line: u32,
     /// The bytes of code from it.
-    pub bytes: u64,
+    pub size: u64,
 }
 
 /// The source files an image's code came from.
@@ -87,22 +89,24 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mut list: Vec<File> = per
         .into_iter()
         .map(|(file, (bytes, of))| File {
-            file: lines.files.get(file as usize).cloned().unwrap_or_default(),
-            bytes,
-            lines: of.len(),
+            source: lines.files.get(file as usize).cloned().unwrap_or_default(),
+            size: bytes,
+            line_count: of.len(),
         })
         .collect();
-    list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.file.cmp(&b.file)));
-    let (files, bytes) = (list.len(), list.iter().map(|f| f.bytes).sum());
+    list.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.source.cmp(&b.source)));
+    let (files, bytes) = (list.len(), list.iter().map(|f| f.size).sum());
     list.truncate(request.limit);
-    let note = (files == 0)
-        .then(|| unrecorded(&opened, program.debug.recorded().lines, "source lines"))
-        .flatten();
+    let notes = if files == 0 {
+        unrecorded(&opened, program.debug.recorded().lines, "source lines")
+    } else {
+        Vec::new()
+    };
     Ok(Response {
-        files,
-        bytes,
-        list,
-        note,
+        file_count: files,
+        size: bytes,
+        files: list,
+        notes,
     })
 }
 
@@ -127,14 +131,14 @@ pub fn lines(session: &Session, request: &Request<'_>, name: &str) -> Result<Lin
     }
     let mut list: Vec<Line> = per
         .into_iter()
-        .map(|(line, bytes)| Line { line, bytes })
+        .map(|(line, bytes)| Line { line, size: bytes })
         .collect();
-    list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.line.cmp(&b.line)));
-    let (line_count, bytes) = (list.len(), list.iter().map(|l| l.bytes).sum());
+    list.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.line.cmp(&b.line)));
+    let (line_count, bytes) = (list.len(), list.iter().map(|l| l.size).sum());
     list.truncate(request.limit);
     Ok(Lines {
-        file: path.to_string(),
-        bytes,
+        source: path.to_string(),
+        size: bytes,
         line_count,
         lines: list,
     })

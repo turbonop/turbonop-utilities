@@ -20,17 +20,20 @@ pub struct Request<'a> {
     pub image: &'a Path,
     /// Its debug information, if it isn't to be found.
     pub debug: Option<&'a Path>,
+    /// How many functions to list, at most: called, that call, and that
+    /// only panics need, each.
+    pub limit: usize,
 }
 
 /// What they cost. (No byte is counted twice: `size` is the sum of
-/// `functions`, `code`, `reached_functions`, and `reached_data`.)
+/// `panic_functions`, `code`, `reached_functions`, and `reached_data`.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Response {
     /// What is to be said of the answer: that there was no debug
     /// information.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     /// Whether there is any Rust in the program.
     pub rust: bool,
     /// If nothing names its functions, so that nothing more is known of
@@ -40,9 +43,9 @@ pub struct Response {
     /// All of it.
     pub size: u64,
     /// The functions that do nothing but panic.
-    pub functions: Count,
+    pub panic_functions: Count,
     /// How many calls of them there are.
-    pub calls: usize,
+    pub call_count: usize,
     /// The functions that call them, and needn't; their code that runs only
     /// on the way to a panic.
     pub code: Count,
@@ -56,16 +59,22 @@ pub struct Response {
     /// The source locations the panics are given.
     pub locations: Count,
     /// The source files' names in them: the copies of them all.
-    pub files: Count,
+    pub location_files: Count,
     /// How many different ones there are.
-    pub distinct_files: usize,
+    pub distinct_file_count: usize,
     /// By crate, by size.
     pub crates: Vec<CratePanics>,
+    /// How many different functions are called.
+    pub kind_count: usize,
     /// By the function called, by calls.
     pub kinds: Vec<Kind>,
+    /// How many functions can panic and needn't.
+    pub caller_count: usize,
     /// Each function that can panic and needn't, by its code on the way to
     /// one.
     pub callers: Vec<Caller>,
+    /// How many functions there are that only panics need.
+    pub only_count: usize,
     /// Each function nothing but a panic reaches, or that does nothing
     /// else, by size.
     pub only: Vec<Only>,
@@ -89,12 +98,13 @@ impl Count {
 
 /// A crate's panics.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CratePanics {
     /// The crate; `[unknown]`, if the program doesn't say.
     #[serde(rename = "crate")]
     pub name: String,
     /// The calls, in its functions.
-    pub calls: usize,
+    pub call_count: usize,
     /// Those functions, and their code on the way to a panic.
     pub code: Count,
     /// The locations in its source files.
@@ -103,15 +113,17 @@ pub struct CratePanics {
 
 /// A way to panic.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Kind {
     /// The function called.
     pub name: String,
     /// How many calls there are.
-    pub calls: usize,
+    pub call_count: usize,
 }
 
 /// A function that can panic.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Caller {
     /// Its name.
     pub name: String,
@@ -121,15 +133,16 @@ pub struct Caller {
     /// Its address, as the format's own tools show it.
     pub address: Address,
     /// How many calls it has.
-    pub calls: usize,
+    pub call_count: usize,
     /// Its code on the way to them.
-    pub code: u64,
+    pub code_size: u64,
     /// All its code.
     pub size: u64,
 }
 
 /// A function only panics need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Only {
     /// Its name.
     pub name: String,
@@ -153,21 +166,24 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let program = opened.program()?;
     let rust = Rust::read(&program);
     let mut out = Response {
-        note: crate::session::note(&opened),
+        notes: crate::session::notes(&opened),
         rust: rust.crates.is_rust(),
         unnamed: None,
         size: 0,
-        functions: Count::default(),
-        calls: 0,
+        panic_functions: Count::default(),
+        call_count: 0,
         code: Count::default(),
         reached_functions: Count::default(),
         reached_data: None,
         locations: Count::default(),
-        files: Count::default(),
-        distinct_files: 0,
+        location_files: Count::default(),
+        distinct_file_count: 0,
         crates: Vec::new(),
+        kind_count: 0,
         kinds: Vec::new(),
+        caller_count: 0,
         callers: Vec::new(),
+        only_count: 0,
         only: Vec::new(),
     };
     if !out.rust {
@@ -219,7 +235,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         size: xref.size(n),
     };
     for &n in &found.functions {
-        out.functions.add(xref.size(n));
+        out.panic_functions.add(xref.size(n));
         out.only.push(only(n));
     }
     let mut data = Count::default();
@@ -241,11 +257,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let mut crates: HashMap<&str, CratePanics> = HashMap::default();
     let mut kinds: HashMap<u32, usize> = HashMap::default();
     let mut calls: HashMap<u32, usize> = HashMap::default();
-    out.calls = found.calls.len();
+    out.call_count = found.calls.len();
     for c in &found.calls {
         *kinds.entry(c.to).or_default() += 1;
         *calls.entry(c.from).or_default() += 1;
-        crates.entry(crate_of(c.from)).or_default().calls += 1;
+        crates.entry(crate_of(c.from)).or_default().call_count += 1;
     }
     for &(n, code) in &found.code {
         out.code.add(code);
@@ -254,8 +270,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             name: name(n),
             of_crate: crate_of(n).to_string(),
             address: shown(n),
-            calls: calls.get(&n).copied().unwrap_or(0),
-            code,
+            call_count: calls.get(&n).copied().unwrap_or(0),
+            code_size: code,
             size: xref.size(n),
         });
     }
@@ -282,11 +298,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         out.locations.add(l.size);
         crates.entry(of).or_default().locations.add(l.size);
         if files.insert(l.file_address) {
-            out.files.add(l.file.len() as u64);
+            out.location_files.add(l.file.len() as u64);
         }
     }
     let names: HashSet<&str> = found.locations.iter().map(|l| l.file.as_str()).collect();
-    out.distinct_files = names.len();
+    out.distinct_file_count = names.len();
     out.crates = crates
         .into_iter()
         .map(|(name, c)| CratePanics {
@@ -302,17 +318,22 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         .into_iter()
         .map(|(n, calls)| Kind {
             name: name(n),
-            calls,
+            call_count: calls,
         })
         .collect();
     out.kinds
-        .sort_by(|a, b| (b.calls, &a.name).cmp(&(a.calls, &b.name)));
+        .sort_by(|a, b| (b.call_count, &a.name).cmp(&(a.call_count, &b.name)));
     out.callers
-        .sort_by(|a, b| (b.code, a.address).cmp(&(a.code, b.address)));
+        .sort_by(|a, b| (b.code_size, a.address).cmp(&(a.code_size, b.address)));
     out.only
         .sort_by(|a, b| (b.size, a.address).cmp(&(a.size, b.address)));
+    (out.kind_count, out.caller_count) = (out.kinds.len(), out.callers.len());
+    out.only_count = out.only.len();
+    out.kinds.truncate(request.limit);
+    out.callers.truncate(request.limit);
+    out.only.truncate(request.limit);
     out.size = [
-        out.functions,
+        out.panic_functions,
         out.code,
         out.reached_functions,
         out.reached_data.unwrap_or_default(),

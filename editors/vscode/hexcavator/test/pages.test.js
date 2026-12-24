@@ -129,7 +129,7 @@ const pages = require(path.join(root, "pages.js"));
 /** What hexcavator answers, by its command; and what it was asked. */
 let answers = {};
 const asked = [];
-const caps = JSON.stringify([{ format: "pe", tools: ["query", "data", "why"] }]);
+const caps = JSON.stringify({ files: [{ format: "pe", kind: "linked", debug: { kind: "pdb" }, commands: ["symbols", "data", "why"] }] });
 const memento = () => {
   const m = new Map();
   return { get: (k) => m.get(k), update: (k, v) => m.set(k, v) };
@@ -557,7 +557,7 @@ function reportAnswers(configs) {
       if (defined.some((d) => SOURCES.includes(d.name))) {
         throw new Error("the name of a built-in source");
       }
-      return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], data_sources: config.by || [], source_filter: config.filter || null, filenames: [], base_filenames: [] };
+      return { sources: SOURCES.map((name) => ({ name, description: name })), custom: [...(config.custom || []), ...defined], dataSources: config.by || [], sourceFilter: config.filter || null, filenames: [], baseFilenames: [] };
     }
     if (value("source-filter") === "(") {
       throw new Error("hexcavator size: --source-filter: unclosed group\n\nusage: hexcavator size [options] <file>...\n\n`hexcavator help size` gives its options.");

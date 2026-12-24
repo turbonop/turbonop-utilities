@@ -19,7 +19,7 @@ use crate::{Address, Error, Session, types};
 /// Why an image has no one function or datum of a name: the most that is
 /// known of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Why {
     /// The name could be any of several.
     Ambiguous,
@@ -79,7 +79,7 @@ pub struct Match {
 
 /// What something with a name is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum What {
     /// A function the image has.
     Function,
@@ -139,9 +139,9 @@ pub(crate) fn explain(
         let copies = kept.copies_of(program, symbols, inlined, limit);
         let reason = format!(
             "only copies of it inlined into others are: {}, in {}, {} in all; {}",
-            plural(copies.copies as u64, "copy", "copies"),
+            plural(copies.copy_count as u64, "copy", "copies"),
             plural(copies.function_count as u64, "function", "functions"),
-            plural(copies.bytes, "byte", "bytes"),
+            plural(copies.size, "byte", "bytes"),
             match discarded.len() {
                 1 => "the linker dropped the code of its own",
                 _ => "no code of its own is in the image",

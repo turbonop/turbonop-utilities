@@ -1,12 +1,12 @@
 //! `hexcavator diff`: what differs between two images, or two PDBs, and
-//! why. The comparison is `turbonop_binary_diff`'s; this is its command
-//! line and its output, and the way to what other commands compare.
+//! why (see `turbonop_explore::diff`); and the way to what other commands
+//! compare.
 
 use std::path::Path;
 use std::process::ExitCode;
 
-use turbonop_binary_diff::{Options, compare};
 use turbonop_explore::Session;
+use turbonop_explore::diff::{self, Request, Side};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
 
@@ -19,6 +19,9 @@ name, what they refer to compared by what it is, not by where. Images'
 DWARF, in them or in files apart from them, and PDBs: what they say, not
 their bytes (types compared as graphs, so that renumbered records or units
 in another order are the same; symbols without their offsets).
+
+The old file comes first, as `diff` and `git diff` have it; `<new> -- <old>`,
+as Hexcavator's other commands compare, does as well.
 
 Or one thing of theirs: where the bytes went (--sizes), the functions
 (--functions), the types (--types), or what wastes space (--findings).
@@ -84,11 +87,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 const VIEWS: [&str; 4] = ["sizes", "functions", "types", "findings"];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let [old, new] = &args.rest[..] else {
-        return Err(options::misused(
-            "give two files to compare: the old, then the new",
-        ));
-    };
+    let (old, new) = files(args)?;
     let views: Vec<&str> = VIEWS.into_iter().filter(|v| args.has(v)).collect();
     if let [a, b, ..] = views[..] {
         return Err(options::misused(format!("--{a} and --{b}: give one")));
@@ -99,31 +98,41 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         }
         return one_view(view, old, new, args, session);
     }
-    let json = args.has("json");
-    let o = Options {
-        a: old.into(),
-        b: new.into(),
-        debug: [args.path("base-debug"), args.path("debug")],
-        map: [args.path("base-map"), args.path("map")],
-        rows: args.limit()?,
-        only: args.value("only").map(|v| {
-            v.split(',')
-                .map(|s| s.trim().to_ascii_lowercase())
-                .collect()
+    let path = |name: &str| args.value(name).map(Path::new);
+    let request = Request {
+        old: Side {
+            file: old.as_ref(),
+            debug: path("base-debug"),
+            map: path("base-map"),
+        },
+        new: Side {
+            file: new.as_ref(),
+            debug: args.debug(),
+            map: path("map"),
+        },
+        only: args.value("only").map(|parts| {
+            let parts = parts.split(',');
+            parts.map(|s| s.trim().to_ascii_lowercase()).collect()
         }),
-        equivalent: false,
+        limit: args.limit()?,
     };
-    let report = compare(&o, session.slice())?;
-    let text = if json {
-        let json = serde_json::to_string_pretty(&report.json(&o)).unwrap_or_default();
-        format!("{json}\n")
-    } else {
-        report.text(&o)
-    };
-    Ok(ended(
-        crate::out::print(text.as_bytes()),
-        report.identical(),
-    ))
+    let found = diff::compute(session, &request)?;
+    let same = found.report.identical();
+    let printed = crate::out::answer(args, found, |found| {
+        found.report.text(&found.old, &found.new)
+    })?;
+    Ok(ended(printed, same))
+}
+
+/// The two files, old and new: given in that order, or as other commands
+/// have them, the new one and then its base after `--`.
+fn files(args: &Arguments) -> Result<(&str, &str), options::Failure> {
+    match (&args.rest[..], args.dashes) {
+        ([new, old], Some(1)) | ([old, new], _) => Ok((old, new)),
+        _ => Err(options::misused(
+            "give two files to compare: the old, then the new",
+        )),
+    }
 }
 
 /// One view (of [`VIEWS`]) of what differs.
@@ -135,8 +144,7 @@ fn one_view(view: &str, old: &str, new: &str, args: &Arguments, session: &Sessio
         "findings" => crate::findings::run(&compared, session)?,
         _ => crate::refs::run_comparison(args, Path::new(old), Path::new(new), session)?,
     };
-    let read = |p: &str| turbonop_mmap::Mmap::open(p).map_err(|e| format!("{p}: {e}"));
-    let same = *read(old)? == *read(new)?;
+    let same = diff::same_bytes(old.as_ref(), new.as_ref())?;
     Ok(ended(code, same))
 }
 

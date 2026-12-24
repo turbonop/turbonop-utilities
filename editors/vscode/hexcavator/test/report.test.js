@@ -122,10 +122,10 @@ if (exe) {
   });
 
   test("the command line copied names the file, if that says no more than the page", () => {
-    const view = { sources: ["kind", "symbols"], custom: [{ ...kind, name: "kind" }], config: "r.bloaty", asks: { source_filter: null, base_filenames: [] } };
+    const view = { sources: ["kind", "symbols"], custom: [{ ...kind, name: "kind" }], config: "r.bloaty", asks: { sourceFilter: null, baseFilenames: [] } };
     assert.deepStrictEqual(reports.commandArgs({ file: "a" }, view), ["size", "-d", "kind,symbols", "-n", "0", "-config=r.bloaty", "a"]);
-    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { source_filter: "x", base_filenames: [] } })[5], /^-config-text=/);
-    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { source_filter: null, base_filenames: ["b"] } })[5], /^-config-text=/);
+    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: "x", baseFilenames: [] } })[5], /^-config-text=/);
+    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: null, baseFilenames: ["b"] } })[5], /^-config-text=/);
     assert.match(reports.commandArgs({ file: "a" }, { ...view, custom: [{ ...view.custom[0], own: true }] })[5], /^-config-text=/);
     assert.deepStrictEqual(reports.commandArgs({ file: "a" }, { ...view, sources: ["symbols"] }), ["size", "-d", "symbols", "-n", "0", "a"]);
   });

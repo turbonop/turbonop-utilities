@@ -94,7 +94,7 @@ fn futures() {
         }
         let out = hexcavator(shop, &["futures", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
-        assert_eq!(v["futures"][0]["states"][3]["at"]["wait"], 0, "{shop}: {v}");
+        assert_eq!(v["futures"][0]["states"][3]["wait"], 0, "{shop}: {v}");
     }
 }
 

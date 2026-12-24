@@ -332,7 +332,7 @@ pub fn spread(builds: &[Build]) -> BTreeMap<String, Vec<(String, Vec<usize>)>> {
 
 /// What it means that an image's objects differ in an option.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "kebab-case")]
 pub enum Severity {
     /// They may not work together.
     Mismatch,

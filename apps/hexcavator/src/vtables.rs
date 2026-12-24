@@ -12,9 +12,8 @@ pub(crate) const ABOUT: &str = "\
 An image's virtual function tables (MSVC's `vftable's, and the `vtable
 for X' of the C++ ABI every other platform has), with each slot's offset,
 the address it holds, and the function there, by name: the interface a
-class implements, in order. Given text, only the tables whose names hold
-it. A class with several bases has a table for each that has virtual
-functions of its own.
+class implements, in order. A class with several bases has a table for each
+that has virtual functions of its own.
 
 A Rust type's table for a trait (`<T as Trait>::{vtable}') says its objects'
 size and alignment, and has what drops one, then the trait's methods, those
@@ -44,47 +43,51 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["all"],
         "every name at each slot's address, the other classes' too",
     ),
+    options::FILTER,
+    options::LIMIT,
     options::JSON,
 ];
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
-    let (image, text) = args.image_and("text")?;
     let request = Request {
-        image: &image,
+        image: args.one("image")?.as_ref(),
         debug: args.debug(),
-        text,
+        filter: args.value("filter"),
+        limit: args.limit()?,
     };
     let found = vtables::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
+    crate::out::notes(&found.notes);
     let all = args.has("all");
     crate::out::answer(args, found, |found| {
         let mut out = String::new();
         for t in &found.tables {
             table(&mut out, t, all);
         }
-        let _ = writeln!(out, "({} tables)", found.tables.len());
-        if let Some(unknown) = found.unknown {
-            let _ = writeln!(out, "({unknown})");
+        let tables = crate::out::counted(found.table_count, "table", "tables");
+        match found.table_count - found.tables.len() {
+            0 => writeln!(out, "({tables})"),
+            more => writeln!(out, "({tables}: {more} more; --limit 0 lists all)"),
         }
+        .unwrap_or_default();
         out
     })
 }
 
 fn table(out: &mut String, t: &Table, all: bool) {
-    let length = match (t.sized, t.object) {
+    let length = match (t.sized, t.instance) {
         (true, _) => "",
         (false, None) => ", length inferred: at most",
         (false, Some(_)) => ", found by what is in it: at least",
     };
     let rtti = if t.by_rtti { ", named by its RTTI" } else { "" };
-    let object = t.object.map_or_else(String::new, |o| {
+    let object = t.instance.map_or_else(String::new, |o| {
         let drops = if o.drops { "" } else { ", nothing to drop" };
         format!(", of {} bytes aligned to {}{drops}", o.size, o.align)
     });
     // (MSVC's name says which base; one of an Itanium class's tables has
     // the name of all of them.)
     let base = match &t.for_base {
-        Some(b) if t.object.is_none() && !t.name.contains("{for ") => format!(" for {b}"),
+        Some(b) if t.instance.is_none() && !t.name.contains("{for ") => format!(" for {b}"),
         _ => String::new(),
     };
     let _ = writeln!(
@@ -93,7 +96,7 @@ fn table(out: &mut String, t: &Table, all: bool) {
         t.name,
         t.address,
         t.section,
-        t.slots.len()
+        t.slots.len(),
     );
     for a in &t.aliases {
         let _ = writeln!(out, "  also {a}");
@@ -107,10 +110,10 @@ fn table(out: &mut String, t: &Table, all: bool) {
         };
         let target = s.target.map_or_else(|| none.to_string(), |t| t.to_string());
         let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
-        let shown_names: &[String] = if all || s.own == 0 {
+        let shown_names: &[String] = if all || s.own_count == 0 {
             &s.names
         } else {
-            &s.names[..s.own]
+            &s.names[..s.own_count]
         };
         match shown_names {
             [] if s.target.is_none() => {
@@ -127,7 +130,7 @@ fn table(out: &mut String, t: &Table, all: bool) {
                     out,
                     "{head}  {} names ({} of its class):",
                     many.len(),
-                    s.own
+                    s.own_count
                 );
                 for n in many {
                     let _ = writeln!(out, "{:>w$}{n}", "", w = head.len() + 4);

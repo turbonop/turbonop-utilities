@@ -22,7 +22,13 @@ pub(super) fn run(
         image: base,
         debug: args.value("base-debug").map(Path::new),
     };
-    answer(args, compare::compute(session, request, &base)?, text)
+    let found = compare::compute(session, request, &base)?;
+    for (which, side) in [("old", &found.before), ("new", &found.after)] {
+        for note in side.iter().flat_map(|s| &s.notes) {
+            crate::out::notes(&[format!("in the {which} build: {note}")]);
+        }
+    }
+    answer(args, found, text)
 }
 
 fn text(c: &Comparison) -> String {
@@ -52,11 +58,6 @@ fn text(c: &Comparison) -> String {
     {
         let _ = writeln!(out, "In the old build: {}", before.name);
     }
-    for (which, side) in [("old", &c.before), ("new", &c.after)] {
-        if let Some(note) = side.as_ref().and_then(|s| s.note.as_ref()) {
-            let _ = writeln!(out, "(In the {which} build: {note})");
-        }
-    }
     let _ = writeln!(out, "\n  {:>10} {:>10} {:>10}", "before", "after", "change");
     let size = |s: &Option<Side>| s.as_ref().map(|s| s.size).unwrap_or_default();
     let (b, a) = (size(&c.before), size(&c.after));
@@ -67,16 +68,16 @@ fn text(c: &Comparison) -> String {
         let change = signed(before, after);
         let _ = writeln!(out, "  {before:>10} {after:>10} {change:>10}  {what}");
     }
-    changes(&mut out, "Sections it is in", &c.sections);
-    changes(&mut out, "COFF groups", &c.groups);
+    changes(&mut out, "Sections it is in", &c.section_changes);
+    changes(&mut out, "COFF groups", &c.group_changes);
     let libraries = match c.kind {
         Kind::Object => "Its library",
         _ => "Libraries",
     };
-    changes(&mut out, libraries, &c.libraries);
-    changes(&mut out, "Objects", &c.objects);
-    changes(&mut out, "Symbols", &c.symbols);
-    builds(&mut out, &c.builds, c);
+    changes(&mut out, libraries, &c.library_changes);
+    changes(&mut out, "Objects", &c.object_changes);
+    changes(&mut out, "Symbols", &c.symbol_changes);
+    builds(&mut out, &c.build_changes, c);
     out
 }
 
@@ -100,13 +101,13 @@ fn mark(state: State) -> char {
 }
 
 fn changes(out: &mut String, title: &str, all: &Changes) {
-    if all.count == 0 {
+    if all.changed_count == 0 {
         return;
     }
     let _ = writeln!(
         out,
         "\n{title} that differ, {} ({} have the same size):",
-        all.count, all.same
+        all.changed_count, all.same_count
     );
     let _ = writeln!(
         out,
@@ -116,11 +117,11 @@ fn changes(out: &mut String, title: &str, all: &Changes) {
     for c in &all.changed {
         let of = |t: Option<Total>| t.unwrap_or_default();
         let (b, a) = (of(c.before), of(c.after));
-        let copies = match (b.copies, a.copies) {
+        let copies = match (b.copy_count, a.copy_count) {
             (b, a) if b == a || b == 0 || a == 0 => String::new(),
             (b, a) => format!("  ({b} of that name before, {a} after)"),
         };
-        let was = (c.was.as_ref())
+        let was = (c.old_name.as_ref())
             .map(|w| format!("  (was {w})"))
             .unwrap_or_default();
         let _ = writeln!(
@@ -134,7 +135,7 @@ fn changes(out: &mut String, title: &str, all: &Changes) {
             c.name
         );
     }
-    more(out, all.changed.len(), all.count);
+    more(out, all.changed.len(), all.changed_count);
 }
 
 fn builds(out: &mut String, all: &[BuildChange], c: &Comparison) {
@@ -148,5 +149,5 @@ fn builds(out: &mut String, all: &[BuildChange], c: &Comparison) {
             of.for_each(|b| build(out, &b.build, c.kind));
         }
     }
-    more(out, all.len(), c.build_count);
+    more(out, all.len(), c.build_change_count);
 }

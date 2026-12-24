@@ -66,7 +66,7 @@ pub(super) fn text(d: &LayoutDiff) -> String {
 
 /// Its name, and its size and what it wastes in each build.
 fn heading(d: &LayoutDiff) -> String {
-    let union = |o: &Outline| if o.union { "union " } else { "" };
+    let union = |o: &Outline| if o.is_union { "union " } else { "" };
     let wasted = |o: &Outline| {
         if o.incomplete {
             "unknown".to_string()
@@ -88,12 +88,12 @@ fn heading(d: &LayoutDiff) -> String {
             } else {
                 format!("wasted {old} -> {new}")
             };
-            let was = match (a.union, b.union) {
+            let was = match (a.is_union, b.is_union) {
                 (true, false) => ", which was a union",
                 (false, true) => ", which wasn't a union",
                 _ => "",
             };
-            let same = if d.changed { "" } else { ": not changed" };
+            let same = if d.differs { "" } else { ": not changed" };
             format!("{}{}{was} ({size}; {waste}){same}\n", union(b), d.name)
         }
         (Some(o), None) | (None, Some(o)) => {

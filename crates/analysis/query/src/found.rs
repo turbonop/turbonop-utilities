@@ -22,7 +22,7 @@ pub struct Found {
 #[derive(Clone, Debug)]
 enum Rows {
     /// The table's, by index, and its columns shown.
-    Of { rows: Vec<usize>, shown: Vec<usize> },
+    Of { rows: Vec<u32>, shown: Vec<usize> },
     /// Made by grouping.
     Made(Vec<Vec<Value<'static>>>),
 }
@@ -31,11 +31,11 @@ impl Found {
     /// What `query`'s filter keeps, grouped or its columns selected: in the
     /// table's order, or the groups'.
     pub(crate) fn new(query: &Query, table: &dyn Table) -> Self {
-        let all: Vec<usize> = (0..table.rows()).collect();
+        let all: Vec<u32> = (0..u32::try_from(table.rows()).unwrap_or(u32::MAX)).collect();
         let rows = match &query.filter {
             None => all,
             Some(f) => turbonop_par::map_chunks(&all, MIN_ROWS, |part| {
-                let kept = part.iter().copied().filter(|&r| eval(f, table, r));
+                let kept = part.iter().copied().filter(|&r| eval(f, table, r as usize));
                 kept.collect()
             }),
         };
@@ -91,7 +91,9 @@ impl Found {
         let range = range.start.min(end)..end;
         match &self.rows {
             Rows::Of { rows, shown } => turbonop_par::map(&rows[range], MIN_ROWS, |&r| {
-                let cells = shown.iter().map(|&c| table.cell(r, c).into_owned());
+                let cells = shown
+                    .iter()
+                    .map(|&c| table.cell(r as usize, c).into_owned());
                 cells.collect()
             }),
             Rows::Made(rows) => rows[range].to_vec(),
@@ -109,7 +111,7 @@ impl Found {
             Rows::Of { rows, shown } => {
                 let shown = &*shown;
                 turbonop_par::sort_by(rows, |&a, &b| {
-                    let cell = |r| move |c: usize| table.cell(r, shown[c]);
+                    let cell = |r: u32| move |c: usize| table.cell(r as usize, shown[c]);
                     compare(&cell(a), &cell(b))
                 });
             }
@@ -155,7 +157,7 @@ impl Found {
         match &mut self.rows {
             Rows::Of { rows, shown } => {
                 *rows = turbonop_par::map_chunks(rows, MIN_ROWS, |part| {
-                    let with = |&r: &usize| shown.iter().any(|&c| has(table.cell(r, c)));
+                    let with = |&r: &u32| shown.iter().any(|&c| has(table.cell(r as usize, c)));
                     part.iter().copied().filter(with).collect()
                 });
             }
@@ -169,7 +171,7 @@ impl Found {
 /// one. And the columns that are in them, but for the count.
 fn grouped(
     by: &[usize],
-    rows: Vec<usize>,
+    rows: Vec<u32>,
     table: &dyn Table,
 ) -> (Vec<usize>, Vec<Vec<Value<'static>>>) {
     let is_summed = |c: &usize| {
@@ -178,7 +180,7 @@ fn grouped(
     };
     let sums: Vec<usize> = (0..table.columns().len()).filter(is_summed).collect();
     // The rows sorted by the keys' values, then the runs of them folded.
-    let key = |r: usize| by.iter().map(move |&c| table.cell(r, c));
+    let key = |r: u32| by.iter().map(move |&c| table.cell(r as usize, c));
     let mut order = rows;
     turbonop_par::sort_by(&mut order, |&a, &b| {
         key(a)
@@ -195,7 +197,7 @@ fn grouped(
         let mut row: Vec<Value<'static>> = key(first).map(Value::into_owned).collect();
         row.push(Value::Int(group.len() as u64));
         row.extend(sums.iter().map(|&c| {
-            let sizes = group.iter().map(|&r| match table.cell(r, c) {
+            let sizes = group.iter().map(|&r| match table.cell(r as usize, c) {
                 Value::Int(n) => n,
                 _ => 0,
             });

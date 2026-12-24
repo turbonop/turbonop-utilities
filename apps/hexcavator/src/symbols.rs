@@ -12,9 +12,9 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 An image's symbols (from its PDB or DWARF), as a table to filter, group,
-and sort (without a query: them all, largest first):
+and sort (without a query: the largest):
 
-  hexcavator symbols app.exe \"kind=function file>4k sort by file desc limit 20\"
+  hexcavator symbols app.exe \"kind=function file>4k sort by file desc\"
   hexcavator symbols app.exe \"group by library\"
   hexcavator symbols app.exe \"name~'^std::' group by compiland limit 10\"
   hexcavator symbols app.exe \"static group by name sort by count desc\"
@@ -22,12 +22,35 @@ and sort (without a query: them all, largest first):
 The query is a filter (column op value, joined by and, or, not, and
 parentheses; ops = != < <= > >= ~ !~, ~ a regular expression; numbers
 take k, M, G), then any of: group by <columns> (with count and summed
-sizes), sort by <column> [desc], select <columns>, limit <n>.";
+sizes), sort by <column> [desc], select <columns>, limit <n> (as --limit).";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
-    options::flag(&["csv"], "as CSV"),
+    options::value(
+        &["limit", "n"],
+        "<n>",
+        "how many rows to give (default: the query's limit, or 20; 0: all)",
+    ),
+    options::value(
+        &["from"],
+        "<n>",
+        "how many rows to pass over before the first",
+    ),
+    options::value(
+        &["filter"],
+        "<text>",
+        "of the query's rows, only those with it in a column, in any case",
+    ),
+    options::value(
+        &["sort"],
+        "<column>",
+        "the query's rows by a column: numbers the largest first; text from A, the numbers in it \
+         by their value",
+    ),
+    options::flag(&["reverse"], "--sort the other way round"),
     options::JSON,
+    options::flag(&["csv"], "as CSV"),
+    options::flag(&["tsv"], "as tab-separated values"),
     options::flag(&["columns"], "list the columns, and what they hold"),
 ];
 
@@ -44,11 +67,23 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         image: &image,
         debug: args.debug(),
         query,
+        filter: args.value("filter"),
+        sort: args.value("sort"),
+        reverse: args.has("reverse"),
+        from: args.number("from")?.unwrap_or(0),
+        limit: match args.has("limit") {
+            true => Some(args.limit()?),
+            false => None,
+        },
     };
     let found = symbols::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
-    if args.has("csv") {
-        return Ok(crate::out::print(csv(&found).as_bytes()));
+    crate::out::notes(&found.notes);
+    if let Some(separator) = match (args.has("csv"), args.has("tsv")) {
+        (true, _) => Some(','),
+        (_, true) => Some('\t'),
+        _ => None,
+    } {
+        return Ok(crate::out::print(separated(&found, separator).as_bytes()));
     }
     crate::out::answer(args, found, table_text)
 }
@@ -74,7 +109,7 @@ fn table_text(out: &Response) -> String {
         .map(|i| {
             out.rows
                 .first()
-                .is_some_and(|r| matches!(r[i], Value::Int(_)))
+                .is_some_and(|r| matches!(r[i], Value::Int(_) | Value::Address(_)))
         })
         .collect();
     let mut text = String::new();
@@ -96,24 +131,26 @@ fn table_text(out: &Response) -> String {
     for r in &cells {
         line(&mut text, r);
     }
+    crate::out::more(&mut text, out.rows.len(), out.row_count - out.from);
     let _ = writeln!(
         text,
-        "({} of {} matching rows)",
-        out.rows.len(),
-        out.matched
+        "({} symbol{} match{})",
+        out.match_count,
+        if out.match_count == 1 { "" } else { "s" },
+        if out.match_count == 1 { "es" } else { "" },
     );
     text
 }
 
-fn csv(out: &Response) -> String {
+fn separated(out: &Response, separator: char) -> String {
     let field = |s: &str| {
-        if s.contains([',', '"', '\n']) {
+        if s.contains([separator, '"', '\n']) {
             format!("\"{}\"", s.replace('"', "\"\""))
         } else {
             s.to_string()
         }
     };
-    let mut text = out.columns.join(",");
+    let mut text = out.columns.join(&separator.to_string());
     text.push('\n');
     for r in &out.rows {
         let row: Vec<String> = r
@@ -123,7 +160,7 @@ fn csv(out: &Response) -> String {
                 v => field(&v.text()),
             })
             .collect();
-        text.push_str(&row.join(","));
+        text.push_str(&row.join(&separator.to_string()));
         text.push('\n');
     }
     text

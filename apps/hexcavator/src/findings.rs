@@ -47,11 +47,9 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     };
     let found = findings::compute(session, &request)?;
     match &found {
-        Response::Findings(found) => crate::out::note(found.note.as_deref()),
+        Response::Findings(found) => crate::out::notes(&found.notes),
         Response::Changes(changes) => {
-            for note in &changes.notes {
-                crate::out::note(Some(note));
-            }
+            crate::out::notes(&changes.notes);
         }
     }
     crate::out::answer(args, found, |found| match found {
@@ -121,8 +119,8 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
             out,
             "{:>10} {:>10} {:>7}  {}",
             d.wasted_file.max(d.wasted_vm),
-            d.file_size.max(d.vm_size),
-            d.copies,
+            d.file.max(d.vm),
+            d.copy_count,
             d.name
         );
     }
@@ -167,8 +165,8 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
         let _ = writeln!(
             out,
             "{:>10} {:>9} {:>7}  {}  ({}: {})",
-            f.file_size.max(f.vm_size),
-            f.instances,
+            f.file.max(f.vm),
+            f.instance_count,
             similar,
             f.family,
             ellipsize(&f.largest, if whole { usize::MAX } else { 120 }),
@@ -228,7 +226,7 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
 fn compared(changes: &Changes) -> String {
     let mut out = String::new();
     let mut section = |title: &str, unit: &str, found: &Changed| {
-        if !found.known && found.changed == 0 {
+        if !found.known && found.changed_count == 0 {
             let _ = writeln!(
                 out,
                 "{title}: not compared: what was read of the builds doesn't record them"
@@ -238,10 +236,10 @@ fn compared(changes: &Changes) -> String {
         let _ = writeln!(
             out,
             "{title}: {} -> {} ({:+}), {} changed",
-            found.base,
+            found.old,
             found.new,
-            i128::from(found.new) - i128::from(found.base),
-            found.changed
+            i128::from(found.new) - i128::from(found.old),
+            found.changed_count
         );
         let count = |n: Option<usize>| n.map_or_else(|| "none".to_string(), |n| n.to_string());
         for c in &found.changes {
@@ -250,11 +248,11 @@ fn compared(changes: &Changes) -> String {
                 "  {:>+10}  {} ({} -> {} {unit})",
                 c.delta(),
                 c.name,
-                count(c.base_count),
+                count(c.old_count),
                 count(c.new_count)
             );
         }
-        crate::out::more(&mut out, found.changes.len(), found.changed);
+        crate::out::more(&mut out, found.changes.len(), found.changed_count);
     };
     section(
         "Duplicate data (wasted file bytes)",
@@ -299,21 +297,21 @@ mod tests {
     fn a_comparison_says_what_it_leaves_out() {
         let nothing = || Changed {
             known: true,
-            base: 0,
+            old: 0,
             new: 0,
-            changed: 0,
+            changed_count: 0,
             changes: Vec::new(),
         };
         let changes = |listed: usize| Changes {
             duplicate_data: Changed {
                 new: 80,
-                changed: 10,
+                changed_count: 10,
                 changes: (0..listed)
                     .map(|i| Change {
                         name: format!("table{i}"),
-                        base: None,
+                        old: None,
                         new: Some(8),
-                        base_count: None,
+                        old_count: None,
                         new_count: Some(2),
                     })
                     .collect(),

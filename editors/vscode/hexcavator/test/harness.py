@@ -254,7 +254,12 @@ def tools_of(file):
         return None
     if file not in TOOLS:
         info = subprocess.run([EXE, "info", "-json", file], capture_output=True, text=True)
-        TOOLS[file] = json.loads(info.stdout)[0].get("tools") if info.returncode == 0 else None
+        TOOLS[file] = None
+        if info.returncode == 0:
+            lib = os.path.join(os.path.dirname(HERE), "lib", "hexcavator.js")
+            of = "const i = JSON.parse(fs.readFileSync(0)).files[0]; JSON.stringify(require(process.argv[1]).toolsOf(i))"
+            tools = subprocess.run(["node", "-p", of, lib], input=info.stdout, capture_output=True, text=True, check=True)
+            TOOLS[file] = json.loads(tools.stdout)
     return TOOLS[file]
 
 
@@ -818,7 +823,7 @@ def types_checks(exe, image, shot):
     # The layout: EHExceptionRecord's params (a structure) opens.
     layout = hexcavator(exe, "types", "-layout", "EHExceptionRecord", "-json", image)
     member = next(p for p in layout["parts"] if p["name"] == "params")
-    inner = hexcavator(exe, "types", "-ty", str(member["expand"]), "-json", image)
+    inner = hexcavator(exe, "types", "-expand", str(member["expand"]), "-json", image)
     offsets = [p["offset"] for p in layout["parts"]]
     assert offsets == sorted(offsets), "by offset"
     dom = render(

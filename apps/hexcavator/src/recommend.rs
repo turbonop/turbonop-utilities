@@ -54,22 +54,19 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::value(
         &["limit", "n"],
         "<n>",
-        "the most examples to list of each (default 5; 0: all; as JSON, all unless this is given, with their count)",
+        "how many examples of each to give (default 5; 0: all)",
     ),
     options::JSON,
 ];
 
-/// The most examples the text lists of a recommendation, unless told.
+/// The most examples given of a recommendation, unless told.
 const DEFAULT_EXAMPLES: usize = 5;
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let importers: Vec<PathBuf> = args.values("importers").map(PathBuf::from).collect();
-    let limit = if args.has("limit") {
-        args.limit()?
-    } else if args.has("json") {
-        usize::MAX
-    } else {
-        DEFAULT_EXAMPLES
+    let limit = match args.has("limit") {
+        true => args.limit()?,
+        false => DEFAULT_EXAMPLES,
     };
     let request = Request {
         image: Path::new(args.one("image")?),
@@ -79,9 +76,9 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     };
     let found = recommend::compute(session, &request)?;
     if found.importers_cut {
-        crate::out::note(Some(
-            "not every file was searched for importers: too many, or too deep in their directories",
-        ));
+        let cut =
+            "not every file was searched for importers: too many, or too deep in their directories";
+        crate::out::notes(&[cut.to_string()]);
     }
     crate::out::answer(args, found, shown)
 }
@@ -146,7 +143,7 @@ fn shown(r: &Response) -> String {
         (None, None) if r.unsectioned => out.push_str(
             "The link's options aren't recorded, and its objects were compiled without -ffunction-sections, so the image can't show whether the link collected unreferenced functions (--gc-sections) or folded identical ones (ICF): neither could have.\n",
         ),
-        (None, None) if r.debug => {}
+        (None, None) if r.has_debug => {}
         (None, None) => out.push_str(
             "No debug information: only what the image's structure and code show (give it with --debug for the rest).\n",
         ),

@@ -29,14 +29,12 @@ pub(super) fn run(
         },
     };
     let response = symbol_diff::compute(session, &request)?;
+    crate::out::notes(&response.notes);
     crate::out::answer(args, response, text)
 }
 
 fn text(r: &Response) -> String {
     let mut out = format!("{}\n", r.name);
-    for note in &r.notes {
-        let _ = writeln!(out, "({note})");
-    }
     let _ = match (r.state, r.differences.as_slice()) {
         (State::Added, _) => writeln!(out, "Added: the old build doesn't have it."),
         (State::Removed, _) => writeln!(out, "Removed: the new build doesn't have it."),
@@ -102,7 +100,9 @@ fn fields(out: &mut String, r: &Response) {
         ("compiland", |s| s.placement.compiland.clone()),
         ("library", |s| s.placement.library.clone()),
         ("source", |s| {
-            s.source.as_ref().map(|l| format!("{}:{}", l.file, l.line))
+            s.source
+                .as_ref()
+                .map(|l| format!("{}:{}", l.source, l.line))
         }),
         ("folded into", |s| s.folded_into.clone()),
     ];
@@ -131,7 +131,7 @@ fn fields(out: &mut String, r: &Response) {
         }
     }
     for (side, which) in [(&r.before, "old"), (&r.after, "new")] {
-        if let Some(n) = side.as_ref().map(|s| s.copies).filter(|&n| n > 1) {
+        if let Some(n) = side.as_ref().map(|s| s.copy_count).filter(|&n| n > 1) {
             let _ = writeln!(
                 out,
                 "  (One of {n} of its name in the {which} build, compared alone.)"
@@ -156,15 +156,15 @@ fn code_text(out: &mut String, code: &CodeDiff) {
             }
         );
         for r in &code.references {
-            let _ = writeln!(out, "~ {} -> {}", r.before, r.after);
+            let _ = writeln!(out, "~ {} -> {}", r.old, r.new);
         }
     }
     if let Some(l) = &code.listing {
         let _ = writeln!(
             out,
             "Its code, addresses left out: {} -> {} lines, {}% alike:",
-            l.before,
-            l.after,
+            l.old_line_count,
+            l.new_line_count,
             l.similarity / 10
         );
         changed_lines(out, &l.lines);
@@ -172,14 +172,14 @@ fn code_text(out: &mut String, code: &CodeDiff) {
     if let Some(why) = &code.unlisted {
         let _ = writeln!(out, "Its instructions differ (no listing: {why}).");
     }
-    if code.unnamed > 0 {
+    if code.unnamed_count > 0 {
         let _ = writeln!(
             out,
             "(It refers to {} no symbol names (a jump table, say), whose contents aren't compared.)",
-            if code.unnamed == 1 {
+            if code.unnamed_count == 1 {
                 "a place that".to_string()
             } else {
-                format!("{} places that", code.unnamed)
+                format!("{} places that", code.unnamed_count)
             }
         );
     }
@@ -240,8 +240,8 @@ fn data_text(out: &mut String, d: &DataDiff, grown: bool) {
             out,
             "~ {:#06x}  {} -> {}{rest}",
             run.offset,
-            hex(&run.before),
-            hex(&run.after)
+            hex(&run.old),
+            hex(&run.new)
         );
     }
     if !d.pointers.is_empty() {
@@ -253,8 +253,8 @@ fn data_text(out: &mut String, d: &DataDiff, grown: bool) {
             out,
             "~ {:#06x}  {} -> {}",
             p.offset,
-            shown(&p.before),
-            shown(&p.after)
+            shown(&p.old),
+            shown(&p.new)
         );
     }
 }

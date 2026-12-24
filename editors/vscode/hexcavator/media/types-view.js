@@ -279,7 +279,7 @@
       row: drawRow,
       // (Its name, and its mangled name: what the filter looks at.)
       text: (i) => {
-        const [name, mangled, size, waste] = state.rows.get(i) || [];
+        const { name, mangled, size, waste } = state.rows.get(i) || {};
         return name === undefined ? "" : [name, mangled || "", size, waste].join("\t");
       },
       scroller: wrap,
@@ -291,12 +291,12 @@
       },
       all: everyRow,
       copy: (text) => post({ command: "copy", text, what: "the types" }),
-      select: (i) => (state.selected = (state.rows.get(i) || [null])[0]),
-      open: (i) => state.rows.has(i) && post({ command: "layout", name: state.rows.get(i)[0] }),
+      select: (i) => (state.selected = (state.rows.get(i) || { name: null }).name),
+      open: (i) => state.rows.has(i) && post({ command: "layout", name: state.rows.get(i).name }),
     });
     if (state.matched == null) {
       ask(0);
-    } else if (at >= 0 && at < state.matched && state.selected === (state.rows.get(at) || [])[0]) {
+    } else if (at >= 0 && at < state.matched && state.selected === (state.rows.get(at) || {}).name) {
       state.list.put(at);
     }
     state.list.paint();
@@ -313,14 +313,14 @@
     if (!t) {
       return el("tr", { class: "pending" }, el("td", { colspan: String(3 + (state.showMangled ? 1 : 0) + (state.hasCode ? 2 : 0)), class: "muted" }, "…"));
     }
-    const [name, mangled, size, waste, union, incomplete, code, data, functions] = t;
+    const { name, mangled, size, waste, isUnion, incomplete, codeSize: code, dataSize: data, functionCount: functions } = t;
     return el(
       "tr",
       {
         "data-vscode-context": JSON.stringify({ webviewSection: "type", file: state.file, name, preventDefaultContextMenuItems: true }),
         ondblclick: () => post({ command: "layout", name }),
       },
-      el("td", { class: "tname", title: mangled ? `${name}\n${mangled}` : name }, el("span", { class: "label" }, (union ? "union " : "") + name)),
+      el("td", { class: "tname", title: mangled ? `${name}\n${mangled}` : name }, el("span", { class: "label" }, (isUnion ? "union " : "") + name)),
       state.showMangled ? el("td", { class: "mangled mono", title: mangled || "" }, mangled || "") : null,
       el("td", { class: "n", title: `${size.toLocaleString()} bytes` }, formatSize(size)),
       el("td", { class: "n muted" }, incomplete ? "?" : waste ? formatSize(waste) : ""),
@@ -369,15 +369,15 @@
     }
     if (m.kind === "page" && m.generation === state.generation) {
       const fresh = state.matched == null;
-      state.types = m.types;
+      state.types = m.typeCount;
       state.waste = m.waste;
-      state.note = m.note;
-      state.matched = m.matched;
+      state.note = (m.notes || []).join(" ");
+      state.matched = m.matchCount;
       state.error = null;
       const had = state.rows.size;
-      m.list.forEach((row, k) => state.rows.set(m.from + k, row));
+      m.types.forEach((row, k) => state.rows.set(m.from + k, row));
       // (Rows carry their code where hexcavator read the image's symbols.)
-      const hasCode = m.list.some((row) => row[6] != null);
+      const hasCode = m.types.some((row) => row.codeSize != null);
       if (fresh || hasCode !== !!state.hasCode) {
         state.hasCode = hasCode;
         // (Not the toolbar: the filter box is being typed in.)
@@ -388,7 +388,7 @@
         if (count) {
           count.textContent = state.query.trim() ? `${state.matched.toLocaleString()} of ${state.types.toLocaleString()} types match` : `${state.types.toLocaleString()} types`;
         }
-        state.list.renew(m.from, m.from + m.list.length);
+        state.list.renew(m.from, m.from + m.types.length);
       }
       came(had);
     }

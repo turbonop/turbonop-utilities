@@ -42,9 +42,9 @@ impl Verdict {
     pub fn name(self) -> &'static str {
         match self {
             Verdict::Yes => "yes",
-            Verdict::WhenAsked => "whenAsked",
+            Verdict::WhenAsked => "when-asked",
             Verdict::Allowed => "allowed",
-            Verdict::InPart => "inPart",
+            Verdict::InPart => "in-part",
             Verdict::No => "no",
             Verdict::Unknown => "unknown",
         }

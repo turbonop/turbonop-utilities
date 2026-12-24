@@ -66,13 +66,13 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         question,
     };
     let found = disasm::compute(session, &request)?;
-    crate::out::note(found.note.as_deref());
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, text)
 }
 
 fn text(response: &Response) -> String {
     match &response.found {
-        Found::Definition(d) => format!("{}:{}\n", d.file, d.line),
+        Found::Definition(d) => format!("{}:{}\n", d.source, d.line),
         Found::Compared(c) => compared(c),
         Found::Listing(l) => match &l.body {
             Body::Code(c) if c.listing.labels == Labels::Blocks => blocks(c),
@@ -110,19 +110,19 @@ fn blocks(code: &Code) -> String {
 fn compared(c: &Compared) -> String {
     let mut out = format!(
         "- {} ({} instructions)\n+ {} ({} instructions)\n{:.0}% of their lines alike\n\n",
-        c.a,
-        c.a_lines,
-        c.b,
-        c.b_lines,
+        c.first,
+        c.first_line_count,
+        c.second,
+        c.second_line_count,
         c.similarity * 100.0
     );
-    for ComparedLine(whose, line) in &c.lines {
+    for ComparedLine { whose, text } in &c.lines {
         let mark = match whose {
             Whose::Both => ' ',
             Whose::First => '-',
             Whose::Second => '+',
         };
-        let _ = writeln!(out, "{mark} {line}");
+        let _ = writeln!(out, "{mark} {text}");
     }
     out
 }

@@ -101,7 +101,7 @@ impl Serialize for Response {
                 .collect(),
             authenticode: r.authenticode.iter().map(signature).collect(),
             apple: r.apple.iter().map(apple).collect(),
-            roots: roots::bundled_names().count(),
+            root_count: roots::bundled_names().count(),
         }
         .serialize(serializer)
     }
@@ -110,6 +110,7 @@ impl Serialize for Response {
 // The serialized form.
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ReportForm<'r> {
     path: &'r str,
     format: &'static str,
@@ -117,7 +118,7 @@ struct ReportForm<'r> {
     info: Vec<Detail<'r>>,
     authenticode: Vec<SignatureForm<'r>>,
     apple: Vec<AppleForm<'r>>,
-    roots: usize,
+    root_count: usize,
 }
 
 #[derive(Serialize)]
@@ -145,7 +146,7 @@ struct SignatureForm<'r> {
 struct DigestForm<'r> {
     algorithm: &'r str,
     signed: &'r str,
-    file: Option<&'r str>,
+    actual: Option<&'r str>,
 }
 
 #[derive(Serialize)]
@@ -266,7 +267,7 @@ fn signature(s: &Signature) -> SignatureForm<'_> {
             .map(|(algorithm, signed, file)| DigestForm {
                 algorithm,
                 signed,
-                file: file.as_deref(),
+                actual: file.as_deref(),
             }),
         checks: checks(&s.checks),
         signer: s.signer.as_ref().map(signer),

@@ -21,7 +21,7 @@ pub struct CompileOptions {
     /// `None` when the debug information doesn't record them.
     pub args: Option<Vec<String>>,
     /// Its source language, as the debug information names it (DWARF's
-    /// `C11`, `C_plus_plus_17`, `Rust`; CodeView's `C++`), if recorded.
+    /// `C11`, `C++17`, `Rust`; CodeView's `C++`), if recorded.
     pub language: String,
     /// The directory it was compiled in, if recorded.
     pub directory: String,
@@ -215,6 +215,16 @@ pub(crate) fn command_line_for<'a>(lines: &'a [Vec<String>], source: &str) -> Op
     }
 }
 
+/// A language of DWARF's as people write it: `DW_LANG_C_plus_plus_17` is
+/// C++17, `DW_LANG_ObjC` ObjC.
+pub(crate) fn language_name(constant: &str) -> String {
+    constant
+        .trim_start_matches("DW_LANG_")
+        .replace("_plus_plus_", "++")
+        .replace("_plus_plus", "++")
+        .replace('_', " ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +347,19 @@ mod tests {
         assert_eq!(o.last_of(&["-Gy", "-Gy-"]), Some("/Gy"));
         assert_eq!(o.last_of(&["-O", "-O1", "-O2"]), Some("/O1"));
         assert!(CompileOptions::default().last_of(&["-O2"]).is_none());
+    }
+
+    #[test]
+    fn languages_as_people_write_them() {
+        for (constant, name) in [
+            ("DW_LANG_C_plus_plus_17", "C++17"),
+            ("DW_LANG_C_plus_plus", "C++"),
+            ("DW_LANG_ObjC_plus_plus", "ObjC++"),
+            ("DW_LANG_C99", "C99"),
+            ("DW_LANG_Rust", "Rust"),
+            ("DW_LANG_Mips_Assembler", "Mips Assembler"),
+        ] {
+            assert_eq!(language_name(constant), name);
+        }
     }
 }

@@ -17,12 +17,7 @@ use crate::Address;
 
 /// The version of the form a saved graph has: one more when a reader of the
 /// last couldn't read it, or would misread it.
-pub(super) const GRAPH_VERSION: u32 = 2;
-
-/// The first version of the form still read: its members' other names are
-/// the `alias`es here, and its words are written without hyphens
-/// (`apiSet`).
-pub(super) const FIRST_VERSION: u32 = 1;
+pub(super) const GRAPH_VERSION: u32 = 1;
 
 impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -220,7 +215,7 @@ pub(super) struct ModuleForm<'g> {
     #[serde(borrow)]
     pub how: Option<Cow<'g, str>>,
     /// More of its status.
-    #[serde(borrow, alias = "detail")]
+    #[serde(borrow)]
     pub status_detail: Option<Detail<'g>>,
     #[serde(borrow)]
     pub format: Option<Cow<'g, str>>,
@@ -231,10 +226,8 @@ pub(super) struct ModuleForm<'g> {
     #[serde(skip_deserializing)]
     pub need: Cow<'g, str>,
     /// Whether it is a system library.
-    #[serde(alias = "system")]
     pub is_system: bool,
     pub followed: bool,
-    #[serde(alias = "exports")]
     pub export_count: usize,
     #[serde(borrow)]
     pub by_processor: Vec<ByProcessorForm<'g>>,
@@ -258,7 +251,7 @@ pub(super) struct RunTimeForm<'g> {
     #[serde(borrow)]
     pub uncalled: Vec<Cow<'g, str>>,
     /// Why it couldn't be looked for.
-    #[serde(borrow, alias = "unread")]
+    #[serde(borrow)]
     pub why_unread: Option<Cow<'g, str>>,
 }
 
@@ -281,15 +274,14 @@ pub(super) struct CallForm<'g> {
     pub name: Option<Cow<'g, str>>,
     pub ordinal: Option<u16>,
     /// `certain`, `likely`, `possible`, `unknown`.
-    #[serde(borrow, alias = "known")]
+    #[serde(borrow)]
     pub certainty: Cow<'g, str>,
     pub flags: Option<Address>,
     pub unknown_flags: bool,
     /// What a symbol is looked up in: `call` (what the one at `lookedUpInCall`
     /// gave), `program`, `all`, `unknown`.
-    #[serde(borrow, alias = "of")]
+    #[serde(borrow)]
     pub looked_up_in: Option<Cow<'g, str>>,
-    #[serde(alias = "ofCall")]
     pub looked_up_in_call: Option<Address>,
     /// The dependency it comes to, by its place in `deps`.
     pub dep: Option<usize>,
@@ -299,9 +291,7 @@ pub(super) struct CallForm<'g> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FactsForm<'g> {
-    #[serde(alias = "fileSize")]
     pub file: u64,
-    #[serde(alias = "imageSize")]
     pub vm: Option<u64>,
     pub preferred_base: Option<Address>,
     #[serde(borrow)]
@@ -309,7 +299,6 @@ pub(super) struct FactsForm<'g> {
     #[serde(borrow)]
     pub version: Option<Cow<'g, str>>,
     /// Seconds since 1970, UTC.
-    #[serde(alias = "linked")]
     pub link_time: Option<u32>,
     /// Whether the link was reproducible: its time isn't recorded.
     pub reproducible: bool,
@@ -320,7 +309,7 @@ pub(super) struct FactsForm<'g> {
     #[serde(borrow, default)]
     pub sha256: Option<Cow<'g, str>>,
     /// Where its symbols are, if it has or names any.
-    #[serde(borrow, alias = "symbols")]
+    #[serde(borrow)]
     pub symbol_files: Vec<Cow<'g, str>>,
 }
 
@@ -349,7 +338,7 @@ pub(super) struct Detail<'g> {
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     pub host: Option<Cow<'g, str>>,
     /// Whether there was a schema to say what an API set's is.
-    #[serde(alias = "known", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_found: Option<bool>,
     /// The paths looked for.
     #[serde(skip_serializing_if = "Option::is_none")]

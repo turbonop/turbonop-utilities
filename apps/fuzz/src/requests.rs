@@ -105,7 +105,11 @@ pub fn serve(data: &[u8], s: &Scratch) {
     let directory = directory(s);
     let sent = confined_lines(data, &directory);
     let answers = hexcavator::serve_in_process(&sent.join(&b'\n'));
-    let mut asked: Vec<String> = sent.iter().map(|l| id(l).to_string()).collect();
+    // (A line that cancels a request has no answer; what it cancels does.)
+    let cancels =
+        |l: &&Vec<u8>| serde_json::from_slice::<Value>(l).is_ok_and(|m| m.get("cancel").is_some());
+    let requests = sent.iter().filter(|l| !cancels(l));
+    let mut asked: Vec<String> = requests.map(|l| id(l).to_string()).collect();
     let mut answered = Vec::new();
     for v in messages(&answers) {
         let output = |name: &str| v.get(name).is_some_and(Value::is_string);
@@ -130,13 +134,27 @@ pub fn mcp(data: &[u8], s: &Scratch) {
     let directory = directory(s);
     let sent = confined_lines(data, &directory);
     let answers = messages(&hexcavator::mcp_in_process(&sent.join(&b'\n')));
+    // (In any order: as they finish. One the client cancels has no answer,
+    // unless it was too late.)
+    let cancelled: Vec<Value> = sent.iter().filter_map(|l| cancels(l)).collect();
+    let is_cancelled = |id: &&Value| cancelled.contains(id);
     let asked: Vec<Value> = sent
         .iter()
         .filter(|l| needs_answer(l))
         .map(|l| id(l))
         .collect();
+    let of = |ids: &[Value]| {
+        let mut ids: Vec<String> = ids
+            .iter()
+            .filter(|id| !is_cancelled(id))
+            .map(Value::to_string)
+            .collect();
+        ids.sort();
+        ids
+    };
     let answered: Vec<Value> = answers.iter().map(|v| v["id"].clone()).collect();
-    assert_eq!(answered, asked, "each request is answered once, in order");
+    assert_eq!(of(&answered), of(&asked), "each request is answered once");
+    assert!(answered.len() <= asked.len(), "one is answered twice");
     for v in &answers {
         assert_eq!(v["jsonrpc"], "2.0", "{v}");
         assert!(
@@ -150,6 +168,13 @@ pub fn mcp(data: &[u8], s: &Scratch) {
         );
     }
     unchanged(&directory);
+}
+
+/// The id of the request that an MCP message cancels, if it is one that does.
+fn cancels(line: &[u8]) -> Option<Value> {
+    let m: Value = serde_json::from_slice(line).ok()?;
+    let is_it = m["method"] == "notifications/cancelled" && m.get("id").is_none();
+    is_it.then(|| m["params"].get("requestId").cloned())?
 }
 
 /// Whether an MCP message needs an answer: not a notification, nor a
@@ -433,6 +458,7 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
     let mut out: Vec<Vec<u8>> = vec![
         b"{\"id\": 1}".to_vec(),
         b"{\"id\": \"a\", \"args\": [\"size\", 5]}\nnot JSON\n\n{\"args\": []}".to_vec(),
+        b"{\"id\": 1, \"args\": [\"version\"]}\n{\"cancel\": 1}\n{\"cancel\": 2}".to_vec(),
     ];
     for name in hexcavator::command_names() {
         // (Of one word, or two: `dump pdb`.)
@@ -591,6 +617,9 @@ pub fn mcp_seeds() -> Vec<Vec<u8>> {
 {"jsonrpc":"2.0","id":"two","method":"ping"}"#
             .to_vec(),
         b"{\"jsonrpc\":\"2.0\",\"id\":1}\nnot JSON\n[]\n{\"result\":{}}".to_vec(),
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"size","arguments":{"file":"@shop.exe"},"_meta":{"progressToken":1}}}
+{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#
+            .to_vec(),
     ];
     let listed = messages(&hexcavator::mcp_in_process(list));
     let tools = listed[0]["result"]["tools"]

@@ -415,3 +415,34 @@ fn cycles_and_garbage_end() {
     let data = image(true, &b.0, &[]);
     assert!(symbols(&ImageFile::parse(&data).unwrap()).is_empty());
 }
+
+#[test]
+fn a_name_many_entries_share_is_not_repeated_without_end() {
+    // The third level's entries are all of one long name, each of its own
+    // data entry.
+    const ENTRIES: u32 = 2000;
+    const LONG: u32 = 30_000;
+    let entries = 0x30 + 16;
+    let data_entries = entries + 8 * ENTRIES;
+    let name = data_entries + 16 * ENTRIES;
+    let mut b = Buf::default();
+    b.u16(14, 1).u32(16, 1).u32(20, 0x8000_0018);
+    b.u16(0x18 + 14, 1)
+        .u32(0x18 + 16, 1)
+        .u32(0x18 + 20, 0x8000_0030);
+    b.u16(0x30 + 12, ENTRIES as u16);
+    for i in 0..ENTRIES {
+        let at = (entries + 8 * i) as usize;
+        b.u32(at, 0x8000_0000 | name)
+            .u32(at + 4, data_entries + 16 * i);
+        b.u32((data_entries + 16 * i) as usize + 4, 1);
+    }
+    b.u16(name as usize, LONG as u16);
+    b.bytes(name as usize + 2, &b"x\0".repeat(LONG as usize));
+    let size = b.0.len() as u32;
+    let data = image(true, &b.0, &[(2, SECTION_RVA, size)]);
+    let s = symbols(&ImageFile::parse(&data).unwrap());
+    let text: usize = s.iter().map(|x| x.name.len()).sum();
+    assert!(text > LONG as usize, "{text}");
+    assert!(text < 16 << 20, "{text}");
+}

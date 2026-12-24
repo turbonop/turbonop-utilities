@@ -21,6 +21,7 @@ const made = { copied: null, saveAs: null, open: [], saved: [], wrote: [], uris:
 
 function panel(viewType, title, viewColumn) {
   const [message, state, dispose] = [event(), event(), event()];
+  let html = "";
   const p = {
     viewType,
     title,
@@ -29,7 +30,21 @@ function panel(viewType, title, viewColumn) {
     active: true,
     revealed: 0,
     posted: [],
-    webview: { cspSource: "self:", html: "", asWebviewUri: (u) => u.fsPath, postMessage: (m) => p.posted.push(m), onDidReceiveMessage: message.on },
+    webview: {
+      cspSource: "self:",
+      asWebviewUri: (u) => u.fsPath,
+      postMessage: (m) => p.posted.push(m),
+      onDidReceiveMessage: message.on,
+      get html() {
+        return html;
+      },
+      set html(text) {
+        html = text;
+        if (!made.starting) {
+          p.listens();
+        }
+      },
+    },
     onDidChangeViewState: state.on,
     onDidDispose: dispose.on,
     reveal: () => p.revealed++,
@@ -39,6 +54,7 @@ function panel(viewType, title, viewColumn) {
     },
     // (What VS Code or the page does.)
     says: (m) => message.fire(m),
+    listens: () => p.says({ command: "listening", visit: p.remembers().page.visit }),
     turn(on) {
       p.visible = p.active = on;
       return state.fire({ webviewPanel: p });
@@ -736,6 +752,25 @@ test("more files, and what is given for them: the same page, with Back", async (
   assert.ok(!tablesAsked().pop().some((a) => a.startsWith("-map")));
   await p.says({ command: "back" });
   assert.ok(tablesAsked().pop().includes("-map=/b/a.map"));
+  p.dispose();
+});
+
+test("nothing is said before the page listens, and all of it again if it is loaded again", async () => {
+  made.starting = true;
+  await pages.openPage("build", { file: "/b/late.exe" });
+  const p = last();
+  assert.deepStrictEqual(p.posted, []);
+  // (Not this page's word: that of what was there before it.)
+  await p.says({ command: "listening", visit: 0 });
+  assert.deepStrictEqual(p.posted, []);
+  await p.listens();
+  const all = p.posted.map((m) => m.kind);
+  assert.strictEqual(all[0], "loading");
+  assert.ok(all.length > 1, all.join());
+  p.posted.length = 0;
+  await p.listens();
+  assert.deepStrictEqual(p.posted.map((m) => m.kind), ["visits", ...all]);
+  made.starting = false;
   p.dispose();
 });
 

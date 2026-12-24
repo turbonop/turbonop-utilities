@@ -2,7 +2,7 @@
 
 use turbonop_hash::Map as HashMap;
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_listing::disasm::Reference;
+use turbonop_listing::disasm::{Arch, Reference, references_in_image};
 
 use crate::rangemap::{DualMap, Label};
 
@@ -69,6 +69,45 @@ impl LeaveOut {
                 LeaveOut::Named => true,
             })
             .map(|n| (n.start, n.end))
+    }
+}
+
+/// The fewest functions worth another thread to read.
+const MIN_FUNCTIONS: usize = 64;
+
+/// What an image's code is.
+#[derive(Clone, Copy, Debug)]
+pub struct Code {
+    pub arch: Arch,
+    /// See `turbonop_isa_code::Mode`.
+    pub position_independent: bool,
+    /// See [`references_in_image`].
+    pub image_base: Option<u64>,
+}
+
+impl Code {
+    /// What each of `functions` (its address, and its code) refers to, in
+    /// order, of what `keep` keeps: read on every core.
+    pub fn references(
+        self,
+        functions: &[(u64, &[u8])],
+        keep: impl Fn(&Reference) -> bool + Sync,
+    ) -> Vec<Reference> {
+        turbonop_par::map_chunks(functions, MIN_FUNCTIONS, |part| {
+            let mut out = Vec::new();
+            for &(at, code) in part {
+                references_in_image(
+                    self.arch,
+                    self.position_independent,
+                    code,
+                    at,
+                    self.image_base,
+                    &mut out,
+                );
+            }
+            out.retain(&keep);
+            out
+        })
     }
 }
 

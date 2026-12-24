@@ -814,6 +814,7 @@ impl State {
                     Some(Fetched::Cached(_)) => "in the cache",
                     Some(Fetched::Downloaded(_)) => "downloaded",
                     Some(Fetched::Missing) => "on no server",
+                    Some(Fetched::Failed(why)) => &format!("not fetched: {why}"),
                     Some(Fetched::BadName) => "a name that can't be fetched",
                     None if self.report.download => "",
                     None => "downloads off",

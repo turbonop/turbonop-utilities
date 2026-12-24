@@ -37,6 +37,7 @@ Each tool is released on its own, with tags named for it
 |---|---|
 | `crates/base/core` (`turbonop-core`) | Endian types, `Pod` overlays, bounds-checked readers, typed addresses, a bump arena |
 | `crates/base/mmap` (`turbonop-mmap`) | Read-only file mapping (Win32 / POSIX `mmap`) |
+| `crates/base/serve` (`turbonop-serve`) | The plumbing of a program that answers requests on its standard input and output: lines of JSON for an editor, run at once and cancelled, and the Model Context Protocol for any set of tools |
 | `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, BSD, and Darwin dialects, and thin archives: members, long names, symbol tables, written as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write them, their indexes computed from the members' object views (members opened as models and replaced) |
 | `crates/formats/bitcode` (`turbonop-bitcode`) | LLVM bitcode's container: any bitstream, read and written, `llvm-bcanalyzer`'s dump, LLVM's record codes, the identification, string, and LTO symbol tables, and bitcode as an object on `turbonop-object`'s view |
 | `crates/formats/bitcode-embedded` (`turbonop-bitcode-embedded`) | LLVM bitcode where it's kept: objects' and images' sections (ELF, Mach-O, COFF, WebAssembly), universal files' slices, archives' members |
@@ -71,6 +72,7 @@ Each tool is released on its own, with tags named for it
 | `crates/symbols/demangle` (`turbonop-demangle`) | Symbol demanglers: Microsoft C++ (a syntax tree of the name, for queries, printed exactly as `UnDecorateSymbolName` does), Itanium C++, Rust (v0 and legacy), and Swift |
 | `crates/symbols/dwarf` (`turbonop-dwarf`) | DWARF 2-5: units, abbreviations, DIEs and attributes, string and address indirection, range and location lists, aranges, name tables, each with where its bytes lie |
 | `crates/symbols/pdb` (`turbonop-pdb`) | The PDB container: MSF, info, DBI, TPI/IPI with their hash streams, publics and globals, module streams |
+| `crates/symbols/symbol-server` (`turbonop-symbol-server`) | Files from symbol servers (Microsoft's layout) and debuginfod: images and their debug information, fetched many at once, checked, and kept in a symbol cache |
 | `crates/symbols/symbolize` (`turbonop-symbolize`) | Finding an image's symbols and the function at an address, for traces and dumps |
 | `crates/isa/arm32` (`turbonop-arm32`) | AArch32 (A32 and T32) instruction decoder |
 | `crates/isa/riscv` (`turbonop-riscv`) | RISC-V instruction decoder (RV32 and RV64, the standard extensions: compressed, vector, crypto, ...), from LLVM's TableGen records, written as LLVM writes it |

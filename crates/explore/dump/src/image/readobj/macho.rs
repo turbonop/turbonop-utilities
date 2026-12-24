@@ -10,8 +10,13 @@ use turbonop_macho_image::ImageFile;
 
 use super::{Parts, Printer};
 
-pub fn dump(out: &mut String, file_name: &str, data: &[u8], parts: &Parts) -> Result<(), String> {
-    let m = MachO::parse(data).map_err(|e| e.to_string())?;
+pub fn dump(
+    out: &mut String,
+    file_name: &str,
+    data: &[u8],
+    parts: &Parts,
+) -> turbonop_core::Result<()> {
+    let m = MachO::parse(data)?;
     // (An object is no image: it has no fixups, and links no libraries.)
     let image = ImageFile::new(m.clone()).ok();
     one(out, file_name, &m, image.as_ref(), parts);

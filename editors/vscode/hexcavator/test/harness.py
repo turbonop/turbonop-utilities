@@ -492,9 +492,9 @@ def main():
     if recs.get("exceptions"):
         assert "<h2>Exception handling</h2>" in rdom, "exception handling"
         top = recs["exceptions"]["functions"][0]["name"]
-        assert html.escape(top) in rdom, f"exception handling's {top}"
+        assert html.escape(top, quote=False) in rdom, f"exception handling's {top}"
     for r in recs["recommendations"]:
-        assert html.escape(r["advice"]) in rdom, r["advice"]
+        assert html.escape(r["advice"], quote=False) in rdom, r["advice"]
     assert f"save " in rdom, "the saving"
     assert "Recoverable" in dom, "findings header"
     rows = sum(int(n) for n in re.findall(r'aria-rowcount="(\d+)"', dom))

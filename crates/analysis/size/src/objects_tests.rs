@@ -158,12 +158,13 @@ fn object_sources() {
     // Memory: .text$mn (0x20) at 0x1000, .pdata (12) at 0x1020, .data
     // (0x10) at 0x1030, .bss (0x40) at 0x1040; not .debug$S.
     assert_eq!(maps.base.vm.total(), 0x20 + 12 + 0x10 + 0x40);
+    let (_, groups) = &maps.sources[1];
     assert_eq!(
-        maps.base.vm.get(0x1000).map(|e| maps.labels.name(e.label)),
+        groups.vm.get(0x1000).map(|e| maps.labels.name(e.label)),
         Some(".text$mn")
     );
     assert_eq!(
-        maps.base.vm.get(0x1040).map(|e| maps.labels.name(e.label)),
+        groups.vm.get(0x1040).map(|e| maps.labels.name(e.label)),
         Some(".bss")
     );
 

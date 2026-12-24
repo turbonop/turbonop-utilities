@@ -70,8 +70,8 @@ fn seeds_are_used_as_their_commands_say() {
         dir: directory.clone(),
     };
     let mut refused = Vec::new();
-    // (The first two are requests that aren't.)
-    for seed in serve_seeds().into_iter().skip(2) {
+    // (The first three are requests that aren't, or that are cancelled.)
+    for seed in serve_seeds().into_iter().skip(3) {
         for line in turbonop_fuzz::requests::sent(&seed, &scratch) {
             let answer = hexcavator::serve_in_process(&line);
             let answer: Value = serde_json::from_slice(&answer).expect("an answer");
@@ -147,4 +147,21 @@ fn requests_are_answered() {
         turbonop_fuzz::requests::mcp(&seed, &scratch);
     }
     let _ = std::fs::remove_dir_all(Path::new(&scratch.dir));
+}
+
+/// Requests and their cancellations, answered as the targets say they are.
+#[test]
+fn cancelled_requests_are_answered_as_the_targets_say() {
+    let directory =
+        std::env::temp_dir().join(format!("turbonop-fuzz-cancelled-{}", std::process::id()));
+    let scratch = turbonop_fuzz::Scratch {
+        dir: directory.clone(),
+    };
+    let is_one = |s: &&Vec<u8>| String::from_utf8_lossy(s).contains("cancel");
+    let (serve, mcp) = (serve_seeds(), mcp_seeds());
+    let one = serve.iter().find(is_one).expect("a seed that cancels");
+    turbonop_fuzz::requests::serve(one, &scratch);
+    let one = mcp.iter().find(is_one).expect("a seed that cancels");
+    turbonop_fuzz::requests::mcp(one, &scratch);
+    let _ = std::fs::remove_dir_all(&directory);
 }

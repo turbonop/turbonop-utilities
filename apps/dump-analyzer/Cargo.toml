@@ -29,6 +29,7 @@ turbonop-global-alloc.workspace = true
 turbonop-mmap.workspace = true
 turbonop-paths.workspace = true
 turbonop-program.workspace = true
+turbonop-serve.workspace = true
 turbonop-target.workspace = true
 turbonop-x86.workspace = true
 serde_json.workspace = true

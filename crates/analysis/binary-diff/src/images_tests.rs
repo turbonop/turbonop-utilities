@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{Options, Report, compare};
+use super::{Error, Options, Report, compare};
 
 const FORMATS: [&str; 4] = ["exe", "elf", "macho", "wasm"];
 
@@ -25,7 +25,7 @@ pub(super) fn options(a: &Path, b: &Path) -> Options {
     }
 }
 
-pub(super) fn diff(o: &Options) -> Result<Report, String> {
+pub(super) fn diff(o: &Options) -> Result<Report, Error> {
     compare(o, turbonop_macho::SliceChoice::default())
 }
 
@@ -264,19 +264,33 @@ fn a_pe_images_initializers() {
 fn unlike_images_are_refused() {
     let elf = testdata("four-formats/shop.elf");
     let error = |b: &str| diff(&options(&elf, &testdata(b))).err().unwrap();
-    assert!(error("four-formats/shop.exe").contains("one format"));
-    assert!(error("four-formats/shop.pdb").contains("like with like"));
+    let e = error("four-formats/shop.exe");
+    assert!(matches!(e, Error::Formats(..)) && e.to_string().contains("one format"));
+    let e = error("four-formats/shop.pdb");
+    assert!(matches!(e, Error::PdbAndNot) && e.to_string().contains("like with like"));
+    // (An error in a file names it.)
+    let e = error("no-such-file");
+    assert!(
+        matches!(&e, Error::Program(turbonop_program::Error::Io { path, .. })
+        if path.ends_with("no-such-file"))
+    );
+    assert!(e.to_string().contains("no-such-file: "));
     let object = testdata("layouts/layouts-arm64-macos.o");
     let macho = testdata("four-formats/shop.macho");
-    assert!(
-        diff(&options(&macho, &object))
-            .err()
-            .unwrap()
-            .contains("like with like")
-    );
+    let e = diff(&options(&macho, &object)).err().unwrap();
+    assert!(matches!(e, Error::Kinds) && e.to_string().contains("like with like"));
+    let mut o = options(&elf, &elf);
+    o.map = [Some(elf.clone()), None];
+    assert!(matches!(diff(&o), Err(Error::MapNotOfPe)));
     let mut o = options(&elf, &elf);
     o.only = Some(vec!["loadconfig".into()]);
     let e = diff(&o).err().unwrap();
+    assert!(
+        matches!(&e, Error::NoPart { part, known }
+            if part == "loadconfig" && known.iter().any(|k| k == "dynamic")),
+        "{e}"
+    );
+    let e = e.to_string();
     assert!(e.contains("no part 'loadconfig'") && e.contains("dynamic"));
 }
 

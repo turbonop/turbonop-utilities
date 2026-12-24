@@ -11,6 +11,8 @@ use turbonop_coff_object::{
     ltcg, ltcg::DirectiveKind, ltcg::LtcgObject, ltcg::Storage, ltcg::SymbolKind,
 };
 
+use crate::Error;
+
 /// What to show.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -97,14 +99,14 @@ pub fn dump(
     o: &Options,
     path: &str,
     data: &[u8],
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), Error>> {
     if LtcgObject::is_ltcg(data) {
         return dump_object(out, o, path, data);
     }
     if turbonop_archive::Archive::is_archive(data) {
         let ar = match turbonop_archive::Archive::parse(data) {
             Ok(a) => a,
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return Ok(Err(Error::damaged(path)(e))),
         };
         let mut any = false;
         for m in ar.members() {
@@ -114,17 +116,19 @@ pub fn dump(
             any = true;
             let name = format!("{path}({})", String::from_utf8_lossy(&m.name));
             if let Err(e) = dump_object(out, o, &name, m.data)? {
-                return Ok(Err(format!("{name}: {e}")));
+                return Ok(Err(e));
             }
         }
         if !any {
-            return Ok(Err("the library has no LTCG (/GL) objects".into()));
+            return Ok(Err(Error::NoLtcgMembers {
+                file: path.to_string(),
+            }));
         }
         return Ok(Ok(()));
     }
-    Ok(Err(
-        "not an LTCG object (one compiled with /GL) or a library of them".into(),
-    ))
+    Ok(Err(Error::NotLtcg {
+        file: path.to_string(),
+    }))
 }
 
 fn s(b: &[u8]) -> std::borrow::Cow<'_, str> {
@@ -168,10 +172,10 @@ fn dump_object(
     o: &Options,
     name: &str,
     data: &[u8],
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), Error>> {
     let obj = match LtcgObject::parse(data) {
         Ok(x) => x,
-        Err(e) => return Ok(Err(e.to_string())),
+        Err(e) => return Ok(Err(Error::damaged(name)(e))),
     };
     writeln!(out, "LTCG object {name}\n")?;
     if o.headers {
@@ -229,7 +233,7 @@ fn dump_object(
     let globals = if need_globals {
         match obj.globals() {
             Ok(g) => Some(g),
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return Ok(Err(Error::damaged(name)(e))),
         }
     } else {
         None
@@ -318,19 +322,19 @@ fn dump_object(
     if o.locals {
         match obj.locals() {
             Ok(l) => locals_dump(out, &l, globals.as_ref(), &units)?,
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return Ok(Err(Error::damaged(name)(e))),
         }
     }
     if o.init {
         match obj.initializers() {
             Ok(i) => init_dump(out, &i, globals.as_ref())?,
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return Ok(Err(Error::damaged(name)(e))),
         }
     }
     if o.types {
         match obj.types() {
             Ok(t) => types(out, &t)?,
-            Err(e) => return Ok(Err(e.to_string())),
+            Err(e) => return Ok(Err(Error::damaged(name)(e))),
         }
     }
     Ok(Ok(()))

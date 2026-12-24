@@ -158,7 +158,11 @@ pub fn write<W: Write + Seek>(
 
     let mut about: Vec<Vec<Cell<'_>>> = Vec::new();
     let mut say = |name: &'static str, value: Cell<'static>| about.push(vec![name.into(), value]);
-    let all = |sizes: fn(&Size) -> u64| model.sections.iter().map(|s| sizes(&s.size)).sum::<u64>();
+    let all = |sizes: fn(&Size) -> u64| {
+        // (A damaged image's can be any.)
+        let each = model.sections.iter().map(|s| sizes(&s.size));
+        each.fold(0, u64::saturating_add)
+    };
     say("path", request.image.display().to_string().into());
     say("format", program.image.format().name().into());
     say("architecture", program.image.arch().to_string().into());

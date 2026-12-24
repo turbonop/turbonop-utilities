@@ -250,6 +250,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-paths",
  "turbonop-program",
+ "turbonop-serve",
  "turbonop-target",
  "turbonop-x86",
 ]
@@ -386,6 +387,7 @@ dependencies = [
  "turbonop-program-model",
  "turbonop-query",
  "turbonop-references",
+ "turbonop-serve",
  "turbonop-signature",
  "turbonop-size",
  "turbonop-zip",
@@ -606,6 +608,7 @@ dependencies = [
  "serde_json",
  "turbonop-global-alloc",
  "turbonop-process",
+ "turbonop-serve",
 ]
 
 [[package]]
@@ -862,6 +865,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",
+ "turbonop-serve",
  "turbonop-symbolize",
  "turbonop-trace",
  "turbonop-trace-analysis",
@@ -1964,6 +1968,7 @@ dependencies = [
  "turbonop-program-model",
  "turbonop-references",
  "turbonop-size",
+ "turbonop-symbol-server",
  "turbonop-wasm",
 ]
 
@@ -2072,6 +2077,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-serve"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "serde_json",
+ "turbonop-global-alloc",
+]
+
+[[package]]
 name = "turbonop-shuffle"
 version = "0.0.1"
 dependencies = [
@@ -2144,6 +2158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-symbol-server"
+version = "0.0.7"
+dependencies = [
+ "turbonop-debuginfo",
+ "turbonop-global-alloc",
+ "turbonop-image",
+ "turbonop-macho",
+ "turbonop-mmap",
+ "turbonop-par",
+]
+
+[[package]]
 name = "turbonop-symbolize"
 version = "0.0.7"
 dependencies = [
@@ -2154,6 +2180,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-mmap",
  "turbonop-pdb",
+ "turbonop-symbol-server",
 ]
 
 [[package]]

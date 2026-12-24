@@ -18,9 +18,9 @@ pub fn wasm(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
-) -> Result<Xref, String> {
+) -> Result<Xref, Error> {
     use turbonop_wasm_isa::code;
-    let m = image.wasm().ok_or("not a WebAssembly module")?;
+    let m = image.wasm().ok_or(Error::Format)?;
     let arch = image.arch();
     // (Its data's pointers to data: a module's pointers are linear memory's
     // addresses; its functions' are table indices.)

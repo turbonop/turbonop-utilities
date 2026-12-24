@@ -39,6 +39,9 @@ CAUSES = {
     "stripped": "functions of a stripped file, from its unwind tables and exports",
     "universal": "a universal file's images, each at its own addresses",
     "Mach-O symbols": "a symbol ends where its section does; none is the header's",
+    "Mach-O headers": "a Mach-O file's headers are in the segment that loads them",
+    "dSYM": "a dSYM's sections of code and data have none of its bytes",
+    "one file": "all the memory of a file that is no library is that file's",
     "Mach-O objects": "an object's segments, sections, labels, and symbols at 0",
     "Mach-O archives": "static libraries of Mach-O objects are read",
     "wasm": "functions and variables of WebAssembly by name",
@@ -201,6 +204,23 @@ def plain(name):
     return name
 
 
+def headers_of(data, macho):
+    """Of a little-endian Mach-O file: how many bytes of its headers come
+    before the command of the segment that loads them, and the address they
+    are loaded at (both 0 if no segment does)."""
+    if macho and data[:4] in (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe"):
+        wide = data[0] == 0xCF
+        at = 32 if wide else 28
+        for _ in range(struct.unpack_from("<I", data, 16)[0]):
+            command, size = struct.unpack_from("<II", data, at)
+            if command == (0x19 if wide else 1):
+                address, _, offset, bytes_ = struct.unpack_from("<4Q" if wide else "<4I", data, at + 24)
+                if offset == 0 and bytes_:
+                    return {"before": at, "loaded at": address}
+            at += size
+    return {"before": 0, "loaded at": 0}
+
+
 def archive_members(data):
     """An archive's members: (offset of its contents, its contents)."""
     at = 8
@@ -265,8 +285,20 @@ def cause(file, source, domain, a, b, theirs, ours, section, about):
         return "start"
     if ".tdata" in section:
         return "thread-local"
+    if source in SYMBOLS and fallback and theirs in about["thread-local"]:
+        return "thread-local"
     if about["macho object"]:
         return "Mach-O objects"
+    if about["dsym"]:
+        return "dSYM"
+    if source == "armembers" and ours == str(file):
+        return "one file"
+    if about["macho"]:
+        # (Up to the command of the first segment loaded, the one that has
+        # them: bloaty names them before it.)
+        start = 0 if domain == "F" else about["loaded at"]
+        if a >= start and b <= start + about["before"]:
+            return "Mach-O headers"
     if about["macho"] and source in SYMBOLS | {"inputfiles", "inlines"}:
         if section in ("[__TEXT]", "[__DATA]") or theirs == "__mh_execute_header":
             return "Mach-O symbols"
@@ -337,6 +369,10 @@ def main():
             "macho": macho,
             "macho archive": is_macho_archive(data),
             "macho object": macho and filetype == 1,
+            "dsym": macho and filetype == 10,
+            **headers_of(data, macho),
+            "thread-local": {data[a : b - 1].decode("utf8", "replace")
+                             for a, b, address in table if address is None},
             "rust": file.name.startswith("rust"),
             "stripped": elf and ".symtab" not in has,
             "debug file": elf and ".gnu_debugdata" in has

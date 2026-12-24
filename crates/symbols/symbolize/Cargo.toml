@@ -15,6 +15,7 @@ turbonop-demangle.workspace = true
 turbonop-image.workspace = true
 turbonop-mmap.workspace = true
 turbonop-pdb.workspace = true
+turbonop-symbol-server.workspace = true
 
 [lints]
 workspace = true

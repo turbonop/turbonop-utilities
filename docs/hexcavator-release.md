@@ -149,11 +149,14 @@ it:
 2. **One comparison engine.** Done: `turbonop-binary-diff` compares what
    every format has once, as closely as it did PE's, and a format adds only
    its own tables; DWARF is compared by what it says, as PDBs are.
-3. **`size`'s sources, once.** ELF's, Mach-O's, and WebAssembly's are three
-   files (2,850 lines) that each follow bloaty's own reader, and PE's a
-   fourth. One set of sources over the common views, each format giving only
-   what it alone has. Bloaty's features are the goal, not its readers, nor
-   its output byte for byte; but see the rule below.
+3. **`size`'s sources, once** (done). One builder (`turbonop-size`'s
+   `builder.rs`) writes every source for ELF, Mach-O, WebAssembly, COFF, and
+   PE, over a list of inputs (a file, a library's members, a universal
+   file's images); a format gives its layout, its symbols, and what it alone
+   has. PE's symbols are still written by its own file, from the program
+   model, so that SizeBench's numbers stay as they are: they go with item 5.
+   Bloaty's features are the goal, not its readers, nor its output byte for
+   byte; but see the rule below.
 4. **Fewer questions of format** (done). Facts are asked of the common views
    (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
    `DebugInfo::program_classes`, `layouts_name_types`); the places outside
@@ -290,20 +293,24 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   commands nothing, for 14 MB written for each program.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
-- A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
+- [x] A nightly benchmark (tools/benchmark): against the build of a week
+  before, in turn, on Hexcavator's own PE, ELF, and WebAssembly builds. Left:
+  a large Mach-O image.
 
 ## Code and tests
 
-- `Result<_, String>` replaced by typed errors.
-- One symbol-server client (one CRC-32, one parser of addresses: done).
-- One crate for the plumbing of `serve` and `mcp` (requests read, matched to
-  their answers, run at once, and cancelled; MCP's messages), which
-  Hexcavator, Procupine, Dump Analyzer, and Stackrabbit each have their own
-  of. Each stays an executable of its own, with its own commands;
-  Stackrabbit's `serve` stays binary, and shares only MCP's part. After
-  the parity work.
+- [x] `Result<_, String>` replaced by typed errors, each with the file or the
+  thing it is about, in what `turbonop-explore` and the application call.
+  Left: `turbonop-size`'s own (`wasm::function`, the Unix disassembly's),
+  and the parsing of the command line, whose errors are only shown.
+- [x] One symbol-server client (`turbonop-symbol-server`; one CRC-32, one
+  parser of addresses).
+- [x] One crate for the plumbing of `serve` and `mcp` (`turbonop-serve`),
+  which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
+  stays an executable of its own, with its own commands; Stackrabbit's
+  `serve` stays binary, and shares only MCP's part.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures (done); the extension tested in VS Code
-  itself.
+  itself (done: `test/integration`, every page of a program in each format).
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
   (done).

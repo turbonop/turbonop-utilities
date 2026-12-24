@@ -28,6 +28,8 @@ use turbonop_mmap::Mmap;
 use turbonop_mz::{MzFile, NewHeaderKind};
 use turbonop_pe_image::ImageFile;
 
+use crate::Error;
+
 /// The most images of a universal file shown (a damaged one's can overlap).
 const MAX_ARCHS: usize = 64;
 
@@ -179,9 +181,9 @@ pub fn dump(
             }
             match result {
                 Ok(text) => out.write_all(text.as_bytes())?,
-                Err(message) => {
+                Err(e) => {
                     out.flush()?;
-                    note(&format!("{path}: {message}"));
+                    note(&e.to_string());
                     ok = false;
                 }
             }
@@ -200,14 +202,14 @@ pub fn dump(
         writeln!(out, "Dump of file {path}\n")?;
         let result = match Mmap::open(path) {
             Ok(map) => dump_file(out, options, path, &map, &mut summary),
-            Err(e) => Ok(Err(e.to_string())),
+            Err(e) => Ok(Err(Error::io(path)(e))),
         };
         for n in summary.notes.drain(..) {
             note(&n);
         }
-        if let Err(message) = result? {
+        if let Err(e) = result? {
             out.flush()?;
-            note(&format!("{path}: {message}"));
+            note(&e.to_string());
             ok = false;
         }
     }
@@ -227,7 +229,7 @@ pub fn dump(
 
 /// An ELF, Mach-O, or WebAssembly file's dump, as llvm-readobj shows it;
 /// `None` for other files.
-fn readobj_file(options: &Options, path: &str, data: &[u8]) -> Option<Result<String, String>> {
+fn readobj_file(options: &Options, path: &str, data: &[u8]) -> Option<Result<String, Error>> {
     let mut parts = options.readobj;
     if options.headers {
         parts.file_headers = true;
@@ -267,7 +269,7 @@ fn readobj_bytes(
     data: &[u8],
     parts: &readobj::Parts,
     depth: u32,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), Error>> {
     if turbonop_elf::Elf::is_elf(data) {
         return Some(match turbonop_elf::Elf::parse(data) {
             Ok(elf) => {
@@ -280,14 +282,14 @@ fn readobj_bytes(
                 readobj::elf::dump(out, name, elf, image, parts);
                 Ok(())
             }
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(Error::damaged(name)(e)),
         });
     }
     if turbonop_macho::is_macho(data) {
-        return Some(readobj::macho::dump(out, name, data, parts));
+        return Some(readobj::macho::dump(out, name, data, parts).map_err(Error::damaged(name)));
     }
     if turbonop_wasm::is_wasm(data) {
-        return Some(readobj::wasm::dump(out, name, data, parts));
+        return Some(readobj::wasm::dump(out, name, data, parts).map_err(Error::damaged(name)));
     }
     // (A universal file of archives holds archives; nothing nests deeper.)
     if depth > 1 {
@@ -316,7 +318,7 @@ fn readobj_bytes(
     if turbonop_archive::Archive::is_archive(data) {
         let ar = match turbonop_archive::Archive::parse(data) {
             Ok(a) => a,
-            Err(e) => return Some(Err(e.to_string())),
+            Err(e) => return Some(Err(Error::damaged(name)(e))),
         };
         let mut any = false;
         for m in ar.members() {
@@ -327,7 +329,7 @@ fn readobj_bytes(
             if let Some(r) = readobj_bytes(out, &member, m.data, parts, depth + 1) {
                 any = true;
                 if let Err(e) = r {
-                    return Some(Err(format!("{member}: {e}")));
+                    return Some(Err(e));
                 }
             }
         }
@@ -372,12 +374,12 @@ fn dump_file(
     path: &str,
     data: &[u8],
     summary: &mut Summary,
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), Error>> {
     if let Ok(mz) = MzFile::parse(data) {
         return match mz.new_header().map(|h| h.kind) {
             Some(NewHeaderKind::Pe) => match ImageFile::parse(data) {
                 Ok(file) => pe::dump(out, options, path, Dumped::Image(&file), summary).map(Ok),
-                Err(e) => Ok(Err(e.to_string())),
+                Err(e) => Ok(Err(Error::damaged(path)(e))),
             },
             _ => dos::dump(out, options, &mz).map(Ok),
         };
@@ -389,7 +391,9 @@ fn dump_file(
         Ok(file) if file.machine().name().is_some() => {
             pe::dump(out, options, path, Dumped::Object(&file), summary).map(Ok)
         }
-        Ok(_) | Err(_) => Ok(Err("unrecognized file format".to_string())),
+        Ok(_) | Err(_) => Ok(Err(Error::Unrecognized {
+            file: path.to_string(),
+        })),
     }
 }
 

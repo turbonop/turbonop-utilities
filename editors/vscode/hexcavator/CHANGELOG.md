@@ -89,6 +89,10 @@ the command line; 3, it couldn't be done).
 
 ### Fixed
 
+- The first page opened could stay at "Running hexcavator…" for good. A page
+  whose tab moves to another window is drawn again there.
+- The page of a function's code calls it what the other pages do (`run(int)`,
+  not `_run`), in ELF, Mach-O, and WebAssembly files.
 - Zero-filled data (`.bss`) takes no bytes in the file, in ELF, Mach-O, and
   WebAssembly as in PE.
 - Sizes agree with Bloaty's on the real programs compared, but where the

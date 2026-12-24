@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_program_model::{pe, symbols};
+use turbonop_program_model::{model, symbols};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,7 +32,7 @@ fn main() {
         }
     }
     let start = Instant::now();
-    let model = pe::model(&image, &debug).expect("model");
+    let model = model::model(&image, &debug).expect("model");
     let syms = symbols::build(&image, &debug, &model).expect("symbols");
     eprintln!("{} symbols in {:?}", syms.len(), start.elapsed());
     // TURBONOP_PROBE_OURS=<file>: write our names at the probed address there.

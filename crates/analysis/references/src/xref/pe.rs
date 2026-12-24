@@ -28,15 +28,13 @@ pub fn pe(
     };
 
     let mut nodes = symbol_nodes(symbols, &executable);
-    for g in model
-        .groups
-        .iter()
-        .filter(|g| is_initializer_group(&g.name))
-    {
+    let names = symbols.iter().map(|s| (s.name.as_str(), s.addr));
+    let lists = crate::initializer_lists::of(model, names);
+    for g in &lists {
         nodes.push((
             Node {
-                start: g.addr,
-                end: g.addr.saturating_add(g.extent()),
+                start: g.start,
+                end: g.end,
                 code: false,
             },
             Info {
@@ -350,12 +348,8 @@ pub fn pe(
             roots.push((i as u32, Root::LoaderData(what)));
         }
     }
-    for g in model
-        .groups
-        .iter()
-        .filter(|g| is_initializer_group(&g.name))
-    {
-        for n in within(&b, g.addr, g.addr.saturating_add(g.extent())) {
+    for g in &lists {
+        for n in within(&b, g.start, g.end) {
             roots.push((n, Root::Initializers(g.name.clone())));
         }
     }

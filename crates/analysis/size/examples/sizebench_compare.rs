@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_program_model::pe;
+use turbonop_program_model::model;
 use turbonop_size::report;
 
 fn main() {
@@ -26,22 +26,20 @@ fn main() {
     let pdb_map = turbonop_mmap::Mmap::open(std::path::Path::new(&args[1])).expect("pdb");
     let image = AnyImage::parse(&image_map).expect("parse image");
     let debug = DebugInfo::parse(&pdb_map).expect("parse pdb");
-    if let Err(e) = pe::check(&image, &debug) {
+    if let Err(e) = model::check(&image, &debug) {
         eprintln!("cannot analyze: {e}");
         std::process::exit(1);
     }
-    let inputs = pe::extract(&image, &debug).expect("extract");
-    let extracted = start.elapsed();
-    let model = pe::build(&inputs);
+    let opened = start.elapsed();
+    let model = model::model(&image, &debug).expect("model");
     let built = start.elapsed();
     let lines = report::sizebench_lines(&model);
     let reported = start.elapsed();
     eprintln!(
-        "{} contributions, {} pieces; extract {:?}, build {:?}, report {:?}",
-        inputs.contributions.len(),
+        "{} pieces; open {:?}, build {:?}, report {:?}",
         model.pieces.len(),
-        extracted,
-        built - extracted,
+        opened,
+        built - opened,
         reported - built
     );
     let Some(oracle) = args.get(2) else {

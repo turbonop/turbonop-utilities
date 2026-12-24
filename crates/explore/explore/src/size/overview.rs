@@ -204,7 +204,7 @@ fn described(image: &AnyImage<'_>, model: &Model, debug: DebugSource) -> Overvie
     let sum = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::default(), |a, s| a + s);
     let total = sum(&mut model.sections.iter().map(|s| s.size));
     // (COFF groups are a PE image's; other formats' sections stand alone.)
-    let of_groups = !model.groups.is_empty();
+    let of_groups = model.has_named_groups();
     let attributed = if of_groups {
         model.totals(|p| (p.group != NO_GROUP).then_some(()))
     } else {

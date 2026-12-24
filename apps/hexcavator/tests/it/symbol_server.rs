@@ -16,19 +16,28 @@ fn testdata(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// `hexcavator symbols` of `image`, with `options`.
-fn symbols(image: &Path, options: &[&str]) -> Output {
+/// `hexcavator` asked `command` of `image`, with `options`.
+fn ask(options: &[&str], command: &str, image: &Path, rest: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_hexcavator"))
         .args(options)
-        .arg("symbols")
+        .arg(command)
         .arg(image)
-        .args(["sort by file desc limit 20", "--json"])
+        .args(rest)
         .env_remove("_NT_SYMBOL_PATH")
         .env_remove("TURBONOP_SYMBOL_SERVER")
         .env_remove("TURBONOP_DEBUGINFOD")
         .env_remove("TURBONOP_SYMBOL_CACHE")
         .output()
         .unwrap()
+}
+
+/// The options for a cache and servers.
+fn from<'a>(cache: &'a str, servers: &[&'a str]) -> Vec<&'a str> {
+    let mut options = vec!["--symbol-cache", cache];
+    for s in servers {
+        options.extend(["--symbol-server", s]);
+    }
+    options
 }
 
 #[test]
@@ -49,27 +58,27 @@ fn a_pdb_from_a_symbol_server_is_as_one_beside_the_image() {
     let cache = cache.to_str().unwrap();
 
     // The first has another build's: said, and not used, nor kept.
-    let of = |servers: &[&str]| {
-        let mut options = vec!["--symbol-cache", cache];
-        for s in servers {
-            options.extend(["--symbol-server", s]);
-        }
-        symbols(&image, &options)
-    };
-    let nothing = of(&[&wrong, "http://127.0.0.1:9"]);
+    let rows = ["sort by file desc limit 20", "--json"];
+    // (`types` has no answer without debug information, and says why.)
+    let nothing = ask(
+        &from(cache, &[&wrong, "http://127.0.0.1:9"]),
+        "types",
+        &image,
+        &[],
+    );
     let said = String::from_utf8_lossy(&nothing.stderr).into_owned();
     assert!(said.contains("(does not match)"), "{said}");
     assert!(said.contains("(not fetched: "), "{said}");
     for _ in 0..2 {
-        let found = of(&[&wrong, &right]);
+        let found = ask(&from(cache, &[&wrong, &right]), "symbols", &image, &rows);
         let said = String::from_utf8_lossy(&found.stderr);
         assert!(found.status.success(), "{said}");
-        let want = symbols(&testdata("four-formats/shop.exe"), &[]);
-        let rows = |o: &Output| {
+        let want = ask(&[], "symbols", &testdata("four-formats/shop.exe"), &rows);
+        let rows_of = |o: &Output| {
             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
             v["rows"].clone()
         };
-        assert_eq!(rows(&found), rows(&want));
+        assert_eq!(rows_of(&found), rows_of(&want));
     }
     // (The second time, from the cache.)
     assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);

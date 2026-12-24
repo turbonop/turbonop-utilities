@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+memchr.workspace = true
 serde.workspace = true
 turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
@@ -23,10 +24,12 @@ turbonop-metadata.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
+turbonop-size.workspace = true
 turbonop-wasm.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 turbonop-global-alloc.workspace = true

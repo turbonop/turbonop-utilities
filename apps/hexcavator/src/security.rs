@@ -1,6 +1,6 @@
 //! `hexcavator security`: the exploit mitigations an image was built with (PE,
-//! ELF, Mach-O), each on, off, or not applicable, with why; and, with
-//! `--audit`, the compilers and options its objects were built with, from
+//! ELF, Mach-O, WebAssembly), each on, off, not applicable, or not known,
+//! with why; and, with `--audit`, the compilers and options its objects were built with, from
 //! its debug information (a PDB's S_COMPILE3 and build information; DWARF
 //! units' DW_AT_producer), the objects that differ from the rest, and the
 //! tools that linked it.
@@ -15,11 +15,15 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 pub(crate) const ABOUT: &str = "\
 The exploit mitigations each image was built with: for PE images ASLR,
 high-entropy ASLR, DEP, CFG, XFG, CET shadow stacks, EH continuation,
-SafeSEH, /GS, and more; for ELF, PIE, RELRO, NX, stack canaries,
-FORTIFY_SOURCE, CET (IBT, SHSTK), BTI and PAC, RPATH, text relocations;
-for Mach-O, PIE, NX, canaries, ARC, pointer authentication (arm64e), the
-code signature (hardened runtime, library validation, entitlements), and
-encryption. Each is on, off, or n/a, with what says so.";
+SafeSEH, /GS, dependent load flags, and more; for ELF, PIE, RELRO, NX, code
+apart from data, stack canaries, FORTIFY_SOURCE, the C++ library's checks,
+Clang's CFI, CET (IBT, SHSTK), BTI and PAC, RPATH, text relocations; for
+Mach-O, PIE, NX, canaries, FORTIFY_SOURCE, ARC, pointer authentication
+(arm64e), the code signature (hardened runtime, library validation,
+entitlements), read-only pointers, RPATH, and encryption; for WebAssembly,
+canaries, and whether a stack overflow runs into data; and in any, Rust's
+overflow checks. Each is on, off, partial, or n/a, with what says so; or
+unknown, if the image doesn't show it (as a stripped one may not), with why.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(

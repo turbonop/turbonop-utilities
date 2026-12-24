@@ -1,7 +1,8 @@
 //! How an image was built to resist attack, and built at all:
 //!
 //! - [`check`]: the exploit mitigations of a PE, ELF, or Mach-O image, or a
-//!   WebAssembly module, each on, off, or not applicable, with why;
+//!   WebAssembly module, each on, off, not applicable, or, where the image
+//!   doesn't show it, not known, with why;
 //! - [`builds`]: the compilers and options its objects were built with,
 //!   from its debug information (a PDB's `S_COMPILE3` and build
 //!   information; DWARF units' `DW_AT_producer`), and what differs;
@@ -11,6 +12,7 @@
 
 pub mod builds;
 mod elf;
+mod evidence;
 mod macho;
 mod pe;
 pub mod toolchain;
@@ -20,6 +22,8 @@ use serde::{Serialize, Serializer};
 use turbonop_image::AnyImage;
 
 #[cfg(test)]
+mod tests;
+#[cfg(test)]
 use turbonop_global_alloc as _;
 
 /// A mitigation's state.
@@ -28,6 +32,8 @@ pub enum State {
     On,
     Partial,
     Off,
+    /// The image doesn't show whether it has it.
+    Unknown,
     /// Not applicable to this kind of image or architecture.
     NotApplicable,
     /// Information, not a mitigation.
@@ -42,6 +48,7 @@ impl State {
             State::On => "yes",
             State::Partial => "partial",
             State::Off => "NO",
+            State::Unknown => "unknown",
             State::NotApplicable => "n/a",
             State::Info => "",
         }
@@ -54,6 +61,7 @@ impl State {
             State::On => "on",
             State::Partial => "partial",
             State::Off => "off",
+            State::Unknown => "not-known",
             State::NotApplicable => "not-applicable",
             State::Info => "info",
         }
@@ -77,21 +85,28 @@ pub struct Check {
 /// The mitigations `image` was built with, and its format's name.
 #[must_use]
 pub fn check(image: &AnyImage<'_>) -> (&'static str, Vec<Check>) {
-    match image {
-        AnyImage::Pe(pe) => ("pe", pe::pe_checks(pe.file())),
+    let (format, mut checks) = match image {
+        AnyImage::Pe(pe) => ("pe", pe::pe_checks(image, pe.file())),
         AnyImage::CoffObject(_) => (
             "pe",
             vec![c("image", State::Info, "an object, not an image")],
         ),
-        AnyImage::Elf(elf) => ("elf", elf::elf_checks(elf.file().elf(), Some(elf.file()))),
-        AnyImage::ElfObject(o) => ("elf", elf::elf_checks(o.file().elf(), None)),
-        AnyImage::MachO(image) => (
-            "macho",
-            macho::macho_checks(image.file().macho(), Some(image.file())),
+        AnyImage::Elf(elf) => (
+            "elf",
+            elf::elf_checks(image, elf.file().elf(), Some(elf.file())),
         ),
-        AnyImage::MachOObject(o) => ("macho", macho::macho_checks(o.file().macho(), None)),
+        AnyImage::ElfObject(o) => ("elf", elf::elf_checks(image, o.file().elf(), None)),
+        AnyImage::MachO(m) => (
+            "macho",
+            macho::macho_checks(image, m.file().macho(), Some(m.file())),
+        ),
+        AnyImage::MachOObject(o) => ("macho", macho::macho_checks(image, o.file().macho(), None)),
         AnyImage::Wasm(m) => ("wasm", wasm::wasm_checks(m.file())),
+    };
+    if !matches!(image, AnyImage::CoffObject(_)) && evidence::is_rust(image) {
+        checks.push(evidence::overflow_checks(image));
     }
+    (format, checks)
 }
 
 fn c(name: &'static str, state: State, detail: impl Into<String>) -> Check {

@@ -220,7 +220,8 @@ security --audit --json`):
 
 - **Security Options**: each exploit mitigation (ASLR, DEP, CFG, CET,
   stack cookies, RELRO, PIE, pointer authentication, and so on), on, off,
-  or partial, with what says so.
+  or partial, with what says so; or not known, where the binary doesn't
+  show it, with why.
 - **Signature**: what the file says it is (a PE image's version resource:
   company, description, product, versions, copyright, original name; a
   Mach-O image's versions and Info.plist), then its signatures (`hexcavator

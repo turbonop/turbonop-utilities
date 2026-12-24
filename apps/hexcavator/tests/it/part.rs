@@ -232,3 +232,183 @@ fn as_text() {
         assert!(out.contains(expected), "lacks {expected:?}:\n{out}");
     }
 }
+
+/// An object's share of a section: of all the object's symbols, those there.
+#[test]
+fn a_share() {
+    for (format, code) in [
+        ("exe", ".text"),
+        ("elf", ".text"),
+        ("macho", "__TEXT,__text"),
+        ("wasm", "Code"),
+    ] {
+        let image = format!("four-formats/shop.{format}");
+        let name = match format {
+            "exe" => "shop-shop.obj",
+            _ => "shop.cpp",
+        };
+        let object = part(&image, &[name]);
+        let section = part(&image, &[code]);
+        let share = part(&image, &[name, "--in", code]);
+        assert_eq!(share["within"]["name"], code, "{format}");
+        assert_eq!(share["within"]["kind"], "section");
+        assert_eq!(share["within"]["size"], section["size"]);
+        assert_eq!(share["within"]["part"], object["size"]);
+        let there = list(&object, "sections");
+        let there = there.iter().find(|s| s["name"] == code).unwrap();
+        for size in ["file", "vm"] {
+            assert_eq!(share["size"][size], there[size], "{format}");
+        }
+        let of_section = list(&section, "objects");
+        assert!(
+            of_section.iter().any(|o| o["size"] == share["size"]),
+            "{format}"
+        );
+        let symbols = list(&share, "symbols");
+        assert!(symbols.iter().any(|s| s["name"] == "run(int)"), "{format}");
+        assert!(symbols.iter().all(|s| s["name"] != "shop::scratch"));
+        assert!(symbols.len() < list(&object, "symbols").len());
+        // Of all of them, each is in one section's share.
+        let shares: usize = list(&object, "sections")
+            .iter()
+            .map(|s| {
+                let name_there = s["name"].as_str().unwrap();
+                let share = part(&image, &[name, "--in", name_there, "--in-kind", "section"]);
+                list(&share, "symbols").len()
+            })
+            .sum();
+        assert_eq!(shares, list(&object, "symbols").len(), "{format}");
+    }
+    let image = "four-formats/shop.exe";
+    let group = part(
+        image,
+        &["shop-shop.obj", "--in", ".text", "--in-kind", "group"],
+    );
+    assert_eq!(group["within"]["kind"], "group");
+    for (args, code, why) in [
+        (&[".text", "--in", ".text"][..], 3, "no object or library"),
+        (
+            &[".text", "--kind", "section", "--in", ".text"],
+            2,
+            "has no share",
+        ),
+        (
+            &["shop-shop.obj", "--in", "nothing"],
+            3,
+            "no section or group 'nothing'",
+        ),
+        (&["shop-shop.obj", "--in-kind", "group"], 2, "--in"),
+        (
+            &["shop-shop.obj", "--in", ".text", "--in-kind", "object"],
+            2,
+            "not section or group",
+        ),
+    ] {
+        let out = ran(image, args);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {err}");
+        assert!(err.contains(why), "{args:?}: {err}");
+    }
+}
+
+fn testdata(name: &str) -> String {
+    format!("{}/../../testdata/{name}", env!("CARGO_MANIFEST_DIR"))
+}
+
+/// The part `name` of the four formats' second version, against the first's.
+fn compared(new: &str, name: &str, old: &str, more: &[&str]) -> Value {
+    let old = testdata(old);
+    let args = [&[name, "--json", "--limit", "0"], more, &["--", &old]].concat();
+    serde_json::from_str(&text(new, &args)).unwrap()
+}
+
+/// An object (and what of it is code) of two builds: `refund` is new, `run`
+/// calls it, and `scratch` has grown.
+#[test]
+fn before_and_after() {
+    for (format, code) in [
+        ("elf", ".text"),
+        ("macho", "__TEXT,__text"),
+        ("wasm", "Code"),
+        ("exe", ".text"),
+    ] {
+        let [new, old] = ["shop-v2", "shop"].map(|n| format!("four-formats/{n}.{format}"));
+        // (The PE image's object files have other names.)
+        let name = if format == "exe" { code } else { "shop.cpp" };
+        let diff = compared(&new, name, &old, &[]);
+        assert_eq!(diff["state"], "changed", "{format}: {diff}");
+        assert_eq!(diff["before"]["size"], part(&old, &[name])["size"]);
+        assert_eq!(diff["after"]["size"], part(&new, &[name])["size"]);
+        let state = |diff: &Value, name: &str| {
+            let all = list(&diff["symbols"], "changed");
+            let one = all.iter().find(|s| s["name"] == name);
+            one.map(|s| s["state"].as_str().unwrap().to_string())
+        };
+        assert_eq!(state(&diff, "shop::refund(int)").unwrap(), "added");
+        assert_eq!(state(&diff, "run(int)").unwrap(), "changed", "{format}");
+        assert_eq!(state(&diff, "shop::price_table"), None);
+        let symbols = &diff["symbols"];
+        assert_eq!(symbols["count"], list(symbols, "changed").len());
+        assert!(symbols["same"].as_u64().unwrap() > 10);
+        if format != "exe" {
+            assert_eq!(state(&diff, "shop::scratch").unwrap(), "changed");
+            let share = compared(&new, name, &old, &["--in", code]);
+            assert_eq!(share["after"]["within"]["name"], code);
+            assert_eq!(state(&share, "shop::scratch"), None);
+            assert_eq!(state(&share, "run(int)").unwrap(), "changed");
+        }
+
+        let back = compared(&old, name, &new, &[]);
+        assert_eq!(state(&back, "shop::refund(int)").unwrap(), "removed");
+        let same = compared(&new, name, &new, &[]);
+        assert_eq!(same["state"], "sameSizes");
+        assert_eq!(same["symbols"]["count"], 0);
+    }
+}
+
+/// What only one build has; what neither has; a file that is elsewhere now;
+/// and lists cut short, which say so.
+#[test]
+fn one_build_only_and_elsewhere() {
+    let [new, old] = ["shop-v2", "shop"].map(|n| format!("four-formats/{n}.exe"));
+    let added = compared(&new, "shop-v2-shop.obj", &old, &[]);
+    assert_eq!(added["state"], "added");
+    assert!(added["absence"].as_str().unwrap().starts_with("no object"));
+    assert!(added.get("before").is_none());
+    let removed = compared(&new, "shop-shapes.obj", &old, &[]);
+    assert_eq!(removed["state"], "removed");
+    assert!(
+        removed["name"]
+            .as_str()
+            .unwrap()
+            .ends_with("shop-shapes.obj")
+    );
+    let base = testdata(&old);
+    let neither = ran(&new, &["nothing", "--", &base]);
+    assert_eq!(neither.status.code(), Some(3));
+
+    let after = OLD.replace("Before", "After");
+    let moved = compared(&after, "dllmain.obj", OLD, &[]);
+    assert_eq!(moved["state"], "changed");
+    let name = |side: &str| moved[side]["name"].as_str().unwrap().to_string();
+    assert!(name("before").contains("BasicDiffObjectsBefore"));
+    assert!(name("after").contains("BasicDiffObjectsAfter"));
+
+    let out = text(
+        &after,
+        &["dllmain.obj", "--limit", "1", "--", &testdata(OLD)],
+    );
+    for expected in [
+        "Changed: an object.
+",
+        "
+In the old build: ",
+        "--limit 0 lists all)",
+    ] {
+        assert!(
+            out.contains(expected),
+            "lacks {expected:?}:
+{out}"
+        );
+    }
+}

@@ -37,7 +37,10 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          segments, groups, symbols, compileunits, libraries, inputfiles, ... (--list-sources lists them)",
     )
     .repeated(),
-    options::flag(&["list-sources"], "list the data sources"),
+    options::flag(
+        &["list-sources"],
+        "list the data sources (with --config, its own too)",
+    ),
     options::value(
         &["limit", "n", "top"],
         "<n>",
@@ -110,6 +113,12 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          base source rewritten by regular expressions), data_source, source_filter, filename, base_filename",
     ),
     options::value(
+        &["config-text"],
+        "<text>",
+        "what a config file would say, itself: with --config, added to that file's",
+    )
+    .repeated(),
+    options::value(
         &["demangle", "C"],
         "<none|short|full>",
         "the symbols source's names",
@@ -122,6 +131,10 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(
         &["mangled"],
         "as JSON, each symbol's shown name and its mangled one",
+    ),
+    options::flag(
+        &["addresses"],
+        "as JSON, where each symbol is, by the names a report gives them (those --by's sources give)",
     ),
     options::flag(
         &["sizebench"],
@@ -175,6 +188,8 @@ struct Asked {
     sizebench: bool,
     /// `--mangled`: each symbol's shown name and its mangled one.
     mangled: bool,
+    /// `--addresses`: where each symbol is.
+    addresses: bool,
     /// `--table`: every source's labels at once, for a viewer to group.
     table: bool,
     /// Addresses (in memory, then in the file) to explain, as bloaty's
@@ -231,13 +246,35 @@ fn address(s: &str) -> Result<u64, String> {
     parsed.map_err(|_| format!("not an address: {s}"))
 }
 
+/// What the config file, if any, and what is given as one's text say.
+fn configuration(args: &Arguments) -> Result<Config, Error> {
+    let file = args.path("config");
+    size::configuration(file.as_deref(), args.values("config-text"))
+}
+
+/// `--list-sources`.
+fn list_sources(args: &Arguments) -> Result<String, options::Failure> {
+    let found = size::sources(&configuration(args)?);
+    if args.has("json") {
+        return Ok(line_of_json(&found)?);
+    }
+    let built_in = found.sources.iter();
+    let mut lines: Vec<String> = built_in
+        .map(|s| format!("{:<15} {}\n", s.name, s.description))
+        .collect();
+    lines.extend(found.custom.iter().map(|s| {
+        let rules = match s.rewrites.len() {
+            1 => "1 rule".to_string(),
+            n => format!("{n} rules"),
+        };
+        format!("{:<15} {}, rewritten by {rules}\n", s.name, s.base)
+    }));
+    Ok(lines.concat())
+}
+
 /// What `args` ask for, of `images`.
 fn asked(args: &Arguments, images: &[String]) -> Result<Asked, options::Failure> {
-    let mut config = Config::default();
-    if let Some(path) = args.value("config") {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-        config = turbonop_size::custom::parse_config(&text).map_err(|e| format!("{path}: {e}"))?;
-    }
+    let config = configuration(args)?;
     let source_maps = args.source_maps()?;
     choices(args, images, source_maps, &config).map_err(options::misused)
 }
@@ -399,6 +436,7 @@ fn choices(
         format,
         sizebench,
         mangled: args.has("mangled"),
+        addresses: args.has("addresses"),
         table: args.has("table"),
         debug_vm,
         debug_file_offsets,
@@ -408,11 +446,7 @@ fn choices(
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.has("list-sources") {
-        let text: String = Source::ALL
-            .iter()
-            .map(|s| format!("{:<15} {}\n", s.name(), s.description()))
-            .collect();
-        return Ok(crate::out::print(text.as_bytes()));
+        return Ok(crate::out::print(list_sources(args)?.as_bytes()));
     }
     let asked = asked(args, &args.rest)?;
     let images = asked.images();
@@ -423,10 +457,17 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             true => &asked.sources[..],
             false => &[],
         };
-        let table = noted(size::table(session, &images, sources)?);
+        let table = noted(size::table(
+            session,
+            &images,
+            sources,
+            asked.filter.as_ref(),
+        )?);
         line_of_json(&table)?
     } else if asked.mangled {
         line_of_json(&noted(size::mangled_names(session, &images)?))?
+    } else if asked.addresses {
+        line_of_json(&noted(size::addresses(session, &images, &asked.sources)?))?
     } else if !asked.sources.is_empty() {
         report(session, &asked, &asked.sources)?
     } else if asked.sizebench {

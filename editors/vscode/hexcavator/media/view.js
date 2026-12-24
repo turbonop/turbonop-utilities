@@ -14,18 +14,6 @@
   const post = (m) => vscode && vscode.postMessage(m);
   const $ = (id) => document.getElementById(id);
 
-  // The levels a report can be grouped by (hexcavator's data sources), as the
-  // grouping chips name them; symbols are always the last level.
-  const CHIPS = [
-    ["sections", "Section", "the section (or segment) each symbol is in"],
-    ["libraries", "Library", "the library each symbol's object came from"],
-    ["compileunits", "Object", "the object file (compiland) each symbol came from"],
-    ["groups", "Group", "the COFF group (.text$mn, .rdata$r, ...) each symbol is in"],
-    ["crates", "Crate", "the Rust crate (or C++ namespace) each symbol is in"],
-    ["crateorigins", "Crate origin", "whether each symbol is the Rust standard library's, a dependency's, or the program's own"],
-    ["sourcefiles", "Source", "the source file each byte of code came from (its line tables: an inlined header's code, the header's)"],
-  ];
-
   const state = {
     message: null,
     path: [],
@@ -46,6 +34,15 @@
     // Each symbol's mangled name, by its shown name (hexcavator size -mangled).
     mangled: new Map(),
     showMangled: false,
+    // Where each symbol is ({ list, at }: its addresses, and its place among
+    // them all), by its name (hexcavator size -addresses): null until asked for.
+    addresses: null,
+    showAddresses: false,
+    // Which level's names the filter is of: a source, or "" (any level's);
+    // null: the symbols', or (without them) the last level's.
+    filterLevel: null,
+    // What went wrong with what was asked for last.
+    problem: null,
     selected: -1,
     // The tree's open rows (keys of paths) and selected row ({ path, row });
     // and while
@@ -66,11 +63,12 @@
       mode: saved.mode || "tree",
       regex: !!saved.regex,
       showMangled: !!saved.showMangled,
-      sort: saved.sort && ["name", "size", "file", "vm"].includes(saved.sort.key) ? saved.sort : state.sort,
+      showAddresses: !!saved.showAddresses,
+      sort: saved.sort && ["name", "size", "file", "vm", ...(saved.showAddresses ? ["address"] : [])].includes(saved.sort.key) ? saved.sort : state.sort,
     });
   }
   const save = () =>
-    vscode && vscode.setState({ domain: state.domain, mode: state.mode, regex: state.regex, showMangled: state.showMangled, sort: state.sort });
+    vscode && vscode.setState({ domain: state.domain, mode: state.mode, regex: state.regex, showMangled: state.showMangled, showAddresses: state.showAddresses, sort: state.sort });
 
   const report = () => state.message.report;
   const isDiff = () => !!report().diff;
@@ -126,14 +124,16 @@
       chips.unshift(el("span", { class: "chip muted", title: "The sizes beside it are what the filter leaves" }, "filtered, of " + shown(report().total.file)));
     }
     if (report().filtered) {
-      chips.push(el("span", { class: "chip muted" }, "filtered: " + formatSize(report().filtered.file)));
+      const { file, vm } = report().filtered;
+      chips.push(el("span", { class: "chip muted", title: `The source filter (${m.filter || ""}) left out ${formatSize(file)} of the file, and ${formatSize(vm)} of memory` }, "left out: " + formatSize(file)));
     }
     head.replaceChildren(
       el(
         "div",
         { class: "title" },
         el("span", { class: "name" }, baseName(m.file)),
-        m.base ? el("span", { class: "vs" }, " vs ", el("span", { class: "name" }, baseName(m.base))) : null,
+        andMore(m.more),
+        m.base ? el("span", { class: "vs" }, " vs ", el("span", { class: "name" }, baseName(m.base)), andMore(m.moreBases)) : null,
         el("span", { class: "path", title: m.file }, m.file || "")
       ),
       el("div", { class: "chips" }, chips),
@@ -160,7 +160,23 @@
     );
   }
 
+  /** How many more files are summed with one, if any are. */
+  const andMore = (files) => (files && files.length ? el("span", { class: "vs", title: files.join("\n") }, ` + ${files.length} more`) : null);
+
   const diffClass = (n) => (n > 0 ? " grows" : n < 0 ? " shrinks" : "");
+
+  /** What is wrong with what was asked for last, above the report shown still. */
+  function renderProblem() {
+    const old = $("problem");
+    if (old) {
+      old.remove();
+    }
+    if (state.problem) {
+      $("toolbar").after(
+        el("div", { id: "problem", class: "problem", role: "alert" }, el("pre", {}, state.problem), el("button", { class: "icon", title: "Dismiss", "aria-label": "Dismiss", onclick: () => ((state.problem = null), renderProblem()) }, "×"))
+      );
+    }
+  }
 
   // --------------------------------------------------------------- toolbar
 
@@ -195,7 +211,7 @@
       type: "search",
       class: state.invalid ? "invalid" : "",
       placeholder: state.regex ? "Filter by a regular expression…" : "Filter by name…",
-      title: "Shows the symbols whose name (or mangled name) has this, and what they are in; Esc clears it",
+      title: `Shows the ${filterSource() ? sourceLabel(filterSource()).toLowerCase() + " names (mangled ones too)" : "names of every level"} that have this, and what they are in; Esc clears it`,
       value: state.query,
       oninput: (e) => setFilter(e.target.value),
       onkeydown: (e) => {
@@ -227,8 +243,8 @@
       el("span", { class: "spacer" }),
       vscode ? groupingChips(sources) : null,
       isDiff() ? changeChips() : null,
-      el("span", { class: "searchbox" }, input, regex),
-      segmented([["file", "File"], ["vm", "Virtual"]], state.domain, (v) => { state.domain = v; save(); render(); }, "Which sizes"),
+      el("span", { class: "searchbox" }, input, regex, sources.length > 1 ? filterLevels(sources) : null),
+      segmented([["file", "File"], ["vm", "Virtual"], ["both", "Larger"]], state.domain, (v) => { state.domain = v; save(); render(); }, "Which sizes: in the file, in memory, or the larger of the two"),
       segmented([["treemap", "Treemap"], ["sunburst", "Sunburst"], ["tree", "Tree"]], state.mode, (v) => { state.mode = v; save(); render(); }, "How to draw it"),
       ].filter(Boolean)
     );
@@ -238,6 +254,35 @@
       box.focus();
       box.setSelectionRange(box.value.length, box.value.length);
     }
+  }
+
+  /** The source whose names the filter is of: the one chosen, or the symbols', or the last level's ("": any level's). */
+  function filterSource() {
+    const sources = report().sources || [];
+    if (state.filterLevel === "" || sources.includes(state.filterLevel)) {
+      return state.filterLevel;
+    }
+    return sources.includes("symbols") ? "symbols" : sources[sources.length - 1] || "";
+  }
+
+  /** Which level's names the filter is of. */
+  function filterLevels(sources) {
+    const now = filterSource();
+    return el(
+      "select",
+      {
+        id: "filterlevel",
+        class: "group",
+        title: "Which names the filter is of",
+        "aria-label": "Which names the filter is of",
+        onchange: (e) => {
+          state.filterLevel = e.target.value;
+          setFilter(state.query, true);
+        },
+      },
+      sources.map((s) => el("option", { value: s, selected: s === now }, `in ${sourceLabel(s)}`)),
+      el("option", { value: "", selected: now === "" }, "in any level")
+    );
   }
 
   /**
@@ -282,36 +327,48 @@
   }
 
   /**
-   * The grouping control: a chip for each level (Section, Library, Object,
-   * Group). Click one to group by it or not; drag the ones on (or press
-   * Alt+Left and Alt+Right) to order them, outermost first. With none,
-   * the symbols are a list.
+   * Reports by `levels` (sources, outermost first): made here when the table
+   * has each of them, and is of nothing they decide; else hexcavator makes the
+   * table that has (some are apart, being costly).
    */
-  function groupingChips(sources) {
-    const on = sources.filter((x) => x !== "symbols" && CHIPS.some((c) => c[0] === x));
+  function applyLevels(levels, focus) {
+    const m = state.message;
+    if (levels.join() === report().sources.join()) {
+      return;
+    }
+    state.focusChip = focus || null;
+    // (A filter is of the levels' names: of the same ones, in any order.)
+    const same = !m.filter || levels.length === m.table.columns.length;
+    if (m.table && same && levels.every((l) => m.table.columns.includes(l))) {
+      // (Made here at once; the extension remembers the grouping.)
+      m.levels = levels;
+      m.report = fromTable(m.table, levels);
+      applyFilter();
+      state.path = [];
+      render();
+      post({ command: "regroup", sources: levels, local: true });
+      state.addresses = null;
+      wantAddresses();
+    } else {
+      post({ command: "regroup", sources: levels });
+    }
+  }
+
+  /**
+   * The grouping control: a chip for each level, in order, then those often
+   * used that aren't on (the rest are in the Sources panel). Click one to
+   * group by it or not; drag the ones on (or press Alt+Left and Alt+Right) to
+   * order them, outermost first.
+   */
+  function groupingChips(on) {
     // (COFF groups are a PE image's; the rest, every format's.)
     const available = (id) => id !== "groups" || state.message.format === "pe";
-    const apply = (levels) => {
-      const m = state.message;
-      // (Made here when the table has each level; else hexcavator makes the
-      // table that has: the source files' is apart, being costly.)
-      if (m.table && levels.every((l) => m.table.columns.includes(l))) {
-        // (Made here at once; the extension remembers the grouping.)
-        m.levels = levels;
-        m.report = fromTable(m.table, levels);
-        applyFilter();
-        state.path = [];
-        render();
-        post({ command: "regroup", sources: [...levels, "symbols"], local: true });
-      } else {
-        post({ command: "regroup", sources: [...levels, "symbols"] });
-      }
-    };
     const box = el("span", { class: "chips-group", role: "group", "aria-label": "Group by" }, el("span", { class: "muted" }, "Group by"));
-    const ordered = [...on.map((id) => CHIPS.find((c) => c[0] === id)), ...CHIPS.filter((c) => !on.includes(c[0]))];
-    for (const [id, label, about] of ordered) {
+    for (const id of [...on, ...CHIPS.map((c) => c[0]).filter((c) => !on.includes(c))]) {
       const active = on.includes(id);
-      const ok = available(id);
+      const ok = active || available(id);
+      const usual = CHIPS.find((c) => c[0] === id);
+      const about = usual ? usual[2] : `the ${id} source`;
       const chip = el(
         "button",
         {
@@ -323,20 +380,12 @@
             : "This file has no COFF groups (a PE image's debug information has them)",
           "aria-pressed": String(active),
           "data-id": id,
-          onclick: () => apply(active ? on.filter((x) => x !== id) : [...on, id]),
+          onclick: () => applyLevels(active ? withoutLevel(on, id) : withLevel(on, id)),
           onkeydown: (e) => {
-            if (!active || !e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) {
-              return;
-            }
-            e.preventDefault();
-            const k = on.indexOf(id);
-            const to = e.key === "ArrowLeft" ? k - 1 : k + 1;
-            if (to >= 0 && to < on.length) {
-              const next = on.slice();
-              next.splice(k, 1);
-              next.splice(to, 0, id);
-              state.focusChip = id;
-              apply(next);
+            if (active && e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+              e.preventDefault();
+              e.stopPropagation();
+              applyLevels(movedLevel(on, id, e.key === "ArrowLeft" ? -1 : 1), id);
             }
           },
           ondragstart: (e) => {
@@ -350,42 +399,67 @@
           },
           ondrop: (e) => {
             e.preventDefault();
-            const from = e.dataTransfer.getData("text/plain");
-            if (!from || from === id || !on.includes(from)) {
-              return;
-            }
-            const next = on.filter((x) => x !== from);
-            next.splice(next.indexOf(id), 0, from);
-            apply(next);
+            applyLevels(movedLevel(on, e.dataTransfer.getData("text/plain"), id));
           },
         },
         active ? `${on.indexOf(id) + 1} ` : "",
-        label
+        sourceLabel(id)
       );
       box.append(chip);
     }
+    const open = !options.box.hidden;
+    box.append(
+      el(
+        "button",
+        {
+          id: "sources",
+          class: "gchip more" + (open ? " open" : ""),
+          "aria-expanded": String(open),
+          "aria-controls": "options",
+          title: "Every data source, in any order; custom ones and configuration files; a source filter; more files and their debug information",
+          onclick: () => showOptions(options.box.hidden),
+        },
+        "More…"
+      )
+    );
     if (state.focusChip) {
       const id = state.focusChip;
       state.focusChip = null;
       requestAnimationFrame(() => {
-        const c = /** @type {HTMLElement} */ (document.querySelector(`.gchip[data-id="${id}"]`));
+        const c = [...document.querySelectorAll(".gchip")].find((x) => /** @type {HTMLElement} */ (x).dataset.id === id);
         if (c) {
-          c.focus();
+          /** @type {HTMLElement} */ (c).focus();
         }
       });
     }
     return box;
   }
 
+  /** The Sources panel (report-options.js), under the toolbar. */
+  const options = (() => {
+    const box = el("div", { id: "options", role: "region", "aria-label": "Sources and files", hidden: true });
+    $("toolbar").after(box);
+    return { box, panel: reportOptions(box, { post, message: () => state.message, apply: (levels) => applyLevels(levels), close: () => showOptions(false) }) };
+  })();
+
+  function showOptions(shown) {
+    options.box.hidden = !shown;
+    options.panel.render();
+    render();
+    if (!shown) {
+      $("sources").focus();
+    }
+  }
+
   /**
    * A report from hexcavator's table (`hexcavator size -table`: a row per distinct set
    * of labels, one per source, with its sizes), grouped by `levels` (in
-   * order), then symbols: the rows summed by those labels, as hexcavator rolls
+   * order): the rows summed by those labels, as hexcavator rolls
    * them up (rows of no size left out; a row whose one child is [None] or
    * [Unmapped], below the top, or has its own name, has none).
    */
   function fromTable(t, levels) {
-    const columns = [...levels, "symbols"].map((l) => t.columns.indexOf(l)).filter((i) => i >= 0);
+    const columns = levels.map((l) => t.columns.indexOf(l)).filter((i) => i >= 0);
     const S = t.strings;
     // (A diff's rows: the change in file and memory size, then the base's
     // sizes; a row unchanged is left out, as hexcavator's diffs leave it, but
@@ -435,7 +509,7 @@
       }
       return out;
     };
-    return { sources: [...levels, "symbols"], diff, total: finish(root, true) };
+    return { sources: levels, diff, filtered: t.filtered, total: finish(root, true) };
   }
 
   /** Each symbol's mangled name, from a table that has them (not PE's). */
@@ -459,8 +533,9 @@
   /**
    * Sets the filter to `query` (a substring, or with the regex toggle a
    * regular expression; an invalid one leaves the last that compiled):
-   * the report is then the symbols whose name or mangled name it matches,
-   * and what they are in, their sizes summed again.
+   * the report is then the rows of a level (see filterSource) whose name or
+   * mangled name it matches, all that is in them, and what they are in, its
+   * sizes summed again.
    */
   function setFilter(query, force) {
     if (query === state.query && !force) {
@@ -514,22 +589,29 @@
       state.filtered = null;
       return;
     }
-    const keep = (row) => {
+    const source = filterSource();
+    const level = source === "" ? -1 : report().sources.indexOf(source);
+    // (`depth`: the row's level, -1 the total's. A row with nothing in it
+    // stands for the levels below it too. `inside`: a row above matches.)
+    const keep = (row, depth, inside) => {
+      const asked = depth >= 0 && !inside && (level < 0 || depth === level || (depth < level && !row.children));
+      const all = inside || !m || (asked && matches(row));
       if (!row.children) {
-        if (kinds && !kinds.has(changeOf(row)[0])) {
-          return null;
-        }
-        if (!m) {
-          return row;
-        }
-        return matches(row) ? row : null;
+        return all && (!kinds || kinds.has(changeOf(row)[0])) ? row : null;
       }
-      const kids = row.children.map(keep).filter(Boolean);
+      if (all && !kinds) {
+        return row;
+      }
+      if (!all && depth === level && level >= 0) {
+        return null;
+      }
+      const kids = row.children.map((c) => keep(c, depth + 1, all)).filter(Boolean);
       if (!kids.length) {
         return null;
       }
       const sum = (k) => kids.reduce((n, c) => n + (c[k] || 0), 0);
-      const out = { name: row.name, file: sum("file"), vm: sum("vm"), children: kids };
+      // (`holds`: it is here for what is in it, so it is open at first.)
+      const out = { name: row.name, file: sum("file"), vm: sum("vm"), children: kids, holds: true };
       if (isDiff()) {
         out.old_file = sum("old_file");
         out.old_vm = sum("old_vm");
@@ -537,7 +619,7 @@
       return out;
     };
     const t = report().total;
-    state.filtered = keep(t) || { name: t.name, file: 0, vm: 0, children: [] };
+    state.filtered = keep(t, -1, false) || { name: t.name, file: 0, vm: 0, children: [] };
   }
 
   // ------------------------------------------------------------- the card
@@ -600,7 +682,9 @@
     const map = $("map");
     map.replaceChildren();
     const rect = { x: 0, y: 0, w: map.clientWidth, h: map.clientHeight };
-    const boxes = layoutNested(current(), rect, state.domain, { levels: 2, limit: 900 });
+    // (Every level below here, as deep as the boxes have room for.)
+    const levels = Math.max(1, (report().sources || []).length - state.path.length);
+    const boxes = layoutNested(current(), rect, state.domain, { levels, limit: 2000 });
     state.left = boxes.left;
     if (!boxes.length) {
       map.append(el("div", { class: "empty" }, isDiff() ? "No change here." : "Nothing more to show here."));
@@ -628,7 +712,8 @@
       });
       if (b.w > 40 && b.h > 16) {
         box.append(el("span", { class: "label" }, c.name));
-        if (b.h > 30 || b.header) {
+        // (A header's size is beside its name: only if there is room for both.)
+        if (b.header ? b.w > 70 + 7 * c.name.length : b.h > 30) {
           box.append(el("span", { class: "size" }, shown(signed(c))));
         }
       }
@@ -691,18 +776,41 @@
 
   // ----------------------------------------------------------------- table
 
+  /** Where a row's symbol is, if it is one: null if that isn't known. */
+  function addressOf(row, depth) {
+    return (state.addresses && isSymbolLevel(report().sources, depth) && state.addresses.get(row.name)) || null;
+  }
+
+  /** Asks where the symbols are, if the column is shown and they aren't here yet. */
+  function wantAddresses() {
+    if (state.showAddresses && !state.addresses && !summed()) {
+      state.addresses = new Map();
+      post({ command: "addresses" });
+    }
+  }
+
+  /** The addresses there are, each name's with its place in their order (as a number: they needn't fit in one). */
+  function addressesFrom(names) {
+    return new Map(names.map((n, i) => [n.name, { list: n.addresses, at: i }]));
+  }
+
   // Each row's children as sorted last.
   const inOrder = new WeakMap();
 
   function sortedChildren(row) {
     const kids = row.children || [];
     const { key, desc } = state.sort;
-    const as = `${key} ${desc} ${key === "size" ? state.domain : ""}`;
+    const as = `${key} ${desc} ${key === "size" ? state.domain : key === "address" ? (state.addresses || {}).size : ""}`;
     const had = inOrder.get(row);
     if (had && had.as === as) {
       return had.kids;
     }
-    const by = { name: (c) => c.name, size: value, file: (c) => c.file, vm: (c) => c.vm }[key];
+    // (Those without an address last, either way.)
+    const where = (c) => {
+      const a = state.addresses && state.addresses.get(c.name);
+      return a ? a.at : desc ? -1 : Number.MAX_SAFE_INTEGER;
+    };
+    const by = { name: (c) => c.name, address: where, size: value, file: (c) => c.file, vm: (c) => c.vm }[key];
     const sorted = sortBy(kids, by, desc);
     inOrder.set(row, { as, kids: sorted });
     return sorted;
@@ -728,13 +836,16 @@
     return Array.isArray(tools) && tools.includes(tool);
   };
 
+  /** Whether the report is of several files, summed: a row doesn't say which of them has it. */
+  const summed = () => !!((state.message.more || []).length || (state.message.moreBases || []).length);
+
   /**
    * How a row can be opened: "code" (disassembled), "data" (its bytes
    * and value), "any" (hexcavator decides), or null (not a symbol, or nothing
    * opens it here).
    */
   function openKind(row, path) {
-    if (!vscode || isDiff() || row.children || !isSymbolName(row.name) || !isSymbolLevel(report().sources, path.length - 1)) {
+    if (!vscode || isDiff() || summed() || !isSymbolName(row.name) || !isSymbolLevel(report().sources, path.length - 1)) {
       return null;
     }
     const kind = sectionKind(path);
@@ -749,7 +860,24 @@
   }
 
   /** Whether a row is a symbol of two builds compared: it before and after is what opens. */
-  const isCompared = (row, path) => !!vscode && isDiff() && !row.children && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
+  const isCompared = (row, path) => !!vscode && isDiff() && !summed() && isSymbolName(row.name) && isSymbolLevel(report().sources, path.length - 1);
+
+  /**
+   * What a row that is a part of the binary asks: that part, or, nested in a
+   * section or group (or an object's or library's sections), its share.
+   */
+  function partQuestion(row, path, kind) {
+    const isPlace = (k) => k === "section" || k === "group";
+    const above = path.slice(0, -1).map((name, i) => ({ name, kind: PART_KINDS[report().sources[i]] })).reverse();
+    const other = above.find((a) => a.kind && isPlace(a.kind) !== isPlace(kind) && isSymbolName(a.name) && !/^\[/.test(a.name));
+    const both = isDiff() || undefined;
+    if (!other) {
+      return { part: row.name, kind, both };
+    }
+    return isPlace(kind)
+      ? { part: other.name, kind: other.kind, within: row.name, withinKind: kind, both }
+      : { part: row.name, kind, within: other.name, withinKind: other.kind, both };
+  }
 
   /** Opens a row's symbol: its code or its data; or, of a diff's, what differs of it; or the part it is. */
   function openRow(row, path) {
@@ -762,7 +890,7 @@
     if (kind) {
       post({ command: "inspect", name: row.name, hint: kind });
     } else if (part) {
-      post({ command: "ask", part: row.name, kind: part });
+      post({ command: "ask", ...partQuestion(row, path, part) });
     }
   }
 
@@ -772,7 +900,7 @@
   /** What part of the binary a row is, if it is one with a page of its own ("[...]" isn't). */
   function partKind(row, path) {
     const source = (report().sources || [])[path.length - 1];
-    return vscode && !isDiff() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
+    return vscode && !summed() && can("part") && isSymbolName(row.name) && !/^\[/.test(row.name) ? PART_KINDS[source] || null : null;
   }
 
   /** The button that opens a row's symbol (in its own column), or the page of the part it is. */
@@ -780,7 +908,9 @@
     const kind = isCompared(row, path) ? "compared" : openKind(row, path);
     const part = kind ? null : partKind(row, path);
     if (part) {
-      const about = { section: "What this section holds", group: "What this group holds", object: "This object's symbols, and how it was built", library: "This library's objects and symbols" }[part];
+      const question = partQuestion(row, path, part);
+      const whole = { section: "What this section holds", group: "What this group holds", object: "This object's symbols, and how it was built", library: "This library's objects and symbols" }[part];
+      const about = (question.within ? `Only what of ${question.part} is in ${question.within}` : whole) + (question.both ? ", before and after" : "");
       return el("button", { class: "act", title: `${about} (D)`, "aria-label": `${about}: ${row.name}`, onclick: (e) => { e.stopPropagation(); openRow(row, path); } }, "▤");
     }
     if (!kind) {
@@ -872,7 +1002,7 @@
         if (c.children) {
           const key = prefix === null ? c.name : prefix + "\u0000" + c.name;
           // (Filtering opens every row that holds a match.)
-          if (every || isOpen(key)) {
+          if (every || isOpen(key, c)) {
             walk(c, r, depth + 1, key);
           }
         }
@@ -929,7 +1059,8 @@
       text: (i) => {
         const c = every[i].row;
         const mangled = state.mangled.get(c.name);
-        return [c.name, mangled, c.description].filter(Boolean).join("\n");
+        const where = state.showAddresses && addressOf(c, state.path.length + every[i].depth);
+        return [c.name, mangled, c.description, ...(where ? where.list : [])].filter(Boolean).join("\n");
       },
       go: (i) => {
         const shown = state.treeRows.findIndex((r) => r.row === every[i].row);
@@ -951,17 +1082,19 @@
   const finder = treeFinder();
 
   /**
-   * Whether the tree's row `key` is open: while filtering, every row that
-   * holds a match is, but those closed since; else those opened.
+   * Whether the tree's row `key` (`row`, the report's) is open: while
+   * filtering, every row that holds a match is, but those closed since; else
+   * those opened.
    */
-  function isOpen(key) {
-    return state.filtered ? !state.closed.has(key) : state.open.has(key);
+  function isOpen(key, row) {
+    return row.holds ? !state.closed.has(key) : state.open.has(key);
   }
 
   function toggle(path, open) {
     const k = treeKey(path);
-    const now = open ?? !isOpen(k);
-    if (state.filtered) {
+    const row = rowAt(total(), path) || {};
+    const now = open ?? !isOpen(k, row);
+    if (row.holds) {
       if (now) {
         state.closed.delete(k);
       } else {
@@ -1003,6 +1136,7 @@
     const top = old ? old.scrollTop : 0;
     const focused = !!old && old.contains(document.activeElement);
     const mangledHead = state.showMangled ? el("th", {}, "Mangled") : null;
+    const addresses = state.showAddresses && !summed();
     // Sortable by name, or by either size (a diff's: its change, signed, so
     // that descending is growth first and ascending shrinkage first); a
     // click again reverses it.
@@ -1012,7 +1146,7 @@
         key,
         label,
         () => {
-          state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" };
+          state.sort = { key, desc: state.sort.key === key ? !state.sort.desc : key !== "name" && key !== "address" };
           save();
           renderTree();
         },
@@ -1031,6 +1165,7 @@
           el("th", { class: "acts" }),
           head("name", "Name", "", "Sort by name"),
           mangledHead,
+          addresses ? head("address", "Address", "address", `Sort by address: where each symbol is${isDiff() ? " in the new build" : ""}`) : null,
           head("file", "File", "n", "Sort by file size" + change),
           head("vm", "Virtual", "n", "Sort by virtual size" + change),
           el("th", { class: "share" }, isDiff() ? "" : "Of parent"),
@@ -1064,15 +1199,35 @@
               "Mangled names"
             )
           : null,
-        el("a", { href: "#", onclick: (e) => { e.preventDefault(); if (state.filtered) { state.closed.clear(); renderTree(); } else { expandAll(); } } }, "Expand all"),
-        el("a", { href: "#", onclick: (e) => { e.preventDefault(); if (state.filtered) { for (const r of state.treeRows) { if (r.row.children) { state.closed.add(treeKey(r.path)); } } } else { state.open.clear(); } renderTree(); } }, "Collapse all")
+        vscode && !summed()
+          ? el(
+              "label",
+              { class: "check addresses", title: "Show where each symbol is (sort by it for the order they are in)" },
+              el("input", {
+                type: "checkbox",
+                checked: state.showAddresses ? true : undefined,
+                onchange: (e) => {
+                  state.showAddresses = e.target.checked;
+                  if (!state.showAddresses && state.sort.key === "address") {
+                    state.sort = { key: "size", desc: true };
+                  }
+                  save();
+                  wantAddresses();
+                  renderTree();
+                },
+              }),
+              "Addresses"
+            )
+          : null,
+        el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.closed.clear(); expandAll(); } }, "Expand all"),
+        el("a", { href: "#", onclick: (e) => { e.preventDefault(); state.open.clear(); for (const r of state.treeRows) { if (r.row.holds) { state.closed.add(treeKey(r.path)); } } renderTree(); } }, "Collapse all")
       ),
       table
     );
     map.replaceChildren(wrap);
     const whole = value(total());
     const keys = treeKeys({
-      open: (i) => (rows[i].row.children ? isOpen(treeKey(rows[i].path)) : undefined),
+      open: (i) => (rows[i].row.children ? isOpen(treeKey(rows[i].path), rows[i].row) : undefined),
       depth: (i) => rows[i].depth,
       toggle: (i) => toggle(rows[i].path),
     });
@@ -1081,7 +1236,8 @@
       row: (i) => treeRow(rows[i], whole),
       text: (i) => {
         const c = rows[i].row;
-        return [c.name, state.showMangled ? state.mangled.get(c.name) || "" : null, c.file, c.vm].filter((x) => x !== null).join("\t");
+        const where = addressOf(c, state.path.length + rows[i].depth);
+        return [c.name, state.showMangled ? state.mangled.get(c.name) || "" : null, addresses ? (where ? where.list.join(" ") : "") : null, c.file, c.vm].filter((x) => x !== null).join("\t");
       },
       scroller: wrap,
       select: (i) => (state.treeSel = { path: rows[i].path, row: rows[i].row }),
@@ -1110,7 +1266,7 @@
    * description].
    */
   function changeOf(c) {
-    const before = (state.domain === "vm" ? c.old_vm : c.old_file) || 0;
+    const before = (domainOf(c, state.domain) === "vm" ? c.old_vm : c.old_file) || 0;
     const now = signed(c);
     const beforeAny = (c.old_vm || 0) + (c.old_file || 0);
     const afterAny = (c.old_vm || 0) + (c.vm || 0) + (c.old_file || 0) + (c.file || 0);
@@ -1135,7 +1291,7 @@
     const path = r.path;
     const lasts = r.lasts;
     const key = treeKey(path);
-    const open = isOpen(key);
+    const open = isOpen(key, c);
     const parentValue = value(r.up ? r.up.row : current());
     const share = parentValue ? (100 * value(c)) / parentValue : 0;
     // Guides: a line down through each ancestor level with rows below.
@@ -1186,6 +1342,7 @@
       el("td", { class: "acts" }, act),
       el("td", { class: "tname" }, el("span", { class: "indent" }, guides, elbow), twisty, swatch, el("span", { class: "label", title: mangled ? `${c.name}\n${mangled}` : c.name }, c.name), c.description ? el("span", { class: "desc", title: c.description }, c.description) : null),
       state.showMangled ? el("td", { class: "mangled mono", title: mangled || "" }, mangled || "") : null,
+      state.showAddresses && !summed() ? addressCell(addressOf(c, path.length - 1)) : null,
       el("td", { class: "n" + (isDiff() ? diffClass(c.file) : "") }, shown(c.file)),
       el("td", { class: "n" + (isDiff() ? diffClass(c.vm) : "") }, shown(c.vm)),
       el("td", { class: "share" }, isDiff() ? "" : bar(share), isDiff() ? "" : el("span", { class: "pct" }, percent(value(c), parentValue))),
@@ -1193,6 +1350,12 @@
       el("td", { class: "n muted" }, items)
     );
     return tr;
+  }
+
+  /** A row's address (of several symbols of one name, the first, and how many more). */
+  function addressCell(where) {
+    const more = where && where.list.length > 1 ? ` + ${where.list.length - 1}` : "";
+    return el("td", { class: "address mono", title: where ? where.list.join("\n") : "" }, where ? where.list[0] : "", more ? el("span", { class: "muted" }, more) : null);
   }
 
   function renderTable() {
@@ -1532,7 +1695,7 @@
     if (e.defaultPrevented || !state.message || state.message.kind !== "report") {
       return;
     }
-    const typing = e.target && e.target.tagName === "INPUT";
+    const typing = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "SELECT");
     if (e.key === "/" && !typing) {
       e.preventDefault();
       $("search").focus();
@@ -1547,10 +1710,16 @@
     if (!m || !m.kind) {
       return;
     }
+    if (options.panel.message(m)) {
+      return;
+    }
     if (m.kind === "failed") {
       // (A grouping this file lacks, say: the report shown stays.)
       if (!state.message) {
         $("header").replaceChildren(el("div", { class: "title" }, el("span", { class: "name" }, m.message === "Cancelled" ? "Cancelled" : "hexcavator failed")), el("div", { class: "path" }, m.message || ""));
+      } else if (state.message.kind === "report") {
+        state.problem = m.message;
+        renderProblem();
       }
       return;
     }
@@ -1559,6 +1728,17 @@
       if (state.message && state.message.kind === "report") {
         applyFilter();
         render();
+      }
+      return;
+    }
+    if (m.kind === "addresses") {
+      state.addresses = addressesFrom(m.names || []);
+      if (m.problem) {
+        state.problem = `No addresses: ${m.problem}`;
+      }
+      if (state.message && state.message.kind === "report") {
+        render();
+        renderProblem();
       }
       return;
     }
@@ -1577,12 +1757,20 @@
       mangledFromTable(m.table);
     }
     state.message = m;
+    state.problem = m.problem || null;
     applyFilter();
     state.path = m.kind === "report" && rowAt(total(), keep) ? keep : [];
     state.selected = -1;
     render();
-    if (m.kind === "report" && Array.isArray(m.at)) {
-      goTo(m.at);
+    if (m.kind === "report") {
+      // (By names that may be others now, or in a build made again.)
+      state.addresses = null;
+      wantAddresses();
+      options.panel.renewed();
+      renderProblem();
+      if (Array.isArray(m.at)) {
+        goTo(m.at);
+      }
     }
   });
   let pending = 0;

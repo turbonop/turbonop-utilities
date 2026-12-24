@@ -217,17 +217,21 @@ function percent(part, whole) {
 }
 
 /**
- * The value of a report row in `domain` ("file" or "vm"): its size, or,
- * in a diff, the magnitude of its change.
+ * The value of a report row in `domain` ("file", "vm", or "both": the
+ * larger): its size, or, in a diff, the magnitude of its change.
  */
 function rowValue(row, domain) {
-  const v = domain === "vm" ? row.vm : row.file;
-  return Math.abs(v || 0);
+  return Math.abs(signedValue(row, domain));
+}
+
+/** Which size of a row `domain` shows, "file" or "vm" (of both: the larger's). */
+function domainOf(row, domain) {
+  return domain === "both" ? (Math.abs(row.vm || 0) > Math.abs(row.file || 0) ? "vm" : "file") : domain;
 }
 
 /** The signed size of a row in `domain` (a diff's change keeps its sign). */
 function signedValue(row, domain) {
-  return (domain === "vm" ? row.vm : row.file) || 0;
+  return (domainOf(row, domain) === "vm" ? row.vm : row.file) || 0;
 }
 
 /** The row at `path` (a list of child names) below `root`, if any. */
@@ -291,6 +295,7 @@ if (typeof module !== "undefined") {
     formatBytes,
     percent,
     rowValue,
+    domainOf,
     signedValue,
     rowAt,
     hashOf,

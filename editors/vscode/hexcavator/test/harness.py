@@ -169,6 +169,7 @@ def page(message, then="", vscode=False):
 <script nonce="{NONCE}">{read("disasm.js")}</script>
 <script nonce="{NONCE}">{read("list.js")}</script>
 <script nonce="{NONCE}">{read("table.js")}</script>
+<script nonce="{NONCE}">{read("report-options.js")}</script>
 <script nonce="{NONCE}">{read("view.js")}</script>
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 50);</script>
@@ -520,7 +521,7 @@ def main():
     # setting is; unchecked, it asks for the whole file.
     elf = os.path.join(os.path.dirname(HERE), "..", "..", "..", "testdata", "elf", "program-x86_64-linux-gnu")
     stripped_table = hexcavator(exe, "size", "-stripped", "-table", elf)
-    msg = {"kind": "report", "file": elf, "table": stripped_table, "levels": [], "format": "elf", "tools": [], "stripped": True, "strippable": True}
+    msg = {"kind": "report", "file": elf, "table": stripped_table, "levels": ["symbols"], "format": "elf", "tools": [], "stripped": True, "strippable": True}
     dom = render(msg, "document.querySelector('label.stripped input').click();", vscode=True)
     assert re.search(r'<label class="toggle stripped"[^>]*><input type="checkbox"', dom), "the Stripped box"
     posted = html.unescape(re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S).group(1))
@@ -538,7 +539,7 @@ def main():
     # by the chips, without asking the extension to run hexcavator again.
     table = hexcavator(exe, "size", "-table", image)
     dom = render(
-        {"kind": "report", "file": image, "table": table, "levels": [], "format": "pe", "tools": []},
+        {"kind": "report", "file": image, "table": table, "levels": ["symbols"], "format": "pe", "tools": []},
         "document.querySelector('.gchip[data-id=\"sections\"]').click();",
         vscode=True,
     )
@@ -551,7 +552,7 @@ def main():
     # The Source chip: the table has no source files (they're costly), so
     # the extension is asked for the table that has.
     dom = render(
-        {"kind": "report", "file": image, "table": table, "levels": [], "format": "pe", "tools": []},
+        {"kind": "report", "file": image, "table": table, "levels": ["symbols"], "format": "pe", "tools": []},
         "document.querySelector('.gchip[data-id=\"sourcefiles\"]').click();",
         vscode=True,
     )
@@ -559,7 +560,7 @@ def main():
     assert '"sources":["sourcefiles","symbols"]' in posted and '"local":true' not in posted, "asked for the source files' table"
     # Given it: grouped by source file, then symbol.
     sources_table = hexcavator(exe, "size", "-table", "-d", "sourcefiles,symbols", image)
-    dom = render({"kind": "report", "file": image, "table": sources_table, "levels": ["sourcefiles"], "format": "pe", "tools": []}, vscode=True)
+    dom = render({"kind": "report", "file": image, "table": sources_table, "levels": ["sourcefiles", "symbols"], "format": "pe", "tools": []}, vscode=True)
     want = hexcavator(exe, "size", "-d", "sourcefiles", "-n", "0", "-json", image)
     files = [c["name"] for c in want["total"]["children"] if not c["name"].startswith("[")]
     assert files and all(html.escape(f) in dom for f in files[:5]), "source file rows"
@@ -593,7 +594,148 @@ def main():
     long_table_checks(shot)
     long_symbols_checks(shot)
     diff_checks(exe, shot)
+    sources_checks(exe, shot)
+    share_checks(exe, shot)
     print(f"ok: {outer} sections in the treemap; zoom, search, disassembly actions, sunburst, tree, diff, and findings ({rows} rows) render; disassembly: {modes}")
+
+
+# What hexcavator makes a custom source of, as a page gives it.
+RULES = {"name": "kind", "base": "sections", "rewrites": [{"pattern": "^[.](debug|sym|str|shstr).*", "replacement": "names (\\1)"}]}
+
+
+def config_text(source):
+    q = json.dumps
+    rules = "".join(f" rewrite: {{ pattern: {q(r['pattern'])} replacement: {q(r['replacement'])} }}" for r in source["rewrites"])
+    return f"custom_data_source: {{ name: {q(source['name'])} base_data_source: {q(source['base'])}{rules} }}"
+
+
+def sources_checks(exe, shot):
+    """The Symbols page by any sources, in any order, as deep as they go, in
+    the tree and the treemap; and its Sources panel: levels chosen and moved,
+    custom sources defined with their effect shown, the source filter, and
+    the files."""
+    elf, other = (os.path.join(REPO, "testdata", "four-formats", n) for n in ("shop.elf", "shop-v2.elf"))
+    config = config_text(RULES)
+    levels = ["kind", "compileunits", "symbols", "sections"]
+    size = lambda *a: hexcavator(exe, "size", *a)
+    table = size("-table", "-d", ",".join(levels), "-config-text", config, elf)
+    want = size("-json", "-n", "0", "-d", ",".join(levels), "-config-text", config, elf)["total"]
+    listed = size("-list-sources", "-json", "-config-text", config)
+    sources = {"builtIn": listed["sources"], "custom": [dict(listed["custom"][0], own=True)], "config": "C:\\x\\rules.bloaty"}
+    message = {"kind": "report", "file": elf, "table": table, "levels": levels, "format": "elf", "sources": sources}
+    show = lambda then="", more=None, name=None: render(dict(message, **(more or {})), then, vscode=True, shot=shot(name) if name else None)
+    openly = "document.getElementById('sources').click(); "
+    flat = lambda row: [x for c in row.get("children", []) for x in [c, *flat(c)]]
+    deep = lambda row: 1 + max((deep(c) for c in row.get("children", [])), default=0)
+    rows = [r for r in flat(want) if r["file"] or r["vm"]]
+    assert deep(want) >= 4, f"levels: {deep(want)}"
+    # Every row at every level, none folded.
+    expand = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click(); "
+    dom = show(expand, name="sources-tree")
+    assert f">{len(rows):,} rows<" in dom, f"{len(rows)} rows: " + re.search(r'<div class="tablebar"><span>([^<]*)', dom).group(1)
+    chips = re.findall(r'class="gchip on"[^>]*data-id="([^"]*)"[^>]*>([^<]*)<', dom)
+    assert chips == [("kind", "1 kind"), ("compileunits", "2 Object"), ("symbols", "3 Symbol"), ("sections", "4 Section")], chips
+    # The treemap, as deep.
+    to_map = "document.querySelectorAll('.segmented')[1].firstChild.click(); "
+    dom = show(to_map, name="sources-map")
+    assert dom.count('class="box') > 20, "boxes"
+    # The text filter: of the symbols' names, or another level's, with all that is in a match.
+    typed = "var l = document.getElementById('filterlevel'); l.value = %s; l.dispatchEvent(new Event('change')); var s = document.getElementById('search'); s.value = %s; s.dispatchEvent(new Event('input'));"
+    # A symbol opens though there are levels in it.
+    dom = show(typed % ("'symbols'", "'price_table'") + " setTimeout(function () { " + expand + "var b = document.querySelector('.act[aria-label$=\" shop::price_table\"]'); if (b) b.click(); }, 500);")
+    assert posted_by(dom)[-1:] and posted_by(dom)[-1]["command"] == "inspect" and posted_by(dom)[-1]["name"] == "shop::price_table", posted_by(dom)
+    dom = show(typed % ("'kind'", "'names (sym)'"))
+    symtab = next(c for c in want["children"] if c["name"] == "names (sym)")
+    shown = re.search(r"<b>File </b>([^<]*)<", dom).group(1)
+    assert size_text(symtab["file"]) == shown, f"filtered by a level: {shown}"
+    dom = show(typed % ("''", "'nothing has this name'"))
+    assert ">0 rows match<" in dom, "in any level"
+    # The panel: each source, those chosen first and numbered; moved, added,
+    # and removed. In the same columns, regrouped here.
+    dom = show(openly, name="sources-panel")
+    named = re.findall(r'<li class="source[^"]*" data-source="([^"]*)"', dom)
+    assert named[: len(levels)] == levels and set(named) == {"kind", *(s["name"] for s in listed["sources"])}, named
+    assert "rewritten by 1 rule" in dom and "rules.bloaty" in dom, "the custom source, and the file"
+    row = "document.querySelector('li[data-source=\"%s\"]')"
+    last = lambda dom: [m for m in posted_by(dom) if m["command"] == "regroup"][-1]
+    dom = show(openly + (row % "symbols") + ".querySelectorAll('.moves button')[0].click();")
+    assert last(dom) == {"command": "regroup", "sources": ["kind", "symbols", "compileunits", "sections"], "local": True}, last(dom)
+    dom = show(openly + (row % "segments") + ".querySelector('input').click();")
+    assert last(dom) == {"command": "regroup", "sources": [*levels, "segments"]}, last(dom)
+    dom = show("var c = document.querySelector('.gchip[data-id=\"sections\"]'); c.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }));")
+    assert last(dom)["sources"] == ["kind", "compileunits", "sections", "symbols"], last(dom)
+    # A filter, sent; one hexcavator refuses, said below it, the report kept.
+    wrong = subprocess.run([exe, "size", "-source-filter=(", elf], capture_output=True, text=True).stderr
+    enter = "var f = document.getElementById('sourcefilter'); f.value = '('; f.dispatchEvent(new Event('input')); f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); "
+    dom = show(openly + enter + f"window.postMessage({json.dumps({'kind': 'failed', 'message': wrong, 'filter': '('})}, '*');", name="sources-filter")
+    assert {"command": "filter", "filter": "("} in posted_by(dom), posted_by(dom)
+    assert re.search(r'<pre class="problem" role="alert">[^<]*unclosed group', dom) and 'class="box' not in dom and f">{len(want['children'])} rows<" in dom, "a bad filter"
+    filtered = size("-table", "-d", ",".join(levels), "-config-text", config, "-source-filter=shop", elf)
+    dom = show(openly, {"table": filtered, "filter": "shop"})
+    assert "left out: " + size_text(filtered["filtered"]["file"]) in dom and 'value="shop"' in dom, "a filter's report"
+    # Defined here: its effect shown as it is typed, by hexcavator.
+    preview = size("-table", "-d", "sections,(new)", "-config-text", config_text(dict(RULES, name="(new)")), elf)
+    make = "Array.from(document.querySelectorAll('#options button')).find(function (b) { return b.textContent === '%s'; }).click(); "
+    fill = "".join(
+        f"var i = document.querySelector({json.dumps(sel)}); i.value = {json.dumps(v)}; i.dispatchEvent(new Event('{ev}')); "
+        for sel, v, ev in [
+            ("[data-field=name]", "kind2", "input"),
+            (".editor select", "sections", "change"),
+            ("[data-rule='0 pattern']", RULES["rewrites"][0]["pattern"], "input"),
+            ("[data-rule='0 replacement']", RULES["rewrites"][0]["replacement"], "input"),
+        ]
+    )
+    reply = "setTimeout(function () { var a = window.__posted.filter(function (m) { return m.command === 'preview'; }).pop(); window.postMessage({ kind: 'preview', id: a.id, table: %s }, '*'); }, 500); " % json.dumps(preview)
+    dom = show(openly + make % "New source…" + fill + reply + "setTimeout(function () { " + make % "Define it" + "}, 900);", name="sources-define")
+    changed = {preview["strings"][r[0]] for r in preview["rows"] if r[0] != r[1]}
+    assert changed and f">{len(changed)} of " in dom and "names (debug)" in dom, "the preview"
+    sent = [m for m in posted_by(dom) if m["command"] == "define"]
+    assert sent == [{"command": "define", "was": None, "source": dict(RULES, name="kind2")}], sent
+    assert posted_by(dom)[-2]["command"] == "preview" and posted_by(dom)[-2]["source"] == dict(RULES, name="kind2"), posted_by(dom)[-2]
+    # Several files, by which: more of them than one, so no symbol opens.
+    both = size("-table", "-d", "inputfiles,symbols", elf, other)
+    more = {"table": both, "levels": ["inputfiles", "symbols"], "more": [other], "given": {"map": "C:\\x\\a.map"}}
+    dom = show(openly + expand, more, name="sources-files")
+    assert "+ 1 more" in dom and "shop-v2.elf</li>" not in dom and "a.map" in dom, "the files"
+    assert 'class="act"' not in dom, "a symbol of which file?"
+    # Where each symbol is, once asked for; sorted by it, the rest last.
+    plain = size("-table", elf)
+    where = size("-addresses", elf)
+    flat_page = {"table": plain, "levels": ["symbols"]}
+    tick = "document.querySelector('label.addresses input').click(); "
+    dom = show(tick, flat_page)
+    assert {"command": "addresses"} in posted_by(dom), "asked for"
+    came = tick + "document.querySelector('th.address').click(); window.postMessage(%s, '*');" % json.dumps({"kind": "addresses", "names": where["names"]})
+    dom = show(came, flat_page, name="addresses")
+    cells = re.findall(r'<span class="label"[^>]*>([^<]*)</span>.*?<td class="address mono" title="[^"]*">([^<]*)', dom, re.S)
+    names = {n["name"]: n["addresses"] for n in where["names"]}
+    seen = [a for _, a in cells if a]
+    assert len(seen) > 5 and seen == sorted(seen, key=lambda a: int(a, 16)) and all(names[html.unescape(n)][0] == a for n, a in cells if a), cells[:5]
+
+
+def share_checks(exe, shot):
+    """What a part nested in another opens in the Symbols page: what of the one
+    is in the other; of two builds, both."""
+    elf, newer = (os.path.join(REPO, "testdata", "four-formats", n) for n in ("shop.elf", "shop-v2.elf"))
+    open_part = "Array.from(document.querySelectorAll('.tablebar a')).find(function (a) { return a.textContent === 'Expand all'; }).click(); document.querySelector('.act[aria-label$=\": %s\"]').click();"
+    for levels, name, ask in [
+        ("sections,compileunits,symbols", "shop.cpp", {"part": "shop.cpp", "kind": "object", "withinKind": "section"}),
+        ("compileunits,sections,symbols", ".text", {"kind": "object", "within": ".text", "withinKind": "section"}),
+    ]:
+        for base in [None, elf]:
+            table = hexcavator(exe, "size", "-table", "-d", levels, *([newer, "--", base] if base else [elf]))
+            dom = render({"kind": "report", "file": newer if base else elf, "base": base, "table": table, "levels": levels.split(",")}, open_part % name, vscode=True)
+            sent = posted_by(dom)[-1]
+            assert sent["command"] == "ask" and ask.items() <= sent.items() and sent.get("both", False) == bool(base) and sent["within"].startswith(".") and sent["part"], sent
+
+
+def size_text(n):
+    """A size as the pages show it (media/format.js)."""
+    units = ["B", "KiB", "MiB", "GiB"]
+    u = 0
+    while n >= 1024 and u < 3:
+        n, u = n / 1024, u + 1
+    return f"{n:.{0 if u == 0 or n >= 100 else 1 if n >= 10 else 2}f} {units[u]}"
 
 
 def types_page(message, then="", pages=None, script="types-view.js"):
@@ -763,7 +905,7 @@ def diff_checks(exe, shot):
     # From hexcavator's diff table (what the extension sends): the same marks,
     # grouped here by the chips, and filtered by what happened.
     table = hexcavator(exe, "size", "-table", new, "--", old)
-    tmessage = {"kind": "report", "file": new, "base": old, "table": table, "levels": [], "format": "pe", "tools": []}
+    tmessage = {"kind": "report", "file": new, "base": old, "table": table, "levels": ["symbols"], "format": "pe", "tools": []}
     dom = render(tmessage, vscode=True)
     for name, want in [("added_fn(int)", "added"), ("removed_fn(int)", "removed"), ("transform(int)", "grew"), ("g_removed_table", "removed")]:
         assert mark(name) == want, f"table: {name}: {mark(name)}"
@@ -1497,6 +1639,18 @@ def shape_checks(exe, shot):
     part = answer("part", "Object: shop.cpp", ["part", "-n", "0", image, "shop.cpp"], image)
     dom = view("object", part)
     assert "<h2>Built with</h2>" in dom and any(r[4] == "run(int)" for r in rows_of(dom)[-1]), rows_of(dom)
+    # Its share of a section, from its page; and what it is a share of.
+    dom = view("object", part, click("its symbols there"))
+    assert posted_by(dom)[-1] == {"command": "ask", "part": "shop.cpp", "kind": "object", "within": ".rodata", "withinKind": "section"}, posted_by(dom)
+    share = answer("part", "Object: shop.cpp in .text", ["part", "-n", "0", "-kind", "object", "-in", ".text", image, "shop.cpp"], image)
+    dom = view("object-share", share)
+    assert [r[3:5] for r in rows_of(dom)[0]] == [["section", ".text"], ["object", "shop.cpp"]] and len(rows_of(dom)) == 2, rows_of(dom)
+    # A part of two builds: what differs of it, each before and after.
+    newer = data("four-formats", "shop-v2.elf")
+    compared = answer("partDiff", "Before and After: Object: shop.cpp", ["part", "-n", "0", newer, "shop.cpp", "--", image], newer, image)
+    dom = view("part-compared", compared, click("shop::refund(int)") + click(".text"))
+    assert posted_by(dom)[-2:] == [{"command": "ask", "about": "shop::refund(int)", "both": True}, {"command": "ask", "part": ".text", "kind": "section", "both": True}], posted_by(dom)
+    assert [r[0] for r in rows_of(dom)[-1]].count("+") == 1 and "shop::refund(int)" in [c["name"] for c in menus(dom)], rows_of(dom)
     copies = answer("copies", "Inlined: shop::clamp", ["inlines", "-n", "0", "-of", "shop::clamp", image], image)
     dom = view("copies", copies)
     assert len(rows_of(dom)[1]) == 4 and all(r[3].startswith("0x") for r in rows_of(dom)[1]), rows_of(dom)

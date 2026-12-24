@@ -26,6 +26,8 @@ use turbonop_dwarf::spelling;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Reader, Sections, Unit, UnitSection, Value};
 use turbonop_mmap::Mmap;
 
+use crate::Error;
+
 mod types;
 use types::Types;
 
@@ -76,26 +78,24 @@ const SPILL_AT: usize = 1 << 20;
 
 /// The file holding the DWARF to show: `-debug`'s, the file itself if it
 /// has DWARF, or its debug file.
-fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap, Mmap), String> {
+fn open(o: &Options, slice: turbonop_macho::SliceChoice) -> Result<(String, Mmap, Mmap), Error> {
     let file = o.file.as_deref().unwrap_or_default();
-    let image = Mmap::open(file).map_err(|e| format!("{file}: {e}"))?;
+    let image = Mmap::open(file).map_err(Error::io(file))?;
     if let Some(d) = &o.debug {
-        let map = Mmap::open(d).map_err(|e| format!("{d}: {e}"))?;
+        let map = Mmap::open(d).map_err(Error::io(d))?;
         return Ok((d.clone(), image, map));
     }
     if turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(&image, slice).is_ok() {
-        let again = Mmap::open(file).map_err(|e| format!("{file}: {e}"))?;
+        let again = Mmap::open(file).map_err(Error::io(file))?;
         return Ok((file.to_string(), image, again));
     }
     let parsed =
-        turbonop_image::AnyImage::parse_with(&image, slice).map_err(|e| format!("{file}: {e}"))?;
-    let (path, map) = turbonop_program::find_debug(Path::new(file), &parsed, None, slice)
-        .map_err(|e| e.to_string())?;
+        turbonop_image::AnyImage::parse_with(&image, slice).map_err(Error::damaged(file))?;
+    let (path, map) = turbonop_program::find_debug(Path::new(file), &parsed, None, slice)?;
     if turbonop_pdb::check(&map).is_ok() {
-        return Err(format!(
-            "{}: a PDB (see hexcavator dump pdb)",
-            path.display()
-        ));
+        return Err(Error::IsPdb {
+            file: path.display().to_string(),
+        });
     }
     Ok((path.display().to_string(), image, map))
 }
@@ -110,7 +110,7 @@ pub fn dump(
     out: &mut dyn Write,
     o: &Options,
     slice: turbonop_macho::SliceChoice,
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), Error>> {
     let (path, image, debug) = match open(o, slice) {
         Ok(found) => found,
         Err(e) => {
@@ -132,11 +132,7 @@ pub fn dump(
 
 /// A Mach-O image without a dSYM: each object file of its debug map,
 /// dumped in turn (as llvm-dwarfdump dumps each of several files).
-fn debug_map(
-    o: &Options,
-    why: String,
-    slice: turbonop_macho::SliceChoice,
-) -> Result<String, String> {
+fn debug_map(o: &Options, why: Error, slice: turbonop_macho::SliceChoice) -> Result<String, Error> {
     let file = o.file.as_deref().unwrap_or_default();
     if o.debug.is_some() {
         return Err(why);
@@ -162,9 +158,9 @@ fn dump_one<'o>(
     debug: &[u8],
     spill: Option<Spill<'o>>,
     slice: turbonop_macho::SliceChoice,
-) -> Result<(String, Option<Spill<'o>>), String> {
+) -> Result<(String, Option<Spill<'o>>), Error> {
     let info = turbonop_debuginfo::dwarf_backend::DwarfInfo::parse_with(debug, slice)
-        .map_err(|e| format!("{path}: {e}"))?;
+        .map_err(Error::damaged(path))?;
     let s = info.sections();
     let mut d = Dumper {
         s,

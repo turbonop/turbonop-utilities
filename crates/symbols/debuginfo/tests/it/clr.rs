@@ -176,3 +176,80 @@ fn damage_never_panics() {
         ask(&image, &pdb[..i]);
     }
 }
+
+/// `image`, its metadata `metadata`: put after its last section's data.
+fn with_metadata(mut image: Vec<u8>, metadata: &[u8]) -> Vec<u8> {
+    let (section, start, address, cli) = {
+        let pe = ImageFile::parse(&image).unwrap();
+        let last = pe.sections().last().unwrap();
+        let section = std::ptr::from_ref(last).addr() - image.as_ptr().addr();
+        let cli = pe.data_directory(14).unwrap().virtual_address.get();
+        let cli = pe.bytes_at_rva(turbonop_core::Rva(cli), 16).unwrap();
+        (
+            section,
+            last.pointer_to_raw_data.get(),
+            last.virtual_address.get(),
+            cli.as_ptr().addr() - image.as_ptr().addr(),
+        )
+    };
+    let at = u32::try_from(image.len()).unwrap() - start;
+    image.extend_from_slice(metadata);
+    let size = u32::try_from(image.len()).unwrap() - start;
+    let mut put = |offset: usize, v: u32| {
+        image[offset..offset + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    // (Its sizes in memory and in the file; the CLI header's metadata.)
+    put(section + 8, size);
+    put(section + 16, size);
+    put(cli + 8, address + at);
+    put(cli + 12, u32::try_from(metadata.len()).unwrap());
+    image
+}
+
+/// Metadata of `count` classes of one name, and nothing else.
+fn many_classes(count: u32) -> Vec<u8> {
+    const STRINGS: &[u8; 4] = b"\0T\0\0";
+    let mut tables = vec![0, 0, 0, 0, 2, 0, 0, 1];
+    // (Module, and TypeDef.)
+    tables.extend(0b101u64.to_le_bytes());
+    tables.extend(0u64.to_le_bytes());
+    tables.extend(1u32.to_le_bytes());
+    tables.extend(count.to_le_bytes());
+    tables.extend([0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+    for _ in 0..count {
+        // (Flags; name, namespace; base; first field and method.)
+        tables.extend([0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0]);
+    }
+    tables.resize(tables.len().next_multiple_of(4), 0);
+    let mut out = b"BSJB\x01\0\x01\0\0\0\0\0\x0C\0\0\0v4.0.30319\0\0\0\0\x02\0".to_vec();
+    let first = u32::try_from(out.len() + 12 + 20).unwrap();
+    let len = u32::try_from(tables.len()).unwrap();
+    out.extend([first, len].map(u32::to_le_bytes).concat());
+    out.extend(b"#~\0\0");
+    out.extend([first + len, 4].map(u32::to_le_bytes).concat());
+    out.extend(b"#Strings\0\0\0\0");
+    out.extend(tables);
+    out.extend(STRINGS);
+    out
+}
+
+/// The layouts of a large assembly's types, read on every core, want their
+/// names, which are read on every core too, once: a thread that read them
+/// could wait for itself, for ever.
+#[test]
+fn layouts_that_want_names_end() {
+    let image = with_metadata(fixture("Sample.dll"), &many_classes(6000));
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for _ in 0..200 {
+            let pe = ImageFile::parse(&image).unwrap();
+            let debug = DebugInfo::Clr(Box::new(ClrInfo::of_image(&pe).unwrap()));
+            // (All but `<Module>`, the first.)
+            assert_eq!(debug.layouts().unwrap().len(), 5999);
+        }
+        done.send(()).unwrap();
+    });
+    ended
+        .recv_timeout(std::time::Duration::from_mins(2))
+        .expect("the layouts, in time");
+}

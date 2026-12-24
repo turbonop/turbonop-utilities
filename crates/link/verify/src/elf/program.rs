@@ -620,7 +620,7 @@ impl<'a> Program<'a> {
     /// (x86-64), by address: each function's code decoded once, on every
     /// core.
     fn referenced(&self) -> &[u64] {
-        self.referenced.get_or_init(|| {
+        turbonop_par::once(&self.referenced, || {
             use turbonop_x86::{Mode, Operand, decode};
             let mut found: Vec<u64> = turbonop_par::map(&self.code, 64, |&(start, end)| {
                 let mut out = Vec::new();

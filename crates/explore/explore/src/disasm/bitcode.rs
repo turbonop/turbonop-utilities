@@ -42,27 +42,23 @@ pub(super) fn disassembly(
     let (text, function) = text_of(info, object, Style::Assembly).ok_or_else(unread)?;
     let whole = join(&text.function(function));
     let Some((m, body)) = info.body(object) else {
-        return Ok(Disassembly {
-            name: object.name.clone(),
-            isa,
-            body: Body::Text { text: whole },
-        });
+        let body = Body::Text { text: whole };
+        return Ok(Disassembly::plain(object.name.clone(), isa, body));
     };
     let (heading, listing) = listing(info, object, &text, function, body);
     let places = sources.then(|| places_of(info, m, body));
-    Ok(Disassembly {
-        name: object.name.clone(),
-        isa,
-        body: Body::Code(Box::new(Code {
-            heading,
-            address: object.addr,
-            size: usize::try_from(object.size).unwrap_or(usize::MAX),
-            sources: places,
-            variables: None,
-            text: Some(whole),
-            listing,
-        })),
-    })
+    let code = Code {
+        heading,
+        address: object.addr,
+        size: usize::try_from(object.size).unwrap_or(usize::MAX),
+        sources: places,
+        variables: None,
+        text: Some(whole),
+        listing,
+        il: Vec::new(),
+    };
+    let body = Body::Code(Box::new(code));
+    Ok(Disassembly::plain(object.name.clone(), isa, body))
 }
 
 /// The text of `object`'s module, and which of its functions it is.

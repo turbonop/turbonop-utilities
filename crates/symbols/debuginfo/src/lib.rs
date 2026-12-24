@@ -23,6 +23,7 @@ use turbonop_global_alloc as _;
 pub mod bitcode_backend;
 pub mod bytecode_backend;
 pub mod clr_backend;
+pub mod clr_native;
 pub mod coff_object;
 pub mod decompress;
 pub mod dwarf_backend;

@@ -800,9 +800,31 @@ fn clr(data: &[u8], s: &Scratch) {
             cli.vtable_fixups(),
         );
         let _ = cli.compiler_identifier();
+        ready_to_run(&cli);
         let f = s.file("input-clr.bin", data);
         hexcavator(&["info", &f]);
     }
+}
+
+/// A ReadyToRun image's native tables: each method, its name, its fixups,
+/// and its code's IL; and each import cell.
+fn ready_to_run(cli: &turbonop_clr::CliImage<'_>) {
+    use turbonop_clr::r2r::{debug, names::Namer};
+    let Ok(Some(image)) = cli.native_image() else {
+        return;
+    };
+    let namer = Namer::new(&image, Some(cli.metadata()));
+    for m in image.methods() {
+        let _ = (namer.native_method(m), image.fixups(m));
+        let _ = debug::bounds(&image, m.functions.start);
+        for f in image.functions_of(m) {
+            let _ = f.end.map(|end| end - f.start);
+        }
+    }
+    for c in image.cells() {
+        let _ = c.fixup.map(|f| namer.fixup(&f));
+    }
+    let _ = image.owner();
 }
 
 /// Android DEX files: every id, class's data, code item and its
@@ -1360,9 +1382,10 @@ fn arm32_encode(data: &[u8], _: &Scratch) {
         }
     }
     let data = &data[..data.len().min(1 << 15)];
+    let outside = turbonop_arm32::Context::new();
     for (k, w) in data.as_chunks::<4>().0.iter().enumerate() {
         let at = 0x1000_0000 + k as u64 * 4;
-        check(&A32, &(), w, at, data.get(4 * k + 4..));
+        check(&A32, &outside, w, at, data.get(4 * k + 4..));
     }
     let cx = turbonop_isa::Isa::context(&T32, data, 0x2000_0000);
     for k in (0..data.len()).step_by(2) {
@@ -1389,7 +1412,51 @@ fn arm32(data: &[u8], _: &Scratch) {
             let _ = turbonop_arm32::format::branch_target(&inst, at);
         }
     }
-    let _ = turbonop_isa_code::sweep(turbonop_isa_code::Arch::Arm, data, 1);
+    // What the traits ask of each, in the context the code gives (its IT
+    // blocks, literals, and jump tables); and its control flow.
+    use turbonop_isa::Isa;
+    let data = &data[..data.len().min(1 << 15)];
+    let (a32, t32) = (turbonop_arm32::A32, turbonop_arm32::T32);
+    let top = 0xFFFF_FF00;
+    let (words, halves) = (a32.context(data, top), t32.context(data, top));
+    for k in (0..data.len()).step_by(2) {
+        let at = top + k as u64;
+        if k % 4 == 0
+            && let Ok(i) = a32.decode(&words, &data[k..], at)
+        {
+            traits(&a32, &words, &i, at);
+            computes(&a32, &words, &i, at);
+        }
+        if let Ok(i) = t32.decode(&halves, &data[k..], at) {
+            traits(&t32, &halves, &i, at);
+            computes(&t32, &halves, &i, at);
+        }
+    }
+    for address in [0, 1] {
+        for big in [false, true] {
+            let mode = turbonop_isa_code::Mode {
+                big,
+                arm_big_code: big,
+                ..turbonop_isa_code::Mode::default()
+            };
+            let arm = turbonop_isa_code::Arch::Arm;
+            let _ = turbonop_isa_code::sweep_in(arm, mode, data, address);
+            let mut refs = Vec::new();
+            turbonop_xref::scan_image(arm, mode, data, address, None, &mut refs);
+        }
+    }
+}
+
+/// What `i` computes, and what it may.
+fn computes<I: turbonop_isa::Assignments>(
+    isa: &I,
+    cx: &I::Context,
+    i: &I::EncodedInstruction,
+    address: u64,
+) {
+    let _ = isa.assignments(cx, i, address).count();
+    let _ = isa.possible_assignments(cx, i, address).count();
+    isa.table_targets(cx, i, address, &mut |_| {});
 }
 
 /// What `turbonop_isa`'s traits ask of `i` (at `address`), as `isa`

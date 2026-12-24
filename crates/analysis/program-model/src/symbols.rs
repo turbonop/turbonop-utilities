@@ -88,6 +88,9 @@ pub enum SymbolKind {
     /// `[metadata] <member>`, charged to it), or a table's or heap's that
     /// no one member owns (`[CLR metadata: TypeRef]`).
     ClrMetadata,
+    /// A .NET method's native code, compiled ahead of time (named
+    /// `[native] <method>`, as its IL is a function of its name).
+    NativeCode,
     /// A .NET manifest resource embedded in the image.
     ClrResource,
     /// What a file of Java's or Android's bytecode has of a class, method,
@@ -160,6 +163,7 @@ impl SymbolKind {
             K::RsrcGroupCursor => "resource-cursor-group",
             K::RsrcStringTables => "resource-string-tables",
             K::ClrMetadata => "clr-metadata",
+            K::NativeCode => "native-code",
             K::ClrResource => "clr-resource",
             K::BytecodeMetadata => "bytecode-metadata",
             K::BytecodeTable => "bytecode-table",
@@ -210,6 +214,7 @@ impl SymbolKind {
             SymbolKind::RsrcStringTables => "RsrcGroupStringTablesDataSymbol",
             // (SizeBench reads no bytecode: names of their kind.)
             SymbolKind::ClrMetadata => "ClrMetadataSymbol",
+            SymbolKind::NativeCode => "NativeCodeSymbol",
             SymbolKind::ClrResource => "ClrResourceSymbol",
             SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
             SymbolKind::BytecodeTable => "BytecodeTableSymbol",
@@ -225,7 +230,7 @@ impl SymbolKind {
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 43] = [
+    pub const ALL: [SymbolKind; 44] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -258,6 +263,7 @@ impl SymbolKind {
         SymbolKind::RsrcGroupCursor,
         SymbolKind::RsrcStringTables,
         SymbolKind::ClrMetadata,
+        SymbolKind::NativeCode,
         SymbolKind::ClrResource,
         SymbolKind::BytecodeMetadata,
         SymbolKind::BytecodeTable,

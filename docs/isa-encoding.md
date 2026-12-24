@@ -1198,9 +1198,7 @@ of any.
 - **Not done**: no recursive (control-flow-following) sweep: flow had
   only the linear one. hexcavator's `/disasm`, binary-diff's and link
   verify's x86/ARM64 comparisons, and size's listings still match on
-  the architecture for their text and operands (they need no sweep);
-  xref's and fingerprint's Thumb scanners still read encodings by name,
-  until 32-bit ARM has `Assignments`.
+  the architecture for their text and operands (they need no sweep).
 
 ## Testing, shared
 

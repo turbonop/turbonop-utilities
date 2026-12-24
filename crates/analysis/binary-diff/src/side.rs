@@ -61,6 +61,8 @@ impl Span {
 /// An image read for comparing.
 pub(crate) struct Side<'p, 'd> {
     pub image: &'p AnyImage<'d>,
+    /// Which of its code is 32-bit ARM's T32.
+    pub thumb: turbonop_image::ThumbCode,
     /// The tables a PE image's C runtime calls functions from, as its
     /// debug information's section groups say: each one's name, address,
     /// and size.
@@ -134,6 +136,7 @@ impl<'p, 'd> Side<'p, 'd> {
         slots.dedup_by_key(|s| s.address);
         Ok(Side {
             image,
+            thumb: turbonop_image::ThumbCode::of(image),
             called: program
                 .filter(|_| image.pe().is_some() && !equivalent)
                 .and_then(|p| p.model().ok())
@@ -374,9 +377,25 @@ impl<'p, 'd> Side<'p, 'd> {
         }
         let code = self.bytes(address, STUB);
         let mut refs = Vec::new();
-        turbonop_xref::scan_image(self.arch(), self.mode(), &code, address, None, &mut refs);
+        let entry = self.code_entry(address);
+        turbonop_xref::scan_image(self.arch(), self.mode(), &code, entry, None, &mut refs);
         let to = refs.iter().find(|r| r.to != address)?.to;
         self.imports.get(&to).map(String::as_str)
+    }
+
+    /// `address`, its low bit set if the code there is 32-bit ARM's T32.
+    pub fn code_entry(&self, address: u64) -> u64 {
+        self.thumb.entry(address)
+    }
+
+    /// What the absolute addresses 32-bit ARM's code builds are more than
+    /// the image's own.
+    pub fn code_bias(&self) -> u64 {
+        if self.arch() == turbonop_core::Arch::Arm {
+            self.image.pointer_base()
+        } else {
+            0
+        }
     }
 
     /// How its code is read (its words' byte order, MIPS's flags).
@@ -409,6 +428,13 @@ impl<'p, 'd> Side<'p, 'd> {
         let i = self.slots.partition_point(|s| s.address < address);
         let j = self.slots.partition_point(|s| s.address < end);
         self.slots.get(i..j).unwrap_or(&[])
+    }
+
+    /// The address the linker's table of addresses (see [`Span::addresses`])
+    /// has at `slot`, if it is one's.
+    pub fn got_entry(&self, slot: u64) -> Option<u64> {
+        self.section_at(slot).filter(|s| s.addresses)?;
+        self.slots_in(slot, 1).first()?.target
     }
 
     /// What the loader writes into `slot`: the place it is the address of.

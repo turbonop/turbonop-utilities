@@ -1289,6 +1289,21 @@ document.getElementById('posted').textContent = b[0].className + (below ? ' abov
             assert dom.count('class="gnode') == len(listing["blocks"]) > 4, "a node per block"
         if mode == "raw":
             assert "argument 0 = " in text(dom), "an argument named"
+    # One compiled ahead of time: its IL, or its native code, by a button.
+    compiled = os.path.join(REPO, "testdata", "clr", "ReadyToRun.dll")
+    listing = hexcavator(exe, "disasm", "--json", compiled, "Compiled.Program::Guarded")
+    choose = """Array.from(document.querySelectorAll('#toolbar button')).find(function (b) { return b.textContent === 'native'; }).click();"""
+    for mode in ("raw", "blocks", "source", "graph"):
+        message = {"kind": "disasm", "file": compiled, "listing": listing, "sources": []}
+        il = text(render(None, html_page=disasm_page(message, "", vscode=True, state={"mode": mode})))
+        assert "endfinally" in il and "funclet 1" in il and "rsp" not in il, f"its IL: {mode}"
+        native = text(render(None, shot=shot("native-" + mode), html_page=disasm_page(message, choose, vscode=True, state={"mode": mode})))
+        assert "rsp" in native and "before it first runs" in native, f"its native code: {mode}"
+        assert ("; IL_0000: ldarg.0" in native) == (mode != "graph"), f"the IL it is of: {mode}"
+    listing = hexcavator(exe, "disasm", "--json", compiled, "Compiled.Program::Same")
+    message = {"kind": "disasm", "file": compiled, "listing": listing, "sources": []}
+    dom = render(None, shot=shot("native-instances"), html_page=disasm_page(message, "", vscode=True, state={"mode": "raw"}))
+    assert "Same<int32>(!!0) 140006070" in " ".join(text(dom).split()), "its instantiations"
     # What it can't answer, said.
     findings = hexcavator(exe, "findings", "--json", image)
     recs = hexcavator(exe, "recommend", "--json", image)

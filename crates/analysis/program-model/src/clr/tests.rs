@@ -242,5 +242,46 @@ fn framework_assemblies_are_wholly_attributed() {
             "{name}"
         );
         assert!(symbols.iter().any(|s| s.kind == SymbolKind::Function));
+        // Its native code is its methods', each byte once.
+        let image = cli.native_image().unwrap().unwrap();
+        let ends = image.functions().iter().map(|f| f.end.unwrap() - f.start);
+        let code: u64 = ends.map(u64::from).sum();
+        let native = symbols.iter().filter(|s| s.kind == SymbolKind::NativeCode);
+        let named: u64 = native
+            .filter(|s| s.addr < u64::from(image.functions().last().unwrap().end.unwrap()))
+            .map(|s| s.size.file)
+            .sum();
+        assert_eq!(named, code, "{name}");
     }
+}
+
+/// What tools/clr/readytorun.py laid out, each part named.
+#[test]
+fn native_code_is_its_methods() {
+    let data = testdata("ReadyToRun.dll");
+    let image = AnyImage::parse(&data).unwrap();
+    let (model, symbols) = model(&image).unwrap();
+    let size = |name: &str, kind| {
+        let s = symbols
+            .iter()
+            .find(|s| s.name == name && s.kind == kind)
+            .unwrap_or_else(|| panic!("no {name}"));
+        let owner = &model.compilands[s.compiland.unwrap() as usize].name;
+        (s.size.file, owner.as_str())
+    };
+    let program = "Compiled.Program";
+    let twice = format!("{program}::Twice(int32)");
+    assert_eq!(size(&twice, SymbolKind::Function), (9, program));
+    let native = format!("[native] {twice}");
+    assert_eq!(size(&native, SymbolKind::NativeCode), (18, program));
+    assert_eq!(
+        size(&format!("[pdata] {native}"), SymbolKind::Pdata),
+        (12, program)
+    );
+    let finally = format!("[native] {program}::Guarded(int32) [funclet 1]");
+    assert_eq!(size(&finally, SymbolKind::NativeCode), (26, program));
+    // No byte is named twice.
+    let mut extents: Vec<(u64, u64)> = symbols.iter().map(|s| (s.addr, s.size.file)).collect();
+    extents.sort_unstable();
+    assert!(extents.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
 }

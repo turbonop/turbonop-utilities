@@ -57,6 +57,49 @@ to, by a [`Symbolizer`], and what a reference's value is, by a
   (a typed `Referent`) and which value of it, never an address.
 - Later: stack effects (WebAssembly, MSIL, JVM), parsing.
 
+## What answers, by instruction set
+
+Every native instruction set has every trait above; WebAssembly and MSIL,
+whose operands are on a stack, have `Isa`, `Format`, and `Encode`, and
+analyses of their own. (`turbonop_isa_any::AnyIsa::visit` hands an analysis
+whichever it is.)
+
+| | x64, x86 | ARM64 | A32, T32 | MIPS | PowerPC | RISC-V | LoongArch |
+|---|---|---|---|---|---|---|---|
+| Size of an access (`MemoryAccess::size`) | yes | yes, but SVE's and SME's | yes | yes | yes | yes | yes |
+| References (`turbonop-xref`) | yes | yes | yes | yes | yes | yes | yes |
+| ... from | RIP, constants, `ebx` | `adrp` | literal pools, `movw` and `movt`, the PC | `$gp`, `$t9` | `r2`, `r12`; 32-bit: `r30` | `auipc`, `gp` | `pcalau12i`, `pcaddi` |
+| Masked in fingerprints and diffs: an address's parts | yes | yes | yes | yes | yes | yes | yes |
+| Functions of a stripped image | yes | yes | yes, all A32 or all T32 | yes | yes | yes | yes |
+| Libraries loaded by name (`deps --dynamic`) | yes | yes | yes | yes | yes | yes | yes |
+| Why two copies differ (a field, a branch's distance) | x64 | yes | no | no | no | no | no |
+| Unnamed data charged to the code that refers to it (`size`) | x64 | yes | no | no | no | no | no |
+
+What an image must say for that, and what is weaker without it:
+
+- **32-bit ARM**: which code is T32. A symbol, a pointer, and an entry
+  point say it by an odd address, and a `bl` or `blx` by its kind
+  (`turbonop_image::ThumbCode`); with no symbols, all code is read as the
+  entry point's is. An address is odd for T32 everywhere here, as in a
+  register. Big-endian images' code is little-endian if they were linked so
+  (BE8), and the listing has no disassembler for those that weren't (BE32).
+- **MIPS**: `$gp`'s value, from `.reginfo`, `.MIPS.options`, or `_gp`. The
+  symbols whose addresses the loader puts in the global offset table are
+  named by no relocation, but by the table's order.
+- **64-bit PowerPC**: `r2`'s value is taken to be 32 KiB into `.got`, as
+  its ABIs have it. (GNU's linker gives a program too large for one table
+  several, each function's own; a function that computes its own is still
+  read with this one.) ELFv1's symbols name descriptors
+  (`.opd`), not code: a function there isn't tied to its name.
+- **32-bit PowerPC**: a linker's stub in position-independent code reads the
+  import's slot from its caller's `r30`, and is followed from there.
+- **RISC-V**: `gp`'s value, from `__global_pointer$`; without it, what a
+  linker relaxed to `gp` isn't seen.
+
+`testdata/alike` is one program built for all of them, whose references,
+functions without symbols, and differences after a change are to be the
+same (its README names the tests).
+
 ## Rules
 
 - **No strings at run time.** Opcodes, registers, operand slots, fields,

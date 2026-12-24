@@ -92,12 +92,12 @@ fn arm_round_trip() {
     let bytes = [
         0x00, 0x00, 0x00, 0xEB, 0x04, 0x00, 0x1F, 0xE5, 0x1E, 0xFF, 0x2F, 0xE1,
     ];
-    let code = disassemble(&A32, &(), &bytes, 0x2000, 7, &Numeric);
+    let code = disassemble(&A32, &Context::new(), &bytes, 0x2000, 7, &Numeric);
     let ms = instructions(&code);
     let (_, bl) = ms[0].reference().unwrap();
     assert_eq!(bl, Reference::to(Label(7)));
-    let section = assemble(&A32, &(), &code, 0x2000, &Numeric).unwrap();
+    let section = assemble(&A32, &Context::new(), &code, 0x2000, &Numeric).unwrap();
     assert_eq!(section.bytes, bytes);
-    let moved = assemble(&A32, &(), &code, 0x10_0000, &Numeric).unwrap();
+    let moved = assemble(&A32, &Context::new(), &code, 0x10_0000, &Numeric).unwrap();
     assert_eq!(moved.bytes, bytes);
 }

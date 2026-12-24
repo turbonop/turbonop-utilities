@@ -416,8 +416,8 @@ fn reaches_throw(x: &Xref, f: u32, throws: &FxHashSet<u32>) -> bool {
 
 /// Whether the code `[start, end)` calls what the graph doesn't know: a
 /// pointer (x86's `call` of a register or memory, an import's address
-/// table entry among them; ARM64's `blr` and its authenticated forms), or
-/// an address no function of `x` starts at (an unresolved symbol's).
+/// table entry among them; ARM64's `blr` and its authenticated forms; any
+/// other's call with no target of its own), or an address no function of `x` starts at (an unresolved symbol's).
 fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end: u64) -> bool {
     use turbonop_core::Arch;
     let arch = x.arch;
@@ -466,14 +466,23 @@ fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end
             // BLR, BLRAA/BLRAB/BLRAAZ/BLRABZ: the BLR group.
             word & 0xFFFF_FC1F == 0xD63F_0000 || word & 0xFEFF_F800 == 0xD63F_0800
         }),
-        // (Thumb-2: a call through a register, or to what isn't a
-        // function's start.)
-        Arch::Arm => {
-            let (instructions, _) = turbonop_isa_code::sweep(Arch::Arm, code, start | 1);
+        // (A call through a register, or to what isn't a function's start;
+        // but one just past itself, which is how MIPS's and PowerPC's code
+        // reads the PC. Elsewhere, that's an unresolved symbol's.)
+        _ => {
+            let (instructions, _) =
+                turbonop_isa_code::sweep_in(arch, x.mode, code, x.code_entry(start));
+            let reads_pc = matches!(
+                arch,
+                Arch::Mips | Arch::Mips64 | Arch::PowerPc | Arch::PowerPc64
+            );
             instructions.iter().any(|i| {
-                i.flow == turbonop_isa_code::Flow::Call && i.target.is_none_or(|t| !known(t & !1))
+                i.flow == turbonop_isa_code::Flow::Call
+                    && i.target.is_none_or(|t| {
+                        let past = t.wrapping_sub(i.address);
+                        !known(t & !1) && !(reads_pc && (1..=16).contains(&past))
+                    })
             })
         }
-        _ => false,
     }
 }

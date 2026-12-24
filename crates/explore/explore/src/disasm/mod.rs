@@ -4,6 +4,7 @@
 pub(crate) mod bitcode;
 pub(crate) mod bytecode;
 pub(crate) mod clr;
+mod clr_native;
 mod form;
 mod pe;
 
@@ -20,7 +21,7 @@ use turbonop_program::Program;
 use turbonop_program::data::address_of;
 use turbonop_program::variables::Variable;
 
-use crate::{Error, Session};
+use crate::{Address, Error, Session};
 
 /// What is asked of a function.
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +91,25 @@ pub struct Disassembly {
     /// They.
     #[serde(flatten)]
     pub body: Body,
+    /// Of a .NET method's IL: the native code compiled from it ahead of
+    /// time, a listing for each function.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native: Vec<Disassembly>,
+    /// Of a generic .NET method's IL: the native code of its
+    /// instantiations.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub instances: Vec<Instance>,
+}
+
+/// The native code of an instantiation of a generic .NET method.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Instance {
+    /// Its name, which [`Request::function`] takes.
+    pub name: String,
+    /// Where it is.
+    pub address: Address,
+    /// Its size.
+    pub size: u64,
 }
 
 /// A function's instructions, as their instruction set has them.
@@ -115,6 +135,17 @@ impl Disassembly {
                 Some(text) => text.clone(),
                 None => disasm::text(&c.listing),
             },
+        }
+    }
+
+    /// It without what else it could have.
+    fn plain(name: String, isa: &'static str, body: Body) -> Self {
+        Self {
+            name,
+            isa,
+            body,
+            native: Vec::new(),
+            instances: Vec::new(),
         }
     }
 
@@ -146,6 +177,25 @@ pub struct Code {
     pub heading: Vec<String>,
     /// Its listing as text, if that isn't as a processor's is: IL.
     pub text: Option<String>,
+    /// Of a .NET method's native code: the IL that the code from each line
+    /// on is of, if it starts there. (Empty, of other code.)
+    pub il: Vec<Vec<String>>,
+}
+
+impl Code {
+    /// Code with nothing said of it but its listing.
+    fn of(listing: Listing, address: u64, size: usize) -> Self {
+        Self {
+            listing,
+            address,
+            size,
+            sources: None,
+            variables: None,
+            heading: Vec::new(),
+            text: None,
+            il: Vec::new(),
+        }
+    }
 }
 
 /// Where a listing's lines are in the source.
@@ -508,19 +558,9 @@ fn wasm(
         other => other,
     };
     let listing = f.decode(labels).map_err(of_file(path))?;
-    let mut found = Disassembly {
-        name: listing.name.clone(),
-        isa: "wasm",
-        body: Body::Code(Box::new(Code {
-            listing,
-            address: f.address,
-            size: f.body.len(),
-            sources: None,
-            variables: None,
-            heading: Vec::new(),
-            text: None,
-        })),
-    };
+    let name = listing.name.clone();
+    let code = Code::of(listing, f.address, f.body.len());
+    let mut found = Disassembly::plain(name, "wasm", Body::Code(Box::new(code)));
     if sources
         && let Ok(opened) = session.open(path, request.debug)
         && let Ok(program) = opened.program()
@@ -532,22 +572,13 @@ fn wasm(
 
 fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
     let listing = disasm::decode(f, labels);
-    Disassembly {
-        name: listing.name.clone(),
-        isa: match f.isa {
-            Arch::X64 => "x86-64",
-            other => other.name(),
-        },
-        body: Body::Code(Box::new(Code {
-            listing,
-            address: f.address,
-            size: f.code.len(),
-            sources: None,
-            variables: None,
-            heading: Vec::new(),
-            text: None,
-        })),
-    }
+    let isa = match f.isa {
+        Arch::X64 => "x86-64",
+        other => other.name(),
+    };
+    let name = listing.name.clone();
+    let code = Code::of(listing, f.address, f.code.len());
+    Disassembly::plain(name, isa, Body::Code(Box::new(code)))
 }
 
 /// Gives a listing each instruction's source line and the function's

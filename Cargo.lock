@@ -1026,8 +1026,10 @@ dependencies = [
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-isa",
  "turbonop-msil",
  "turbonop-par",
@@ -1459,6 +1461,7 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-wasm-isa",
  "turbonop-x86",
+ "turbonop-xref",
  "turbonop-zip",
 ]
 
@@ -2042,6 +2045,7 @@ dependencies = [
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
+ "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
@@ -2130,6 +2134,7 @@ name = "turbonop-references"
 version = "0.0.7"
 dependencies = [
  "rustc-hash",
+ "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-clr",
  "turbonop-coff",
@@ -2150,9 +2155,11 @@ dependencies = [
  "turbonop-loongarch",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-mips",
  "turbonop-msil",
  "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-powerpc",
  "turbonop-program-model",
  "turbonop-riscv",
  "turbonop-wasm",

@@ -450,6 +450,38 @@ impl Code {
     }
 }
 
+/// How alike the instances of each of `families` are, whose functions in one
+/// piece (address, size) `code` has.
+pub(crate) fn compare_instances(
+    image: &AnyImage<'_>,
+    families: &mut [TemplateFamily],
+    code: &HashMap<String, Vec<(u64, u64)>>,
+) {
+    let mut compared = 0u64;
+    for f in families {
+        let Some(list) = code.get(&f.family) else {
+            continue;
+        };
+        compared = list
+            .iter()
+            .fold(compared, |n, l| n.saturating_add(l.1.saturating_mul(2)));
+        if compared > MOST_COMPARED {
+            break;
+        }
+        let pairs: Vec<f32> = list
+            .windows(2)
+            .filter_map(|w| {
+                let a = image.bytes_at(w[0].0, w[0].1)?;
+                let b = image.bytes_at(w[1].0, w[1].1)?;
+                Some(similarity(a, b))
+            })
+            .collect();
+        if !pairs.is_empty() {
+            f.similarity = Some(pairs.iter().sum::<f32>() / pairs.len() as f32);
+        }
+    }
+}
+
 /// Template families with at least two instances, largest first: of the
 /// functions and data the debug information describes, and those the image's
 /// own symbols alone name.
@@ -519,29 +551,7 @@ pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Ve
             .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
     if let Some(image) = image {
-        let mut compared = 0u64;
-        for f in &mut out {
-            let Some(list) = code.get(&f.family) else {
-                continue;
-            };
-            compared = list
-                .iter()
-                .fold(compared, |n, l| n.saturating_add(l.1.saturating_mul(2)));
-            if compared > MOST_COMPARED {
-                break;
-            }
-            let pairs: Vec<f32> = list
-                .windows(2)
-                .filter_map(|w| {
-                    let a = image.bytes_at(w[0].0, w[0].1)?;
-                    let b = image.bytes_at(w[1].0, w[1].1)?;
-                    Some(similarity(a, b))
-                })
-                .collect();
-            if !pairs.is_empty() {
-                f.similarity = Some(pairs.iter().sum::<f32>() / pairs.len() as f32);
-            }
-        }
+        compare_instances(image, &mut out, &code);
     }
     out.sort_by(|a, b| {
         b.size
@@ -594,12 +604,13 @@ impl Known {
                 virtuals: false,
             };
         }
-        // (A .NET type's or method's instances are made as it runs, and so
-        // are its tables of virtual functions.)
+        // (A .NET type's or method's instances are made as it runs, but for
+        // those compiled ahead of time; and so are its tables of virtual
+        // functions.)
         if debug.clr().is_some() || debug.bytecode().is_some() {
             return Self {
                 duplicates: recorded.functions && debug.bytecode().is_none(),
-                families: false,
+                families: debug.clr().is_some_and(|c| c.native().is_some()),
                 virtuals: false,
             };
         }
@@ -643,7 +654,7 @@ pub fn find(
             turbonop_par::join(
                 || duplicate_data(image, debug, symbols),
                 || match is_managed {
-                    true => Vec::new(),
+                    true => crate::instantiations::find(image, symbols),
                     false => template_families(Some(image), symbols),
                 },
             )

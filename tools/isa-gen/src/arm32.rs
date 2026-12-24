@@ -9,6 +9,8 @@
 
 use std::fmt::Write as _;
 
+mod effects;
+
 #[derive(Default)]
 struct Enc {
     name: String,
@@ -1178,14 +1180,36 @@ fn flow(e: &Enc) -> (&'static str, u32, u32) {
             return ("LoadMultiple", pc, 0);
         }
     }
-    if n.starts_with("LDR_i") && field(e, "Rt").is_some() {
+    if (n.starts_with("LDR_i") || n.starts_with("LDR_r") || n.starts_with("LDR_l"))
+        && field(e, "Rt").is_some()
+    {
         return ("LoadPc", lo("Rt"), lo("Rn"));
+    }
+    if ["ERET", "RFE", "SUBS_PC"].iter().any(|x| n.starts_with(x)) {
+        return ("ExceptionReturn", 0, 0);
+    }
+    if n.starts_with("HVC") || n.starts_with("SMC") {
+        return ("SystemCall", 0, 0);
     }
     if n.starts_with("MOV_r") && e.width == 32 && field(e, "Rd").is_some() {
         return ("MovePc", lo("Rd"), lo("Rm"));
     }
     if n == "MOV_r_T1" {
         return ("MovePcNarrow", 0, 0);
+    }
+    if n == "ADD_r_T2" {
+        return ("ComputePcNarrow", 0, 0);
+    }
+    // A32's data processing: a write of the PC is a jump (T32's is
+    // UNPREDICTABLE, or another encoding).
+    let computes = [
+        "ADD", "SUB", "RSB", "AND", "ORR", "EOR", "BIC", "ADC", "SBC", "RSC", "MVN", "MOV_i",
+        "MOVS", "ADR",
+    ];
+    if e.iset == "A32" && computes.iter().any(|c| n.starts_with(c)) && field(e, "Rd").is_some() {
+        // (Setting flags, the return from an exception.)
+        let exception = n.split('_').next().is_some_and(|m| m.ends_with('S'));
+        return ("ComputePc", lo("Rd"), u32::from(exception));
     }
     ("Next", 0, 0)
 }
@@ -1372,6 +1396,7 @@ fn semantics(order: &[&Enc], rules: &[Rule], out: &mut String) {
         index.len()
     )
     .unwrap();
+    effects::write(order, &all, rules, out);
     // Flows.
     let flows: Vec<String> = order
         .iter()

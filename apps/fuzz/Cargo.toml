@@ -39,6 +39,7 @@ turbonop-java.workspace = true
 turbonop-zip.workspace = true
 turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-isa-code.workspace = true
+turbonop-xref.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-image.workspace = true
 turbonop-demangle.workspace = true

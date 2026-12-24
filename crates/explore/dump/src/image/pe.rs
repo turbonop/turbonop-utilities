@@ -89,9 +89,18 @@ pub fn dump(
     if options.disasm {
         super::disasm::check_machine(out, file)?;
     }
+    // (An object's: every section's at once, as an object can have tens of
+    // thousands of each.)
+    let object = coff.symbols().ok().flatten();
+    let object = object.filter(|_| options.headers && image.is_none());
+    let comdats = object
+        .as_ref()
+        .map(|s| s.comdat_symbols(coff.sections().len()));
     for index in 0..coff.sections().len() {
         if options.headers {
-            section_header(out, file, index)?;
+            let comdat = comdats.as_ref().and_then(|c| c.get(index + 1)?.as_ref());
+            let comdat = comdat.and_then(|c| object.as_ref()?.name(c));
+            section_header(out, file, index, comdat)?;
         }
         if options.disasm {
             super::disasm::disassemble_section(
@@ -376,7 +385,12 @@ fn optional_header(
     writeln!(out)
 }
 
-fn section_header(out: &mut dyn Write, file: Dumped<'_, '_>, index: usize) -> io::Result<()> {
+fn section_header(
+    out: &mut dyn Write,
+    file: Dumped<'_, '_>,
+    index: usize,
+    comdat: Option<&[u8]>,
+) -> io::Result<()> {
     // Bits shown before the alignment/access lines, in bit order. The
     // alignment field and the access bits are handled separately.
     const FLAGS: &[(u32, &str)] = &[
@@ -411,12 +425,6 @@ fn section_header(out: &mut dyn Write, file: Dumped<'_, '_>, index: usize) -> io
     let base = file
         .image()
         .map_or(0, |i| i.optional_header().image_base().get());
-    let symbols = if is_object {
-        coff.symbols().ok().flatten()
-    } else {
-        None
-    };
-
     {
         let section = &coff.sections()[index];
         let number = index + 1;
@@ -490,10 +498,6 @@ fn section_header(out: &mut dyn Write, file: Dumped<'_, '_>, index: usize) -> io
                 .find(|(b, _)| *b == bit)
                 .map_or(UNKNOWN_FLAG, |(_, n)| *n);
             if is_object && bit == scn::LNK_COMDAT {
-                let comdat = i32::try_from(number).ok().and_then(|n| {
-                    let symbols = symbols.as_ref()?;
-                    symbols.name(&symbols.comdat_symbol(n)?)
-                });
                 match comdat {
                     Some(sym) => {
                         let sym = String::from_utf8_lossy(sym);

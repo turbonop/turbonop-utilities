@@ -418,10 +418,6 @@ Then, and in parallel where they don't touch the same files:
 
 - **ARM64's formatter** should classify its tokens (`TokenKind`s, not one
   `Text` after the mnemonic).
-- **ARM64's memory access sizes.** `MemoryAccess::size` is `None`:
-  each encoding's size (`datasize`, element counts) is in the
-  architecture's decode pseudocode, if AARCHMRS's open release has it
-  (see whether it does; else from LLVM's records where they say).
 - **ARM64's register accesses, faster.** `register_accesses` costs ~60
   ns an instruction (the write set alone, ~20): a table of each record's
   accesses, made as the tables are generated, would make it a lookup.
@@ -434,7 +430,17 @@ Then, and in parallel where they don't touch the same files:
   write one `Text` token (tokens classified). The engine's own names
   (`Operand::Reg`/`Imm`) want their full names.
 - **32-bit ARM**: the formatter's `field("Rn")` and its encodings' names as
-  numbers.
+  numbers; big-endian code (BE32) in listings.
+- **What only x64 and ARM64 have** (docs/isa.md's table): why two copies of
+  a function differ (`turbonop-binary-diff`'s `code`), and data that nothing
+  names charged to the code that refers to it (`turbonop-size`'s
+  `references_into`, whose `references_in_image` knows neither a global
+  pointer nor a global offset table).
+- **Jump tables of distances from the global offset table** (MIPS's and
+  32-bit x86's position-independent code): not known as a function's own
+  data, so a function with one is compared as changed when the table's
+  distances are. And the linker's stubs of 32-bit PowerPC, which reach
+  their slots from a register their callers set, when those moved.
 - **WebAssembly and MSIL**: stack effects as a capability.
 - **The tools, once**: `turbonop-size`'s listings and `hexcavator diff`
   each one generic path over the traits (their `match arch` gone), with
@@ -610,8 +616,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   from their metadata and portable PDB
   (`turbonop_debuginfo::clr_backend::ClrInfo`, a kind of `DebugInfo`), or
   says why it can't. Left:
-  - **Generic instantiations**: what ReadyToRun code of them takes, once it
-    is decoded (IL has one copy of each).
   - **A C++/CLI image's native code** from its Windows PDB beside the
     metadata (a note says the PDB isn't read), and layouts of its native
     types (which its metadata has as sizes alone).
@@ -629,13 +633,14 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **`dump`**: the tables, and resources; `info --json`'s fields (only
     the text `info` has the metadata now).
-  - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints'
-    native array, InstanceMethodEntryPoints' native hashtable), and
-    RuntimeFunctions (the native code: `size` labels the sections as
-    wholes, and should charge each method its native code too, and
-    disassemble it), import sections and fixups,
-    inlining and debug info; composite images (whose header is the
-    `RTR_HEADER` export, not ManagedNativeHeader).
+  - **ReadyToRun, the rest** (its methods' native code, instantiations,
+    import cells, and fixups are read): what was inlined where
+    (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
+    places, from its debug information; its garbage collection information
+    and exception clauses, in a listing; its debug information charged to
+    the methods it is of. Composite images: the library reads one's
+    components as documented (unchecked: none was at hand), but the commands
+    take the image, which has no CLI header, for a native DLL.
   - **Native AOT images** (no CLI header: .NET's own metadata, the
     `__ReadyToRunHeader` of the runtime's type manager).
   - **Portable PDBs, the rest**: local constant signatures, import scope

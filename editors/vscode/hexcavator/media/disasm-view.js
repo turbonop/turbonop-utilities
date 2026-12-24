@@ -15,7 +15,7 @@
     ["source", "Source"],
     ["graph", "Graph"],
   ];
-  const state = { message: null, mode: "blocks", bytes: false, zoom: 1, flash: null, reg: null };
+  const state = { message: null, mode: "blocks", bytes: false, zoom: 1, flash: null, reg: null, part: 0 };
   const saved = vscode && vscode.getState();
   if (saved) {
     Object.assign(state, { mode: saved.mode || state.mode, bytes: !!saved.bytes, zoom: saved.zoom || 1, vars: saved.vars !== false });
@@ -25,7 +25,10 @@
     state.vars = true;
   }
 
-  const listing = () => state.message.listing;
+  // (A .NET method compiled ahead of time has native code beside its IL:
+  // part 0 is the listing itself, the rest its pieces of native code.)
+  const parts = () => [state.message.listing, ...(state.message.listing.native || [])];
+  const listing = () => parts()[state.part] || state.message.listing;
   const hasCode = () => Array.isArray(listing().lines);
   const hex = (a) => a.replace(/^0x/, "");
 
@@ -46,6 +49,9 @@
     }
   }
 
+  /** The IL that `line` starts the native code of, as rows above it. */
+  const ilOf = (line) => (line.il || []).map((text) => ({ make: () => el("div", { class: "ln il" }, el("span", { class: "ins muted" }, "; " + text)), text: "; " + text }));
+
   /** An instruction's text, colored, its labels and its call's callee links. */
   function instruction(line) {
     if (listing().isa === "llvm-ir") {
@@ -63,7 +69,7 @@
     }
     // A direct call's operand is its callee's name: a link to its code.
     // (Unless it has none: an address, or a place in memory.)
-    if (indexed || (line.flow === "call" && line.target && ops && !/^[\[{]/.test(ops) && !/^(?:0x)?[0-9a-f]+h?$/i.test(ops))) {
+    if (indexed || (line.flow === "call" && line.target && ops && (ops.startsWith("[native] ") || !/^[\[{]/.test(ops)) && !/^(?:0x)?[0-9a-f]+h?$/i.test(ops))) {
       out.push(
         el(
           "a",
@@ -341,10 +347,18 @@
     return [{ make: () => el("div", { class: "ln rest" }, el("span", { class: "addr" }, hex(r.address)), el("span", { class: "ins muted" }, text)), text: `${hex(r.address)}  ${text}` }];
   }
 
+  /** `rows`, the first of them where block `k` starts (null: none does). */
+  function withBlock(rows, k) {
+    if (k !== null) {
+      rows[0].block = k;
+    }
+    return rows;
+  }
+
   function renderRaw(body) {
     const of = blockOfLines();
     const blocks = listing().blocks;
-    const rows = listing().lines.map((line, i) => Object.assign(lineOf(line, { label: line.label || "" }), blocks[of[i]].firstInstruction === i ? { block: of[i] } : {}));
+    const rows = listing().lines.flatMap((line, i) => withBlock([...ilOf(line), lineOf(line, { label: line.label || "" })], blocks[of[i]].firstInstruction === i ? of[i] : null));
     putLines(body, "raw", [...rows, ...rest()], isLong());
   }
 
@@ -398,10 +412,10 @@
     // (Long: each block's lines are rows, one after another; short: each
     // block a panel of its own.)
     const rows = isLong()
-      ? l.blocks.flatMap((b, k) => [{ make: () => head(b, k), text: headText(b, k), block: k }, ...linesOf(b).map((line) => lineOf(line)), { make: () => foot(b), text: footText(b) }])
+      ? l.blocks.flatMap((b, k) => [{ make: () => head(b, k), text: headText(b, k), block: k }, ...linesOf(b).flatMap((line) => [...ilOf(line), lineOf(line)]), { make: () => foot(b), text: footText(b) }])
       : l.blocks.map((b, k) => ({
-          make: () => el("section", { class: "block" }, head(b, k), linesOf(b).map((line) => lineRow(line)), foot(b)),
-          text: [headText(b, k), ...linesOf(b).map((line) => lineText(line)), footText(b)].join("\n"),
+          make: () => el("section", { class: "block" }, head(b, k), linesOf(b).flatMap((line) => [...ilOf(line).map((row) => row.make()), lineRow(line)]), foot(b)),
+          text: [headText(b, k), ...linesOf(b).flatMap((line) => [...ilOf(line).map((row) => row.text), lineText(line)]), footText(b)].join("\n"),
           block: k,
         }));
     putLines(body, "blocks", [...rows, ...rest()], isLong());
@@ -451,7 +465,7 @@
           rows.push({ make: () => el("div", { class: "src" }, el("span", { class: "where muted" }, "(no line)")), text: "(no line)" });
         }
       }
-      rows.push(Object.assign(lineOf(line, { label: line.label || "" }), l.blocks[of[i]].firstInstruction === i ? { block: of[i] } : {}));
+      rows.push(...withBlock([...ilOf(line), lineOf(line, { label: line.label || "" })], l.blocks[of[i]].firstInstruction === i ? of[i] : null));
     });
     putLines(body, "source", [...rows, ...rest()], isLong());
   }
@@ -634,6 +648,75 @@
     );
   }
 
+  /** Which of a .NET method's code is shown: its IL, or a piece of native. */
+  function partChoice() {
+    const all = parts();
+    if (all.length < 2) {
+      return null;
+    }
+    return el(
+      "span",
+      { class: "segmented", role: "radiogroup", title: "Which of its code to show" },
+      all.map((part, i) =>
+        el(
+          "button",
+          {
+            class: i === state.part ? "on" : "",
+            role: "radio",
+            title: part.name,
+            "aria-checked": i === state.part ? "true" : "false",
+            onclick: () => {
+              state.part = i;
+              state.reg = null;
+              render();
+            },
+          },
+          partName(part, i, all)
+        )
+      )
+    );
+  }
+
+  function partName(part, i, all) {
+    if (i === 0) {
+      return part.isa === "msil" ? "IL" : "Code";
+    }
+    const suffix = / \[([^[\]]+)\]$/.exec(part.name);
+    const plain = suffix ? suffix[1] : "native";
+    // (Two pieces of one name are told apart by number.)
+    const before = all.slice(1, i).filter((other) => other.name === part.name).length;
+    return before ? `${plain} ${before + 1}` : plain;
+  }
+
+  /** The native code of a generic method's instantiations, as links. */
+  function renderInstances(body) {
+    const all = state.message.listing.instances || [];
+    if (!all.length || state.part !== 0) {
+      return;
+    }
+    const row = (instance) =>
+      el(
+        "div",
+        {},
+        el(
+          "a",
+          {
+            class: "callee",
+            href: "#",
+            title: `Disassemble ${instance.name}`,
+            "data-vscode-context": hexcSymbolContext(state.message.file, instance.name, "code"),
+            onclick: (e) => {
+              e.preventDefault();
+              post({ command: "disassemble", name: instance.name });
+            },
+          },
+          instance.name
+        ),
+        el("span", { class: "muted" }, ` ${hex(instance.address)}, ${instance.size} bytes`)
+      );
+    body.append(el("details", { class: "varlist", open: all.length <= 20 ? true : undefined }, el("summary", {}, `Native code of its instantiations (${all.length})`), all.map(row)));
+  }
+
   function renderToolbar() {
     const modes = el(
       "span",
@@ -677,7 +760,7 @@
       state.mode === "graph"
         ? el("span", { class: "glegend muted" }, el("i", { class: "sw taken" }), "taken ", el("i", { class: "sw not-taken" }), "not taken ", el("i", { class: "sw jump" }), "jump ", el("i", { class: "sw next" }), "falls into")
         : null;
-    $("toolbar").replaceChildren(...[modes, bytes, vars, el("span", { class: "spacer" }), legend, zoom].filter(Boolean));
+    $("toolbar").replaceChildren(...[partChoice(), modes, bytes, vars, el("span", { class: "spacer" }), legend, zoom].filter(Boolean));
   }
 
   /** The listing as text, as shown (for copying). */
@@ -695,12 +778,14 @@
           lines.push(b.label + ":");
         }
         for (const x of l.lines.slice(b.firstInstruction, b.firstInstruction + b.instructionCount)) {
+          lines.push(...(x.il || []).map((text) => "  ; " + text));
           lines.push(`  ${pad(hex(x.address), 16)}  ${x.text}`);
         }
         void k;
       });
     } else {
       for (const x of l.lines) {
+        lines.push(...(x.il || []).map((text) => "  ; " + text));
         lines.push(`  ${pad(hex(x.address), 16)}  ${pad(x.label ? x.label + ":" : "", 5)}${x.text}`);
       }
     }
@@ -741,6 +826,7 @@
     }
     if (state.mode !== "graph") {
       renderVariables(body);
+      renderInstances(body);
     }
     switch (state.mode) {
       case "raw":
@@ -763,6 +849,7 @@
       return;
     }
     state.message = m;
+    state.part = 0;
     if (m.mode && !saved) {
       state.mode = m.mode;
     }

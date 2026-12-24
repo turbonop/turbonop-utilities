@@ -25,6 +25,7 @@ use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_image::DebugId;
 use turbonop_pe_image::{CodeView, ImageFile, debug_type};
 
+use crate::clr_native::{NativeCode, definition};
 use crate::layout::{Layout, Part, PartKind};
 use crate::{
     Compiland, Contribution, Frame, FunctionVariables, LineSpan, Place, Recorded, SourceLines,
@@ -40,6 +41,7 @@ pub struct ClrInfo<'data> {
     pdb: Option<Metadata<'data>>,
     names: OnceLock<Names>,
     methods: OnceLock<Vec<Method>>,
+    native: OnceLock<Option<NativeCode<'data>>>,
 }
 
 /// The names of an assembly's types, methods, and fields, each by its row
@@ -272,6 +274,7 @@ impl<'data> ClrInfo<'data> {
             pdb,
             names: OnceLock::new(),
             methods: OnceLock::new(),
+            native: OnceLock::new(),
         }
     }
 
@@ -302,14 +305,15 @@ impl<'data> ClrInfo<'data> {
 
     /// The names of the image's types and their members.
     pub fn names(&self) -> &Names {
-        self.names
-            .get_or_init(|| self.metadata().map(Names::of).unwrap_or_default())
+        turbonop_par::once(&self.names, || {
+            self.metadata().map(Names::of).unwrap_or_default()
+        })
     }
 
     /// The methods with IL, by address (of several at one, the first by
     /// row).
     pub fn methods(&self) -> &[Method] {
-        self.methods.get_or_init(|| {
+        turbonop_par::once(&self.methods, || {
             let Some(cli) = &self.image else {
                 return Vec::new();
             };
@@ -334,11 +338,28 @@ impl<'data> ClrInfo<'data> {
         })
     }
 
+    /// The method whose row is `rid`, if it has IL.
+    fn method(&self, rid: u32) -> Option<Method> {
+        let cli = self.image.as_ref()?;
+        let addr = u64::from(cli.metadata().row::<MethodDefRow>(rid)?.rva);
+        let all = self.methods();
+        let i = all.binary_search_by_key(&addr, |m| m.addr).ok()?;
+        // (Of several with one body, its own sequence points.)
+        all.get(i).map(|&m| Method { rid, ..m })
+    }
+
     /// The method whose body `addr` is in.
     pub fn method_at(&self, addr: u64) -> Option<&Method> {
         let all = self.methods();
         let i = all.partition_point(|m| m.addr <= addr).checked_sub(1)?;
         all.get(i).filter(|m| addr - m.addr < m.size)
+    }
+
+    /// The image's native code, if it is ReadyToRun.
+    pub fn native(&self) -> Option<&NativeCode<'data>> {
+        self.native
+            .get_or_init(|| NativeCode::of(self.image.as_ref()?))
+            .as_ref()
     }
 
     pub(crate) fn matches(&self, id: &DebugId<'_>) -> bool {
@@ -441,6 +462,24 @@ impl<'data> ClrInfo<'data> {
                 out.push(symbol(SymbolKind::Data, addr, size, name, owner, token));
             }
         }
+        if let Some(native) = self.native() {
+            for (i, f) in native.functions().iter().enumerate() {
+                let range = native.range(i);
+                let method = native.method_of(i);
+                let token = method.and_then(|m| definition(md, &m.method));
+                let owner = token.and_then(|t| md.method_owner(t.rid()));
+                let size = range.end - range.start;
+                let token = token.unwrap_or(Token(0));
+                out.push(symbol(
+                    SymbolKind::Function,
+                    range.start,
+                    size,
+                    &f.name,
+                    owner,
+                    token,
+                ));
+            }
+        }
         out.sort_by(|a, b| (a.addr, a.kind, &a.name).cmp(&(b.addr, b.kind, &b.name)));
         out
     }
@@ -509,13 +548,85 @@ impl<'data> ClrInfo<'data> {
             header.into_iter().chain(spans).collect::<Vec<_>>()
         });
         let mut spans: Vec<LineSpan> = per.into_iter().flatten().collect();
+        spans.extend(self.native_lines(files.len()));
         spans.sort_by_key(|s| s.addr);
         SourceLines { files, spans }
     }
 
+    /// The source lines of the native code of function `index`: (address,
+    /// size, document, line).
+    fn native_points(&self, index: usize) -> Vec<(u64, u64, u32, u32)> {
+        let Some((native, md)) = self.native().zip(self.metadata()) else {
+            return Vec::new();
+        };
+        let method = native
+            .method_of(index)
+            .and_then(|m| definition(md, &m.method));
+        // (Its IL's, of which the image may have none: a method's of an
+        // assembly this one was compiled with.)
+        let Some(method) = method.and_then(|t| self.method(t.rid())) else {
+            return Vec::new();
+        };
+        let points = self.points(&method);
+        let start = native.range(index).start;
+        let of = |(at, size, il): (u64, u64, u32)| {
+            let il = u64::from(il);
+            let after = points.partition_point(|p| p.0 <= il);
+            let p = points.get(after.checked_sub(1)?)?;
+            (il - p.0 < p.1).then_some((start + at, size, p.2, p.3))
+        };
+        native.il_of(index).into_iter().filter_map(of).collect()
+    }
+
+    /// The source lines of the native code, whose files are the first
+    /// `files` documents.
+    fn native_lines(&self, files: usize) -> Vec<LineSpan> {
+        let Some((native, md)) = self.native().zip(self.metadata()) else {
+            return Vec::new();
+        };
+        let all = turbonop_par::map_range(native.functions().len(), 256, |i| {
+            let method = native.method_of(i).and_then(|m| definition(md, &m.method));
+            let compiland = self.compiland(method.and_then(|t| md.method_owner(t.rid())));
+            let points = self.native_points(i).into_iter();
+            let spans = points.filter_map(|(addr, size, document, line)| {
+                let file = document.checked_sub(1)?;
+                ((file as usize) < files).then_some(LineSpan {
+                    addr,
+                    size,
+                    file,
+                    line,
+                    compiland: compiland.unwrap_or(0),
+                })
+            });
+            spans.collect::<Vec<_>>()
+        });
+        all.into_iter().flatten().collect()
+    }
+
+    /// The frame of the native code at `addr`.
+    fn native_frame(&self, addr: u64) -> Option<Frame> {
+        let native = self.native()?;
+        let index = native.function_at(addr)?;
+        let points = self.native_points(index);
+        let place = points.iter().find(|p| addr >= p.0 && addr - p.0 < p.1);
+        let place = place.and_then(|&(.., document, line)| {
+            let file = pdb::document_row_name(self.pdb.as_ref()?, document).ok()??;
+            Some((file, line))
+        });
+        let (file, line) = place.unzip();
+        Some(Frame {
+            function: native.functions().get(index)?.name.clone(),
+            decorated: false,
+            start: Some(native.range(index).start),
+            file,
+            line: line.unwrap_or(0),
+            inlined: false,
+        })
+    }
+
     pub(crate) fn frames(&self, addr: u64) -> Vec<Frame> {
         let Some(method) = self.method_at(addr) else {
-            return Vec::new();
+            return self.native_frame(addr).into_iter().collect();
         };
         let points = self.points(method);
         // (Its header is its first line's.)

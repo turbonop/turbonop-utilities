@@ -107,7 +107,7 @@ fn image(path: &str, thumb: bool) -> (Arch, usize) {
     let mode = Mode {
         big: image.endian() == turbonop_core::Endian::Big,
         mips_flags: image.elf().map(|e| e.header().flags),
-        mips_gp: None,
+        global_pointer: None,
         ..Mode::default()
     };
     let mut n = 0;

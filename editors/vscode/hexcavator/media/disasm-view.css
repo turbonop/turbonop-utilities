@@ -224,6 +224,11 @@ button.icon:hover,
   overflow: auto;
 }
 
+/* The IL that the native code under it is of. */
+.ln:not(.il) + .ln.il {
+  margin-top: 6px;
+}
+
 .code {
   font-family: var(--mono);
   font-size: var(--mono-size);

@@ -182,18 +182,32 @@ fn code_of<'p>(program: &'p Program<'_>, s: &Symbol) -> &'p [u8] {
     program.image.bytes_at(s.addr, s.size.file).unwrap_or(&[])
 }
 
+/// The instruction set of `s`'s code.
+fn arch_of(x: &Xref, s: &Symbol) -> Arch {
+    let node = x.graph.node_starting_at(s.addr);
+    node.map_or(x.arch, |n| x.arch_of(n))
+}
+
 /// Each instruction of a block that holds (part of) an address, or uses
 /// one, and that address: both relative to the image's start.
 fn addresses(program: &Program<'_>, x: &Xref, s: &Symbol) -> Vec<(u64, u64)> {
+    let arch = arch_of(x, s);
     let (mut refs, mut parts) = (Vec::new(), Vec::new());
     turbonop_xref::scan_parts(
-        x.arch,
+        arch,
         x.mode,
         code_of(program, s),
-        s.addr,
-        (x.arch == Arch::X64).then_some(0),
-        0,
-        &turbonop_xref::Memory::NONE,
+        x.code_entry(s.addr),
+        (arch == Arch::X64).then_some(0),
+        if arch == Arch::Arm {
+            program.image.pointer_base()
+        } else {
+            0
+        },
+        &turbonop_xref::Memory {
+            got: &|slot| x.graph.through(slot),
+            literal: &|_| None,
+        },
         &mut refs,
         &mut parts,
     );
@@ -259,11 +273,12 @@ fn listing(
         let text = crate::disasm::bitcode::unplaced(&program.debug, name);
         return Ok(text.map(|t| t.lines().skip(1).map(str::to_string).collect()));
     }
-    if turbonop_program_model::clr::is_managed(data) {
+    let arch = arch_of(x, blocks[0]);
+    if turbonop_program_model::clr::is_managed(data) && arch == Arch::Msil {
         return whole(crate::disasm::clr::unplaced(data, &blocks[0].name));
     }
-    if !turbonop_isa_code::decodes(x.arch) {
-        return Ok(Err(format!("no disassembler for {}", x.arch.name())));
+    if !turbonop_isa_code::decodes(arch) {
+        return Ok(Err(format!("no disassembler for {}", arch.name())));
     }
     let base = program.image.image_base();
     let names = AddressNames::new(0, program.symbols()?);
@@ -283,9 +298,9 @@ fn listing(
         }
         let mut f = Function {
             name: s.name.clone(),
-            isa: x.arch,
+            isa: arch,
             // (What the image says, where no symbol of its own does.)
-            thumb: program.image.is_thumb(),
+            thumb: x.is_thumb(s.addr),
             data: None,
             address: base.wrapping_add(s.addr),
             code: code_of(program, s),
@@ -293,7 +308,7 @@ fn listing(
             riscv_arch: elf.and_then(|e| e.riscv_arch().map(str::to_string)),
             big_endian: program.image.endian() == turbonop_core::Endian::Big,
             mips_flags: elf
-                .filter(|_| matches!(x.arch, Arch::Mips | Arch::Mips64))
+                .filter(|_| matches!(arch, Arch::Mips | Arch::Mips64))
                 .map_or(0, |e| e.header().flags),
         };
         // (What only the image's own symbols and headers say.)

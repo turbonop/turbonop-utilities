@@ -288,7 +288,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             duplicate_data: duplicates(&new, request.limit, &compiland),
             template_families: families(&new, request.limit),
             wasteful_virtuals: virtuals(&new, request),
-            notes: managed::with(crate::session::notes(&opened), &program, managed::FINDINGS),
+            notes: managed::with(
+                crate::session::notes(&opened),
+                &program,
+                managed::findings(&program),
+            ),
         }));
     };
     let base = session.open_or_infer(base.image, base.debug)?;

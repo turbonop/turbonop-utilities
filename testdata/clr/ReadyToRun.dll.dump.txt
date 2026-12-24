@@ -1,0 +1,118 @@
+cor20 runtime=2.5 flags=0x00000004 entrypoint=0x06000006
+cor20 metadata=0x20bc+0x420 resources=0x0+0x0 strongname=0x0+0x0
+cor20 codemanager=0x0+0x0 vtablefixups=0x0+0x0 eatjumps=0x0+0x0 managednative=0x8160+0x64
+metadata version=v4.0.30319
+heap String offset=0x218 size=0x163
+heap UserString offset=0x37c size=0x10
+heap Guid offset=0x38c size=0x10
+heap Blob offset=0x39c size=0x84
+table Module rows=1 rowsize=10 offset=0xb4
+table TypeRef rows=8 rowsize=6 offset=0xbe
+table TypeDef rows=2 rowsize=14 offset=0xee
+table MethodDef rows=6 rowsize=14 offset=0x10a
+table Param rows=6 rowsize=6 offset=0x15e
+table MemberRef rows=7 rowsize=6 offset=0x182
+table CustomAttribute rows=4 rowsize=6 offset=0x1ac
+table StandAloneSig rows=1 rowsize=2 offset=0x1c4
+table Assembly rows=1 rowsize=22 offset=0x1c6
+table AssemblyRef rows=2 rowsize=20 offset=0x1dc
+table GenericParam rows=1 rowsize=8 offset=0x204
+table MethodSpec rows=2 rowsize=4 offset=0x20c
+Module[1] generation=0 name=ReadyToRun.dll mvid=8197e99d-fd63-4383-98bc-115e1edd589b encid=null encbaseid=null
+TypeRef[1] scope=0x23000001 ns=System.Runtime.CompilerServices name=CompilationRelaxationsAttribute full=[System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+TypeRef[2] scope=0x23000001 ns=System.Runtime.CompilerServices name=RuntimeCompatibilityAttribute full=[System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+TypeRef[3] scope=0x23000001 ns=System.Diagnostics name=DebuggableAttribute full=[System.Runtime]System.Diagnostics.DebuggableAttribute
+TypeRef[4] scope=0x01000003 ns= name=DebuggingModes full=[System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes
+TypeRef[5] scope=0x23000001 ns=System.Runtime.CompilerServices name=RefSafetyRulesAttribute full=[System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute
+TypeRef[6] scope=0x23000001 ns=System name=Object full=[System.Runtime]System.Object
+TypeRef[7] scope=0x23000002 ns=System name=Console full=[System.Console]System.Console
+TypeRef[8] scope=0x23000001 ns=System name=String full=[System.Runtime]System.String
+TypeDef[1] flags=0x00000000 ns= name=<Module> full=<Module> extends=-
+  fields -
+  methods -
+  properties -
+  events -
+  nested -
+TypeDef[2] flags=0x00100181 ns=Compiled name=Program full=Compiled.Program extends=[System.Runtime]System.Object
+  fields -
+  methods 1-6
+  properties -
+  events -
+  nested -
+MethodDef[1] rva=0x2048 impl=0x0000 flags=0x0096 name=Add sig=int32 (int32, int32) owner=0x02000002
+  params 1-2
+  body maxstack=8 size=5 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldarg.1
+  IL_0002: add
+  IL_0003: ret
+MethodDef[2] rva=0x204d impl=0x0000 flags=0x0096 name=Twice sig=int32 (int32) owner=0x02000002
+  params 3
+  body maxstack=8 size=9 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldarg.0
+  IL_0002: call int32 Compiled.Program::Add(int32, int32)
+  IL_0007: ret
+MethodDef[3] rva=0x2056 impl=0x0000 flags=0x0096 name=Same sig=generic<1> !!0 (!!0) owner=0x02000002
+  params 4
+  GenericParam[1] index=0 flags=0x0000 name=T owner=0x06000003
+  body maxstack=8 size=3 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ret
+MethodDef[4] rva=0x205c impl=0x0000 flags=0x0096 name=Guarded sig=int32 (int32) owner=0x02000002
+  params 5
+  body maxstack=1 size=52 localsig=0x11000001 initlocals=True
+  .try IL_0000+0x9 handler IL_0009+0xb finally
+  IL_0000: ldarg.0
+  IL_0001: call int32 Compiled.Program::Twice(int32)
+  IL_0006: stloc.0
+  IL_0007: leave.s IL_0014
+  IL_0009: ldstr "done"
+  IL_000e: call void [System.Console]System.Console::WriteLine(string)
+  IL_0013: endfinally
+  IL_0014: ldloc.0
+  IL_0015: ret
+MethodDef[5] rva=0x2090 impl=0x0000 flags=0x0096 name=Interpreted sig=int32 (int32) owner=0x02000002
+  params 6
+  body maxstack=8 size=24 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call generic<1> !!0 Compiled.Program::Same(!!0)<int32>
+  IL_0006: ldstr "x"
+  IL_000b: call generic<1> !!0 Compiled.Program::Same(!!0)<string>
+  IL_0010: callvirt instance int32 [System.Runtime]System.String::get_Length()
+  IL_0015: add
+  IL_0016: ret
+MethodDef[6] rva=0x20a8 impl=0x0000 flags=0x0096 name=Main sig=void () owner=0x02000002
+  params -
+  body maxstack=8 size=19 localsig=0x00000000 initlocals=False
+  IL_0000: ldc.i4.s 20
+  IL_0002: call int32 Compiled.Program::Interpreted(int32)
+  IL_0007: call int32 Compiled.Program::Guarded(int32)
+  IL_000c: call void [System.Console]System.Console::WriteLine(int32)
+  IL_0011: ret
+Param[1] flags=0x0000 seq=1 name=a
+Param[2] flags=0x0000 seq=2 name=b
+Param[3] flags=0x0000 seq=1 name=a
+Param[4] flags=0x0000 seq=1 name=value
+Param[5] flags=0x0000 seq=1 name=a
+Param[6] flags=0x0000 seq=1 name=a
+MemberRef[1] parent=0x01000001 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32)
+MemberRef[2] parent=0x01000002 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor()
+MemberRef[3] parent=0x01000003 name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes)
+MemberRef[4] parent=0x01000005 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor(int32)
+MemberRef[5] parent=0x01000007 name=WriteLine full=void [System.Console]System.Console::WriteLine(string)
+MemberRef[6] parent=0x01000008 name=get_Length full=instance int32 [System.Runtime]System.String::get_Length()
+MemberRef[7] parent=0x01000007 name=WriteLine full=void [System.Console]System.Console::WriteLine(int32)
+CustomAttribute[1] parent=0x00000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor(int32) value=(int32(11))
+CustomAttribute[2] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32) value=(int32(8))
+CustomAttribute[3] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor() value=() {property WrapNonExceptionThrows=bool(true)}
+CustomAttribute[4] parent=0x20000001 ctor=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes) value=([System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes(2))
+StandAloneSig[1] locals (int32)
+Assembly[1] hash=0x8004 version=0.0.0.0 flags=0x0 key= name=ReadyToRun culture=
+AssemblyRef[1] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Runtime culture= hash=
+AssemblyRef[2] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Console culture= hash=
+MethodSpec[1] generic<1> !!0 Compiled.Program::Same(!!0)<int32>
+MethodSpec[2] generic<1> !!0 Compiled.Program::Same(!!0)<string>
+US 0x1 "done"
+US 0xb "x"
+US 0xf ""

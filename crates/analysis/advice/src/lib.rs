@@ -11,5 +11,6 @@ pub mod cargo_profile;
 pub mod exports;
 pub mod findings;
 pub mod inlining;
+mod instantiations;
 pub mod recommend;
 pub mod strings;

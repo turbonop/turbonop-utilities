@@ -120,11 +120,8 @@ fn each_architecture_s_decoder() {
         assert_eq!(isa.visit_encode(First(bytes)), Some(want), "{arch:?}");
         // Every one encodes: the bytes again.
         assert_eq!(isa.visit_encode(Again(bytes)), bytes, "{arch:?}");
-        // Every capability: all but A32, T32, WebAssembly and MSIL.
-        let all = !matches!(
-            isa,
-            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_)
-        );
+        // Every capability: all but WebAssembly and MSIL.
+        let all = !matches!(isa, AnyIsa::Wasm(_) | AnyIsa::Msil(_));
         assert_eq!(isa.visit(Operands(bytes)).is_some(), all, "{arch:?}");
     }
     assert!(AnyIsa::new(Arch::Sparc, &le).is_none());

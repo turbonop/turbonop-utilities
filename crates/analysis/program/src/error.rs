@@ -121,6 +121,22 @@ impl From<Error> for String {
 }
 
 impl Error {
+    /// Of [`Error::NoDebug`]: what was found that didn't do (another
+    /// build's, a damaged one), and the servers that didn't answer, each
+    /// with why; not the places that have nothing.
+    pub fn refused(&self) -> Option<String> {
+        let Error::NoDebug { tried, .. } = self else {
+            return None;
+        };
+        let has_none = |t: &str| t.ends_with("(not found)") || t.ends_with("(not there)");
+        let refused: Vec<&str> = tried
+            .iter()
+            .map(String::as_str)
+            .filter(|t| !has_none(t))
+            .collect();
+        (!refused.is_empty()).then(|| refused.join(", "))
+    }
+
     pub(crate) fn not_a_map(path: &std::path::Path, why: impl Into<String>) -> Error {
         Error::NotAMap {
             path: path.to_path_buf(),

@@ -251,6 +251,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         };
         let mut maps = sources::maps(&image, inputs, sources);
         maps.inferred = opened.missing_debug().is_some();
+        maps.refused = opened.missing_debug().and_then(crate::Error::refused);
         // (Freeing the program's symbols and types takes longer than
         // building the maps from them did.)
         crate::dispose(lines);

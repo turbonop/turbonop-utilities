@@ -186,8 +186,10 @@ impl<'a> Reader<'a> {
         let sources: Vec<Source> = sources.iter().map(|s| s.source).collect();
         let maps = maps_of(&files, &sources, self.images.stripped, self.session.slice())?;
         if maps.inferred {
-            self.notes
-                .push(turbonop_program::inferred_note(files.image));
+            self.notes.push(turbonop_program::inferred_note(
+                files.image,
+                maps.refused.as_deref(),
+            ));
         }
         Ok(maps)
     }

@@ -186,7 +186,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         symbols: names,
         notes: maps
             .inferred
-            .then(|| turbonop_program::inferred_note(path))
+            .then(|| turbonop_program::inferred_note(path, maps.refused.as_deref()))
             .into_iter()
             .collect(),
     })

@@ -85,7 +85,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         };
         let maps = maps_of(&files, sources, request.stripped, session.slice())?;
         if maps.inferred {
-            notes.push(turbonop_program::inferred_note(files.image));
+            notes.push(turbonop_program::inferred_note(
+                files.image,
+                maps.refused.as_deref(),
+            ));
         }
         Ok(Totals::of(&maps, &names))
     };

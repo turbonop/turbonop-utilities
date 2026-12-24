@@ -81,7 +81,7 @@ impl Session {
 pub(crate) fn notes(opened: &Opened) -> Vec<String> {
     opened
         .missing_debug()
-        .map(|_| turbonop_program::inferred_note(opened.path()))
+        .map(|e| turbonop_program::inferred_note(opened.path(), e.refused().as_deref()))
         .into_iter()
         .collect()
 }

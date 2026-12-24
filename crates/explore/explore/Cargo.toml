@@ -20,7 +20,6 @@ turbonop-coff.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
-turbonop-dump.workspace = true
 turbonop-deps.workspace = true
 turbonop-elf.workspace = true
 turbonop-hardening.workspace = true

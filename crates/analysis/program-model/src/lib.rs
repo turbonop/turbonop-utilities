@@ -39,6 +39,7 @@ pub mod pe;
 pub mod pe_symbols;
 pub mod range;
 pub mod rsrc;
+mod structures;
 pub mod symbols;
 pub mod table;
 pub mod templates;

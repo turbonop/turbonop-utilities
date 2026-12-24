@@ -17,8 +17,8 @@
 //!   and `rawsymbols` charge each sized symbol of `.symtab` its range (symbols
 //!   in sections that aren't loaded, by file offset), then charges to the
 //!   symbol at the address they describe: symbol table entries and their
-//!   names, relocation entries, `.eh_frame` FDEs, and `.eh_frame_hdr`
-//!   table entries. First, though, the code of each function (x86-64 and
+//!   names, relocation entries, `.eh_frame` FDEs, `.eh_frame_hdr` table
+//!   entries, and LSDAs. First, though, the code of each function (x86-64 and
 //!   ARM64) is disassembled for the data it refers to (see
 //!   [`turbonop_listing::disasm`]), and data no symbol covers is charged to the first
 //!   function that refers to it: a string literal, to the function that
@@ -32,7 +32,8 @@
 //! for each kind of difference): unnamed
 //! sections are skipped rather than ending the section walk; the first
 //! entry of a relocation table is charged like the others; `SHT_REL`
-//! tables are charged too, not only `SHT_RELA`; an object's `.eh_frame`,
+//! tables are charged too, not only `SHT_RELA`; a function's exception table
+//! (its LSDA, in `.gcc_except_table`) is its own, as its FDE is; an object's `.eh_frame`,
 //! whose pointers are unrelocated, is not read for addresses; integers
 //! are read in the file's byte order; referenced data runs to the next
 //! referenced address, symbol, or section end, whichever is first (bloaty's
@@ -331,6 +332,11 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
 
     /// bloaty's `ReadELFTables`.
     fn entries(&self, add: &mut dyn FnMut(Entry)) {
+        // (First: a relocation goes to whoever has what it patches, an FDE's
+        // function say.)
+        if !self.object {
+            builder::descriptions(self.data(), add);
+        }
         let elf = self.elf();
         let sections = elf.sections();
         for s in sections {
@@ -372,18 +378,6 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
                     }
                 }
                 _ => {}
-            }
-            if !self.object
-                && let Ok(image) = &self.file
-            {
-                let entries = match s.name {
-                    b".eh_frame" => image.eh_frame(s),
-                    b".eh_frame_hdr" => image.eh_frame_hdr(s),
-                    _ => Vec::new(),
-                };
-                for e in entries {
-                    add(Entry::new(At::Memory(e.pc), s.offset + e.offset, e.size));
-                }
             }
         }
     }

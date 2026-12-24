@@ -268,6 +268,11 @@ fn table_charges(elf: &ImageFile<'_>, name: &[u8]) -> (u64, u64) {
             .sum();
         total += n;
         loaded += n;
+        // (`compute`'s exception table is the only one.)
+        if s.name == b".gcc_except_table" && name == b"compute" {
+            total += s.size;
+            loaded += s.size;
+        }
     }
     (loaded, total)
 }

@@ -13,8 +13,9 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use turbonop_hash::Map as HashMap;
-use turbonop_image::Arch;
+use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_listing::disasm::Reference;
+use turbonop_program_model::frames;
 
 use crate::charging::{self, LeaveOut, Named};
 use crate::crates::Crates;
@@ -179,6 +180,19 @@ impl Entry {
             at,
             size,
             of_section: false,
+        }
+    }
+}
+
+/// Gives `add` what in the linked ELF or Mach-O image `data` describes a
+/// function by itself (see [`frames::descriptions`]).
+pub(crate) fn descriptions(data: &[u8], add: &mut dyn FnMut(Entry)) {
+    let Ok(image) = AnyImage::parse(data) else {
+        return;
+    };
+    for d in frames::descriptions(&image) {
+        if let Some(at) = image.address_to_offset(d.address) {
+            add(Entry::new(At::Memory(d.function), at, d.size));
         }
     }
 }

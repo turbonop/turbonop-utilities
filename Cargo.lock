@@ -2005,6 +2005,7 @@ version = "0.0.7"
 dependencies = [
  "regex",
  "turbonop-global-alloc",
+ "turbonop-par",
 ]
 
 [[package]]

@@ -15,13 +15,11 @@ pub fn pe(
     let coff = image.coff().ok_or(Error::Format)?;
     let file = image.pe();
     let bytes_at = |rva: u32, len: u32| file.and_then(|f| f.bytes_at_rva(Rva(rva), len).ok());
-    let arch = match coff.machine() {
-        Machine::AMD64 => Arch::X64,
-        Machine::I386 => Arch::X86,
-        Machine::ARM64 | Machine::ARM64X => Arch::Arm64,
-        Machine::ARMNT | Machine::THUMB => Arch::Arm,
-        m => return Err(Error::Machine(format!("machine {m:#06x}"))),
-    };
+    // (A hybrid's, ARM64EC's say, is its native one.)
+    let arch = coff.machine().arch();
+    if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
+        return Err(Error::Machine(coff.machine().short_name().to_string()));
+    }
     let executable = |addr: u64| {
         model.sections.iter().any(|s| {
             s.code() && addr >= s.addr && addr < s.addr.saturating_add(s.size.vm.max(s.size.file))

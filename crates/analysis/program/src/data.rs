@@ -9,10 +9,15 @@
 //! its pointers to data are addresses already, and those to functions are
 //! places in its table.)
 
+mod at;
+
+pub use at::{DEFAULT_MOST_UNNAMED, Referrers, address_of};
+
 use turbonop_debuginfo::TypeRef;
 use turbonop_debuginfo::value::{self, Limits, Value, ValueKind};
 use turbonop_image::ImageView;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::text::{self, Text};
 
 use crate::Program;
 
@@ -64,7 +69,8 @@ impl AddressNames {
     }
 }
 
-/// A slot holding an address (by the base relocations).
+/// A slot holding an address (by the base relocations; or, in an image with
+/// none, by what it holds).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pointer {
     /// From the start of the datum.
@@ -75,6 +81,11 @@ pub struct Pointer {
     pub target: u64,
     /// What that address is in, or the import it is the address of.
     pub name: Option<String>,
+    /// The text there, if nothing names it.
+    pub text: Option<String>,
+    /// Whether nothing says it is an address: what it holds is one in the
+    /// image.
+    pub likely: bool,
 }
 
 /// Gives the pointers in `value` what they hold once loaded: what the
@@ -116,8 +127,8 @@ fn resolve(value: &mut Value, pointers: &[Pointer], functions: &[(u64, u64)], ba
 pub struct Datum {
     /// Its symbol's name.
     pub name: String,
-    /// Its symbol's kind.
-    pub kind: SymbolKind,
+    /// Its symbol's kind (`None`: it has no symbol).
+    pub kind: Option<SymbolKind>,
     /// Its address, in the image's convention (an RVA for PE).
     pub rva: u64,
     /// Its virtual address (at the image's preferred base).
@@ -132,8 +143,24 @@ pub struct Datum {
     pub bytes: Vec<u8>,
     /// Its value as its type, if the debug information gives one.
     pub value: Option<Value>,
-    /// The slots in it the loader writes addresses into.
+    /// The slots in it the loader writes addresses into; in an image with no
+    /// such slots, those that hold an address in it.
     pub pointers: Vec<Pointer>,
+    /// If it has no type, the text found in its bytes.
+    pub text: Vec<Text>,
+    /// If it was asked for by an address, how far into it that is.
+    pub into: Option<u64>,
+}
+
+/// What is to be read.
+#[derive(Clone, Debug)]
+struct Target {
+    name: String,
+    kind: Option<SymbolKind>,
+    rva: u64,
+    /// Its size, and how much of that is in the file.
+    size: u64,
+    file_size: u64,
 }
 
 /// Whether a symbol of this kind is code.
@@ -234,11 +261,21 @@ impl Program<'_> {
                 })?
             }
         };
-        let rva = target.addr;
-        let size = target.size.vm.max(target.size.file);
+        self.read(&Target::of(target), max, elements)
+    }
+
+    /// Reads `target`: see [`Program::datum`].
+    fn read(
+        &self,
+        target: &Target,
+        max: u64,
+        elements: Option<usize>,
+    ) -> Result<Datum, crate::Error> {
+        let syms = self.symbols()?;
+        let (rva, size) = (target.rva, target.size);
         let read = size.min(max);
         // Its bytes: those in the file, then zeros (as loaded).
-        let in_file = target.size.file.min(read);
+        let in_file = target.file_size.min(read);
         let mut bytes = if in_file > 0 {
             self.image
                 .bytes_at(rva, in_file)
@@ -304,12 +341,21 @@ impl Program<'_> {
                 (None, Some(i)) => (0, Some(imports[i].1.clone())),
                 (None, None) => (held, None),
             };
+            let text = match name {
+                None if target != 0 => self.pointed_text(target),
+                _ => None,
+            };
             pointers.push(Pointer {
                 offset: off,
                 size: w,
                 target,
                 name,
+                text,
+                likely: false,
             });
+        }
+        if slots.is_empty() && !target.is_code() {
+            pointers = self.likely_pointers(rva, &bytes, &names)?;
         }
         pointers.sort_by_key(|p| p.offset);
         let value = ti.map(|ty| {
@@ -331,10 +377,15 @@ impl Program<'_> {
             address: self.image.shown_address(rva),
             section,
             size,
-            file_size: target.size.file,
+            file_size: target.file_size,
+            text: match value {
+                None if !target.is_code() => text::all(&bytes),
+                _ => Vec::new(),
+            },
             bytes,
             value,
             pointers,
+            into: None,
         })
     }
 }

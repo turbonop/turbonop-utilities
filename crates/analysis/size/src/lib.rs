@@ -22,6 +22,7 @@ pub mod rust_names;
 
 mod builder;
 mod charging;
+pub mod libraries;
 pub mod macho;
 mod naming;
 pub mod objects;
@@ -37,6 +38,7 @@ pub mod sourcemap;
 pub mod sources;
 pub mod strip;
 mod stripped;
+pub mod terms;
 #[cfg(test)]
 #[path = "../../program-model/src/testimage.rs"]
 mod testimage;

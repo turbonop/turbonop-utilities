@@ -10,8 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::Value;
 
+use crate::stripped::Stripped;
+
 /// What is asked: each a command's name, and the rest of its arguments.
-/// (`{x}`: asked of every format's `shop`.)
+/// (`{x}`: asked of every format's `shop`; `{stripped}`, of it stripped.)
 const ASKED: &[(&str, &[&str])] = &[
     ("info", &["{x}"]),
     ("info", &["four-formats/shop.exe", "nonesuch.exe"]),
@@ -50,6 +52,8 @@ const ASKED: &[(&str, &[&str])] = &[
     ("at", &["{x}", "{address}"]),
     ("at", &["--file-offset", "{x}", "0x410"]),
     ("disasm", &["{x}", "run(int)"]),
+    ("disasm", &["{x}", "{address}"]),
+    ("disasm", &["{stripped}", "{address}"]),
     (
         "disasm",
         &[
@@ -60,6 +64,8 @@ const ASKED: &[(&str, &[&str])] = &[
         ],
     ),
     ("data", &["{x}", "shop::price_table"]),
+    ("data", &["{x}", "{data}"]),
+    ("data", &["{stripped}", "{data}"]),
     ("types", &["--code", "{x}"]),
     ("types", &["{x}", "--", "{v2}"]),
     ("types", &["--templates", "{x}"]),
@@ -139,12 +145,14 @@ const ADDRESSES: [&str; 7] = [
 ];
 
 /// Members that are one of a few words.
-const WORDS: [&str; 10] = [
+const WORDS: [&str; 12] = [
     "certainty",
     "does",
     "edge",
+    "encoding",
     "in",
     "kind",
+    "libraryKnown",
     "need",
     "outcome",
     "severity",
@@ -275,28 +283,51 @@ fn every_answer_keeps_the_convention() {
     let rules = r#"{"rules": [{"maxFile": 1}, {"source": "symbols", "maxVm": 100}]}"#;
     std::fs::write(&budget, rules).unwrap();
 
+    let stripped = Stripped::new("convention");
+    for format in ["exe", "elf", "macho", "wasm"] {
+        stripped.image(&format!("four-formats/shop.{format}"));
+    }
+
     // (Every question of every format, on every core.)
     let mut questions: Vec<(&str, Vec<String>)> = Vec::new();
     for (command, arguments) in ASKED {
-        for (format, text, address, object) in [
-            ("exe", ".text", "0x140001010", "shop-shop.obj"),
-            ("elf", ".text", "0x1c90", "shop.cpp"),
-            ("macho", "__TEXT,__text", "0x1000006d0", "shop.cpp"),
-            ("wasm", "Code", "0x100", "shop.cpp"),
+        for (format, text, address, data, object) in [
+            (
+                "exe",
+                ".text",
+                "0x140001010",
+                "0x140003100",
+                "shop-shop.obj",
+            ),
+            ("elf", ".text", "0x1c90", "0x43b0", "shop.cpp"),
+            (
+                "macho",
+                "__TEXT,__text",
+                "0x1000006d0",
+                "0x100008100",
+                "shop.cpp",
+            ),
+            ("wasm", "Code", "0x100", "0x10990", "shop.cpp"),
         ] {
+            let bare = stripped.0.join(format!("shop.{format}"));
             let given = arguments
                 .iter()
                 .map(|a| {
                     a.replace("{x}", &format!("four-formats/shop.{format}"))
                         .replace("{v2}", &format!("four-formats/shop-v2.{format}"))
+                        .replace("{stripped}", bare.to_str().unwrap())
                         .replace("{text}", text)
+                        .replace("{data}", data)
                         .replace("{address}", address)
                         .replace("{object}", object)
                         .replace("{budget}", budget.to_str().unwrap())
                 })
                 .collect();
             questions.push((command, given));
-            if !arguments.iter().any(|a| a.contains("{x}")) {
+            if !arguments
+                .iter()
+                .any(|a| a.contains("{x}") || a.contains("{stripped}"))
+            {
                 break;
             }
         }

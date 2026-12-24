@@ -10,10 +10,10 @@ mod rows;
 mod table;
 
 pub use addresses::{Addresses, NameAddresses, addresses};
-pub use config::{BuiltIn, Custom, Rewrite, Sources, configuration, sources};
+pub use config::{BuiltIn, Custom, InFormat, Rewrite, Sources, configuration, sources};
 pub use names::{MangledName, MangledNames, mangled_names};
-pub(crate) use overview::named;
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};
+pub(crate) use overview::{libraries, named};
 pub use rows::Rows;
 pub use table::{Table, table};
 
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use regex::Regex;
 use turbonop_image::{AnyImage, Format, ImageView as _};
 use turbonop_mmap::Mmap;
-use turbonop_program::maps::{Files, maps_of, source_map_for};
+use turbonop_program::maps::{Files, libraries_note, maps_of, source_map_for};
 use turbonop_size::custom::CustomSource;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{Maps, Source};
@@ -166,6 +166,9 @@ struct Reader<'a> {
     session: &'a Session,
     images: &'a Images<'a>,
     notes: Vec<String>,
+    /// Whether the libraries were asked for (not only among all there is),
+    /// so that how they are known is to be said.
+    of_libraries: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -174,6 +177,7 @@ impl<'a> Reader<'a> {
             session,
             images,
             notes: Vec::new(),
+            of_libraries: true,
         }
     }
 
@@ -189,6 +193,13 @@ impl<'a> Reader<'a> {
         };
         let sources: Vec<Source> = sources.iter().map(|s| s.source).collect();
         let maps = maps_of(&files, &sources, self.images.stripped, self.session.slice())?;
+        if sources.contains(&Source::Libraries)
+            && self.of_libraries
+            && let Some(note) = libraries_note(&files, self.session.slice())
+        {
+            let path = files.image.display();
+            self.notes.push(format!("{path}: {note}"));
+        }
         if maps.inferred {
             self.notes.push(turbonop_program::inferred_note(
                 files.image,
@@ -216,7 +227,7 @@ fn customized(maps: Arc<Maps>, sources: &[DataSource]) -> Arc<Maps> {
 
 /// The format of the image at `path` (none for an archive, a universal
 /// Mach-O file, or what isn't an image).
-fn format_of(path: &Path, session: &Session) -> Option<Format> {
+pub fn format_of(path: &Path, session: &Session) -> Option<Format> {
     let data = Mmap::open(path).ok()?;
     let image = AnyImage::parse_with(&data, session.slice()).ok()?;
     Some(image.format())

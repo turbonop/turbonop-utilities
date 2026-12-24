@@ -494,7 +494,8 @@ fn reached(x: &Xref, n: u32) -> Option<bool> {
 }
 
 /// `edges`, each with the name of its other end.
-fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
+/// `edges` of `x`, by name.
+pub(crate) fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Reference> {
     edges
         .iter()
         .map(|&(n, e)| Reference {

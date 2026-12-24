@@ -9,8 +9,8 @@
 /** The levels a page's chips name: [source, name, what it is of each symbol]. */
 const CHIPS = [
   ["sections", "Section", "the section (or segment) each symbol is in"],
-  ["libraries", "Library", "the library each symbol's object came from"],
-  ["compileunits", "Object", "the object file (compiland) each symbol came from"],
+  ["libraries", "Library", "the library each symbol's object came from (a Rust unit's: its crate), where the file says"],
+  ["compileunits", "Object", "the object file, or the compile unit, each symbol came from"],
   ["groups", "Group", "the COFF group (.text$mn, .rdata$r, ...) each symbol is in"],
   ["crates", "Crate", "the Rust crate (or C++ namespace) each symbol is in"],
   ["crateorigins", "Crate origin", "whether each symbol is the Rust standard library's, a dependency's, or the program's own"],
@@ -102,7 +102,7 @@ function reportOptions(box, host) {
         el("input", {
           type: "checkbox",
           checked: on,
-          disabled: !on && !available(source.name),
+          disabled: !on && !(source.available ?? available(source.name)),
           onchange: () => host.apply(on ? withoutLevel(levels, source.name) : withLevel(levels, source.name)),
         }),
         el("span", { class: "place" }, on ? String(at + 1) : ""),

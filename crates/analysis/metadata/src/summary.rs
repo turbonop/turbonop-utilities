@@ -56,7 +56,11 @@ fn of_its_format(data: &[u8]) -> Vec<String> {
 fn coff_details(o: &turbonop_coff_object::ObjectFile<'_>) -> Vec<String> {
     let names: Vec<&[u8]> = o.sections().iter().map(|s| o.section_name(s)).collect();
     let symbols = o.symbols().ok().flatten().map_or(0, |t| t.len());
-    let mut out = vec![format!("{} sections, {symbols} symbols", names.len())];
+    let mut out = vec![format!(
+        "{}, {}",
+        count(names.len(), "section", "sections"),
+        count(symbols, "symbol", "symbols")
+    )];
     let debug: Vec<&str> = [
         (
             names.iter().any(|n| n.starts_with(b".debug$")),
@@ -152,7 +156,10 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
             .iter()
             .filter(|s| s.has(flags::GLOBAL) && !s.has(flags::FORMAT_SPECIFIC))
             .count();
-        out.push(format!("symbol table: {symbols} symbols"));
+        out.push(format!(
+            "symbol table: {}",
+            count(symbols, "symbol", "symbols")
+        ));
     }
     out
 }
@@ -250,7 +257,10 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     let certs = pe.certificates();
     if !certs.is_empty() {
         let bytes: usize = certs.iter().map(|c| c.data.len()).sum();
-        out.push(format!("{} certificates ({bytes} bytes)", certs.len()));
+        out.push(format!(
+            "{} ({bytes} bytes)",
+            count(certs.len(), "certificate", "certificates")
+        ));
     }
     if let Some((at, size)) = pe.overlay() {
         out.push(format!("overlay: {size} bytes at file offset {at:#x}"));
@@ -307,7 +317,7 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
             out.push(format!("{what}: {}", names.join(", ")));
         }
     }
-    let sections = count(pe.sections().len(), "section");
+    let sections = count(pe.sections().len(), "section", "sections");
     let imports = pe
         .imports()
         .map(|d| d.thunks().count())
@@ -316,8 +326,8 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     let exports = pe.exports().map_or(0, |e| e.len());
     out.push(format!(
         "{sections}, {}, {}",
-        count(imports, "import"),
-        count(exports, "export")
+        count(imports, "import", "imports"),
+        count(exports, "export", "exports")
     ));
     match pe.codeview() {
         Some(CodeView::Rsds { guid, age, path }) => out.push(format!(
@@ -339,9 +349,9 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     out
 }
 
-/// How many of a thing, in words.
-fn count(n: usize, what: &str) -> String {
-    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+/// How many of a thing, in words: `1 entry`, `2 entries`.
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// A time stamp (seconds since 1970) as a date and time.
@@ -476,8 +486,8 @@ fn zip_details(a: turbonop_zip::Archive<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let total: u64 = a.entries().iter().map(|e| e.uncompressed_size).sum();
     out.push(format!(
-        "{} entries, {total} bytes uncompressed{}",
-        a.len(),
+        "{}, {total} bytes uncompressed{}",
+        count(a.len(), "entry", "entries"),
         if a.base() > 0 {
             format!(", after {} bytes of other data", a.base())
         } else {
@@ -590,10 +600,7 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
         out.push(format!(
             "compact unwind: {} entries, {}",
             u.entries().len(),
-            match u.personalities().count() {
-                1 => "1 personality".to_owned(),
-                n => format!("{n} personalities"),
-            }
+            count(u.personalities().count(), "personality", "personalities")
         ));
     }
     if let Some(sig) = m.code_signature() {
@@ -607,7 +614,10 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
                     String::from_utf8_lossy(t)
                 ))
             )),
-            None => out.push(format!("code signature: {} blobs", sig.blobs.len())),
+            None => out.push(format!(
+                "code signature: {}",
+                count(sig.blobs.len(), "blob", "blobs")
+            )),
         }
     }
     out
@@ -692,7 +702,11 @@ fn elf_details(
     }
     let sections = e.sections().iter().count();
     let symbols = e.symbols().len();
-    out.push(format!("{sections} sections, {symbols} symbols"));
+    out.push(format!(
+        "{}, {}",
+        count(sections, "section", "sections"),
+        count(symbols, "symbol", "symbols")
+    ));
     out
 }
 

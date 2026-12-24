@@ -10,8 +10,9 @@ and where its bytes go.
   (thin and universal) files and archives; WebAssembly modules; .NET
   assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
   files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
-  executables. A file in any of the archives that are ZIP files opens as
-  `app.apk!/lib/arm64-v8a/liba.so`.
+  executables. A file in an archive opens as
+  `app.apk!/lib/arm64-v8a/liba.so`, an object in a static library as
+  `core.lib!/parser.obj`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and
   DWARF (in the file, beside it, in a dSYM, or from a symbol server or
   debuginfod), for any format: a MinGW-built PE image's DWARF too, and a

@@ -149,11 +149,14 @@ it:
 2. **One comparison engine.** Done: `turbonop-binary-diff` compares what
    every format has once, as closely as it did PE's, and a format adds only
    its own tables; DWARF is compared by what it says, as PDBs are.
-3. **`size`'s sources, once.** ELF's, Mach-O's, and WebAssembly's are three
-   files (2,850 lines) that each follow bloaty's own reader, and PE's a
-   fourth. One set of sources over the common views, each format giving only
-   what it alone has. Bloaty's features are the goal, not its readers, nor
-   its output byte for byte; but see the rule below.
+3. **`size`'s sources, once** (done). One builder (`turbonop-size`'s
+   `builder.rs`) writes every source for ELF, Mach-O, WebAssembly, COFF, and
+   PE, over a list of inputs (a file, a library's members, a universal
+   file's images); a format gives its layout, its symbols, and what it alone
+   has. PE's symbols are still written by its own file, from the program
+   model, so that SizeBench's numbers stay as they are: they go with item 5.
+   Bloaty's features are the goal, not its readers, nor its output byte for
+   byte; but see the rule below.
 4. **Fewer questions of format** (done). Facts are asked of the common views
    (`AnyImage::is_constant`, `is_thumb`; `Recorded::overriding`,
    `DebugInfo::program_classes`, `layouts_name_types`); the places outside

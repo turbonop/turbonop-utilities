@@ -1,6 +1,8 @@
 use super::*;
+use crate::pe::*;
 use crate::rangemap::RangeMap;
 use crate::testimage::{Buf, SECTION_RVA, image};
+use turbonop_image::AnyImage;
 
 /// (start, end, label) of a map.
 fn entries<'a>(m: &RangeMap, labels: &'a Labels) -> Vec<(u64, u64, &'a str)> {
@@ -10,10 +12,16 @@ fn entries<'a>(m: &RangeMap, labels: &'a Labels) -> Vec<(u64, u64, &'a str)> {
 }
 
 fn base_of(data: &[u8]) -> (DualMap, Labels) {
-    let pe = ImageFile::parse(data).unwrap();
-    let mut labels = Labels::default();
-    let base = pe_base(&pe, &mut labels);
-    (base, labels)
+    let image = AnyImage::parse(data).unwrap();
+    let inputs = Inputs {
+        model: None,
+        symbols: None,
+        file_name: "x",
+        lines: None,
+        crates: None,
+    };
+    let maps = maps(&image, inputs, &[]);
+    (maps.base, maps.labels)
 }
 
 #[test]

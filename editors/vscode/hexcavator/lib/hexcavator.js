@@ -601,7 +601,9 @@ function tableOf(entry, id) {
 const queryOf = (file, query) => (/^\s*-/.test(query) ? null : { title: titleOf({ label: "Query Symbols…" }, { file }), args: ["symbols", "-n", "0", file, query], file, query });
 
 /** What a page's link says more than once: its files. */
-const LISTED = ["more", "moreBases"];
+const LISTED = ["more", "moreBases", "by"];
+/** Those of them that are files. */
+const FILES = ["more", "moreBases"];
 
 /**
  * The path and query of a link (a vscode: URI) to what a page shows, or null
@@ -611,7 +613,9 @@ const LISTED = ["more", "moreBases"];
 function linkTo(kind, what) {
   const twice = (s) => encodeURIComponent(encodeURIComponent(s));
   const table = () => what.link || (what.tool ? { tool: what.tool } : what.query && queryOf(what.file, what.query) ? { query: what.query } : null);
-  const page = () => ({ page: kind, name: what.name, sources: what.sources, more: what.more, moreBases: what.moreBases, ...what.given });
+  const page = () => ({ page: kind, name: what.name, sources: what.sources, more: what.more, moreBases: what.moreBases, ...what.given, ...shownBy(what.view) });
+  // (How a Symbols page shows its report: see reports.report.)
+  const shownBy = (view) => (view ? { by: view.sources, filter: view.filter, stripped: view.stripped ? "1" : undefined } : {});
   const of = kind === "table" ? table() : Object.prototype.hasOwnProperty.call(LINKED, kind) ? page() : null;
   if (!of || !what.file) {
     return null;
@@ -649,8 +653,8 @@ function linked(path, query, platform = process.platform) {
   if (!file) {
     throw new Error("a link that names no file");
   }
-  const files = page === "report" ? { ...Object.fromEntries(LISTED.map((k) => [k, given[k]])), given: Object.fromEntries(Object.keys(GIVEN).map((k) => [k, given[k]])) } : {};
-  for (const f of [file, base, ...LISTED.flatMap((k) => files[k] || []), ...Object.values(files.given || {})].filter(Boolean)) {
+  const files = page === "report" ? { ...Object.fromEntries(FILES.map((k) => [k, given[k]])), given: Object.fromEntries(Object.keys(GIVEN).map((k) => [k, given[k]])) } : {};
+  for (const f of [file, base, ...FILES.flatMap((k) => files[k] || []), ...Object.values(files.given || {})].filter(Boolean)) {
     if (!isLocal(f, platform)) {
       throw new Error(`a link to a file that isn't on this machine by its whole path: ${f}`);
     }
@@ -672,7 +676,8 @@ function linked(path, query, platform = process.platform) {
   if (LINKED[page] && !name) {
     throw new Error(`a link to a page (${page}) that needs a name`);
   }
-  return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}), ...files } };
+  const shown = page === "report" && (given.by || given.filter || given.stripped) ? { view: { sources: given.by, filter: given.filter, stripped: given.stripped === "1" } } : {};
+  return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}), ...files, ...shown } };
 }
 
 /** What `asked` can say of a part, by its kind. */

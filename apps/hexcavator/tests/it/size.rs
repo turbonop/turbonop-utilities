@@ -131,13 +131,7 @@ fn errors() {
     assert!(!ok);
     assert!(stderr.contains("does not match"), "{stderr}");
 
-    // Managed code, and a /DEBUG:FASTLINK PDB.
-    let (ok, _, stderr) = hexcavator(&[
-        "size".as_ref(),
-        bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.dll").as_os_str(),
-    ]);
-    assert!(!ok);
-    assert!(stderr.contains("managed (.NET) code"), "{stderr}");
+    // A /DEBUG:FASTLINK PDB.
     let (ok, _, stderr) = hexcavator(&[
         "size".as_ref(),
         bin("SizeBenchV2.AnalysisEngine.Tests.Dllx64MinimalPDB.dll").as_os_str(),

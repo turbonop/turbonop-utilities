@@ -30,9 +30,10 @@
 use turbonop_hash::Map as HashMap;
 
 use turbonop_cil::{Cil, MetadataNames, Syntax};
-use turbonop_clr::tables::{ColumnKind, FieldRVARow, FieldRow, MethodDefRow, TableId};
+use turbonop_clr::tables::{ColumnKind, FieldRVARow, MethodDefRow, TableId};
 use turbonop_clr::{CliImage, CodedIndex, Metadata, Token, signature};
 use turbonop_core::{Error, ErrorKind, Result};
+use turbonop_debuginfo::clr_backend::{Names, field_data_size};
 use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
 use turbonop_image::AnyImage;
 use turbonop_isa::{Format as _, Isa as _};
@@ -43,7 +44,8 @@ use crate::symbols::{Symbol, SymbolKind};
 use crate::{Model, Size};
 
 /// The library of types in no namespace.
-pub const GLOBAL_NAMESPACE: &str = "[global namespace]";
+pub use turbonop_debuginfo::clr_backend::GLOBAL_NAMESPACE;
+
 /// The library of what no type owns.
 pub const CLR_LIBRARY: &str = "[CLR]";
 
@@ -227,116 +229,6 @@ impl<'m, 'd> Owners<'m, 'd> {
                 .unwrap_or(Owner::Shared),
             _ => Owner::Shared,
         }
-    }
-}
-
-/// The names of types, methods, and fields as the symbols give them.
-struct Names {
-    types: Vec<String>,
-    namespaces: Vec<String>,
-    methods: Vec<String>,
-    fields: Vec<String>,
-}
-
-fn names(md: &Metadata<'_>) -> Names {
-    let n = |t| md.tables().rows(t) as usize;
-    let types: Vec<String> = turbonop_par::map_range(n(TableId::TypeDef), 1024, |i| {
-        let rid = i as u32 + 1;
-        md.type_def_name(rid)
-            .unwrap_or_else(|_| format!("[TypeDef {rid}]"))
-    });
-    let namespaces: Vec<String> = turbonop_par::map_range(n(TableId::TypeDef), 1024, |i| {
-        let mut t = i as u32 + 1;
-        for _ in 0..64 {
-            match md.enclosing_type(t) {
-                Some(o) => t = o,
-                None => break,
-            }
-        }
-        let ns = md
-            .row::<turbonop_clr::tables::TypeDefRow>(t)
-            .map(|r| md.string(r.type_namespace).into_owned())
-            .unwrap_or_default();
-        if ns.is_empty() {
-            GLOBAL_NAMESPACE.into()
-        } else {
-            ns
-        }
-    });
-    let type_of = |owner: Option<u32>| match owner.and_then(|t| types.get(t as usize - 1)) {
-        Some(t) => t.clone(),
-        None => "[no type]".into(),
-    };
-    let methods = turbonop_par::map_range(n(TableId::MethodDef), 512, |i| {
-        let rid = i as u32 + 1;
-        let Some(m) = md.row::<MethodDefRow>(rid) else {
-            return String::new();
-        };
-        let generics: Vec<String> = md
-            .generic_params(Token::new(TableId::MethodDef, rid))
-            .into_iter()
-            .filter_map(|g| md.row::<turbonop_clr::tables::GenericParamRow>(g))
-            .map(|g| md.string(g.name).into_owned())
-            .collect();
-        let generics = if generics.is_empty() {
-            String::new()
-        } else {
-            format!("<{}>", generics.join(", "))
-        };
-        let params = md
-            .blob(m.signature)
-            .and_then(signature::parse_method_sig)
-            .map_or_else(
-                |_| "?".into(),
-                |sig| {
-                    let mut list: Vec<String> = sig
-                        .params
-                        .iter()
-                        .map(|p| md.type_sig_name(p).unwrap_or_else(|_| "?".into()))
-                        .collect();
-                    if let Some(s) = sig.sentinel
-                        && s <= list.len()
-                    {
-                        list.insert(s, "...".into());
-                    }
-                    list.join(", ")
-                },
-            );
-        format!(
-            "{}::{}{generics}({params})",
-            type_of(md.method_owner(rid)),
-            md.string(m.name)
-        )
-    });
-    let fields = turbonop_par::map_range(n(TableId::Field), 1024, |i| {
-        let rid = i as u32 + 1;
-        let name = md
-            .row::<FieldRow>(rid)
-            .map(|f| md.string(f.name).into_owned())
-            .unwrap_or_default();
-        format!("{}::{name}", type_of(md.field_owner(rid)))
-    });
-    Names {
-        types,
-        namespaces,
-        methods,
-        fields,
-    }
-}
-
-/// The size of a field's initial data, from its type: a primitive's, or
-/// a value type's explicit size (ClassLayout).
-fn field_data_size(md: &Metadata<'_>, field: u32) -> Option<u64> {
-    let f: FieldRow = md.row(field)?;
-    let t = signature::parse_field_sig(md.blob(f.signature).ok()?).ok()?;
-    match t {
-        signature::TypeSig::Primitive(p) => p.size().map(u64::from),
-        signature::TypeSig::ValueType(tok) if tok.table() == Some(TableId::TypeDef) => {
-            let l = md.class_layout(tok.rid())?;
-            let l: turbonop_clr::tables::ClassLayoutRow = md.row(l)?;
-            (l.class_size > 0).then_some(u64::from(l.class_size))
-        }
-        _ => None,
     }
 }
 
@@ -569,7 +461,7 @@ fn origins(
         identity: Identity::ByName,
     };
     let mut owners = Owners::new(md);
-    let names = names(md);
+    let names = Names::of(md);
     let mut b = Builder {
         pieces: Vec::new(),
         structures: Vec::new(),
@@ -951,86 +843,22 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Unlis
         .map_err(Unlisted::Unread)?
         .ok_or(Unlisted::NotManaged)?;
     let md = cli.metadata();
-    let names = names(md);
-    let bare = |n: &str| n.split('(').next().unwrap_or(n).to_string();
-    let exact: Vec<u32> = (1..=names.methods.len() as u32)
-        .filter(|&m| names.methods[m as usize - 1] == function)
-        .collect();
-    let found: Vec<u32> = if exact.is_empty() {
-        (1..=names.methods.len() as u32)
-            .filter(|&m| {
-                let b = bare(&names.methods[m as usize - 1]);
-                b == function
-                    || b.ends_with(&format!(".{function}"))
-                    || b.rsplit("::").next() == Some(function)
-            })
-            .collect()
-    } else {
-        exact
-    };
-    let m = match found[..] {
-        [m] => m,
-        [] => return Err(Unlisted::NoMethod(function.to_string())),
-        _ => {
-            let methods = found.iter().map(|&m| &names.methods[m as usize - 1]);
-            return Err(Unlisted::Several {
-                name: function.to_string(),
-                methods: methods.cloned().collect(),
-            });
-        }
-    };
-    let row: MethodDefRow = md
-        .row(m)
-        .ok_or_else(|| Unlisted::NoMethod(function.to_string()))?;
-    let mut out = format!("{}:\n", names.methods[m as usize - 1]);
+    let (m, name) = method_named(&Names::of(md), function)?;
+    let mut out = format!("{name}:\n");
     let Some(body) = cli.method_body(m).map_err(Unlisted::Unread)? else {
-        let _ = writeln!(
-            out,
-            "  // no body (abstract, extern, or runtime-implemented)"
-        );
+        let _ = writeln!(out, "  // {NO_BODY}");
         return Ok(out);
     };
-    let _ = writeln!(
-        out,
-        "  // RVA {:#x}: {} bytes ({} header, {} code), {} header, max stack {}{}",
-        row.rva,
-        body.size,
-        body.header_size,
-        body.code.len(),
-        if body.fat { "fat" } else { "tiny" },
-        body.max_stack,
-        if body.init_locals() {
-            ", locals zeroed"
-        } else {
-            ""
-        }
-    );
-    if body.local_var_sig.table() == Some(TableId::StandAloneSig)
-        && let Some(s) = md.row::<turbonop_clr::tables::StandAloneSigRow>(body.local_var_sig.rid())
-        && let Ok(locals) = md.blob(s.signature).and_then(signature::parse_local_sig)
+    let mut heading = heading(&cli, m, &body).into_iter();
+    // (What isn't a clause is a comment.)
+    for l in heading
+        .by_ref()
+        .take(1 + usize::from(has_locals(md, &body)))
     {
-        let list: Vec<String> = locals
-            .iter()
-            .map(|t| md.type_sig_name(t).unwrap_or_else(|_| "?".into()))
-            .collect();
-        let _ = writeln!(out, "  // locals ({})", list.join(", "));
+        let _ = writeln!(out, "  // {l}");
     }
-    for c in &body.clauses {
-        let what = match c.kind {
-            turbonop_clr::body::ClauseKind::Catch(t) => format!("catch {}", md.type_token_name(t)),
-            turbonop_clr::body::ClauseKind::Filter(f) => format!("filter IL_{f:04x}"),
-            turbonop_clr::body::ClauseKind::Finally => "finally".into(),
-            turbonop_clr::body::ClauseKind::Fault => "fault".into(),
-            turbonop_clr::body::ClauseKind::Unknown(f) => format!("flags {f:#x}"),
-        };
-        let _ = writeln!(
-            out,
-            "  .try IL_{:04x} to IL_{:04x}, handler IL_{:04x} to IL_{:04x}: {what}",
-            c.try_offset,
-            c.try_offset.saturating_add(c.try_length),
-            c.handler_offset,
-            c.handler_offset.saturating_add(c.handler_length)
-        );
+    for l in heading {
+        let _ = writeln!(out, "  {l}");
     }
     let token_names = MetadataNames(md);
     let context = Cil.context(body.code, 0);
@@ -1051,6 +879,98 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Unlis
         }
     }
     Ok(out)
+}
+
+/// What is said of a method with no IL.
+pub const NO_BODY: &str = "no IL body (abstract, extern, native, or runtime-implemented)";
+
+/// The method `function` names (all of its name, or the end of it without
+/// its parameters, if just one's is that): its row, and its name.
+///
+/// # Errors
+///
+/// If none has the name, or several do.
+pub fn method_named(names: &Names, function: &str) -> std::result::Result<(u32, String), Unlisted> {
+    let all = || (1u32..).zip(&names.methods);
+    let answers = |n: &str| {
+        let bare = n.split('(').next().unwrap_or(n);
+        bare == function
+            || bare
+                .strip_suffix(function)
+                .is_some_and(|before| before.ends_with(['.', ':', '/']))
+    };
+    let mut found: Vec<(u32, &String)> = all().filter(|(_, n)| *n == function).collect();
+    if found.is_empty() {
+        found = all().filter(|(_, n)| answers(n)).collect();
+    }
+    match found[..] {
+        [(m, name)] => Ok((m, name.clone())),
+        [] => Err(Unlisted::NoMethod(function.to_string())),
+        _ => Err(Unlisted::Several {
+            name: function.to_string(),
+            methods: found.into_iter().map(|(_, n)| n.clone()).collect(),
+        }),
+    }
+}
+
+fn has_locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> bool {
+    locals(md, body).is_some()
+}
+
+/// The types of the locals of `body`, as IL names them.
+fn locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> Option<Vec<String>> {
+    if body.local_var_sig.table() != Some(TableId::StandAloneSig) {
+        return None;
+    }
+    let row = md.row::<turbonop_clr::tables::StandAloneSigRow>(body.local_var_sig.rid())?;
+    let locals = signature::parse_local_sig(md.blob(row.signature).ok()?).ok()?;
+    let name = |t| md.type_sig_name(t).unwrap_or_else(|_| "?".into());
+    Some(locals.iter().map(name).collect())
+}
+
+/// What there is to say of the method `m`'s body besides its instructions,
+/// a line each: its size and header, its locals' types if it has any, and
+/// its protected regions with their handlers.
+pub fn heading(
+    cli: &CliImage<'_>,
+    m: u32,
+    body: &turbonop_clr::body::MethodBody<'_>,
+) -> Vec<String> {
+    let md = cli.metadata();
+    let row: Option<MethodDefRow> = md.row(m);
+    let mut out = vec![format!(
+        "RVA {:#x}: {} bytes ({} header, {} code), {} header, max stack {}{}",
+        row.map_or(0, |r| r.rva),
+        body.size,
+        body.header_size,
+        body.code.len(),
+        if body.fat { "fat" } else { "tiny" },
+        body.max_stack,
+        if body.init_locals() {
+            ", locals zeroed"
+        } else {
+            ""
+        }
+    )];
+    out.extend(locals(md, body).map(|l| format!("locals ({})", l.join(", "))));
+    out.extend(body.clauses.iter().map(|c| {
+        use turbonop_clr::body::ClauseKind;
+        let what = match c.kind {
+            ClauseKind::Catch(t) => format!("catch {}", md.type_token_name(t)),
+            ClauseKind::Filter(f) => format!("filter IL_{f:04x}"),
+            ClauseKind::Finally => "finally".into(),
+            ClauseKind::Fault => "fault".into(),
+            ClauseKind::Unknown(f) => format!("flags {f:#x}"),
+        };
+        format!(
+            ".try IL_{:04x} to IL_{:04x}, handler IL_{:04x} to IL_{:04x}: {what}",
+            c.try_offset,
+            c.try_offset.saturating_add(c.try_length),
+            c.handler_offset,
+            c.handler_offset.saturating_add(c.handler_length)
+        )
+    }));
+    out
 }
 
 /// The CustomAttribute rows' owners (for tests).

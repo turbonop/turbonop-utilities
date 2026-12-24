@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::Serialize;
 use turbonop_image::ImageView;
 
-use crate::{Address, Error, Session};
+use crate::{Address, Error, Session, managed};
 
 /// Which tables.
 #[derive(Clone, Copy, Debug)]
@@ -147,7 +147,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             slots: t.slots.into_iter().enumerate().map(slot).collect(),
         })
         .collect();
-    let mut notes = crate::session::notes(&opened);
+    let mut notes = managed::with(crate::session::notes(&opened), &program, managed::VTABLES);
     notes.extend(program.debug.is_none().then(|| UNNAMED.to_string()));
     Ok(Response {
         table_count,

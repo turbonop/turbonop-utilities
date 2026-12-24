@@ -1,0 +1,190 @@
+//! A .NET method's IL, as a listing.
+
+use turbonop_cil::{Cil, MetadataNames, Operand, Syntax};
+use turbonop_clr::CliImage;
+use turbonop_clr::body::{ClauseKind, MethodBody};
+use turbonop_debuginfo::clr_backend::Names;
+use turbonop_image::{AnyImage, ImageView as _};
+use turbonop_isa::{Format as _, Isa as _};
+use turbonop_isa_code::{Flow, InstructionFlow};
+use turbonop_listing::disasm::{Labels, Line, Listing};
+use turbonop_program_model::clr;
+
+use super::{Body, Code, Disassembly, Request, of_file, place_sources};
+use crate::{Error, Session};
+
+/// The method `request` names, by its metadata.
+pub(super) fn disassembly(
+    session: &Session,
+    request: &Request<'_>,
+    data: &[u8],
+    labels: Labels,
+    sources: bool,
+) -> Result<Disassembly, Error> {
+    let path = request.image;
+    let wrong = |why: String| of_file(path)(why);
+    let image = AnyImage::parse_with(data, session.slice()).map_err(|e| wrong(e.to_string()))?;
+    let cli = CliImage::parse_bytes(data)
+        .map_err(|e| wrong(e.to_string()))?
+        .ok_or_else(|| wrong("not a .NET image".into()))?;
+    let names = Names::of(cli.metadata());
+    let (method, name) =
+        clr::method_named(&names, request.function).map_err(|why| wrong(why.to_string()))?;
+    let text = clr::listing(data, &name).map_err(|why| wrong(why.to_string()))?;
+    let body = cli.method_body(method).map_err(|e| wrong(e.to_string()))?;
+    let row: Option<turbonop_clr::tables::MethodDefRow> = cli.metadata().row(method);
+    let (Some(body), Some(row)) = (body, row) else {
+        return Ok(Disassembly {
+            name,
+            isa: "cil",
+            body: Body::Text { text },
+        });
+    };
+    let address = image.shown_address(u64::from(row.rva));
+    let code = address.saturating_add(body.header_size as u64);
+    let mut found = Disassembly {
+        isa: "cil",
+        body: Body::Code(Code {
+            listing: listing(&cli, &body, name.clone(), code),
+            address,
+            size: body.size as usize,
+            sources: None,
+            variables: None,
+            heading: clr::heading(&cli, method, &body),
+            // (By block, it is as any other's.)
+            text: (labels != Labels::Blocks).then_some(text),
+        }),
+        name,
+    };
+    if sources && let Body::Code(code) = &mut found.body {
+        let opened = session.open(path, request.debug)?;
+        let program = opened.program()?;
+        place_sources(code, &program)?;
+        let at = u64::from(row.rva);
+        code.variables = Some(program.variables(None, at, image.arch()));
+    }
+    Ok(found)
+}
+
+/// The method `name`'s listing as text, without where its instructions are
+/// (its branches' targets are labels): what two builds' are compared by.
+pub(crate) fn unplaced(data: &[u8], name: &str) -> Result<String, String> {
+    let cli = CliImage::parse_bytes(data)
+        .map_err(|e| e.to_string())?
+        .ok_or("not a .NET image")?;
+    let names = Names::of(cli.metadata());
+    let (method, name) = clr::method_named(&names, name).map_err(|why| why.to_string())?;
+    let body = cli.method_body(method).map_err(|e| e.to_string())?;
+    Ok(match body {
+        Some(body) => turbonop_listing::disasm::text(&listing(&cli, &body, name, 0)),
+        None => format!("{name}:\n  // {}\n", clr::NO_BODY),
+    })
+}
+
+/// The IL of `body`, whose first instruction is at `address`, in blocks: a
+/// handler, and a filter, starts one.
+fn listing(cli: &CliImage<'_>, body: &MethodBody<'_>, name: String, address: u64) -> Listing {
+    let context = Cil.context(body.code, address);
+    let mut flows: Vec<InstructionFlow> = Vec::new();
+    let mut decoded = Vec::new();
+    let mut tables: Vec<(u64, Vec<u64>)> = Vec::new();
+    let mut rest = 0usize;
+    for i in turbonop_cil::instructions(body.code) {
+        // (What isn't an instruction ends the listing: what is after it is
+        // shown as bytes.)
+        let Ok((offset, i)) = i else { break };
+        let at = address.saturating_add(u64::from(offset));
+        let flow = Cil.flow(&context, &i, at);
+        let kind = match i.opcode().mnemonic() {
+            // (A debugger's breakpoint: the method goes on.)
+            "break" => Flow::Next,
+            _ => Flow::of(flow),
+        };
+        if let Operand::Switch(_) = i.operand() {
+            let mut to = Vec::new();
+            Cil.table_targets(&context, &i, at, &mut |t| to.push(t));
+            tables.push((at, to));
+        }
+        rest = offset as usize + i.len() as usize;
+        flows.push(InstructionFlow {
+            address: at,
+            // (Only a switch's is more; nothing here asks its end.)
+            len: u8::try_from(i.len()).unwrap_or(u8::MAX),
+            flow: kind,
+            target: flow.direct_target(),
+        });
+        decoded.push((offset as usize, i));
+    }
+    let handlers: Vec<u64> = body
+        .clauses
+        .iter()
+        .flat_map(|c| {
+            let filter = match c.kind {
+                ClauseKind::Filter(at) => Some(at),
+                _ => None,
+            };
+            [Some(c.handler_offset), filter]
+        })
+        .flatten()
+        .map(|at| address.saturating_add(u64::from(at)))
+        .collect();
+    let blocks = turbonop_flow::blocks_with(&flows, &handlers, &tables);
+    let branched = turbonop_flow::branch_targets(&flows).contains(&address)
+        || tables.iter().any(|t| t.1.contains(&address));
+    // Each block's label, but the first's if nothing branches to it.
+    let labels: Vec<u64> = blocks
+        .iter()
+        .map(|b| flows[b.first].address)
+        .filter(|&a| a != address || branched)
+        .collect();
+    let number = |a: u64| labels.binary_search(&a).ok().map(|n| n + 1);
+    let label = |a: u64| {
+        number(a).map_or_else(
+            || turbonop_cil::label(a.wrapping_sub(address).cast_signed()),
+            |n| format!("L{n}"),
+        )
+    };
+    let tokens = MetadataNames(cli.metadata());
+    let lines = flows
+        .iter()
+        .zip(&decoded)
+        .map(|(f, (offset, i))| {
+            let mnemonic = i.opcode().mnemonic();
+            let text = match (i.operand(), f.target) {
+                (Operand::Branch(_), Some(to)) => format!("{mnemonic} {}", label(to)),
+                (Operand::Switch(_), _) => {
+                    let table = tables.binary_search_by_key(&f.address, |t| t.0);
+                    let to = table.map_or(&[][..], |t| &tables[t].1);
+                    let to: Vec<String> = to.iter().map(|&a| label(a)).collect();
+                    format!("{mnemonic} ({})", to.join(", "))
+                }
+                _ => {
+                    let mut out = String::new();
+                    Cil.format(&context, i, f.address, Syntax::Il, &tokens, &mut out);
+                    out
+                }
+            };
+            let end = offset.saturating_add(i.len() as usize);
+            Line {
+                address: f.address,
+                bytes: body.code.get(*offset..end).unwrap_or_default().to_vec(),
+                text,
+                label: number(f.address),
+                flow: f.flow,
+                target: f.target,
+            }
+        })
+        .collect();
+    Listing {
+        name,
+        lines,
+        blocks,
+        rest: (rest < body.code.len()).then(|| {
+            (
+                address.saturating_add(rest as u64),
+                body.code[rest..].to_vec(),
+            )
+        }),
+        labels: Labels::Blocks,
+    }
+}

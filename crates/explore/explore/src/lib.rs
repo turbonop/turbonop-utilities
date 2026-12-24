@@ -42,6 +42,7 @@ pub mod info;
 pub mod init;
 pub mod inlines;
 pub mod linkerlog;
+mod managed;
 pub mod panics;
 pub mod part;
 pub mod recommend;

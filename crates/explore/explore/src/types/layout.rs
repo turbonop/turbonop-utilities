@@ -5,6 +5,7 @@ use turbonop_debuginfo::layout::{self, PartKind, Selector};
 use turbonop_debuginfo::{DebugInfo, TypeRef, TypeShape};
 
 use super::owned::Owned;
+use crate::managed;
 
 /// A type's layout.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -12,8 +13,9 @@ use super::owned::Owned;
 pub struct Layout {
     /// Its name.
     pub name: String,
-    /// Its size in bytes.
-    pub size: u64,
+    /// Its size in bytes; none, if it isn't recorded (a .NET type's, unless
+    /// its layout is explicit: the runtime decides it).
+    pub size: Option<u64>,
     /// Whether it is a union.
     pub is_union: bool,
     /// The bytes that hold nothing, unused bits counted in whole bytes; 0
@@ -23,8 +25,8 @@ pub struct Layout {
     pub padding: u64,
     /// Bits of bitfields' storage that no bitfield uses.
     pub bit_padding: u64,
-    /// Whether it has a member of a type with no definition: its padding
-    /// isn't known.
+    /// Whether its padding isn't known: it has a member of a type with no
+    /// definition, or where its members are isn't recorded.
     pub incomplete: bool,
     /// Its parts that are always there, and its holes, by offset (and bit).
     pub parts: Vec<Part>,
@@ -34,16 +36,20 @@ pub struct Layout {
     /// What it owns in the image, if that was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owns: Option<Owned>,
+    /// Why its size, or where its members are, isn't known, if so.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// A part of a layout: a base, a member, a table's pointer, or a hole.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Part {
-    /// From the start of the type.
-    pub offset: u64,
-    /// In bytes (a bitfield's: its storage's).
-    pub size: u64,
+    /// From the start of the type; none, if it isn't recorded (the parts are
+    /// then in the order declared).
+    pub offset: Option<u64>,
+    /// In bytes (a bitfield's: its storage's); none, if it isn't recorded.
+    pub size: Option<u64>,
     /// A bitfield's (or a hole among them) first bit.
     pub bit: Option<u8>,
     /// How many bits it has.
@@ -119,19 +125,30 @@ impl Layout {
     pub(super) fn of(debug: &DebugInfo<'_>, l: &layout::Layout) -> Self {
         Self {
             name: l.name.clone(),
-            size: l.size,
+            size: l.sized.then_some(l.size),
             is_union: l.union,
             waste: l.waste(),
             padding: l.padding,
             bit_padding: l.bit_padding,
             incomplete: l.incomplete,
-            parts: l.parts.iter().map(|p| Part::of(debug, p)).collect(),
+            parts: l
+                .parts
+                .iter()
+                .map(|p| Part {
+                    offset: l.placed.then_some(p.offset),
+                    ..Part::of(debug, p)
+                })
+                .collect(),
             variant_parts: l
                 .variant_parts
                 .iter()
                 .map(|v| VariantPart::of(debug, v))
                 .collect(),
             owns: None,
+            notes: (!(l.placed && l.sized) && debug.clr().is_some())
+                .then(|| managed::LAYOUTS.to_string())
+                .into_iter()
+                .collect(),
         }
     }
 }
@@ -143,8 +160,9 @@ impl Part {
             PartKind::Base | PartKind::VirtualBase | PartKind::Member
         );
         Self {
-            offset: p.offset,
-            size: p.size,
+            offset: Some(p.offset),
+            // (No .NET type has a size of 0: that is one not recorded.)
+            size: Some(p.size).filter(|&s| s > 0 || debug.clr().is_none()),
             bit: p.bits.map(|b| b.0),
             bits: p.bits.map(|b| b.1),
             kind: p.kind,

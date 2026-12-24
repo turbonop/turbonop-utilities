@@ -198,11 +198,19 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
     if map.is_none() && turbonop_program_model::clr::is_managed(&image_map) {
         let (model, syms) =
             turbonop_program_model::clr::model(&image).map_err(Error::format(path))?;
+        // (Its source files, only its PDB says.)
+        let lines = match sources.contains(&Source::SourceFiles) {
+            true => {
+                let opened = Opened::open_with(path, debug, slice)?;
+                opened.debug_info()?.source_lines().ok()
+            }
+            false => None,
+        };
         let inputs = sources::Inputs {
             model: Some(&model),
             symbols: Some(&syms),
             file_name: &file_name,
-            lines: None,
+            lines: lines.as_ref(),
             crates: None,
         };
         return Ok(sources::maps(&image, inputs, sources));

@@ -616,6 +616,7 @@ def main():
     init_checks(exe, shot)
     resources_checks(exe, shot)
     relocations_checks(exe, shot)
+    managed_checks(exe, shot)
     long_table_checks(shot)
     long_symbols_checks(shot)
     diff_checks(exe, shot)
@@ -1226,6 +1227,48 @@ window.__answers = {json.dumps(answers)};
 <script nonce="{NONCE}">window.postMessage({json.dumps(message)}, "*");
 setTimeout(function () {{ {then} }}, 150);</script>
 </body></html>"""
+
+
+def managed_checks(exe, shot):
+    """The pages of a .NET assembly: what its metadata has is drawn, and
+    what it can't answer said."""
+    image = os.path.join(REPO, "testdata", "clr", "Sample.dll")
+    text = lambda dom: html.unescape(re.sub("<[^>]+>", " ", without_scripts(dom)))
+    # Every symbol, by section.
+    report = hexcavator(exe, "size", "-d", "sections,symbols", "-json", image)
+    dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
+    assert ".text" in text(dom), "the Symbols page"
+    # Its types: a size only where it is recorded.
+    types = hexcavator(exe, "types", "-json", "-n", "200", "-sort", "name", "-owned", image)
+    dom = render(None, shot=shot("managed-types"), html_page=types_page({"kind": "types", "file": image}, pages={"page:": types}))
+    assert "Sample.Circle" in text(dom) and "the runtime decides" in text(dom), "the Types page"
+    for name, row in (("Sample.Circle", ["?", "8", "radius", "float64"]), ("Sample.Union", ["0", "4", "I", "int32"])):
+        layout = hexcavator(exe, "types", "-layout", name, "-json", image)
+        dom = render(None, html_page=types_page({"kind": "layout", "file": image, "layout": layout}, script="layout-view.js"))
+        rows = [text(r).split() for r in re.findall(r"<tr[^>]* data-row=[^>]*>.*?</tr>", dom, re.S)]
+        assert row in rows, f"{name}: {rows}"
+        assert ("the runtime decides" in text(dom)) == (name == "Sample.Circle"), name
+    # A method's IL, in each mode: its handlers above it, its locals named.
+    listing = hexcavator(exe, "disasm", "-json", image, "Sample.Code::Exceptions")
+    for mode in ("raw", "blocks", "source", "graph"):
+        message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
+        dom = render(None, shot=shot("managed-" + mode), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+        assert "finally" in text(dom) and "ldarg.0" in text(dom), f"IL: {mode}"
+        if mode == "graph":
+            assert dom.count('class="gnode') == len(listing["blocks"]) > 4, "a node per block"
+        if mode == "raw":
+            assert "argument 0 = " in text(dom), "an argument named"
+    # What it can't answer, said.
+    findings = hexcavator(exe, "findings", "-json", image)
+    recs = hexcavator(exe, "recommend", "-json", image)
+    dom = render({"kind": "findings", "file": image, "findings": findings, "recommendations": recs})
+    assert "made as a .NET assembly runs" in text(dom), "the Size Reduction page"
+    relocations = hexcavator(exe, "relocations", "-json", image)
+    dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
+    assert "native entry stub" in text(dom), "the Relocations page"
+    init = hexcavator(exe, "init", "-json", "-calls", image)
+    dom = render(None, html_page=init_page({"kind": "init", "file": image, "data": init}, {}))
+    assert "type initializers" in text(dom), "the Initialization page"
 
 
 def init_checks(exe, shot):

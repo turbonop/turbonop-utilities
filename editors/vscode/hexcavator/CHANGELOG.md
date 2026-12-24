@@ -47,6 +47,12 @@ the command line; 3, it couldn't be done).
   `--list-sources --json` (with a configuration's own), `--addresses`, and
   `--source-filter` and several files with `--table`. A mistake in a
   configuration file is exit status 2.
+- .NET assemblies (and netmodules) in every command and page:
+  methods, types, and fields' data by their metadata; source lines and locals'
+  names from a portable PDB, beside the assembly or in it; IL by block, by
+  source line, and as a graph; references as IL's tokens name them. What an
+  assembly can't have, or its runtime decides (a layout, virtual function
+  tables, inlining), is said, not shown as none.
 - `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
 - `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
   Excel workbook; and `--xlsx` for every command that has `--json`.

@@ -102,8 +102,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         question: question(args, base.as_deref(), limit)?,
     };
     let response = types::compute(session, &request)?;
-    if let Response::List(found) = &response {
-        crate::out::notes(&found.notes);
+    match &response {
+        Response::List(found) => crate::out::notes(&found.notes),
+        Response::Layout(found) => crate::out::notes(&found.notes),
+        Response::Templates(found) => crate::out::notes(&found.notes),
+        _ => {}
     }
     let order = match (args.value("sort").unwrap_or("waste"), args.has("reverse")) {
         ("name" | "mangled", false) => "by name".to_string(),
@@ -240,10 +243,15 @@ fn list(found: &List, order: &str) -> String {
             Some(n) => format!("  {n:>8}"),
             None => String::new(),
         };
-        let _ = writeln!(out, "  {:>8}  {:>8}{code}  {}", l.size, l.waste, l.name);
+        let waste = match l.size {
+            Some(_) => l.waste.to_string(),
+            None => "?".into(),
+        };
+        let _ = writeln!(out, "  {:>8}  {waste:>8}{code}  {}", known(l.size), l.name);
     }
     more(&mut out, found.from + found.types.len(), found.match_count);
-    if found.incomplete_count > 0 {
+    // (Else that is the note's to say.)
+    if found.incomplete_count > 0 && found.notes.is_empty() {
         let _ = writeln!(
             out,
             "({} a member of a type with no definition in the debug information: {} padding isn't known)",
@@ -359,11 +367,16 @@ fn references(found: &References) -> String {
     out
 }
 
+/// A size or an offset, or a question mark if it isn't recorded.
+fn known(n: Option<u64>) -> String {
+    n.map_or_else(|| "?".into(), |n| n.to_string())
+}
+
 /// Where a part is: its offset, and for bits, `offset.bit`.
 fn at(p: &Part) -> String {
     match p.bit {
-        Some(bit) => format!("{}.{bit}", p.offset),
-        None => p.offset.to_string(),
+        Some(bit) => format!("{}.{bit}", known(p.offset)),
+        None => known(p.offset),
     }
 }
 
@@ -371,7 +384,7 @@ fn at(p: &Part) -> String {
 fn extent(p: &Part) -> String {
     match p.bits {
         Some(n) => format!(":{n}"),
-        None => p.size.to_string(),
+        None => known(p.size),
     }
 }
 
@@ -401,11 +414,16 @@ fn layout(l: &Layout) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{}{} ({} bytes; {}{})",
+        "{}{} ({}; {}{})",
         if l.is_union { "union " } else { "" },
         l.name,
-        l.size,
-        if l.incomplete {
+        match l.size {
+            Some(n) => format!("{n} bytes"),
+            None => "size unknown".into(),
+        },
+        if !l.notes.is_empty() {
+            "padding unknown".to_string()
+        } else if l.incomplete {
             "padding unknown: a member's type has no definition here".to_string()
         } else {
             format!("{} wasted", l.waste)
@@ -472,11 +490,16 @@ fn diff(d: &Diff) -> String {
         for c in &d.changed {
             let _ = writeln!(
                 out,
-                "  {:>+8}  {} ({} -> {} bytes; wasted {} -> {})",
-                i128::from(c.new_size) - i128::from(c.old_size),
+                "  {:>8}  {} ({} -> {} bytes; wasted {} -> {})",
+                match (c.old_size, c.new_size) {
+                    (Some(old), Some(new)) => {
+                        format!("{:+}", i128::from(new) - i128::from(old))
+                    }
+                    _ => "?".into(),
+                },
                 c.name,
-                c.old_size,
-                c.new_size,
+                known(c.old_size),
+                known(c.new_size),
                 c.old_waste,
                 c.new_waste
             );
@@ -492,7 +515,7 @@ fn diff(d: &Diff) -> String {
         }
         let _ = writeln!(out, "\n{title}:");
         for l in list {
-            let _ = writeln!(out, "  {:>8}  {}", l.size, l.name);
+            let _ = writeln!(out, "  {:>8}  {}", known(l.size), l.name);
         }
         more(&mut out, list.len(), count);
     }

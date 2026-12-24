@@ -6,7 +6,7 @@
 //! What it reads of each is kept for the next lookup, so many addresses in
 //! one module or unit cost about one read of it.
 
-use crate::{DebugInfo, dwarf_backend, pdb_locate};
+use crate::{DebugInfo, clr_backend, dwarf_backend, pdb_locate};
 
 /// One function the code at an address is part of: the function itself,
 /// or a copy of a function inlined there.
@@ -40,6 +40,7 @@ pub struct Locator<'a, 'data> {
 enum Inner<'a, 'data> {
     Pdb(Box<pdb_locate::PdbLocator<'a, 'data>>),
     Dwarf(dwarf_backend::frames::DwarfLocator<'a, 'data>),
+    Clr(&'a clr_backend::ClrInfo<'data>),
 }
 
 impl<'a, 'data> Locator<'a, 'data> {
@@ -47,6 +48,7 @@ impl<'a, 'data> Locator<'a, 'data> {
         let inner = match debug {
             DebugInfo::Pdb(p) => Inner::Pdb(Box::new(pdb_locate::PdbLocator::new(p))),
             DebugInfo::Dwarf(d) => Inner::Dwarf(dwarf_backend::frames::DwarfLocator::new(d)),
+            DebugInfo::Clr(c) => Inner::Clr(c),
         };
         Self { inner }
     }
@@ -59,6 +61,7 @@ impl<'a, 'data> Locator<'a, 'data> {
         match &mut self.inner {
             Inner::Pdb(p) => p.frames(addr),
             Inner::Dwarf(d) => d.frames(addr),
+            Inner::Clr(c) => c.frames(addr),
         }
     }
 }

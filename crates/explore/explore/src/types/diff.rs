@@ -31,8 +31,9 @@ pub struct Diff {
 #[allow(missing_docs)]
 pub struct Changed {
     pub name: String,
-    pub old_size: u64,
-    pub new_size: u64,
+    /// None, if it isn't recorded: so the next.
+    pub old_size: Option<u64>,
+    pub new_size: Option<u64>,
     pub old_waste: u64,
     pub new_waste: u64,
 }
@@ -42,7 +43,8 @@ pub struct Changed {
 #[allow(missing_docs)]
 pub struct TypeSize {
     pub name: String,
-    pub size: u64,
+    /// None, if it isn't recorded.
+    pub size: Option<u64>,
 }
 
 /// What of `old` changed in `new`.
@@ -64,7 +66,7 @@ pub(super) fn diff(
     let sized = |all: &[&Layout]| {
         let one = |l: &&Layout| TypeSize {
             name: l.name.clone(),
-            size: l.size,
+            size: l.sized.then_some(l.size),
         };
         all.iter().take(limit).map(one).collect()
     };
@@ -75,8 +77,8 @@ pub(super) fn diff(
             .take(limit)
             .map(|(o, n)| Changed {
                 name: n.name.clone(),
-                old_size: o.size,
-                new_size: n.size,
+                old_size: o.sized.then_some(o.size),
+                new_size: n.sized.then_some(n.size),
                 old_waste: o.waste(),
                 new_waste: n.waste(),
             })

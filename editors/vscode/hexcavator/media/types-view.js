@@ -186,7 +186,7 @@
           ? "…"
           : state.query.trim()
             ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match`
-            : state.note || `${state.types.toLocaleString()} types`;
+            : [state.types || !state.note ? `${state.types.toLocaleString()} types` : "", state.note].filter(Boolean).join("; ");
     const wrap = el(
       "div",
       { class: "treewrap" },
@@ -208,7 +208,7 @@
       // (Its name, and its mangled name: what the filter looks at.)
       text: (i) => {
         const { name, mangled, size, waste } = state.rows.get(i) || {};
-        return name === undefined ? "" : [name, mangled || "", size, waste].join("\t");
+        return name === undefined ? "" : [name, mangled || "", size ?? "?", size == null ? "?" : waste].join("\t");
       },
       scroller: wrap,
       need: (a, b) => state.rows.need(a, b),
@@ -245,7 +245,7 @@
       },
       el("td", { class: "tname", title: mangled ? `${name}\n${mangled}` : name }, el("span", { class: "label" }, (isUnion ? "union " : "") + name)),
       state.showMangled ? el("td", { class: "mangled mono", title: mangled || "" }, mangled || "") : null,
-      el("td", { class: "n", title: `${size.toLocaleString()} bytes` }, formatSize(size)),
+      el("td", { class: "n", title: size == null ? "not recorded: the runtime decides it" : `${size.toLocaleString()} bytes` }, size == null ? "?" : formatSize(size)),
       el("td", { class: "n muted" }, incomplete ? "?" : waste ? formatSize(waste) : ""),
       state.hasCode
         ? el("td", { class: "n", title: code ? `${functions} functions, ${code.toLocaleString()} bytes of code` : "no code in the binary" }, code ? formatSize(code) : "")

@@ -49,8 +49,9 @@
     const main = $("main");
     main.style.overflow = "auto";
     main.style.padding = "10px 14px 12px";
+    const notes = (r.notes || []).map((n) => el("p", { class: "muted" }, n));
     if (!r.relocationCount) {
-      main.replaceChildren(el("p", { class: "none" }, "No relocations: the loader patches nothing."));
+      main.replaceChildren(el("p", { class: "none" }, "No relocations: the loader patches nothing."), ...notes);
       return;
     }
     const rows = (list, name = (n) => n) => (list || []).map((x) => [size(x.size), count(x.count), name(x.name)]);
@@ -58,6 +59,7 @@
     const from =
       r.symbolsFrom === "debug" ? "the debug information's symbols (and the symbol table's, where it has none)" : "the image's symbol table (no debug information was found)";
     main.replaceChildren(
+      ...notes,
       card(
         "Tables",
         "The tables the loader reads, and what each relocation in them costs.",

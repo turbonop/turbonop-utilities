@@ -3,6 +3,7 @@
 
 use turbonop_global_alloc as _;
 
+mod clr;
 mod dwarf;
 mod hostile_dwarf;
 mod hostile_pdb;

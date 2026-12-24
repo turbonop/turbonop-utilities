@@ -35,6 +35,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         list: args.has("list"),
     };
     let found = relocations::compute(session, &request)?;
+    crate::out::notes(&found.notes);
     crate::out::answer(args, found, text)
 }
 

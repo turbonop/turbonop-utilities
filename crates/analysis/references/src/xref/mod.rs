@@ -25,6 +25,7 @@
 //!   block), and the initializer groups, whose entries the CRT calls
 //!   between bounds it names, not entry by entry.
 
+mod clr;
 mod elf;
 mod error;
 mod macho;
@@ -33,6 +34,7 @@ mod wasm;
 
 pub use error::Error;
 
+pub use clr::clr;
 pub use elf::elf;
 pub use macho::macho;
 pub use pe::pe;
@@ -95,6 +97,9 @@ pub enum Linker {
     Elf,
     /// ld64 and ld64.lld: atoms, `-dead_strip`.
     MachO,
+    /// A .NET compiler: it writes every member of an assembly, and no
+    /// linker chooses among them.
+    Managed,
 }
 
 /// Why what a file's roots reach doesn't say what is used.
@@ -107,6 +112,8 @@ pub enum Unknown {
     NoCode,
     /// Nothing in it is known to be where it starts, or is entered.
     NoRoots,
+    /// A .NET assembly: it can be used by name as it runs.
+    Managed,
 }
 
 impl std::fmt::Display for Unknown {
@@ -117,6 +124,9 @@ impl std::fmt::Display for Unknown {
             }
             Unknown::NoCode => "it describes a program's code without holding it",
             Unknown::NoRoots => "it has no entry point, exports, or initializers to start from",
+            Unknown::Managed => {
+                "it is a .NET assembly: reflection, the runtime, and overrides use methods no instruction names"
+            }
         })
     }
 }
@@ -727,6 +737,9 @@ pub fn build(
     model: &Model,
     symbols: &[Symbol],
 ) -> Result<Xref, Error> {
+    if debug.clr().is_some() {
+        return clr(image, debug, symbols);
+    }
     let mut x = if image.coff().is_some() {
         pe(image, debug, model, symbols)?
     } else if image.elf().is_some() {

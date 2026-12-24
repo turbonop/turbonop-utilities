@@ -26,7 +26,8 @@ pub struct List {
     pub from: usize,
     /// As many as were asked for.
     pub types: Vec<Listed>,
-    /// Why it lists none, if that is for want of a record of them.
+    /// Why it lists none, if that is for want of a record of them; or why
+    /// their sizes aren't known.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
 }
@@ -40,7 +41,8 @@ pub struct Listed {
     /// Its mangled (decorated) name, where that is known; a Rust type's as
     /// rustc spells it in a PDB, if that differs.
     pub mangled: Option<String>,
-    pub size: u64,
+    /// None, if it isn't recorded.
+    pub size: Option<u64>,
     pub is_union: bool,
     pub waste: u64,
     pub padding: u64,
@@ -61,10 +63,15 @@ pub(super) fn total(sizes: impl Iterator<Item = u64>) -> u64 {
     sizes.fold(0, u64::saturating_add)
 }
 
-/// What is to be said if `all` has no types because `debug` records none.
+/// What is to be said if `all` has no types because `debug` records none, or
+/// if it doesn't record how they are laid out.
 fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
     (all.is_empty() && !debug.recorded().types)
         .then(|| "The debug information records no types: the program's aren't known.".to_string())
+        .or_else(|| {
+            let unknown = debug.clr().is_some() && all.iter().any(|l| !(l.placed && l.sized));
+            unknown.then(|| crate::managed::LAYOUTS.to_string())
+        })
 }
 
 /// Which types a list has.
@@ -146,7 +153,7 @@ pub(super) fn list(
         Listed {
             name: l.name.clone(),
             mangled: all.mangled[i].clone(),
-            size: l.size,
+            size: l.sized.then_some(l.size),
             is_union: l.union,
             waste: l.waste(),
             padding: l.padding,

@@ -118,7 +118,43 @@ const ASKED: &[(&str, &[&str])] = &[
         &["linkerlog/verbose.txt", "--", "linkmap/elf.log"],
     ),
     ("batch", &["--findings", "{x}", "nonesuch.exe"]),
+    // A .NET assembly.
+    ("info", &[MANAGED]),
+    ("generics", &[MANAGED]),
+    ("panics", &[MANAGED]),
+    ("futures", &[MANAGED]),
+    ("inlines", &[MANAGED]),
+    ("sourcefiles", &[MANAGED]),
+    ("findings", &[MANAGED]),
+    ("recommend", &[MANAGED]),
+    ("symbols", &[MANAGED]),
+    ("about", &[MANAGED, "Sample.Code::Exceptions"]),
+    ("part", &[MANAGED, "Sample.Circle"]),
+    ("at", &[MANAGED, "0x100021f8"]),
+    ("disasm", &["--blocks", MANAGED, "Sample.Code::Exceptions"]),
+    ("disasm", &[MANAGED, "Sample.IShape::get_Area"]),
+    ("types", &["--sort", "name", MANAGED]),
+    ("types", &["--layout", "Sample.Union", MANAGED]),
+    ("types", &["--layout", "Sample.Circle", MANAGED]),
+    (
+        "types",
+        &["--layout", "Sample.Circle", MANAGED, "--", MANAGED],
+    ),
+    ("types", &[MANAGED, "--", "clr/Hello.exe"]),
+    ("types", &["--templates", MANAGED]),
+    ("vtables", &[MANAGED]),
+    ("why", &[MANAGED, "Sample.Code::Exceptions"]),
+    ("refs", &[MANAGED]),
+    ("refs", &["--identical", MANAGED]),
+    ("annotations", &[MANAGED]),
+    ("diff", &["clr/Hello.exe", MANAGED]),
+    ("init", &[MANAGED]),
+    ("relocations", &["--list", MANAGED]),
+    ("symbolize", &[MANAGED, "0x100021f8"]),
+    ("batch", &["--findings", MANAGED]),
 ];
+
+const MANAGED: &str = "clr/Sample.dll";
 
 const SIZEBENCH_NEW: &str = "sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppTestCasesAfter.dll";
 const SIZEBENCH_OLD: &str = "sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll";

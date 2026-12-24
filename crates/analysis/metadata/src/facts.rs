@@ -47,6 +47,11 @@ pub enum DebugKind {
     Dwarf,
     /// A Mach-O image's debug map: its objects' DWARF.
     DebugMap,
+    /// A .NET assembly's portable PDB: its source lines, and its locals'
+    /// names (all else is in the assembly's metadata).
+    PortablePdb,
+    /// A .NET assembly's metadata, which names its members, without a PDB.
+    Metadata,
     /// Found, but not to be read.
     Unreadable,
 }
@@ -183,6 +188,8 @@ fn debug_of(
             let debug = Debug {
                 kind: match debug {
                     Ok(DebugInfo::Pdb(_)) => DebugKind::Pdb,
+                    Ok(DebugInfo::Clr(clr)) if clr.pdb().is_some() => DebugKind::PortablePdb,
+                    Ok(DebugInfo::Clr(_)) => DebugKind::Metadata,
                     Ok(_) => DebugKind::Dwarf,
                     Err(_) => DebugKind::Unreadable,
                 },

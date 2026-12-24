@@ -269,6 +269,9 @@ struct Candidate<'a> {
 /// Builds the symbol list of `image` from `debug`, attributing sizes as
 /// file or memory-only by the groups of `model`.
 pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
+    if debug.clr().is_some() {
+        return Ok(crate::clr::model(image)?.1);
+    }
     let mut symbols = debug.symbols()?;
     size_vtables(image, &mut symbols);
     // Thunks of modules with no section contributions at all (lld-link

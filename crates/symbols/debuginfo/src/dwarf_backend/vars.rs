@@ -373,6 +373,7 @@ impl DwarfInfo<'_> {
         Some(Variable {
             name: name.unwrap_or_default(),
             type_index: self.declared_type(at).0,
+            type_name: None,
             param: d.tag == DW_TAG_FORMAL_PARAMETER,
             inlined,
             ranges,

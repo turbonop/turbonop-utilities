@@ -75,7 +75,7 @@ fn text(response: &Response) -> String {
         Found::Definition(d) => format!("{}:{}\n", d.source, d.line),
         Found::Compared(c) => compared(c),
         Found::Listing(l) => match &l.body {
-            Body::Code(c) if c.listing.labels == Labels::Blocks => blocks(c),
+            Body::Code(c) if c.text.is_none() && c.listing.labels == Labels::Blocks => blocks(c),
             _ => l.text(),
         },
     }
@@ -86,6 +86,9 @@ fn blocks(code: &Code) -> String {
     let l = &code.listing;
     let mut out = String::new();
     let _ = writeln!(out, "{}:", l.name);
+    for said in &code.heading {
+        let _ = writeln!(out, "  // {said}");
+    }
     for b in &l.blocks {
         out.push('\n');
         let lines = l.lines.iter().skip(b.first).take(b.count);

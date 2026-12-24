@@ -15,8 +15,10 @@ turbonop-core = { workspace = true, features = ["parallel"] }
 turbonop-hash.workspace = true
 turbonop-image.workspace = true
 turbonop-pdb.workspace = true
+turbonop-pe-image.workspace = true
 turbonop-demangle.workspace = true
 turbonop-par.workspace = true
+turbonop-clr.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true
 turbonop-dwarf.workspace = true

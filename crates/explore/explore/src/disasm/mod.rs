@@ -1,6 +1,7 @@
 //! A function's instructions, in any format; two functions' compared; and
 //! where a function is defined.
 
+pub(crate) mod clr;
 mod form;
 mod pe;
 
@@ -90,18 +91,30 @@ pub struct Disassembly {
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged)]
 pub enum Body {
-    /// .NET's, as text: its blocks aren't found.
+    /// A .NET method's that has none, as text that says so.
     Text {
-        /// The listing.
+        /// It.
         text: String,
     },
-    /// A processor's, or WebAssembly's.
+    /// They, in blocks.
     Code(Code),
 }
 
 impl Disassembly {
-    /// They as text, a processor's as bloaty lists them.
+    /// They as text, a processor's as bloaty lists them, a .NET method's as
+    /// IL.
     pub fn text(&self) -> String {
+        match &self.body {
+            Body::Text { text } => text.clone(),
+            Body::Code(c) => match &c.text {
+                Some(text) => text.clone(),
+                None => disasm::text(&c.listing),
+            },
+        }
+    }
+
+    /// They as text to compare: a branch's target is a label in any.
+    fn labeled(&self) -> String {
         match &self.body {
             Body::Text { text } => text.clone(),
             Body::Code(c) => disasm::text(&c.listing),
@@ -123,6 +136,11 @@ pub struct Code {
     pub sources: Option<Sources>,
     /// Its parameters and locals, if asked for and known.
     pub variables: Option<Vec<Variable>>,
+    /// What there is to say of a .NET method besides: its header, its
+    /// locals' types, and its protected regions with their handlers.
+    pub heading: Vec<String>,
+    /// Its listing as text, if that isn't as a processor's is: IL.
+    pub text: Option<String>,
 }
 
 /// Where a listing's lines are in the source.
@@ -216,7 +234,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                     question,
                     ..*request
                 };
-                Ok::<_, Error>(disassembly(session, &of)?.text())
+                Ok::<_, Error>(disassembly(session, &of)?.labeled())
             };
             Found::Compared(compared(&listing(request.function)?, &listing(other)?))
         }
@@ -411,14 +429,7 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
         return wasm(session, request, &data, labels, sources);
     }
     if turbonop_program_model::clr::is_managed(&data) {
-        let text = turbonop_program_model::clr::listing(&data, function)
-            .map_err(|why| of_file(path)(why.to_string()))?;
-        let name = text.lines().next().unwrap_or(function);
-        return Ok(Disassembly {
-            name: name.trim_end_matches(':').to_string(),
-            isa: "cil",
-            body: Body::Text { text },
-        });
+        return clr::disassembly(session, request, &data, labels, sources);
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);
@@ -469,6 +480,8 @@ fn wasm(
             size: f.body.len(),
             sources: None,
             variables: None,
+            heading: Vec::new(),
+            text: None,
         }),
     };
     if sources
@@ -494,6 +507,8 @@ fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {
             size: f.code.len(),
             sources: None,
             variables: None,
+            heading: Vec::new(),
+            text: None,
         }),
     }
 }
@@ -510,6 +525,14 @@ fn add_sources(
     let Body::Code(code) = &mut found.body else {
         return Ok(());
     };
+    place_sources(code, program)?;
+    let at = code.address.wrapping_sub(program.image.image_base());
+    code.variables = Some(program.variables(compiland, at, isa));
+    Ok(())
+}
+
+/// Gives a listing each instruction's source line.
+fn place_sources(code: &mut Code, program: &Program<'_>) -> Result<(), Error> {
     let base = program.image.image_base();
     let lines = program.source_lines()?;
     let mut sources = Sources::default();
@@ -544,7 +567,5 @@ fn add_sources(
         .collect();
     sources.lines = places;
     code.sources = Some(sources);
-    let at = code.address.wrapping_sub(base);
-    code.variables = Some(program.variables(compiland, at, isa));
     Ok(())
 }

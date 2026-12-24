@@ -28,6 +28,7 @@ mod licenses;
 mod lines;
 mod linkmap;
 mod ltcg;
+mod managed;
 mod mcp;
 mod mingw;
 mod part;

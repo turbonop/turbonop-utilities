@@ -567,8 +567,7 @@ numbers:
      WebAssembly, A32 and T32: decoding and encoding, not the other
      capabilities. An image's `Arch` doesn't say CIL: a managed image's
      CLI header does.)
-   - hexcavator prints no IL (`dump`, `symbols`, disassembly of managed
-     code: above, `.NET`), nor LLVM IR as text (llvm-dis's).
+   - hexcavator prints no LLVM IR as text (llvm-dis's).
 9. **Names.**
    - turbonop-image's `SymbolKind` (function, data, other) beside
      turbonop-object's (with sections, files, TLS, debug entries): one
@@ -608,24 +607,21 @@ numbers:
 Binary analysis and size analysis for code that runs on a virtual
 machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 
-- **.NET assemblies.** (`turbonop-clr` reads the metadata, and `size`
-  weighs it.) Left:
-  - **`size`**:
-    - `-findings` and `-sizebench` on a managed image (they read
-      `DebugInfo`: findings could take it optionally, and find duplicate
-      field data and generic instantiations' bloat from the symbols);
-    - `query`, and the other commands that load a program
-      (`turbonop_program` has no managed images: give `Program` the
-      metadata's model and symbols when there's no PDB);
-    - a portable PDB's source lines for `sourcefiles` and `inlines`;
-    - attributing a C++/CLI image's native code from its PDB alongside
-      the metadata (such images are refused with a PDB now).
-  - **`dump`, disassembly**: the tables, IL (as ildasm shows it, beyond
-    `-disassemble`'s listing, from turbonop-cil's `Cil` and
-    `MetadataNames`), and resources; `info -json`'s fields (only
+- **.NET assemblies.** Every command that opens a program answers of them,
+  from their metadata and portable PDB
+  (`turbonop_debuginfo::clr_backend::ClrInfo`, a kind of `DebugInfo`), or
+  says why it can't. Left:
+  - **Generic instantiations**: what ReadyToRun code of them takes, once it
+    is decoded (IL has one copy of each).
+  - **A C++/CLI image's native code** from its Windows PDB beside the
+    metadata (a note says the PDB isn't read), and layouts of its native
+    types (which its metadata has as sizes alone).
+  - **What trimming would remove**, for `recommend`: reachability, with
+    reflection's and overrides' uses.
+  - **Compilands whose names differ only in case** (`a` and `A`, which
+    .NET types may have) are one to `builder.rs` (`Identity::ByName`).
+  - **`dump`**: the tables, and resources; `info --json`'s fields (only
     the text `info` has the metadata now).
-  - **The extension's pages** for all of it (they read `size`'s output,
-    so its managed reports show; nothing .NET-specific is drawn yet).
   - **ReadyToRun decoded**: method entry points (MethodDefEntryPoints'
     native array, InstanceMethodEntryPoints' native hashtable), and
     RuntimeFunctions (the native code: `size` labels the sections as
@@ -637,8 +633,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `__ReadyToRunHeader` of the runtime's type manager).
   - **Portable PDBs, the rest**: local constant signatures, import scope
     blobs, custom debug information by kind (embedded sources, source
-    link, state machine scopes, dynamic locals); embedded PDBs (the debug
-    directory's deflated entry) and finding a PDB from the CodeView entry.
+    link, state machine scopes, dynamic locals).
   - **Custom attributes naming other assemblies' enums**: their
     underlying types are only known from those assemblies
     (`EnumTypes::add_assembly`); hexcavator should load the references it

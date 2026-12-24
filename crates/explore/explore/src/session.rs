@@ -83,6 +83,7 @@ pub(crate) fn notes(opened: &Opened) -> Vec<String> {
         .missing_debug()
         .map(|e| turbonop_program::inferred_note(opened.path(), e.refused().as_deref()))
         .into_iter()
+        .chain(opened.unread())
         .collect()
 }
 

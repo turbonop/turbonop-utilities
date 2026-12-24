@@ -180,3 +180,21 @@ fn notes_are_apart_from_the_answer() {
     let v: Value = serde_json::from_str(&out).unwrap();
     assert!(v["notes"][0].as_str().unwrap().contains(said), "{out}");
 }
+
+/// What there is none of is said to be none, not in zeros.
+#[test]
+fn none_is_said_so() {
+    let elf = "elf/dwarf5-x86_64-linux-gnu";
+    let (code, out, _) = hexcavator(&["findings", elf]);
+    assert_eq!(code, 0);
+    assert_eq!(
+        out.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>(),
+        [
+            "Duplicate data: none.",
+            "Template families: none.",
+            "Wasteful virtuals: none."
+        ]
+    );
+    let (code, out, _) = hexcavator(&["types", elf]);
+    assert_eq!((code, out.trim_end()), (0, "No types."));
+}

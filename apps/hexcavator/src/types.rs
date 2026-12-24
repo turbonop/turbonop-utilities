@@ -217,6 +217,9 @@ fn question<'a>(
 }
 
 fn list(found: &List, order: &str) -> String {
+    if found.type_count == 0 {
+        return "No types.\n".into();
+    }
     let mut out = String::new();
     let matching = match found.match_count == found.type_count {
         true => String::new(),

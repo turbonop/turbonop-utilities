@@ -268,6 +268,9 @@ fn elf_section(name: &str) -> Option<&'static str> {
         ".rodata" => "read-only data: constants and strings",
         ".data" => "read/write data",
         ".data.rel.ro" => "data the loader relocates, then makes read-only (RELRO)",
+        ".relro_padding" => {
+            "lld's padding to the end of the page that is made read-only (no bytes in the file)"
+        }
         ".bss" => "zero-initialized data (no bytes in the file)",
         ".tdata" => "thread-local storage's initialized data",
         ".tbss" => "thread-local storage's zero-initialized data",
@@ -438,6 +441,11 @@ fn wasm_section(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sections_only_one_linker_makes() {
+        assert!(elf_section(".relro_padding").unwrap().contains("lld"));
+    }
 
     #[test]
     fn groups_by_name_and_family() {

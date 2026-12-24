@@ -450,7 +450,7 @@ fn process(g: &Graph, all: bool, out: &mut String) {
         }
     }
     for r in &process.requirements {
-        let _ = writeln!(out, "  Needs {}: {}; {}", r.name, r.needs, r.why);
+        let _ = writeln!(out, "  {}: {} needed; {}", r.name, r.needs, r.why);
         reasons(&r.by, out);
     }
 }

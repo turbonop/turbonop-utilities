@@ -92,14 +92,15 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
     if unknown(out, "Duplicate data", found.known, found.count, missing) {
         return;
     }
+    if found.count == 0 {
+        let _ = writeln!(out, "Duplicate data: none.");
+        return;
+    }
     let _ = writeln!(
         out,
         "Duplicate data: {} variables defined in several compilands; {} file bytes wasted ({} in memory).",
         found.count, found.wasted_file, found.wasted_vm
     );
-    if found.count == 0 {
-        return;
-    }
     let _ = writeln!(
         out,
         "{}",
@@ -136,14 +137,15 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
     if unknown(out, families, found.known, found.count, "its functions") {
         return;
     }
+    if found.count == 0 {
+        let _ = writeln!(out, "{families}: none.");
+        return;
+    }
     let _ = writeln!(
         out,
         "{families}: {} {templates} with several instantiations, {} bytes in all.",
         found.count, found.size
     );
-    if found.count == 0 {
-        return;
-    }
     let _ = writeln!(
         out,
         "{}",
@@ -181,11 +183,15 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
     if unknown(out, "Wasteful virtuals", found.known, found.count, missing) {
         return;
     }
-    let _ = writeln!(
-        out,
-        "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
-        found.count, found.wasted
-    );
+    if found.count == 0 {
+        let _ = writeln!(out, "Wasteful virtuals: none.");
+    } else {
+        let _ = writeln!(
+            out,
+            "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
+            found.count, found.wasted
+        );
+    }
     if found.com_count > 0 && !com {
         let _ = writeln!(
             out,

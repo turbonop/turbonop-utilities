@@ -286,7 +286,7 @@ fn models_symbols_and_sources_are_as_recorded() {
     if update {
         let mut out =
             "# Each fixture's lists: how long each is, its size in the file and in memory,\n\
-             # and its hash (crates/analysis/program/tests/it/models.rs).\n"
+             # and its hash (crates/analysis/program/tests/models.rs).\n"
                 .to_string();
         for l in records.iter().flat_map(|r| &r.lines) {
             out.push_str(l);

@@ -1,4 +1,4 @@
-//! Building a [`Model`] for a PE image from its PDB.
+//! Where things are in a PE image: its [`Layout`].
 //!
 //! The rules follow SizeBench's, so that the two agree byte for byte:
 //!
@@ -11,30 +11,22 @@
 //!   debug directory, ...) where no COFF group covers them. Each is placed
 //!   in the section that contains it. In images with a section alignment of
 //!   at least 4 KB, uninitialized-data groups occupy memory only.
-//! - Contributions (DBI section contributions) are attributed to the group
-//!   containing their start, and to that group's section. Contributions
-//!   inside `.pdata` are ignored (older linkers wrote wrong ones); each
-//!   `.pdata` entry is attributed instead to the compiland whose code it
-//!   describes. Empty contributions (lld-link writes some) are ignored.
-//! - Compilands are identified by (library, name), case-insensitively.
+//! - Contributions inside `.pdata` are ignored (older linkers wrote wrong
+//!   ones); each `.pdata` entry describes code, and is the code's compiland's.
 //!
-//! [`extract`] reads the inputs from the files; [`build`] is a pure
-//! function of them.
-
-use turbonop_hash::Map as HashMap;
+//! [`PeImage::read`] reads what they need from the image; its
+//! [`PeImage::layout`] is a pure function of that and of the groups.
 
 use turbonop_coff::section_characteristics as sc;
 use turbonop_core::{Error, ErrorKind, Result};
-use turbonop_debuginfo::{Contribution, DebugInfo, Group as DebugGroup};
+use turbonop_debuginfo::Group as DebugGroup;
 use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_pe_image::directory;
 use turbonop_pe_image::load_config::field;
 
-use crate::model::in_sections;
+use crate::builder::{Description, Layout};
 use crate::range::{self, Range};
-use crate::{
-    Compiland, Group, GroupOrigin, Library, Model, NO_GROUP, Piece, Section, Size, TableKind,
-};
+use crate::{Group, GroupOrigin, NO_GROUP, Section, Size, TableKind};
 
 /// A section header, as the image has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,171 +56,147 @@ pub struct PdataEntry {
     pub target: u64,
 }
 
-/// Everything [`build`] needs, read from the image and its PDB.
+/// What a PE image's [`Layout`] is made of, but for the groups.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PeInputs {
+pub struct PeImage {
     pub arch: Option<Arch>,
     pub sections: Vec<InputSection>,
     pub section_alignment: u64,
-    pub file_alignment: u64,
-    pub groups: Vec<DebugGroup>,
     pub tables: Vec<Table>,
     /// The exception directory.
     pub pdata: Option<(u64, u64)>,
     pub pdata_entries: Vec<PdataEntry>,
-    pub compilands: Vec<turbonop_debuginfo::Compiland>,
-    pub contributions: Vec<Contribution>,
 }
 
-/// Why an image can't be analyzed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Unsupported {
-    /// The image holds managed (.NET) code.
-    Managed,
-    /// The PDB is a `/DEBUG:FASTLINK` PDB, which leaves the symbols in the
-    /// objects' PDBs.
-    MinimalPdb,
-    /// The PDB is not the image's.
-    PdbMismatch,
-    /// The debug information (DWARF) is not the image's.
-    DebugMismatch,
-}
+impl PeImage {
+    /// What `image` says.
+    ///
+    /// # Errors
+    ///
+    /// If it isn't a PE image.
+    pub fn read(image: &AnyImage<'_>) -> Result<Self> {
+        let pe = image
+            .pe()
+            .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
+        let header = pe.optional_header();
+        let sections = pe
+            .sections()
+            .iter()
+            .map(|h| InputSection {
+                name: String::from_utf8_lossy(pe.section_name(h)).into_owned(),
+                addr: u64::from(h.virtual_address.get()),
+                raw_size: u64::from(h.size_of_raw_data.get()),
+                vm_size: u64::from(h.virtual_size.get()),
+                characteristics: h.characteristics.get(),
+            })
+            .collect();
 
-impl std::fmt::Display for Unsupported {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Unsupported::Managed => "the image contains managed code",
-            Unsupported::MinimalPdb => "the PDB is a /DEBUG:FASTLINK PDB; relink with /DEBUG:FULL",
-            Unsupported::PdbMismatch => "the PDB does not match the image",
-            Unsupported::DebugMismatch => "the debug information does not match the image",
-        })
-    }
-}
-
-/// Checks that `image` and `debug` can be analyzed together.
-pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
-    let pe = image.pe().ok_or(Unsupported::PdbMismatch)?;
-    if pe.data_directory(directory::COM_DESCRIPTOR).is_some() {
-        return Err(Unsupported::Managed);
-    }
-    let ids = image.debug_ids();
-    if !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
-        return Err(Unsupported::PdbMismatch);
-    }
-    if debug
-        .linker_info()
-        .is_ok_and(|l| l.is_some_and(|l| l.minimal))
-    {
-        return Err(Unsupported::MinimalPdb);
-    }
-    Ok(())
-}
-
-/// Reads the inputs for [`build`] from a PE image and its debug info.
-pub fn extract(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<PeInputs> {
-    Ok(PeInputs {
-        groups: debug.groups()?.unwrap_or_default(),
-        compilands: debug.compilands()?,
-        contributions: debug.contributions()?,
-        ..extract_image(image)?
-    })
-}
-
-/// The inputs the image alone gives: everything but groups, compilands,
-/// and contributions (which come from debug information or a map).
-pub fn extract_image(image: &AnyImage<'_>) -> Result<PeInputs> {
-    let pe = image
-        .pe()
-        .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
-    let header = pe.optional_header();
-    let sections = pe
-        .sections()
-        .iter()
-        .map(|h| InputSection {
-            name: String::from_utf8_lossy(pe.section_name(h)).into_owned(),
-            addr: u64::from(h.virtual_address.get()),
-            raw_size: u64::from(h.size_of_raw_data.get()),
-            vm_size: u64::from(h.virtual_size.get()),
-            characteristics: h.characteristics.get(),
-        })
-        .collect();
-
-    let dir = |index: usize| {
-        pe.data_directory(index)
-            .map(|d| (u64::from(d.virtual_address.get()), u64::from(d.size.get())))
-    };
-    let mut tables = Vec::new();
-    let mut table = |kind, (addr, size): (u64, u64)| {
-        if addr != 0 && size != 0 {
-            tables.push(Table { kind, addr, size });
+        let dir = |index: usize| {
+            pe.data_directory(index)
+                .map(|d| (u64::from(d.virtual_address.get()), u64::from(d.size.get())))
+        };
+        let mut tables = Vec::new();
+        let mut table = |kind, (addr, size): (u64, u64)| {
+            if addr != 0 && size != 0 {
+                tables.push(Table { kind, addr, size });
+            }
+        };
+        if let Some(d) = dir(directory::EXPORT) {
+            table(TableKind::Exports, d);
         }
-    };
-    if let Some(d) = dir(directory::EXPORT) {
-        table(TableKind::Exports, d);
-    }
-    if let Some(d) = dir(directory::BASERELOC) {
-        table(TableKind::BaseRelocations, d);
-    }
-    if let Some(d) = dir(directory::DEBUG) {
-        table(TableKind::DebugDirectory, d);
-        for entry in pe.debug_directories().unwrap_or(&[]) {
-            table(
-                TableKind::DebugData(entry.kind.get()),
-                (
-                    u64::from(entry.address_of_raw_data.get()),
-                    u64::from(entry.size_of_data.get()),
-                ),
-            );
+        if let Some(d) = dir(directory::BASERELOC) {
+            table(TableKind::BaseRelocations, d);
         }
-    }
-    if let Some(d) = dir(directory::LOAD_CONFIG) {
-        table(TableKind::LoadConfig, d);
-    }
-    if let Some(lc) = pe.load_config() {
-        let stride = 4 + lc.guard_table_stride() as u64;
-        let base = header.image_base().get();
-        for (kind, at, count) in [
-            (
-                TableKind::CfgFunctions,
-                field::GUARD_CF_FUNCTION_TABLE,
-                field::GUARD_CF_FUNCTION_COUNT,
-            ),
-            (
-                TableKind::CfgAddressTakenImports,
-                field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_TABLE,
-                field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_COUNT,
-            ),
-        ] {
-            if let (Some(va), Some(count)) = (lc.get(at), lc.get(count))
-                && let (Some(rva), Some(size)) = (va.checked_sub(base), count.checked_mul(stride))
-            {
-                table(kind, (rva, size));
+        if let Some(d) = dir(directory::DEBUG) {
+            table(TableKind::DebugDirectory, d);
+            for entry in pe.debug_directories().unwrap_or(&[]) {
+                table(
+                    TableKind::DebugData(entry.kind.get()),
+                    (
+                        u64::from(entry.address_of_raw_data.get()),
+                        u64::from(entry.size_of_data.get()),
+                    ),
+                );
             }
         }
-    }
-    if let Some(d) = dir(directory::DELAY_IMPORT) {
-        table(TableKind::DelayImportDescriptors, d);
-        delay_import_tables(pe, &mut table);
+        if let Some(d) = dir(directory::LOAD_CONFIG) {
+            table(TableKind::LoadConfig, d);
+        }
+        if let Some(lc) = pe.load_config() {
+            let stride = 4 + lc.guard_table_stride() as u64;
+            let base = header.image_base().get();
+            for (kind, at, count) in [
+                (
+                    TableKind::CfgFunctions,
+                    field::GUARD_CF_FUNCTION_TABLE,
+                    field::GUARD_CF_FUNCTION_COUNT,
+                ),
+                (
+                    TableKind::CfgAddressTakenImports,
+                    field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_TABLE,
+                    field::GUARD_ADDRESS_TAKEN_IAT_ENTRY_COUNT,
+                ),
+            ] {
+                if let (Some(va), Some(count)) = (lc.get(at), lc.get(count))
+                    && let (Some(rva), Some(size)) =
+                        (va.checked_sub(base), count.checked_mul(stride))
+                {
+                    table(kind, (rva, size));
+                }
+            }
+        }
+        if let Some(d) = dir(directory::DELAY_IMPORT) {
+            table(TableKind::DelayImportDescriptors, d);
+            delay_import_tables(pe, &mut table);
+        }
+
+        let pdata = dir(directory::EXCEPTION);
+        // The exception directory's own entries (a hybrid image's second table
+        // lies in other data, which contributions account for).
+        let pdata_entries = pdata_entries(pe);
+
+        Ok(Self {
+            arch: Some(image.arch()),
+            sections,
+            section_alignment: u64::from(header.section_alignment()),
+            tables,
+            pdata,
+            pdata_entries,
+        })
     }
 
-    let pdata = dir(directory::EXCEPTION);
-    // The exception directory's own entries (a hybrid image's second table
-    // lies in other data, which contributions account for).
-    let pdata_entries = pdata_entries(pe);
-
-    Ok(PeInputs {
-        arch: Some(image.arch()),
-        sections,
-        section_alignment: u64::from(header.section_alignment()),
-        file_alignment: u64::from(header.file_alignment()),
-        groups: Vec::new(),
-        tables,
-        pdata,
-        pdata_entries,
-        compilands: Vec::new(),
-        contributions: Vec::new(),
-    })
+    /// Where things are, with the groups that debug information, a map, or
+    /// metadata names.
+    pub fn layout(&self, groups: &[DebugGroup]) -> Layout {
+        let raw = raw_groups(self, groups);
+        let sections = sections(self, &raw);
+        let groups = place(self, raw, &sections);
+        // (Of no use without a `.pdata` section, which has them.)
+        let mut descriptions = Vec::new();
+        if let Some(section) = sections.iter().position(|s| s.name == ".pdata") {
+            let group = groups
+                .iter()
+                .position(|g| g.section == section as u32 && g.name == ".pdata")
+                .map_or(NO_GROUP, |g| g as u32);
+            descriptions.extend(self.pdata_entries.iter().map(|e| Description {
+                range: Range::new(e.addr, e.size, false),
+                of: e.target,
+                section: section as u32,
+                group,
+            }));
+        }
+        let pdata = self.pdata.filter(|&(_, len)| len > 0);
+        Layout {
+            arch: self.arch,
+            sections,
+            groups,
+            descriptions,
+            disbelieved: pdata
+                .map(|(start, len)| Range::new(start, len, false))
+                .into_iter()
+                .collect(),
+        }
+    }
 }
 
 /// The exception directory's entries: where each is, its size, and the
@@ -317,8 +285,8 @@ fn delay_import_tables(
 }
 
 /// Merges adjacent same-named sections and makes names unique.
-fn sections(inputs: &PeInputs, groups: &[RawGroup]) -> Vec<Section> {
-    let mut sorted: Vec<&InputSection> = inputs.sections.iter().collect();
+fn sections(image: &PeImage, groups: &[RawGroup]) -> Vec<Section> {
+    let mut sorted: Vec<&InputSection> = image.sections.iter().collect();
     sorted.sort_by_key(|s| s.addr);
     // (name, addr, raw size, vm size, characteristics)
     let mut merged: Vec<(String, u64, u64, u64, u32)> = Vec::new();
@@ -339,7 +307,7 @@ fn sections(inputs: &PeInputs, groups: &[RawGroup]) -> Vec<Section> {
         }
     }
     let mut seen: Vec<String> = Vec::new();
-    let align = inputs.section_alignment;
+    let align = image.section_alignment;
     merged
         .into_iter()
         .map(|(mut name, addr, raw, vm, characteristics)| {
@@ -384,8 +352,8 @@ struct RawGroup {
 
 /// The groups: the debug info's, with obfuscator families merged and
 /// duplicate names made unique, then tables no group covers.
-fn raw_groups(inputs: &PeInputs) -> Vec<RawGroup> {
-    let mut from_debug: Vec<&DebugGroup> = inputs.groups.iter().filter(|g| g.size > 0).collect();
+fn raw_groups(image: &PeImage, groups: &[DebugGroup]) -> Vec<RawGroup> {
+    let mut from_debug: Vec<&DebugGroup> = groups.iter().filter(|g| g.size > 0).collect();
     from_debug.sort_by_key(|g| g.addr);
 
     // Ranges the debug info's groups cover, merged across small gaps.
@@ -411,7 +379,7 @@ fn raw_groups(inputs: &PeInputs) -> Vec<RawGroup> {
             origin: GroupOrigin::DebugInfo,
         });
     }
-    for t in &inputs.tables {
+    for t in &image.tables {
         if !overlaps(t.addr, t.size) {
             out.push(RawGroup {
                 name: t.kind.label(),
@@ -471,7 +439,7 @@ fn raw_groups(inputs: &PeInputs) -> Vec<RawGroup> {
 
 /// Places groups in sections, sizes them, and computes the padding after
 /// each.
-fn groups(inputs: &PeInputs, raw: Vec<RawGroup>, sections: &[Section]) -> Vec<Group> {
+fn place(image: &PeImage, raw: Vec<RawGroup>, sections: &[Section]) -> Vec<Group> {
     let mut out = Vec::new();
     for g in raw {
         // The group must fit in the section's memory extent.
@@ -480,7 +448,7 @@ fn groups(inputs: &PeInputs, raw: Vec<RawGroup>, sections: &[Section]) -> Vec<Gr
         }) else {
             continue;
         };
-        let zero_fill = inputs.section_alignment >= 0x1000
+        let zero_fill = image.section_alignment >= 0x1000
             && g.characteristics & sc::CNT_UNINITIALIZED_DATA != 0
             && g.characteristics & sc::CNT_INITIALIZED_DATA == 0;
         out.push(Group {
@@ -530,142 +498,6 @@ fn groups(inputs: &PeInputs, raw: Vec<RawGroup>, sections: &[Section]) -> Vec<Gr
     out
 }
 
-/// Builds the model from `inputs`.
-pub fn build(inputs: &PeInputs) -> Model {
-    let raw = raw_groups(inputs);
-    let sections = sections(inputs, &raw);
-    let groups = groups(inputs, raw, &sections);
-
-    // Libraries and compilands, keyed case-insensitively.
-    let mut libraries: Vec<Library> = Vec::new();
-    let mut library_index: HashMap<String, u32> = HashMap::default();
-    let mut compilands: Vec<Compiland> = Vec::new();
-    let mut compiland_index: HashMap<(u32, String), u32> = HashMap::default();
-    let mut module_compiland: Vec<Option<u32>> = vec![None; inputs.compilands.len()];
-    let mut compiland_for = |module: usize,
-                             libraries: &mut Vec<Library>,
-                             compilands: &mut Vec<Compiland>|
-     -> Option<u32> {
-        if let Some(c) = module_compiland.get(module).copied().flatten() {
-            return Some(c);
-        }
-        let m = inputs.compilands.get(module)?;
-        let lib = *library_index
-            .entry(m.library.to_lowercase())
-            .or_insert_with(|| {
-                libraries.push(Library {
-                    name: m.library.clone(),
-                });
-                (libraries.len() - 1) as u32
-            });
-        let c = *compiland_index
-            .entry((lib, m.name.to_lowercase()))
-            .or_insert_with(|| {
-                compilands.push(Compiland {
-                    name: m.name.clone(),
-                    library: lib,
-                });
-                (compilands.len() - 1) as u32
-            });
-        module_compiland[module] = Some(c);
-        Some(c)
-    };
-
-    let in_pdata = |addr: u64, size: u64| {
-        inputs.pdata.is_some_and(|(start, len)| {
-            addr >= start && addr.saturating_add(size) <= start + len && len > 0
-        })
-    };
-    // The group containing `addr` (groups are sorted by address).
-    let group_ranges: Vec<Range> = groups
-        .iter()
-        .map(|g| Range::new(g.addr, g.extent(), false))
-        .collect();
-    let group_index = range::Lookup::new(&group_ranges);
-    let group_at = |addr: u64| group_index.first_containing(&group_ranges, addr);
-
-    let has_named_groups = inputs.groups.iter().any(|g| g.size > 0);
-    let mut pieces = Vec::new();
-    for c in &inputs.contributions {
-        // lld-link writes empty contributions (DIA doesn't report them).
-        if c.size == 0 || in_pdata(c.addr, c.size) {
-            continue;
-        }
-        // (Where the debug information has groups, what is in none is no
-        // one's, as SizeBench has it. A stripped PDB has none, but still says
-        // what each object contributed.)
-        let group = group_at(c.addr);
-        if group.is_none() && has_named_groups {
-            continue;
-        }
-        let Some(compiland) = compiland_for(c.compiland as usize, &mut libraries, &mut compilands)
-        else {
-            continue;
-        };
-        let Some(gi) = group else {
-            pieces.extend(in_sections(&sections, c.addr, c.size, compiland));
-            continue;
-        };
-        let g = &groups[gi];
-        pieces.push(Piece {
-            range: Range::new(c.addr, c.size, g.zero_fill()),
-            compiland,
-            section: g.section,
-            group: gi as u32,
-        });
-    }
-
-    // `.pdata` entries go to the compiland whose code they describe.
-    let pdata_section = sections.iter().position(|s| s.name == ".pdata");
-    if let Some(pdata_section) = pdata_section {
-        let pdata_group = groups
-            .iter()
-            .position(|g| g.section == pdata_section as u32 && g.name == ".pdata");
-        // Executable ranges of each compiland, sorted, for lookup.
-        let mut code: Vec<(Range, u32)> = pieces
-            .iter()
-            .filter(|p| sections[p.section as usize].executable())
-            .map(|p| (p.range, p.compiland))
-            .collect();
-        code.sort_by_key(|(r, c)| (r.addr, *c));
-        let code_ranges: Vec<Range> = code.iter().map(|(r, _)| *r).collect();
-        let code_index = range::Lookup::new(&code_ranges);
-        let owner = |target: u64| {
-            // The first compiland (in order of appearance) whose code
-            // contains the target; ranges can overlap.
-            code_index
-                .all_containing(&code_ranges, target)
-                .map(|i| code[i].1)
-                .min()
-        };
-        for e in &inputs.pdata_entries {
-            if let Some(compiland) = owner(e.target) {
-                pieces.push(Piece {
-                    range: Range::new(e.addr, e.size, false),
-                    compiland,
-                    section: pdata_section as u32,
-                    group: pdata_group.map_or(NO_GROUP, |g| g as u32),
-                });
-            }
-        }
-    }
-    pieces.sort_by_key(|p| (p.range.addr, p.range.len, p.compiland));
-
-    Model {
-        arch: inputs.arch,
-        sections,
-        groups,
-        libraries,
-        compilands,
-        pieces,
-    }
-}
-
-/// Reads and builds the model of `image` with `debug`.
-pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
-    Ok(build(&extract(image, debug)?))
-}
-
 /// The name of an `IMAGE_DEBUG_TYPE_*` value, if known.
 pub fn debug_type_name(kind: u32) -> Option<&'static str> {
     Some(match kind {
@@ -697,6 +529,40 @@ pub fn debug_type_name(kind: u32) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Model;
+    use crate::builder::{Identity, Origins};
+    use turbonop_debuginfo::Contribution;
+
+    /// An image, and what is known of where its bytes are from.
+    #[derive(Default)]
+    struct Inputs {
+        sections: Vec<InputSection>,
+        section_alignment: u64,
+        groups: Vec<DebugGroup>,
+        tables: Vec<Table>,
+        pdata: Option<(u64, u64)>,
+        pdata_entries: Vec<PdataEntry>,
+        compilands: Vec<turbonop_debuginfo::Compiland>,
+        contributions: Vec<Contribution>,
+    }
+
+    fn build(inputs: &Inputs) -> Model {
+        let image = PeImage {
+            arch: Some(Arch::X64),
+            sections: inputs.sections.clone(),
+            section_alignment: inputs.section_alignment,
+            tables: inputs.tables.clone(),
+            pdata: inputs.pdata,
+            pdata_entries: inputs.pdata_entries.clone(),
+        };
+        let origins = Origins {
+            groups: inputs.groups.clone(),
+            compilands: inputs.compilands.clone(),
+            contributions: inputs.contributions.clone(),
+            identity: Identity::ByName,
+        };
+        crate::builder::build(image.layout(&origins.groups), &origins)
+    }
 
     const TEXT: u32 = sc::CNT_CODE | sc::MEM_EXECUTE | sc::MEM_READ;
     const RDATA: u32 = sc::CNT_INITIALIZED_DATA | sc::MEM_READ;
@@ -739,16 +605,14 @@ mod tests {
     }
 
     /// A small image: .text (two groups), .data (data + bss), .pdata.
-    fn inputs() -> PeInputs {
-        PeInputs {
-            arch: Some(Arch::X64),
+    fn inputs() -> Inputs {
+        Inputs {
             sections: vec![
                 section(".text", 0x1000, 0x400, 0x320, TEXT),
                 section(".data", 0x2000, 0x200, 0x900, DATA),
                 section(".pdata", 0x3000, 0x200, 0x18, RDATA),
             ],
             section_alignment: 0x1000,
-            file_alignment: 0x200,
             groups: vec![
                 group(".text$mn", 0x1000, 0x300, TEXT),
                 group(".text$x", 0x1300, 0x20, TEXT),
@@ -909,7 +773,7 @@ mod tests {
 
     #[test]
     fn same_named_sections_merge_and_others_are_disambiguated() {
-        let mut i = PeInputs {
+        let mut i = Inputs {
             sections: vec![
                 section(".text", 0x1000, 0x200, 0x100, TEXT),
                 section(".text", 0x2000, 0x200, 0x180, TEXT),
@@ -917,7 +781,7 @@ mod tests {
                 section(".rdata", 0x4000, 0x200, 0x10, RDATA),
             ],
             section_alignment: 0x1000,
-            ..PeInputs::default()
+            ..Inputs::default()
         };
         // Out of order in the section table: sorted by address first.
         i.sections.swap(0, 3);
@@ -931,7 +795,7 @@ mod tests {
 
     #[test]
     fn truncated_section_names_are_completed_from_groups() {
-        let i = PeInputs {
+        let i = Inputs {
             sections: vec![
                 section("?g_Encry", 0x1000, 0x200, 0x100, RDATA),
                 section("?g_Encry", 0x2000, 0x200, 0x100, DATA),
@@ -942,7 +806,7 @@ mod tests {
                 group(".other", 0x3010, 0x10, DATA),
             ],
             section_alignment: 0x1000,
-            ..PeInputs::default()
+            ..Inputs::default()
         };
         let m = build(&i);
         let names: Vec<&str> = m.sections.iter().map(|s| s.name.as_str()).collect();
@@ -951,7 +815,7 @@ mod tests {
 
     #[test]
     fn obfuscator_group_families_merge() {
-        let i = PeInputs {
+        let i = Inputs {
             sections: vec![section(".text", 0x1000, 0x1000, 0x1000, TEXT)],
             groups: vec![
                 group(".text$mn", 0x1000, 0x100, TEXT),
@@ -975,7 +839,7 @@ mod tests {
                 group(".text$x", 0x1400, 0x10, TEXT | sc::MEM_WRITE),
             ],
             section_alignment: 0x1000,
-            ..PeInputs::default()
+            ..Inputs::default()
         };
         let m = build(&i);
         let groups: Vec<(&str, u64, u64)> = m
@@ -1052,7 +916,7 @@ mod tests {
 
     #[test]
     fn empty_inputs() {
-        let m = build(&PeInputs::default());
+        let m = build(&Inputs::default());
         assert!(m.sections.is_empty() && m.groups.is_empty() && m.pieces.is_empty());
         // Sections and contributions but no groups, as a stripped PDB has:
         // each contribution is its section's, what is past the section's
@@ -1081,14 +945,14 @@ mod tests {
     fn overlapping_groups_wrap_like_sizebench() {
         // Group padding uses 32-bit wrapping arithmetic, so overlapping
         // groups give the same (huge) padding SizeBench reports.
-        let i = PeInputs {
+        let i = Inputs {
             sections: vec![section(".text", 0x1000, 0x200, 0x100, TEXT)],
             groups: vec![
                 group(".a", 0x1000, 0x40, TEXT),
                 group(".b", 0x1020, 0x40, TEXT),
             ],
             section_alignment: 0x1000,
-            ..PeInputs::default()
+            ..Inputs::default()
         };
         let m = build(&i);
         assert_eq!(m.groups[0].padding.vm, u64::from(0u32.wrapping_sub(0x20)));

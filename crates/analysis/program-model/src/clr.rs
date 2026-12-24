@@ -37,7 +37,8 @@ use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
 use turbonop_image::AnyImage;
 use turbonop_isa::{Format as _, Isa as _};
 
-use crate::pe::{PeInputs, extract_image};
+use crate::builder::{Identity, Origins};
+use crate::pe::PeImage;
 use crate::symbols::{Symbol, SymbolKind};
 use crate::{Model, Size};
 
@@ -549,19 +550,24 @@ fn metadata_pieces(
     );
 }
 
-/// The inputs to [`crate::pe::build`] from a managed image's metadata, and
-/// its symbols.
-pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
-    let pe = image
-        .pe()
-        .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
+/// What the metadata of a managed image, `pe`, says of where its bytes are
+/// from, and its symbols.
+fn origins(
+    pe: &turbonop_pe_image::ImageFile<'_>,
+    image: &PeImage,
+) -> Result<(Origins, Vec<Symbol>)> {
     let cli = CliImage::parse(pe)?.ok_or(Error::new(
         ErrorKind::Unsupported,
         0,
         "not a managed image (no CLI header)",
     ))?;
     let md = cli.metadata();
-    let mut inputs = extract_image(image)?;
+    let mut origins = Origins {
+        groups: Vec::new(),
+        compilands: Vec::new(),
+        contributions: Vec::new(),
+        identity: Identity::ByName,
+    };
     let mut owners = Owners::new(md);
     let names = names(md);
     let mut b = Builder {
@@ -695,7 +701,7 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
 
     // Groups: the CLI header's directories.
     let mut groups: Vec<DebugGroup> = Vec::new();
-    let sections: Vec<(u64, u64, u32)> = inputs
+    let sections: Vec<(u64, u64, u32)> = image
         .sections
         .iter()
         .map(|s| {
@@ -743,14 +749,14 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
 
     // Compilands: each type, then each structure.
     for (t, name) in names.types.iter().enumerate() {
-        inputs.compilands.push(Compiland {
+        origins.compilands.push(Compiland {
             name: name.clone(),
             library: names.namespaces[t].clone(),
         });
     }
     let types = names.types.len() as u32;
     for s in &b.structures {
-        inputs.compilands.push(Compiland {
+        origins.compilands.push(Compiland {
             name: s.clone(),
             library: CLR_LIBRARY.into(),
         });
@@ -811,7 +817,7 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
         }
     }
     groups.sort_by_key(|g| g.addr);
-    inputs.groups.extend(groups);
+    origins.groups = groups;
     let method_type = |m: u32| md.method_owner(m);
     let field_type = |f: u32| md.field_owner(f);
     let type_compiland = |t: Option<u32>| t.filter(|&t| t >= 1 && t <= types).map(|t| t - 1);
@@ -845,7 +851,7 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
         };
         let Some(compiland) = compiland else { continue };
         let characteristics = section_of(p.rva).unwrap_or(0);
-        inputs.contributions.push(Contribution {
+        origins.contributions.push(Contribution {
             addr: p.rva,
             size: p.len,
             compiland,
@@ -861,13 +867,18 @@ pub fn inputs(image: &AnyImage<'_>) -> Result<(PeInputs, Vec<Symbol>)> {
             file_static: false,
         });
     }
-    Ok((inputs, symbols))
+    Ok((origins, symbols))
 }
 
 /// The size model of a managed image from its metadata, and its symbols.
 pub fn model(image: &AnyImage<'_>) -> Result<(Model, Vec<Symbol>)> {
-    let (inputs, symbols) = inputs(image)?;
-    Ok((crate::pe::build(&inputs), symbols))
+    let laid_out = PeImage::read(image)?;
+    let pe = image
+        .pe()
+        .ok_or(Error::new(ErrorKind::Unsupported, 0, "not a PE image"))?;
+    let (origins, symbols) = origins(pe, &laid_out)?;
+    let layout = laid_out.layout(&origins.groups);
+    Ok((crate::builder::build(layout, &origins), symbols))
 }
 
 /// The namespace each type compiland's symbols are in (`crates` for a

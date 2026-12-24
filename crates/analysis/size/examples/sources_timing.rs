@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::AnyImage;
-use turbonop_program_model::{pe, symbols};
+use turbonop_program_model::{model, symbols};
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{self, Inputs, Source};
 
@@ -32,7 +32,7 @@ fn main() {
     };
     let image = AnyImage::parse(&image_map).unwrap();
     let debug = DebugInfo::parse(&pdb_map).unwrap();
-    let model = pe::model(&image, &debug).unwrap();
+    let model = model::model(&image, &debug).unwrap();
     lap("model");
     let syms = symbols::build(&image, &debug, &model).unwrap();
     lap("symbols");

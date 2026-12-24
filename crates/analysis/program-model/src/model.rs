@@ -13,7 +13,8 @@ use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, FileType, ImageView, SectionFlags};
 
-use crate::pe::Unsupported;
+use crate::builder::{self, Identity, Origins};
+use crate::pe::PeImage;
 use crate::range::Range;
 use crate::{Compiland, Library, Model, NO_GROUP, Piece, Section, Size};
 
@@ -24,28 +25,60 @@ use crate::{Compiland, Library, Model, NO_GROUP, Piece, Section, Size};
 /// contributions.
 pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     if image.pe().is_some() && image.kind() != FileType::Object && debug.pdb().is_some() {
-        return crate::pe::model(image, debug);
+        let origins = Origins::of(debug, Identity::ByName)?;
+        let layout = PeImage::read(image)?.layout(&origins.groups);
+        return Ok(builder::build(layout, &origins));
     }
     build(image, debug)
 }
 
+/// Why an image can't be analyzed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Unsupported {
+    /// The image holds managed (.NET) code.
+    Managed,
+    /// The PDB is a `/DEBUG:FASTLINK` PDB, which leaves the symbols in the
+    /// objects' PDBs.
+    MinimalPdb,
+    /// The PDB is not the image's.
+    PdbMismatch,
+    /// The debug information (DWARF) is not the image's.
+    DebugMismatch,
+}
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unsupported::Managed => "the image contains managed code",
+            Unsupported::MinimalPdb => "the PDB is a /DEBUG:FASTLINK PDB; relink with /DEBUG:FULL",
+            Unsupported::PdbMismatch => "the PDB does not match the image",
+            Unsupported::DebugMismatch => "the debug information does not match the image",
+        })
+    }
+}
+
 /// Checks that `image` and `debug` can be analyzed together.
 pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result<(), Unsupported> {
-    if let Some(pe) = image.pe() {
-        if debug.pdb().is_some() && image.kind() != FileType::Object {
-            return crate::pe::check(image, debug);
-        }
-        if pe
-            .data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
+    if image.pe().is_some_and(|pe| {
+        pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
             .is_some()
-        {
-            return Err(Unsupported::Managed);
-        }
+    }) {
+        return Err(Unsupported::Managed);
     }
+    let has_pdb = debug.pdb().is_some() && image.kind() != FileType::Object;
     let ids = image.debug_ids();
     // (An image with its own DWARF names no other file; nor need it.)
     if !debug.is_none() && !ids.is_empty() && !ids.iter().any(|id| debug.matches(id)) {
-        return Err(Unsupported::DebugMismatch);
+        return Err(if has_pdb {
+            Unsupported::PdbMismatch
+        } else {
+            Unsupported::DebugMismatch
+        });
+    }
+    let linker = debug.linker_info().ok().flatten();
+    if has_pdb && linker.is_some_and(|l| l.minimal) {
+        return Err(Unsupported::MinimalPdb);
     }
     Ok(())
 }

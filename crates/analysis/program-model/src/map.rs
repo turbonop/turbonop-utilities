@@ -16,7 +16,8 @@ use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
 use turbonop_image::AnyImage;
 use turbonop_linkmap::{LinkMap, MapSource};
 
-use crate::pe::{PeInputs, extract_image};
+use crate::builder::{Identity, Origins};
+use crate::pe::PeImage;
 use crate::symbols::{Symbol, SymbolKind};
 use crate::{Model, Size};
 
@@ -44,12 +45,17 @@ fn compiland_of(source: &MapSource) -> (String, String) {
     }
 }
 
-/// The inputs to [`crate::pe::build`] from an image and its map, and the
-/// map's symbols with their sizes in memory.
-fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)> {
-    let mut inputs = extract_image(image)?;
+/// What `map` says of where the bytes of `image` are from, and its symbols
+/// with their sizes in memory.
+fn origins(image: &PeImage, map: &LinkMap) -> (Origins, Vec<Symbol>) {
+    let mut origins = Origins {
+        groups: Vec::new(),
+        compilands: Vec::new(),
+        contributions: Vec::new(),
+        identity: Identity::ByName,
+    };
     let section_rva = |section: u16| -> Option<u64> {
-        let s = inputs.sections.get(usize::from(section).checked_sub(1)?)?;
+        let s = image.sections.get(usize::from(section).checked_sub(1)?)?;
         Some(s.addr)
     };
     // Groups, at RVAs.
@@ -57,20 +63,20 @@ fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)
         let Some(base) = section_rva(g.section) else {
             continue;
         };
-        let section = &inputs.sections[usize::from(g.section) - 1];
+        let section = &image.sections[usize::from(g.section) - 1];
         let characteristics = if g.name.starts_with(".bss") {
             sc::CNT_UNINITIALIZED_DATA | sc::MEM_READ | sc::MEM_WRITE
         } else {
             section.characteristics
         };
-        inputs.groups.push(DebugGroup {
+        origins.groups.push(DebugGroup {
             name: g.name.clone(),
             addr: base.saturating_add(u64::from(g.offset)),
             size: u64::from(g.length),
             characteristics,
         });
     }
-    let mut groups: Vec<&DebugGroup> = inputs.groups.iter().filter(|g| g.size > 0).collect();
+    let mut groups: Vec<&DebugGroup> = origins.groups.iter().filter(|g| g.size > 0).collect();
     groups.sort_by_key(|g| g.addr);
     let group_at = |rva: u64| -> Option<&DebugGroup> {
         let i = groups.partition_point(|g| g.addr <= rva);
@@ -101,13 +107,13 @@ fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)
         let key = compiland_of(&s.source);
         let next = u32::try_from(compilands.len()).unwrap_or(u32::MAX);
         let compiland = *compilands.entry(key.clone()).or_insert_with(|| {
-            inputs.compilands.push(Compiland {
+            origins.compilands.push(Compiland {
                 name: key.0.clone(),
                 library: key.1.clone(),
             });
             next
         });
-        inputs.contributions.push(Contribution {
+        origins.contributions.push(Contribution {
             addr: rva,
             size: end - rva,
             compiland,
@@ -136,7 +142,7 @@ fn inputs(image: &AnyImage<'_>, map: &LinkMap) -> Result<(PeInputs, Vec<Symbol>)
             file_static: false,
         });
     }
-    Ok((inputs, symbols))
+    (origins, symbols)
 }
 
 /// The size model of an image from its map, and the map's symbols.
@@ -144,8 +150,9 @@ pub fn model(image: &AnyImage<'_>, map: &LinkMap) -> Result<(Model, Vec<Symbol>)
     if image.coff().is_none() {
         return Err(Error::new(ErrorKind::Unsupported, 0, "not a PE image"));
     }
-    let (inputs, mut symbols) = inputs(image, map)?;
-    let model = crate::pe::build(&inputs);
+    let image = PeImage::read(image)?;
+    let (origins, mut symbols) = origins(&image, map);
+    let model = crate::builder::build(image.layout(&origins.groups), &origins);
     for s in &mut symbols {
         s.size = model.size_of(s.addr, s.size.vm).unwrap_or(s.size);
     }

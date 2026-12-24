@@ -21,6 +21,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod builder;
 pub mod clr;
 pub mod data;
 pub mod eh;
@@ -122,6 +123,11 @@ impl Section {
     pub fn writable(&self) -> bool {
         self.flags.contains(turbonop_image::SectionFlags::WRITE)
     }
+}
+
+fn has_named_groups(groups: &[Group]) -> bool {
+    let is_table = |g: &Group| matches!(g.origin, GroupOrigin::Table(_));
+    groups.iter().any(|g| !is_table(g))
 }
 
 /// The one of `sections` (sorted by address) that holds `addr`: the last
@@ -314,8 +320,7 @@ impl Model {
     /// information or a map (the tables its headers locate are groups too,
     /// but not of what the linker was given).
     pub fn has_named_groups(&self) -> bool {
-        let is_table = |g: &Group| matches!(g.origin, GroupOrigin::Table(_));
-        self.groups.iter().any(|g| !is_table(g))
+        has_named_groups(&self.groups)
     }
 
     /// How much of the `len` bytes at `start` is in the file, and how much

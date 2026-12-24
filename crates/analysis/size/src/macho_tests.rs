@@ -199,6 +199,52 @@ fn universal_files_by_arch() {
     assert_eq!(get(&file, "x86_64"), thin.len() as u64);
 }
 
+/// Each image of a universal file is charged as if it were alone, whichever
+/// is at its own addresses (they are the same in both); around them there are
+/// the header and what aligns them.
+#[test]
+fn universal_files_are_their_images() {
+    let data = fixture("program-universal");
+    let archs = turbonop_macho::fat_archs(&data).unwrap();
+    assert_eq!(archs.len(), 2);
+    let sources = [Source::Sections, Source::RawSymbols, Source::Segments];
+    let none = Crates::default();
+    for own in &archs {
+        let slice = SliceChoice::Architecture(own.cputype, own.cpusubtype);
+        let whole = maps_with_debug(&data, "u", &sources, None, &none, slice).unwrap();
+        for k in 0..sources.len() {
+            let (mut vm, mut file) = totals(&whole, k);
+            for a in &archs {
+                let image = &data[a.offset as usize..(a.offset + a.size) as usize];
+                let alone = maps(image, "a", &sources).unwrap();
+                let (alone_vm, alone_file) = totals(&alone, k);
+                for (rest, part) in [(&mut vm, alone_vm), (&mut file, alone_file)] {
+                    for (name, size) in part {
+                        *rest.get_mut(&name).unwrap() -= size;
+                    }
+                }
+                // At its own addresses.
+                if a.offset == own.offset {
+                    for e in alone.sources[k].1.vm.iter() {
+                        let label = whole.sources[k].1.vm.get(e.start).map(|w| w.label);
+                        let name = label.map(|l| whole.labels.name(l));
+                        assert_eq!(name, Some(alone.labels.name(e.label)));
+                    }
+                }
+            }
+            vm.retain(|_, n| *n > 0);
+            file.retain(|_, n| *n > 0);
+            assert!(vm.is_empty(), "{k}: {vm:?}");
+            let header = turbonop_macho::fat_header_size(&data);
+            assert_eq!(file.remove(MACHO_HEADERS), Some(header), "{k}");
+            let images: u64 = archs.iter().map(|a| a.size).sum();
+            let between = data.len() as u64 - images - header;
+            assert_eq!(file.remove(UNMAPPED), Some(between), "{k}");
+            assert!(file.is_empty(), "{k}: {file:?}");
+        }
+    }
+}
+
 /// The members of a static library, as `llvm-ar tv` lists them.
 fn ar_members(listing: &str) -> Vec<(String, u64)> {
     listing
@@ -378,6 +424,7 @@ fn compile_units_from_debug_files() {
             &[Source::CompileUnits],
             Some(&dwarf),
             &Crates::default(),
+            SliceChoice::default(),
         )
         .unwrap();
         for (sym, unit) in [
@@ -406,6 +453,7 @@ fn compile_units_from_debug_files() {
             &[Source::CompileUnits],
             None,
             &Crates::default(),
+            SliceChoice::default(),
         )
         .unwrap();
         assert!(totals(&plain, 0).0.keys().all(|k| k.starts_with('[')));
@@ -421,6 +469,7 @@ fn compile_units_from_debug_files() {
             &[Source::CompileUnits],
             Some(&other),
             &Crates::default(),
+            SliceChoice::default(),
         )
         .unwrap();
         assert!(
@@ -438,6 +487,7 @@ fn compile_units_from_debug_files() {
         &[Source::CompileUnits],
         Some(&dwarf),
         &Crates::default(),
+        SliceChoice::default(),
     )
     .unwrap();
     assert!(totals(&maps, 0).0.contains_key("program.c"));
@@ -460,14 +510,14 @@ fn compile_units_from_debug_files() {
 }
 
 /// A symbol's table entry and name are the compile unit's that has the
-/// symbol's address, also when it is data that only a reference gives the
-/// unit.
+/// symbol's address. A table that the debug information doesn't place is no
+/// unit's, though one's code refers to it: any object may define it.
 #[test]
 fn compile_units_have_their_symbols_entries() {
     let data = fixture("../four-formats/shop.macho");
     let mut dwarf = fixture("../four-formats/shop.macho.dwarf");
     let m = MachO::parse(&data).unwrap();
-    // The debug information doesn't say where this table is; the code does.
+    // (Debug information that doesn't say where this table is.)
     let name = b"__ZN4shop11price_tableE";
     let prices = m.symbols().iter().find(|s| s.name == name).unwrap().n_value;
     let places: Vec<usize> = dwarf
@@ -486,12 +536,13 @@ fn compile_units_have_their_symbols_entries() {
         &[Source::CompileUnits],
         Some(&dwarf),
         &Crates::default(),
+        SliceChoice::default(),
     )
     .unwrap();
     let map = &maps.sources[0].1;
     let table = m.symtab().unwrap();
     let of_prices = map.vm.get(prices).map(|e| maps.labels.name(e.label));
-    assert_eq!(of_prices, Some("shop.cpp"));
+    assert_eq!(of_prices, Some("[__TEXT,__const]"));
     let mut with_unit = 0;
     for s in m.symbols().iter().filter(|s| is_defined(s)) {
         let owner = map.vm.get(s.n_value).map(|e| maps.labels.name(e.label));
@@ -518,6 +569,7 @@ fn named_data_is_no_lines() {
         &[Source::Inlines],
         Some(&dwarf),
         &Crates::default(),
+        SliceChoice::default(),
     )
     .unwrap();
     let map = &maps.sources[0].1;

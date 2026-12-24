@@ -64,35 +64,15 @@ impl Rollup {
     }
 
     fn add_sources(&mut self, maps: &Maps, which: &[usize], filter: Option<&regex::Regex>) {
-        let chosen: Vec<&crate::rangemap::DualMap> =
-            which.iter().map(|&k| &maps.sources[k].1).collect();
         // Whether the filter matches each label, decided once per label.
         let mut matches: FxHashMap<crate::rangemap::Label, bool> = FxHashMap::default();
         for vm in [true, false] {
-            fn domain(d: &crate::rangemap::DualMap, vm: bool) -> &crate::rangemap::RangeMap {
-                if vm { &d.vm } else { &d.file }
-            }
             // Each source's short fallback ranges after a labeled one count
             // as its padding, as bloaty counts them (where bloaty is what
             // reports follow).
-            let absorbed: Vec<crate::rangemap::RangeMap> = if maps.absorb_padding {
-                chosen
-                    .iter()
-                    .map(|m| {
-                        domain(m, vm).with_padding_absorbed(domain(&maps.base, vm), |l| {
-                            maps.labels.name(l).starts_with('[')
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut all = vec![domain(&maps.base, vm)];
-            if maps.absorb_padding {
-                all.extend(absorbed.iter());
-            } else {
-                all.extend(chosen.iter().map(|m| domain(m, vm)));
-            }
+            let counted: Vec<_> = which.iter().map(|&k| maps.counted(k, vm)).collect();
+            let mut all = vec![if vm { &maps.base.vm } else { &maps.base.file }];
+            all.extend(counted.iter().map(|m| &**m));
             let none: Arc<str> = "[None]".into();
             let mut names: Vec<&Arc<str>> = Vec::new();
             sweep(&all, |start, end, labels| {
@@ -899,27 +879,9 @@ pub fn table(maps: &Maps) -> Vec<(Vec<Option<crate::rangemap::Label>>, i64, i64)
     let n = maps.sources.len();
     let mut rows: FxHashMap<Vec<Option<crate::rangemap::Label>>, (i64, i64)> = FxHashMap::default();
     for vm in [true, false] {
-        fn domain(d: &crate::rangemap::DualMap, vm: bool) -> &crate::rangemap::RangeMap {
-            if vm { &d.vm } else { &d.file }
-        }
-        let absorbed: Vec<crate::rangemap::RangeMap> = if maps.absorb_padding {
-            maps.sources
-                .iter()
-                .map(|(_, m)| {
-                    domain(m, vm).with_padding_absorbed(domain(&maps.base, vm), |l| {
-                        maps.labels.name(l).starts_with('[')
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut all = vec![domain(&maps.base, vm)];
-        if maps.absorb_padding {
-            all.extend(absorbed.iter());
-        } else {
-            all.extend(maps.sources.iter().map(|(_, m)| domain(m, vm)));
-        }
+        let counted: Vec<_> = (0..n).map(|k| maps.counted(k, vm)).collect();
+        let mut all = vec![if vm { &maps.base.vm } else { &maps.base.file }];
+        all.extend(counted.iter().map(|m| &**m));
         sweep(&all, |start, end, labels| {
             let size = signed(end - start);
             let key = &labels[1..=n];

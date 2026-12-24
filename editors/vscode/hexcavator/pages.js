@@ -59,7 +59,7 @@ const KINDS = {
   types: plain("hexcTypes", ["list.js", "types-view.js"], { title: ({ file }) => `Types: ${path.basename(file)}`, open: typesPage }),
   layout: plain("hexcLayout", ["list.js", "layout-view.js"], { title: ({ name }) => `Layout: ${name}`, open: layoutPage }),
   build: plain("hexcBuildInfo", ["list.js", "buildinfo-view.js"], { title: ({ file }) => `Build Information: ${path.basename(file)}`, open: buildPage }),
-  deps: plain("hexcDeps", ["list.js", "deps-view.js"], { title: ({ file }) => `Dependencies: ${path.basename(file)}`, open: depsPage }),
+  deps: plain("hexcDeps", ["list.js", "table.js", "deps-view.js"], { title: ({ file }) => `Dependencies: ${path.basename(file)}`, open: depsPage }),
   init: plain("hexcInit", ["list.js", "init-view.js"], { title: ({ file }) => `Initialization: ${path.basename(file)}`, open: initPage }),
   relocations: plain("hexcRelocations", ["list.js", "table.js", "relocations-view.js"], { title: ({ file }) => `Relocations: ${path.basename(file)}`, open: relocationsPage }),
   // (Its icons, cursors, and bitmaps are shown as data: URLs.)
@@ -959,23 +959,37 @@ function buildPage(visit) {
 
 /**
  * Dependencies: what the binary loads, where its loader finds each library,
- * and what's missing (hexcavator deps; with -system, system libraries' own too).
+ * and what's missing (hexcavator deps; with -system, system libraries' own too;
+ * with -modules, what each one's file says of it).
  */
 function depsPage(visit) {
   const { file } = visit.what;
-  let system = null;
+  let asked = null;
+  const options = () => [...(asked.system ? ["-system"] : [])];
   const load = () =>
-    visit.show(async () => ({ kind: "deps", file, graph: await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...(system ? ["-system"] : []), file]) }));
-  const asked = (m) => {
-    system = !!m.system;
+    visit.show(async () => ({ kind: "deps", file, graph: await visit.run(`Finding what ${path.basename(file)} loads…`, ["deps", "-json", ...options(), ...(asked.facts ? ["-modules"] : []), file]) }));
+  const ask = (m) => {
+    asked = { system: !!m.system, facts: !!m.facts };
     return load();
   };
   return {
     // (Read once the page says whether system libraries' are wanted.)
-    load: async () => (system === null ? undefined : load()),
+    load: async () => (asked === null ? undefined : load()),
     on: {
-      ready: asked,
-      refresh: asked,
+      ready: ask,
+      refresh: ask,
+      // (What a library exports, and which modules use each.)
+      exports: async (m) => {
+        if (!asked || !isName(m.path) || !Number.isSafeInteger(m.module)) {
+          return;
+        }
+        try {
+          const found = lib.parsed(await deps.runHexc(["deps", "-json", ...options(), "-exports", m.path, file]));
+          visit.post({ kind: "exports", module: m.module, exports: found.exports });
+        } catch (e) {
+          visit.post({ kind: "exports", module: m.module, failed: String((e && e.message) || e) });
+        }
+      },
       // (A library it loads, to look inside: in the sidebar.)
       openBinary: (m) => isName(m.path) && fs.existsSync(m.path) && deps.sidebar().add(m.path),
     },

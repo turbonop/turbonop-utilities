@@ -105,9 +105,9 @@ pub mod spelling;
 
 pub use definitions::{
     Class, CompressionType, DynamicTag, FileType, OsAbi, PN_XNUM, SectionType, SegmentType,
-    SymbolBinding, SymbolType, SymbolVisibility, endian_from_identification, file_kind,
-    group_flags, identification, note_type, section_flags, section_index, segment_flags,
-    symbol_info,
+    SymbolBinding, SymbolType, SymbolVisibility, dynamic_flags, dynamic_flags_1,
+    endian_from_identification, file_kind, gnu_property, group_flags, identification, note_type,
+    section_flags, section_index, segment_flags, symbol_info,
 };
 pub use machine::Machine;
 
@@ -207,6 +207,38 @@ pub struct Note<'data> {
     pub name: &'data [u8],
     pub kind: u32,
     pub desc: &'data [u8],
+}
+
+/// What the GNU properties (`NT_GNU_PROPERTY_TYPE_0` notes) say of every
+/// part of an image: each `None` if it has no such property.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GnuProperties {
+    /// The features every part has: x86's, AArch64's, or RISC-V's
+    /// ([`gnu_property`]), by the image's machine.
+    pub features: Option<u32>,
+    /// The x86 instruction set levels it needs
+    /// ([`gnu_property::X86_ISA_V2`], ...).
+    pub isa_needed: Option<u32>,
+}
+
+impl GnuProperties {
+    /// Whether every part has all of `features`.
+    pub fn has(&self, features: u32) -> bool {
+        self.features.is_some_and(|f| f & features == features)
+    }
+
+    /// These and `other`'s.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        let either = |a: Option<u32>, b: Option<u32>| match (a, b) {
+            (Some(a), Some(b)) => Some(a | b),
+            (a, b) => a.or(b),
+        };
+        Self {
+            features: either(self.features, other.features),
+            isa_needed: either(self.isa_needed, other.isa_needed),
+        }
+    }
 }
 
 /// A relocation entry.
@@ -888,6 +920,64 @@ impl<'data> Elf<'data> {
             .iter()
             .filter(|s| s.kind == SectionType::NOTE)
             .find_map(|s| self.build_id_in(self.section_data(s)))
+    }
+
+    /// The GNU properties in `data`, notes' bytes (a note section's or
+    /// segment's). (Of several notes: any one's.)
+    pub fn gnu_properties_in(&self, data: &'data [u8]) -> GnuProperties {
+        let machine = self.header.machine;
+        let word = usize::try_from(self.class().word_size()).unwrap_or(8);
+        let mut out = GnuProperties::default();
+        let notes = self
+            .notes_in(data)
+            .into_iter()
+            .filter(|n| n.kind == note_type::GNU_PROPERTY_TYPE_0 && n.name == b"GNU");
+        for n in notes {
+            let mut rest = n.desc;
+            while let (Some(kind), Some(size)) = (
+                read_u32(rest, 0, self.header.endian),
+                read_u32(rest, 4, self.header.endian),
+            ) {
+                let size = usize::try_from(size).unwrap_or(usize::MAX);
+                if size >= 4
+                    && let Some(value) = read_u32(rest, 8, self.header.endian)
+                {
+                    let into = match (machine, kind) {
+                        (Machine::X86_64 | Machine::I386, gnu_property::X86_FEATURE_1_AND)
+                        | (Machine::AARCH64, gnu_property::AARCH64_FEATURE_1_AND)
+                        | (Machine::RISCV, gnu_property::RISCV_FEATURE_1_AND) => {
+                            Some(&mut out.features)
+                        }
+                        (Machine::X86_64 | Machine::I386, gnu_property::X86_ISA_1_NEEDED) => {
+                            Some(&mut out.isa_needed)
+                        }
+                        _ => None,
+                    };
+                    if let Some(into) = into {
+                        *into = Some(into.unwrap_or(0) | value);
+                    }
+                }
+                let next = size
+                    .checked_next_multiple_of(word)
+                    .and_then(|s| s.checked_add(8));
+                match next.and_then(|n| rest.get(n..)) {
+                    Some(after) => rest = after,
+                    None => break,
+                }
+            }
+        }
+        out
+    }
+
+    /// The GNU properties, from the note sections. (An image's loader reads
+    /// its segments: see `turbonop-elf-image`'s
+    /// `ImageFile::gnu_properties`.)
+    pub fn gnu_properties(&self) -> GnuProperties {
+        self.sections()
+            .iter()
+            .filter(|s| s.kind == SectionType::NOTE)
+            .map(|s| self.gnu_properties_in(self.section_data(s)))
+            .fold(GnuProperties::default(), GnuProperties::or)
     }
 
     /// The section groups, in section order.

@@ -58,6 +58,7 @@ extern crate alloc;
 pub mod coredump;
 mod file;
 mod inferred;
+pub mod ld_cache;
 pub mod versions;
 
 pub use file::{Dynamic, ImageFile, Segment};

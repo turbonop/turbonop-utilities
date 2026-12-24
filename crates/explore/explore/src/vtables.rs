@@ -1,7 +1,9 @@
 //! An image's virtual function tables, each slot named by the function it
 //! points to (see [`turbonop_program::vtables`]).
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
 use turbonop_image::ImageView;
@@ -29,6 +31,10 @@ pub struct Response {
     pub table_count: usize,
     /// Each, as many as were asked for.
     pub tables: Vec<Table>,
+    /// The functions in their slots that have several names: a linker
+    /// folded identical ones into one. Each once, by address, however many
+    /// slots hold it.
+    pub functions: Vec<Function>,
     /// That no debug information was found, what the answer rests on
     /// instead, and which tables there may be besides, if so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -78,6 +84,16 @@ pub struct Object {
     pub drops: bool,
 }
 
+/// A function with several names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Function {
+    /// Its address, at the image's preferred base.
+    pub address: Address,
+    /// Its names.
+    pub names: Vec<String>,
+}
+
 /// One slot of a table.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,11 +108,12 @@ pub struct Slot {
     pub target: Option<Address>,
     /// The one name the slot certainly has, if the image says.
     pub name: Option<String>,
-    /// The names of what is there: of the table's own class first (`own`
-    /// of them), then the rest.
-    pub names: Vec<String>,
-    /// How many of `names` are of the table's class.
-    pub own_count: usize,
+    /// The names of what is there that are of the table's class: more than
+    /// one, and it is one of them.
+    pub own_names: Vec<String>,
+    /// How many names what is there has. With more than one, they are
+    /// [`Response::functions`]'s, by `target`.
+    pub name_count: usize,
 }
 
 /// What isn't known of an image with no debug information.
@@ -117,13 +134,19 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         tables.retain(|t| has(&t.name) || t.aliases.iter().any(has));
     }
     let shown = |rva: u64| Address(program.image.shown_address(rva));
-    let slot = |(index, s): (usize, turbonop_program::vtables::Slot)| Slot {
-        index,
-        offset: s.offset,
-        target: (s.target != 0).then(|| shown(s.target)),
-        name: s.name().map(str::to_string),
-        names: s.names,
-        own_count: s.own,
+    let mut functions: BTreeMap<u64, Arc<[String]>> = BTreeMap::new();
+    let mut slot = |(index, s): (usize, turbonop_program::vtables::Slot)| {
+        if s.names.len() > 1 {
+            functions.entry(s.target).or_insert_with(|| s.names.clone());
+        }
+        Slot {
+            index,
+            offset: s.offset,
+            target: (s.target != 0).then(|| shown(s.target)),
+            name: s.name().map(str::to_string),
+            own_names: s.own.to_vec(),
+            name_count: s.names.len(),
+        }
     };
     let table_count = tables.len();
     let tables = tables
@@ -144,7 +167,14 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 align: o.align,
                 drops: o.drops,
             }),
-            slots: t.slots.into_iter().enumerate().map(slot).collect(),
+            slots: t.slots.into_iter().enumerate().map(&mut slot).collect(),
+        })
+        .collect();
+    let functions = functions
+        .into_iter()
+        .map(|(target, names)| Function {
+            address: shown(target),
+            names: names.to_vec(),
         })
         .collect();
     let mut notes = managed::with(crate::session::notes(&opened), &program, managed::VTABLES);
@@ -152,6 +182,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     Ok(Response {
         table_count,
         tables,
+        functions,
         notes,
     })
 }

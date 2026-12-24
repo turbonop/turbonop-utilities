@@ -1930,3 +1930,12 @@ fn recommend_wasm_exceptions() {
     let v = recommend_wasm("sample-dwarf.wasm", None);
     assert!(v["exceptions"].is_null(), "{v}");
 }
+
+/// An ARM64EC object's code is ARM64's, and has its references.
+#[test]
+fn an_arm64ec_objects_references() {
+    let object =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/coff/model/msvc-arm64ec.obj");
+    let text = ok(&["recommend"], &object);
+    assert!(text.contains("Shape::Shape() (3 copies)"), "{text}");
+}

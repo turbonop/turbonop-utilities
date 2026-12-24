@@ -136,14 +136,14 @@ fn slot(offset: u64, word: &Word, at: &At<'_>, class: &str) -> Slot {
             let (names, own) = at.names(*target, class);
             (*target, names, own)
         }
-        Word::Import(name) => (0, vec![name.clone()], 0),
+        Word::Import(name) => (0, [name.clone()].into(), [].into()),
         // (The table of a trait above this one.)
         Word::Address(a) => {
             let table = |name: &&String| class_of(name).is_some();
             let names = at.symbols(*a).map(|s| &s.name).find(table);
-            (*a, names.into_iter().cloned().collect(), 0)
+            (*a, names.into_iter().cloned().collect(), [].into())
         }
-        Word::Value(_) => (0, Vec::new(), 0),
+        Word::Value(_) => (0, [].into(), [].into()),
     };
     Slot {
         offset,

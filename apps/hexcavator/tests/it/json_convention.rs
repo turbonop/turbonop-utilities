@@ -135,6 +135,12 @@ impl Members {
                 }
             }
             Value::Object(members) => {
+                let text = |name| members.get(name).and_then(Value::as_str);
+                if let (Some(path), Some(error)) = (text("path"), text("error"))
+                    && error.contains(path)
+                {
+                    wrong.insert(format!("an error repeats its path ({question})"));
+                }
                 for (name, x) in members {
                     if let Some(why) = misnamed(name).or_else(|| misshapen(name, x)) {
                         wrong.insert(format!("{name}: {why} ({question})"));

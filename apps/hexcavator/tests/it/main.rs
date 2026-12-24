@@ -4,6 +4,7 @@
 use turbonop_global_alloc as _;
 
 mod at;
+mod coherence;
 mod common;
 mod completions;
 

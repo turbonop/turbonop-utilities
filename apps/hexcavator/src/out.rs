@@ -165,7 +165,7 @@ pub fn answers<T: serde::Serialize>(
                 failed = true;
                 Answered::Failed {
                     path: image.into(),
-                    error: e.to_string(),
+                    error: e.of(Path::new(image)),
                 }
             }
         });

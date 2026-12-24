@@ -1705,7 +1705,7 @@ def data_checks(exe, shot):
     for name in ["padded", "bits", "color", "ratio", "text", "numbers", "either"]:
         assert f'<span class="label" title="{name}">{name}</span>' in dom, name
     assert "Green (2)" in dom, "an enumerator"
-    assert dom.count('class="hrow"') == (data["size"] + 15) // 16, "a line per 16 bytes"
+    assert dom.count('class="hrow"') == (data["vm"] + 15) // 16, "a line per 16 bytes"
     assert 'class="b ptr' in dom, "the pointer's bytes"
     assert 'class="target"' in dom and "hello" in dom, "the pointer's target"
     # A pointer's target opens it.
@@ -1725,7 +1725,7 @@ def data_checks(exe, shot):
     var r = {}, n = 1 << 22, kids = [];
     for (var i = 0; i < 6000; i++) kids.push({ name: '[' + i + ']', kind: 'struct', type: 'Pair', offset: i * 8, size: 8, text: '', children: [
       { name: 'first', kind: 'integer', type: 'int', offset: i * 8, size: 4, text: 'value_' + i }, { name: 'second', kind: 'integer', type: 'int', offset: i * 8 + 4, size: 4, text: '7' }] });
-    var d = { name: 'g_long', kind: 'data', address: '0x140001000', section: '.data', size: 2 * n, fileSize: 2 * n, read: n, bytes: '00010203'.repeat(n / 4 - 1) + 'cafebabe', pointers: [], value: { name: '', type: 'Pair[]', kind: 'array', offset: 0, size: n, text: '', children: kids } };
+    var d = { name: 'g_long', kind: 'data', address: '0x140001000', section: '.data', vm: 2 * n, file: 2 * n, read: n, bytes: '00010203'.repeat(n / 4 - 1) + 'cafebabe', pointers: [], decoded: { name: '', type: 'Pair[]', kind: 'array', offset: 0, size: n, text: '', children: kids } };
     window.dispatchEvent(new MessageEvent('message', { data: { kind: 'data', file: 'a.exe', data: d } })); await wait();
     var tree = document.querySelector('.vtree'), hex = document.querySelector('.hex');
     r.rows = [tree.getAttribute('aria-rowcount'), hex.getAttribute('aria-rowcount')]; r.drawn = [rowsOf(tree).length, rowsOf(hex).length];

@@ -454,7 +454,8 @@ of each there:
 
     python test\harness.py <hexcavator.exe> <image> <base image> [shots]
 
-`test/integration/run.ps1 <hexcavator.exe>` runs a smoke test in a separate VS
-Code (its own settings and extensions): the extension activates, its
-commands exist, and the sidebar, a report, a tool's output, and a
-why-chain open.
+`test/integration/run.js <VS Code's executable> <hexcavator>` runs the
+extension in a VS Code of its own (its own settings and extensions): it
+activates, its commands exist, and every kind of page, of a program in each
+format, draws what `hexcavator` says with no script's error. It opens a
+window; `xvfb-run -a` gives it a screen of its own on Linux, as CI does.

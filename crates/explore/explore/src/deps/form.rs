@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize, Serializer};
 use turbonop_deps::order::{Searched, Step};
-use turbonop_deps::process::{Process, Protection, Reason, Requirement, Ways};
+use turbonop_deps::process::{Place, Process, Protection, Reason, Requirement, Ways};
 use turbonop_deps::run_time::{Call, Known, Of};
 use turbonop_deps::{
     Built, Dep, Facts, Graph, Import, ImportStatus, Need, RunTime, Severity, Status,
@@ -228,6 +228,9 @@ pub(super) struct SearchedForm<'g> {
 #[serde(rename_all = "camelCase", bound(deserialize = "'de: 'g"))]
 pub(super) struct ProcessForm<'g> {
     pub program: bool,
+    /// (Graphs saved before there was one are all a process's.)
+    #[serde(borrow, default = "of_process")]
+    pub place: Cow<'g, str>,
     pub startup: Vec<usize>,
     pub unread: Vec<usize>,
     pub unfollowed: Vec<usize>,
@@ -537,9 +540,14 @@ fn searched(s: &Searched) -> SearchedForm<'_> {
     }
 }
 
+fn of_process<'g>() -> Cow<'g, str> {
+    Place::Process.name().into()
+}
+
 fn process<'g>(g: &'g Graph, ways: &Ways) -> ProcessForm<'g> {
     let Process {
         program,
+        place,
         startup,
         unread,
         unfollowed,
@@ -548,6 +556,7 @@ fn process<'g>(g: &'g Graph, ways: &Ways) -> ProcessForm<'g> {
     } = &g.process;
     ProcessForm {
         program: *program,
+        place: place.name().into(),
         startup: startup.clone(),
         unread: unread.clone(),
         unfollowed: unfollowed.clone(),

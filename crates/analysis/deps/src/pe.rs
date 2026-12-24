@@ -19,6 +19,13 @@
 //!    current one, `PATH`'s; or, for a module linked with
 //!    `/DEPENDENTLOADFLAG`, those its flags name.
 //!
+//! The kernel's search, for a driver (a native image that isn't a program of
+//! `ntdll.dll`'s) or a library of drivers: an API set's host; a module of that
+//! name loaded already; `System32\drivers`; `System32`. Seen of the 229
+//! drivers running on a Windows 11 system, whose every import is in one of
+//! those two directories; and Microsoft's documentation has drivers'
+//! libraries in the first.
+//!
 //! A name without an extension gets `.dll`; one that ends in a period loses
 //! it. A DLL for another machine is passed over, and the search goes on; a
 //! file that isn't an image ends it. A delay-loaded DLL is found the same
@@ -34,10 +41,12 @@ use turbonop_pe_image::apiset::{ApiSetSchema, is_api_set_name};
 use turbonop_pe_image::extras::{COMIMAGE_FLAGS_32BITREQUIRED, COMIMAGE_FLAGS_ILONLY};
 use turbonop_pe_image::imports::ImportName;
 use turbonop_pe_image::load_config::field;
+use turbonop_pe_image::subsystem;
 
 use crate::assemblies::{self, Lookup, Store};
 use crate::manifest::{self, Assembly, Manifest, Redirect};
 use crate::order::{Searched, Step, Taken};
+use crate::process::Place;
 use crate::search::{Arch, Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
 
@@ -124,6 +133,10 @@ pub(crate) struct State {
     pub(crate) other_system: Option<&'static str>,
     /// Whether that is the system directory.
     in_system: bool,
+    /// Whether the program's manifest is a control panel item's.
+    item: bool,
+    /// Where the image's code runs.
+    pub(crate) place: Place,
     apiset: Option<ApiSetSchema>,
     /// `WinSxS`, once listed.
     store: Option<Store>,
@@ -240,6 +253,11 @@ impl State {
             directory: directory_of(program),
             ..State::default()
         };
+        s.place = place_of(root);
+        if s.place != Place::Process {
+            s.read_kernel(ctx);
+            return s;
+        }
         if let Some(root) = &ctx.sysroot {
             s.host = crate::search::host_sysroot(Format::Pe).as_deref() == Some(root.as_path());
             // A 32-bit image's system directory on 64-bit Windows.
@@ -261,21 +279,7 @@ impl State {
                 .is_ok_and(|a| std::fs::canonicalize(&s.directory).is_ok_and(|b| a == b));
             s.system = Some(system);
         }
-        let schema = ctx.options.apiset.clone().or_else(|| {
-            let root = ctx.sysroot.as_ref()?;
-            Some(root.join("System32").join("apisetschema.dll"))
-        });
-        s.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
-        if let (Some(schema), None, Some(root)) = (&mut s.apiset, &ctx.options.apiset, &ctx.sysroot)
-        {
-            // (The registry is this system's, and no other's.)
-            let own = is_running(root);
-            let counts = |guid: &str, file: &str| !own || is_registered(guid, file);
-            for path in schema_extensions(&root.join("System32"), counts) {
-                let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
-                schema.extend(sets.unwrap_or_default());
-            }
-        }
+        s.read_schema(ctx);
         if let (Some(windows), Some(image)) = (
             &ctx.sysroot,
             ctx.search.arch.as_ref().and_then(Arch::pe_machine),
@@ -305,6 +309,42 @@ impl State {
         s
     }
 
+    /// The state of a search for what isn't a process's: there are no
+    /// manifests, known DLLs, nor 32-bit programs' system directory.
+    fn read_kernel(&mut self, ctx: &Ctx<'_>) {
+        let Some(root) = &ctx.sysroot else { return };
+        self.system = Some(root.join("System32"));
+        if self.place == Place::Firmware {
+            return;
+        }
+        self.read_schema(ctx);
+        let image = ctx.search.arch.as_ref().and_then(Arch::pe_machine);
+        // (No kernel loads another processor's.)
+        self.other_system = system_machine(root)
+            .filter(|&machine| image.is_some_and(|image| image != machine))
+            .map(Machine::short_name);
+    }
+
+    /// The API set schema, and the extensions of it that count.
+    fn read_schema(&mut self, ctx: &Ctx<'_>) {
+        let schema = ctx.options.apiset.clone().or_else(|| {
+            let root = ctx.sysroot.as_ref()?;
+            Some(root.join("System32").join("apisetschema.dll"))
+        });
+        self.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
+        if let (Some(schema), None, Some(root)) =
+            (&mut self.apiset, &ctx.options.apiset, &ctx.sysroot)
+        {
+            // (The registry is this system's, and no other's.)
+            let own = is_running(root);
+            let counts = |guid: &str, file: &str| !own || is_registered(guid, file);
+            for path in schema_extensions(&root.join("System32"), counts) {
+                let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
+                schema.extend(sets.unwrap_or_default());
+            }
+        }
+    }
+
     fn read_program(&mut self, ctx: &mut Ctx<'_>, path: &Path) {
         let map = turbonop_mmap::Mmap::open_named(path).ok();
         let Some(pe) = map.as_ref().and_then(|m| ImageFile::parse(m).ok()) else {
@@ -316,8 +356,17 @@ impl State {
             }
             return;
         };
-        // (A DLL alone: whose program isn't known.)
+        // (A DLL alone: whose program isn't known. But a control panel item
+        // has its manifest for the program that opens it.)
         if pe.is_dll() {
+            const CONTROL_PANEL_MANIFEST: u16 = 123;
+            let is_item = path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("cpl"));
+            if is_item && let Some(data) = manifest_resource(&pe, Some(CONTROL_PANEL_MANIFEST)) {
+                self.program = self.context(ctx, &manifest::parse(data), &directory_of(path));
+                self.item = true;
+            }
             return;
         }
         let beside = |suffix: &str| {
@@ -389,6 +438,42 @@ impl State {
             out.assemblies.push((wanted, status));
         }
         out
+    }
+}
+
+/// Where the code of the image at `path` runs: by its subsystem, and, of a
+/// native one, by whether it is a program (`smss.exe`: of `ntdll.dll`'s) or
+/// the kernel's.
+fn place_of(path: &Path) -> Place {
+    let map = turbonop_mmap::Mmap::open_named(path).ok();
+    let Some(pe) = map.as_ref().and_then(|m| ImageFile::parse(m).ok()) else {
+        return Place::Process;
+    };
+    match pe.optional_header().subsystem() {
+        subsystem::NATIVE => {}
+        subsystem::EFI_APPLICATION
+        | subsystem::EFI_BOOT_SERVICE_DRIVER
+        | subsystem::EFI_RUNTIME_DRIVER
+        | subsystem::EFI_ROM
+        | subsystem::WINDOWS_BOOT_APPLICATION => return Place::Firmware,
+        _ => return Place::Process,
+    }
+    let is_driver = |name: &str| {
+        let extension = Path::new(name).extension();
+        extension.is_some_and(|e| e.eq_ignore_ascii_case("sys"))
+    };
+    let mut kernel = path.to_str().is_some_and(is_driver);
+    for dll in pe.imports().take(MAX_IMPORTS) {
+        let name = lossy(dll.name).to_lowercase();
+        if name == "ntdll.dll" {
+            return Place::Process;
+        }
+        kernel |= is_driver(&name) || matches!(name.as_str(), "ntoskrnl.exe" | "hal.dll");
+    }
+    if kernel {
+        Place::Kernel
+    } else {
+        Place::Process
     }
 }
 
@@ -550,7 +635,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
             ctx.pe = state;
             own
         }
-        _ if m == 0 && !is_dll => ctx.pe.program.clone(),
+        _ if m == 0 && (!is_dll || ctx.pe.item) => ctx.pe.program.clone(),
         _ => Context::default(),
     };
     let mut out: Vec<Wanted> = own
@@ -684,7 +769,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             None => {}
         }
     }
-    let file = file_name(name);
+    let file = file_named(ctx, name);
     let lower = file.replace('/', "\\").to_lowercase();
     // An assembly's file: that one, or none.
     let contexts = [
@@ -708,7 +793,7 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     let mut attempt = Attempt::default();
     // (They are all it would look in: not without a system root.)
     let mut searched = true;
-    for taken in ctx.steps(&own_steps(&own)) {
+    for taken in ctx.steps(&own_steps(ctx.pe.place, &own)) {
         let step = match taken {
             Taken::Own(step) => step,
             Taken::Directory(directory) => {
@@ -757,6 +842,16 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             }
         }
     }
+    // (Neither documented nor seen: every driver of a Windows 11 system finds
+    // its libraries in those two directories.)
+    if ctx.pe.place == Place::Kernel
+        && let Some(path) = ctx.graph.modules[loader].status.path()
+        && ctx.search.in_dir(&directory_of(path), &file).is_file()
+    {
+        return Resolved::Other(Status::Unknown {
+            why: "it is beside the driver, and whether Windows looks there isn't known".into(),
+        });
+    }
     attempt.end(searched)
 }
 
@@ -804,9 +899,12 @@ fn by_path(ctx: &mut Ctx<'_>, name: &str) -> Resolved {
 }
 
 /// The steps of a search in `directories`: what comes before any, then
-/// theirs, each once.
-fn own_steps(directories: &[Directory]) -> Vec<Step> {
-    let mut out = vec![Step::Assemblies, Step::Loaded, Step::KnownDlls];
+/// theirs, each once, for code that runs in `place`.
+fn own_steps(place: Place, directories: &[Directory]) -> Vec<Step> {
+    let mut out = match place {
+        Place::Process => vec![Step::Assemblies, Step::Loaded, Step::KnownDlls],
+        Place::Kernel | Place::Firmware => vec![Step::Loaded],
+    };
     for (step, ..) in directories {
         if !out.contains(step) {
             out.push(*step);
@@ -818,7 +916,7 @@ fn own_steps(directories: &[Directory]) -> Vec<Step> {
 /// Where the program's imports are looked for.
 pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
     let own = directories(ctx, 0, DepKind::Import);
-    let steps = ctx.steps(&own_steps(&own)).into_iter();
+    let steps = ctx.steps(&own_steps(ctx.pe.place, &own)).into_iter();
     steps
         .map(|taken| match taken {
             Taken::Directory(directory) => Searched {
@@ -849,6 +947,22 @@ pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
         .collect()
 }
 
+/// The file a module's `name` is: to the kernel, without an extension (as
+/// forwarders have it), one of that name loaded already, or its own.
+fn file_named(ctx: &Ctx<'_>, name: &str) -> String {
+    if ctx.pe.place != Place::Kernel || name.contains('.') || is_api_set_name(name) {
+        return file_name(name);
+    }
+    let lower = name.to_lowercase();
+    let loaded = ["exe", "dll", "sys"].map(|e| format!("{lower}.{e}"));
+    let loaded = loaded.into_iter().find(|n| ctx.pe.names.contains_key(n));
+    loaded.unwrap_or_else(|| match lower.as_str() {
+        "ntoskrnl" => "ntoskrnl.exe".into(),
+        "hal" => "hal.dll".into(),
+        _ => format!("{name}.sys"),
+    })
+}
+
 /// The file a DLL's `name` is: with `.dll`, if it has no extension; without
 /// a last period.
 fn file_name(name: &str) -> String {
@@ -860,7 +974,7 @@ fn file_name(name: &str) -> String {
     }
 }
 
-/// An API set's `host`: the system directory's.
+/// An API set's `host`: the system directory's (or the drivers', for one).
 fn api_set_host(ctx: &mut Ctx<'_>, host: &str) -> Resolved {
     let system = ctx.pe.system.clone().filter(|_| is_relative_name(host));
     let how = if KNOWN_DLLS.contains(&host.to_lowercase().as_str()) {
@@ -871,8 +985,14 @@ fn api_set_host(ctx: &mut Ctx<'_>, host: &str) -> Resolved {
     let Some(system) = system else {
         return Resolved::Other(Status::Unsearched);
     };
-    let path = ctx.search.in_dir(&system, host);
     let mut attempt = Attempt::default();
+    if ctx.pe.place == Place::Kernel {
+        let path = ctx.search.in_dir(&system.join("drivers"), host);
+        if let Some(found) = attempt.open(ctx, path, Found::DriversDir) {
+            return found;
+        }
+    }
+    let path = ctx.search.in_dir(&system, host);
     let found = attempt.open(ctx, path, how);
     found.unwrap_or_else(|| attempt.end(true))
 }
@@ -885,6 +1005,16 @@ type Directory = (Step, Option<PathBuf>, Found);
 fn directories(ctx: &Ctx<'_>, loader: usize, kind: DepKind) -> Vec<Directory> {
     let mut dirs = Vec::new();
     let system = ctx.pe.system.clone();
+    if ctx.pe.place != Place::Process {
+        if ctx.pe.place == Place::Kernel {
+            let drivers = system.as_ref().map(|s| s.join("drivers"));
+            dirs.push((Step::Drivers, drivers, Found::DriversDir));
+            dirs.push((Step::System, system, Found::SystemDir));
+        }
+        let given = ctx.options.dirs.iter();
+        dirs.extend(given.map(|d| (Step::Given, Some(d.clone()), Found::SearchDir)));
+        return dirs;
+    }
     if matches!(kind, DepKind::Import | DepKind::RunTime)
         && let Some(local) = &ctx.pe.local
     {
@@ -1175,7 +1305,7 @@ pub(crate) fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind
             ordinal,
             ..import.clone()
         };
-        let dll = file_name(dll);
+        let dll = file_named(ctx, dll);
         let known = ctx.graph.modules[at].deps.iter().position(|d| {
             matches!(d.kind, DepKind::Forwarder | DepKind::DelayForwarder)
                 && d.name.eq_ignore_ascii_case(&dll)

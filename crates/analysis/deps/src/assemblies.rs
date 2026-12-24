@@ -346,8 +346,8 @@ fn redirected(redirects: &[Redirect], wanted: &Assembly, version: Version) -> Ve
         .unwrap_or(version)
 }
 
-/// The type of the assemblies that a program can ask for: it, and theirs
-/// that are found, have to say so.
+/// The type of the assemblies in `WinSxS` that a program can ask for. (Private
+/// ones have any, or none: the one that is asked for.)
 pub(crate) const KIND: &str = "win32";
 
 /// The most of a manifest file read (as much as is parsed).
@@ -405,9 +405,6 @@ pub(crate) fn find(
     directory: &Path,
     redirects: &[Redirect],
 ) -> Lookup {
-    if wanted.kind != KIND {
-        return Lookup::Missing;
-    }
     let mut wanted = wanted.clone();
     if let Some(v) = manifest::version(&wanted.version) {
         let [a, b, c, d] = redirected(redirects, &wanted, v);
@@ -418,7 +415,8 @@ pub(crate) fn find(
         wanted.arch = arch.to_string();
     }
     let arch = wanted.arch.clone();
-    match store.map(|s| s.find(&wanted, &arch)) {
+    let installed = store.filter(|_| wanted.kind == KIND);
+    match installed.map(|s| s.find(&wanted, &arch)) {
         None | Some(Lookup::Missing) => {}
         Some(other) => return other,
     }
@@ -470,7 +468,7 @@ fn private_languages(wanted: &Assembly, directory: &Path, store: Option<&Store>)
 fn is_same(wanted: &Assembly, identity: &Assembly, store: Option<&Store>) -> bool {
     let both = |arch: &str| matches!(arch, "amd64" | "arm64");
     let either = store.is_some_and(|s| s.arm64) && both(&wanted.arch) && both(&identity.arch);
-    identity.kind == KIND
+    identity.kind == wanted.kind
         && identity.name.eq_ignore_ascii_case(&wanted.name)
         && manifest::version(&identity.version)
             .is_some_and(|v| Some(v) == manifest::version(&wanted.version))

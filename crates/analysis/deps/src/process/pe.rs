@@ -6,7 +6,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::dll_characteristics as dc;
 use turbonop_pe_image::load_config::guard_flags;
 
-use super::{Judge, Protection, Requirement, Verdict, lacks, prevents};
+use super::{Judge, Place, Protection, Requirement, Verdict, lacks, prevents};
 use crate::search::Arch;
 use crate::{Loaded, Severity};
 
@@ -69,6 +69,12 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
             j.name(0)
         );
         j.problem(Severity::Error, 0, message);
+    }
+    // (What a process has is neither's; and what they have, by other marks,
+    // isn't looked at.)
+    if j.process.place != Place::Process {
+        j.process.program = true;
+        return;
     }
     let mut marks: Vec<(usize, Marks)> = j
         .process

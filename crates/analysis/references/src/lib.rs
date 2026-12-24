@@ -1,7 +1,8 @@
 //! What a program's functions and data refer to: the graph of its
 //! references, of any format ([`xref`]), and what is found from it:
 //! functions with the same code ([`fingerprint`]), exception handling's
-//! cost, what runs at startup, and what can panic.
+//! cost, what runs at startup, what can panic, and the libraries loaded by
+//! name as it runs ([`loads`]).
 
 // (A program's functions and data are numbered in 32 bits: each has a
 // symbol, or bytes, of its own in a file.)
@@ -13,6 +14,7 @@ use turbonop_global_alloc as _;
 pub mod compiled;
 pub mod exceptions;
 pub mod fingerprint;
+pub mod loads;
 pub mod panics;
 pub mod startup;
 pub mod wasm_fingerprint;

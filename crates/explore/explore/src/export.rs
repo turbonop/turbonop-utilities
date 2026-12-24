@@ -132,6 +132,7 @@ pub fn write<W: Write + Seek>(
     session.check()?;
     let unread = Error::unread(&opened);
     let modules = program.debug.compilands().map_err(unread)?;
+    let modules = turbonop_program_model::libraries::with_libraries(modules, program.model()?);
     let lines = program.source_lines()?;
     // (Where nothing records what was inlined there is no such table, rather
     // than an empty one.)

@@ -170,7 +170,12 @@ fn present(out: &mut String, s: &Present, found: &Response) {
         part(" (", &p.group_description, ")")
     );
     if let Some(c) = &p.compiland {
-        let _ = writeln!(out, "From {c}{}", part(", of ", &p.library, ""));
+        let sure = match p.library_known {
+            Some("likely") => " (likely)",
+            Some("notKnown") => " (its library isn't known)",
+            _ => "",
+        };
+        let _ = writeln!(out, "From {c}{}{sure}", part(", of ", &p.library, ""));
     }
     if let Some(at) = &s.source {
         let _ = writeln!(out, "Defined at {}:{}", at.file, at.line);

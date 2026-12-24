@@ -12,6 +12,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_image::ImageView as _;
+use turbonop_program_model::libraries::{self, with_libraries};
 use turbonop_program_model::symbols::Symbol;
 use turbonop_program_model::{Model, NO_GROUP, Piece, Range, Size, range};
 use turbonop_size::describe;
@@ -116,6 +117,10 @@ pub struct Response {
     pub libraries: Vec<Named>,
     /// How many there are.
     pub library_count: usize,
+    /// How its libraries are known, or why they aren't, if the linker's own
+    /// word isn't what they rest on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub libraries_note: Option<String>,
     /// Its objects, likewise.
     pub objects: Vec<Named>,
     /// How many there are.
@@ -243,6 +248,14 @@ impl Part<'_> {
             Kind::Group => piece.group != NO_GROUP && self.has(piece.group),
             Kind::Object | Kind::Library => self.has_compiland(piece.compiland),
         }
+    }
+
+    /// [`libraries::note`], of its own objects.
+    fn libraries_note(&self, format: turbonop_image::Format) -> Option<String> {
+        let its = (0u32..).zip(&self.model.compilands);
+        let its = its.filter(|(i, _)| self.has_compiland(*i));
+        let known: Vec<libraries::Known> = its.map(|(_, c)| c.library_known).collect();
+        libraries::note(&known, format)
     }
 
     /// The addresses it takes, if it is a section or a group (sorted).
@@ -374,9 +387,19 @@ fn examine(
     session.check()?;
     let format = program.image.format();
     let compilands = program.debug.compilands().unwrap_or_default();
+    let compilands = with_libraries(compilands, model);
     let (mut part, name, also) = match find(model, &compilands, request.name, &kinds, by) {
         Ok(found) => found,
-        Err(missing) => return Ok(Err(missing)),
+        // (A library's name may be right, and which there are not known.)
+        Err(mut missing) => {
+            if kinds.contains(&Kind::Library)
+                && !missing.several
+                && let Some(note) = libraries::note(&model.libraries_known(), format)
+            {
+                missing.message = format!("{} ({note})", missing.message);
+            }
+            return Ok(Err(missing));
+        }
     };
     let place = match request
         .within
@@ -439,6 +462,7 @@ fn examine(
             .map(|(_, g)| Named {
                 name: g.name.clone(),
                 size: g.size,
+                likely: false,
             })
             .collect(),
         Kind::Group => Vec::new(),
@@ -459,6 +483,11 @@ fn examine(
     let mut libraries = by_name(model.totals(|p| {
         (part.kind != Kind::Library && mine(p)).then(|| library(model, p.compiland))?
     }));
+    for l in &mut libraries {
+        l.likely = (0u32..).zip(&model.compilands).any(|(i, c)| {
+            c.library_known == libraries::Known::Sources && library(model, i) == Some(&l.name)
+        });
+    }
     let mut objects = by_name(model.totals(|p| {
         let c = (part.kind != Kind::Object && mine(p)).then(|| compiland(model, p.compiland))?;
         c.filter(|c| !c.is_empty())
@@ -541,6 +570,10 @@ fn examine(
         groups: place(&describe::group, groups),
         libraries,
         library_count,
+        libraries_note: match part.kind {
+            Kind::Section | Kind::Group => None,
+            Kind::Object | Kind::Library => part.libraries_note(format),
+        },
         objects,
         object_count,
         symbols: shown,
@@ -578,6 +611,7 @@ fn by_name(totals: BTreeMap<&str, turbonop_program_model::Totals>) -> Vec<Named>
         .map(|(name, t)| Named {
             name: name.to_string(),
             size: t.size,
+            likely: false,
         })
         .collect();
     all.sort_by_key(|n| Reverse((n.size.file, n.size.vm)));

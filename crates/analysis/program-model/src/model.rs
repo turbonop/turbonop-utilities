@@ -13,6 +13,7 @@ use turbonop_core::Result;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_image::{AnyImage, FileType, ImageView, SectionFlags};
 
+use crate::libraries::Known;
 use crate::pe::Unsupported;
 use crate::range::Range;
 use crate::{Compiland, Library, Model, NO_GROUP, Piece, Section, Size};
@@ -162,8 +163,9 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     sections.sort_by_key(|s| s.addr);
 
     // The compilands as the debug information lists them, and their
-    // libraries as it names them: a Mach-O debug map's archives (its
-    // objects linked directly, and other formats' compilands, in none).
+    // libraries as it names them, where it does (a Mach-O debug map's
+    // archives); the rest aren't known, but for what the image says
+    // ([`crate::libraries`]).
     let mut libraries = vec![Library {
         name: String::new(),
     }];
@@ -173,6 +175,11 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         .compilands()?
         .into_iter()
         .map(|c| {
+            // (An archive a debug map's object came from.)
+            let library_known = match c.library.is_empty() {
+                true => Known::No,
+                false => Known::Linker,
+            };
             let library = *library_index.entry(c.library.clone()).or_insert_with(|| {
                 libraries.push(Library { name: c.library });
                 u32::try_from(libraries.len() - 1).unwrap_or(u32::MAX)
@@ -180,6 +187,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
             Compiland {
                 name: c.name,
                 library,
+                library_known,
             }
         })
         .collect();
@@ -209,14 +217,16 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
         });
     }
     pieces.sort_by_key(|p| (p.range.addr, p.range.len, p.compiland));
-    Ok(Model {
+    let mut model = Model {
         arch: Some(image.arch()),
         sections,
         groups: Vec::new(),
         libraries,
         compilands,
         pieces,
-    })
+    };
+    crate::libraries::from_debug_map(image, &mut model);
+    Ok(model)
 }
 
 #[cfg(test)]

@@ -563,6 +563,7 @@ pub fn build(inputs: &PeInputs) -> Model {
                 compilands.push(Compiland {
                     name: m.name.clone(),
                     library: lib,
+                    library_known: crate::libraries::Known::Linker,
                 });
                 (compilands.len() - 1) as u32
             });

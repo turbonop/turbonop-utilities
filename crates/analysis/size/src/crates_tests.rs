@@ -199,3 +199,54 @@ fn orphans_are_the_traits() {
         assert_eq!(crate_of(name).as_deref(), Some(of), "{name}");
     }
 }
+
+/// A unit's crate: named by it, its root's by another there, a package's by
+/// its sources' directory alone, or not known.
+#[test]
+fn crates_of_units() {
+    let unit = |language: &str, directory: &str, source: &str| CompileOptions {
+        language: language.into(),
+        directory: directory.into(),
+        source: source.into(),
+        ..CompileOptions::default()
+    };
+    let registry = "/home/user/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f";
+    let options = [
+        unit(
+            "Rust",
+            &format!("{registry}/semver-1.0.27"),
+            "src/lib.rs/@/semver.d8e88031eb797ede-cgu.0",
+        ),
+        unit(
+            "Rust",
+            "/home/user/shop",
+            "src/main.rs/@/shop.1d18cbfac55dc99-cgu.0",
+        ),
+        unit("Rust", "/home/user/shop", "src/main.rs/@/7x2k"),
+        unit(
+            "C11",
+            &format!("{registry}/zstd-sys-2.0.16"),
+            "zstd/lib/common.c",
+        ),
+        unit("C11", "/home/user/libfoo/build", "../foo.c"),
+        unit("C11", "", ""),
+    ];
+    let found: Vec<Option<(String, Option<String>, bool)>> = units(&options)
+        .into_iter()
+        .map(|u| u.map(|u| (u.name, u.version, u.named)))
+        .collect();
+    let some = |name: &str, version: Option<&str>, named| {
+        Some((name.to_string(), version.map(str::to_string), named))
+    };
+    assert_eq!(
+        found,
+        [
+            some("semver", Some("1.0.27"), true),
+            some("shop", None, true),
+            some("shop", None, true),
+            some("zstd_sys", Some("2.0.16"), false),
+            None,
+            None,
+        ]
+    );
+}

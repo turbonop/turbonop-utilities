@@ -20,6 +20,7 @@ pub mod elf;
 pub mod rust_names;
 
 mod charging;
+pub mod libraries;
 pub mod macho;
 pub mod objects;
 #[cfg(test)]

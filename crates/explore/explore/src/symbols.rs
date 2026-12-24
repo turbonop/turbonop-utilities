@@ -127,6 +127,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let lines = lines.map_err(unread)?;
     session.check()?;
     let (model, symbols) = program.into_built()?;
+    let modules = turbonop_program_model::libraries::with_libraries(modules, &model);
     let table = SymbolTable::new(&model, &symbols, &modules).with_lines(&lines);
     let out = turbonop_query::run(&parsed, &table).map_err(|e| Error::Request(e.message))?;
     turbonop_program::dispose(table);

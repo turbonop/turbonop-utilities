@@ -628,6 +628,7 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         DebugSource::Pdb(path) => ("PDB", path),
         DebugSource::Dwarf(path) => ("Debug", path),
         DebugSource::Map(path) => ("Map", path),
+        DebugSource::DebugMap(path) => ("Debug map (its objects aren't found)", path),
     };
     let _ = writeln!(out, "{} ({})", files.image.display(), found.arch);
     let _ = writeln!(out, "{what}: {}\n", path.display());
@@ -663,21 +664,30 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         ("Libraries", "Library", &found.libraries),
         ("Compilands", "Compiland", &found.compilands),
     ] {
+        if all.is_empty() {
+            let _ = writeln!(out, "\n{what}: not known");
+        }
         let more = if all.len() > top {
             format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         };
-        let _ = writeln!(out, "\n{what}: {} (by file size{more})", all.len());
-        let _ = writeln!(out, "{:>14} {:>14}  {one}", "File size", "Memory size");
+        if !all.is_empty() {
+            let _ = writeln!(out, "\n{what}: {} (by file size{more})", all.len());
+            let _ = writeln!(out, "{:>14} {:>14}  {one}", "File size", "Memory size");
+        }
         for n in all.iter().take(top) {
             let _ = writeln!(
                 out,
-                "{:>14} {:>14}  {}",
+                "{:>14} {:>14}  {}{}",
                 num(n.size.file),
                 num(n.size.vm),
-                or_unknown(&n.name)
+                or_unknown(&n.name),
+                if n.likely { " (likely)" } else { "" }
             );
+        }
+        if let Some(note) = found.libraries_note.as_ref().filter(|_| one == "Library") {
+            let _ = writeln!(out, "Note: {note}");
         }
     }
 

@@ -187,6 +187,9 @@ fn text(p: &Response) -> String {
         _ => ("Libraries", "Objects"),
     };
     all_named(&mut out, libraries, &p.libraries, p.library_count);
+    if let Some(note) = &p.libraries_note {
+        let _ = writeln!(out, "\nOf its libraries: {note}");
+    }
     all_named(&mut out, objects, &p.objects, p.object_count);
     if !p.builds.is_empty() {
         let _ = writeln!(out, "\nBuilt with:");
@@ -261,7 +264,12 @@ fn all_named(out: &mut String, title: &str, all: &[Named], count: usize) {
     };
     let _ = writeln!(out, "  {:>9} {:>9}  name", "file", "memory");
     for n in all {
-        let _ = writeln!(out, "  {:>9} {:>9}  {}", n.size.file, n.size.vm, n.name);
+        let sure = if n.likely { " (likely)" } else { "" };
+        let _ = writeln!(
+            out,
+            "  {:>9} {:>9}  {}{sure}",
+            n.size.file, n.size.vm, n.name
+        );
     }
     more(out, all.len(), count);
 }

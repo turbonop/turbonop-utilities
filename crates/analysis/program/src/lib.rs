@@ -819,8 +819,12 @@ impl Program<'_> {
         if let Some(m) = self.model.get() {
             return Ok(m);
         }
-        let build =
-            || model::model(&self.image, &self.debug).map_err(Error::format(self.debug_path));
+        let build = || {
+            let mut model = model::model(&self.image, &self.debug)?;
+            turbonop_size::libraries::name_from_units(&mut model, &self.debug);
+            Ok(model)
+        };
+        let build = || build().map_err(Error::format(self.debug_path));
         let m = cache::remember(&self.files(), self.slice, "model", build)?;
         Ok(self.model.get_or_init(|| m))
     }

@@ -504,38 +504,36 @@ fn fallback(labels: &mut Labels, label: Label) -> Label {
 
 /// Relabels `maps`' `libraries` source by `model`'s libraries (each of its
 /// compilands' pieces by the library the compiland is in; a compiland in
-/// none, `[no library]`), the rest of the image keeping the base's
-/// labels: an image's libraries its debug information names (a Mach-O
-/// debug map's archives), as a Unix linker's map names them
-/// ([`crate::unixmap`]).
-pub fn apply_libraries(maps: &mut Maps, model: &Model) {
+/// none, `[no library]`, or in one that isn't known, so), the rest of the
+/// image keeping its labels: an image's libraries as it and its debug
+/// information name them (see `turbonop_program_model::libraries`), as a
+/// Unix linker's map does ([`crate::unixmap`]). `file`: for a WebAssembly
+/// module, whose maps are of its file alone, where in it an address is.
+pub fn apply_libraries(maps: &mut Maps, model: &Model, file: Option<&dyn Fn(u64) -> Option<u64>>) {
     for (source, map) in &mut maps.sources {
         if *source != Source::Libraries {
             continue;
         }
-        let libs: Vec<Label> = model
-            .libraries
-            .iter()
-            .map(|l| {
-                maps.labels.intern(if l.name.is_empty() {
-                    "[no library]"
-                } else {
-                    &l.name
-                })
-            })
+        let libs: Vec<Label> = (0u32..)
+            .take(model.compilands.len())
+            .map(|c| maps.labels.intern(model.library_label(c)))
             .collect();
         let mut m = DualMap::default();
         for p in &model.pieces {
-            let Some(&l) = model
-                .compilands
-                .get(p.compiland as usize)
-                .and_then(|c| libs.get(c.library as usize))
-            else {
-                continue;
-            };
-            m.add_vm(p.range.addr, p.range.end(), l, &maps.base);
+            if let Some(&l) = libs.get(p.compiland as usize) {
+                match file {
+                    None => m.add_vm(p.range.addr, p.range.end(), l, &maps.base),
+                    Some(_) if p.range.zero_fill => 0,
+                    Some(offset) => match offset(p.range.addr) {
+                        Some(at) => m.add_file(at, at.saturating_add(p.range.len), l, &maps.base),
+                        None => 0,
+                    },
+                };
+            }
         }
-        m.fill_from(&maps.base, |l| l);
+        // (What is no compiland's: as the source labels it without them.)
+        let rest = std::mem::take(map);
+        m.fill_from(&rest, |l| l);
         m.vm.compress();
         m.file.compress();
         *map = m;
@@ -955,21 +953,9 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
             Source::CompileUnits | Source::ArMembers | Source::Libraries => {
                 if let Some(model) = inputs.model {
                     let names: Vec<Label> = if source == Source::Libraries {
-                        let libs: Vec<Label> = model
-                            .libraries
-                            .iter()
-                            .map(|l| {
-                                labels.intern(if l.name.is_empty() {
-                                    "[no library]"
-                                } else {
-                                    &l.name
-                                })
-                            })
-                            .collect();
-                        model
-                            .compilands
-                            .iter()
-                            .map(|c| libs[c.library as usize])
+                        (0u32..)
+                            .take(model.compilands.len())
+                            .map(|c| labels.intern(model.library_label(c)))
                             .collect()
                     } else {
                         model

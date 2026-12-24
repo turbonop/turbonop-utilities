@@ -475,7 +475,9 @@ function about(json) {
     add("Section", p.section, { part: p.section, kind: "section" });
     add("COFF group", p.group && p.groupDescription ? `${p.group} (${p.groupDescription})` : p.group, { part: p.group, kind: "group" });
     add("Object", p.compiland, { part: p.compiland, kind: "object" });
-    add("Library", p.library, { part: p.library, kind: "library" });
+    // (Most likely, if its sources say, not the linker; or not known, which isn't "none".)
+    add("Library", p.library && p.libraryKnown === "likely" ? `${p.library} (likely)` : p.library, { part: p.library, kind: "library" });
+    add("Library", p.compiland && !p.library && p.libraryKnown === "notKnown" ? "not known (its linker's map would say)" : "");
     add("Source", json.source && `${json.source.file}:${json.source.line}`, json.source);
     add("Folded into", json.foldedInto, { about: json.foldedInto });
   }
@@ -539,7 +541,7 @@ function part(json) {
     { label: "Has a symbol", value: share(json.named, json.size.vm) },
   ];
   const kinds = KIND_NAMES;
-  const notes = [json.note, within ? `Only what of this ${kinds[json.kind]} is in ${within.name}.` : "", isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
+  const notes = [json.note, within ? `Only what of this ${kinds[json.kind]} is in ${within.name}.` : "", isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`, json.librariesNote ? `Of its libraries: ${json.librariesNote}.` : ""].filter(Boolean);
   const sizes = [sizeColumn("file", "File"), sizeColumn("vm", "Memory")];
   const isPlace = (kind) => kind === "section" || kind === "group";
   // (Of an object or library and a section or group: that share, by itself.)
@@ -550,6 +552,7 @@ function part(json) {
     columns: [
       ...sizes,
       textColumn("name", "Name", { link: (r) => ({ part: r.name, kind }) }),
+      ...(rows.some((r) => r.likely) ? [textColumn("likely", "How sure", { text: (r) => (r.likely ? "likely" : "certain") })] : []),
       ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : []),
       ...shares(kind),
     ],

@@ -89,6 +89,7 @@ pub fn table(
 ) -> Result<Noted<Table>, Error> {
     session.check()?;
     let path = images.image.image;
+    let given = !sources.is_empty();
     let sources = if sources.is_empty() {
         let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
         // (Objects are read as PE images are.)
@@ -109,6 +110,7 @@ pub fn table(
     };
     let rows_of = |first: &Files<'_>, more: &[PathBuf]| -> Result<Build, Error> {
         let mut reader = Reader::new(session, images);
+        reader.of_libraries = given;
         let mut build = Build::default();
         for files in std::iter::once(*first).chain(more.iter().map(|p| Files::of(p))) {
             let maps = customized(reader.maps(&files, &sources)?, &sources);

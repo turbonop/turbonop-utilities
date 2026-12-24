@@ -28,6 +28,7 @@ pub mod frames;
 pub mod index;
 pub mod inferred;
 pub mod lcid;
+pub mod libraries;
 pub mod lookup;
 pub mod map;
 pub mod members;
@@ -227,6 +228,8 @@ pub struct Compiland {
     /// Its name, normally its object's path; empty if unknown.
     pub name: String,
     pub library: u32,
+    /// How that is known (or, that nothing says it).
+    pub library_known: libraries::Known,
 }
 
 /// No group: a piece in a section with no group covering it.
@@ -328,10 +331,12 @@ mod tests {
                 Compiland {
                     name: "a.obj".into(),
                     library: 0,
+                    library_known: libraries::Known::Linker,
                 },
                 Compiland {
                     name: "b.obj".into(),
                     library: 0,
+                    library_known: libraries::Known::Linker,
                 },
             ],
             pieces: vec![

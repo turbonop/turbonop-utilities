@@ -104,14 +104,13 @@ pub(crate) fn scan(
             use turbonop_riscv::Register;
             // (ra, t0 to t6, a0 to a7.)
             let clobbered = |r: Register| matches!(r, Register::X(1 | 5..=7 | 10..=17 | 28..=31));
-            sweep(
-                &isa,
-                code,
-                address,
-                &options(mask, memory, &clobbered, &[], &[], &[], &[]),
-                out,
-                parts,
-            )
+            // (gp, where the program's linker relaxed addresses to it.)
+            let gp = mode.global_pointer.map(|gp| [(Register::X(3), gp)]);
+            let pinned = gp.as_ref().map_or(&[][..], |g| &g[..]);
+            let bases = [Register::X(3)];
+            let bases = if gp.is_some() { &bases[..] } else { &[] };
+            let o = options(mask, memory, &clobbered, &[], pinned, bases, bases);
+            sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::LoongArch(isa) => {
             use turbonop_loongarch::Register;
@@ -135,7 +134,9 @@ pub(crate) fn scan(
             // global entry computes the TOC pointer from it.)
             let initial = [(Register::R(12), address)];
             let bases = [Register::R(2)];
-            let o = options(mask, memory, &clobbered, &initial, &[], &bases, &bases);
+            let toc = mode.global_pointer.map(|toc| [(Register::R(2), toc)]);
+            let pinned = toc.as_ref().map_or(&[][..], |t| &t[..]);
+            let o = options(mask, memory, &clobbered, &initial, pinned, &bases, &bases);
             sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::Mips(isa) => {
@@ -146,7 +147,7 @@ pub(crate) fn scan(
             // computes $gp from it; $gp is the image's, however it's set,
             // and a base.)
             let initial = [(Register::Gpr(25), address)];
-            let gp = mode.mips_gp.map(|gp| [(Register::Gpr(28), gp)]);
+            let gp = mode.global_pointer.map(|gp| [(Register::Gpr(28), gp)]);
             let pinned = gp.as_ref().map_or(&[][..], |g| &g[..]);
             let gp_register = [Register::Gpr(28)];
             let o = options(

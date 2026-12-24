@@ -35,8 +35,8 @@ TARGETS = [
     ("mips", "mips-linux-gnu", PIC, ["-mips32r2"]),
     ("mipsel-fixed", "mipsel-linux-gnu", FIXED, ["-mips32r2"]),
     ("mips64el", "mips64el-linux-gnuabi64", PIC, ["-mips64r2"]),
-    ("ppc", "powerpc-linux-gnu", PIC, []),
-    ("ppc-fixed", "powerpc-linux-gnu", FIXED, []),
+    ("ppc", "powerpc-linux-musl", PIC, []),
+    ("ppc-fixed", "powerpc-linux-musl", FIXED, []),
     ("ppc64", "powerpc64-linux-musl", PIC, []),
     ("ppc64le", "powerpc64le-linux-gnu", PIC, []),
     ("ppc64le-p10", "powerpc64le-linux-gnu", PIC, ["-mcpu=pwr10"]),
@@ -53,8 +53,7 @@ int elsewhere = 1;
 
 
 def main(work):
-    shutil.rmtree(OUT, ignore_errors=True)
-    os.makedirs(OUT)
+    os.makedirs(OUT, exist_ok=True)
 
     def tool(name, *args):
         subprocess.run([os.path.join(BIN, name) if BIN else name, *args], check=True, cwd=work)

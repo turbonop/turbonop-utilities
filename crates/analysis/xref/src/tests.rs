@@ -515,6 +515,51 @@ fn riscv_calls_clobber_arguments() {
     );
 }
 
+/// What a program's linker relaxed to `gp`, whose value the image says; and
+/// 64-bit PowerPC's `r2`, in a function that doesn't set it up.
+#[test]
+fn from_the_global_pointer() {
+    let run = |arch, big, words: &[u32]| {
+        let bytes = |w: &u32| {
+            if big {
+                w.to_be_bytes()
+            } else {
+                w.to_le_bytes()
+            }
+        };
+        let code: Vec<u8> = words.iter().flat_map(bytes).collect();
+        let mode = Mode {
+            global_pointer: Some(0x3_0000),
+            ..Mode::endian(big)
+        };
+        let mut out = Vec::new();
+        assert!(crate::scan_with(arch, mode, &code, 0x1000, None, 0, &Memory::NONE, &mut out) > 0);
+        let refs = out.iter().map(|r| (r.from, r.to, r.via));
+        refs.collect::<Vec<_>>()
+    };
+    let words = [
+        0xff01_8513, // 1000: addi a0, gp, -16
+        0x0081_a583, // 1004: lw a1, 8(gp)
+        0x0000_8067, // 1008: ret
+    ];
+    assert_eq!(
+        run(Arch::RiscV64, false, &words),
+        [
+            (0x1000, 0x2_fff0, Via::AddressOf),
+            (0x1004, 0x3_0008, Via::Address)
+        ]
+    );
+    let words = [
+        0x3d42_ffff, // 1000: addis r10, r2, -1
+        0x808a_0010, // 1004: lwz r4, 16(r10)
+        0x4e80_0020, // 1008: blr
+    ];
+    assert_eq!(
+        run(Arch::PowerPc64, true, &words),
+        [(0x1004, 0x2_0010, Via::Address)]
+    );
+}
+
 /// The generic sweep: an object's address one instruction names (`lea`):
 /// its fields' accesses are the object's, its address's reference the
 /// one; past a return, a register holds nothing known (a funclet's code

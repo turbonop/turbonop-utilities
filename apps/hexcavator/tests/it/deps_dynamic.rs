@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::deps::{hexcavator, id, testdata};
 
-const PROGRAMS: [(&str, &str, &str); 10] = [
+const PROGRAMS: [(&str, &str, &str); 16] = [
     ("x64.exe", "", ".dll"),
     ("x64-debug.exe", "", ".dll"),
     ("arm64.exe", "", ".dll"),
@@ -14,6 +14,12 @@ const PROGRAMS: [(&str, &str, &str); 10] = [
     ("thumb.elf", "lib", ".so"),
     ("x64.elf", "lib", ".so"),
     ("riscv64.elf", "lib", ".so"),
+    ("loongarch64.elf", "lib", ".so"),
+    ("mips.elf", "lib", ".so"),
+    ("mips64el.elf", "lib", ".so"),
+    ("ppc.elf", "lib", ".so"),
+    ("ppc64.elf", "lib", ".so"),
+    ("ppc64le.elf", "lib", ".so"),
     ("arm64.macho", "@rpath/lib", ".dylib"),
     ("wasm32.wasm", "lib", ".wasm"),
 ];
@@ -76,11 +82,9 @@ fn every_platform() {
         let m = &g["modules"][id(&d["module"])];
         // (The libraries of PE and ELF are x64's; there is no WebAssembly.)
         let found = match file {
-            "arm64.exe" | "arm.exe" | "riscv64.elf" | "arm.elf" | "thumb.elf" => {
-                "wrong-architecture"
-            }
+            "x64.exe" | "x64-debug.exe" | "x64.elf" | "arm64.macho" => "found",
             "wasm32.wasm" => "missing",
-            _ => "found",
+            _ => "wrong-architecture",
         };
         assert_eq!(
             (&m["status"], &m["need"]),

@@ -328,16 +328,6 @@ impl Builder {
             .or_else(|| node_starting_at(&self.nodes, *self.forwards.get(&address)?))
     }
 
-    /// The code node whose ELFv2 local entry point `address` may be: one
-    /// starting 4, 8, 16, 32, or 64 bytes before it.
-    fn local_entry_of(&self, address: u64) -> Option<u32> {
-        [4u64, 8, 16, 32, 64].into_iter().find_map(|off| {
-            let n = self.node_starting_at(address.checked_sub(off)?)?;
-            let node = self.nodes[n as usize];
-            (node.code && address < node.end).then_some(n)
-        })
-    }
-
     /// The data starting at most [`NEAR`] bytes after `address`: what code
     /// means by an address just before it (compilers fold a constant offset
     /// into an address, `table - 1` for a table indexed from 1). Never a
@@ -502,7 +492,7 @@ impl Builder {
                 Via::Call | Via::Jump => {
                     let local = || {
                         (arch == Arch::PowerPc64)
-                            .then(|| self.local_entry_of(r.to))
+                            .then(|| local_entry_of(&self.nodes, r.to))
                             .flatten()
                     };
                     let Some(to) = self.node_starting_at(r.to).or_else(local) else {
@@ -664,6 +654,15 @@ type Addition = (u32, u64, u32, u64, Edge);
 /// A node, and a reference of its code's to an address in no node.
 type Missed = (u32, CodeRef);
 
+/// See [`Graph::local_entry_of`].
+fn local_entry_of(nodes: &[Node], address: u64) -> Option<u32> {
+    [4u64, 8, 16, 32, 64].into_iter().find_map(|off| {
+        let n = node_starting_at(nodes, address.checked_sub(off)?)?;
+        let node = nodes[n as usize];
+        (node.code && address < node.end).then_some(n)
+    })
+}
+
 /// The node starting at `address` (the outermost, if several do).
 fn node_starting_at(nodes: &[Node], address: u64) -> Option<u32> {
     let i = nodes.partition_point(|n| n.start < address);
@@ -734,6 +733,12 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// The code node whose ELFv2 local entry point (64-bit PowerPC's)
+    /// `address` may be: one starting 4, 8, 16, 32, or 64 bytes before it.
+    pub fn local_entry_of(&self, address: u64) -> Option<u32> {
+        local_entry_of(&self.nodes, address)
+    }
+
     /// What the GOT's entry at `slot` points to, if there is one there (see
     /// [`Builder::through`]).
     pub fn through(&self, slot: u64) -> Option<u64> {

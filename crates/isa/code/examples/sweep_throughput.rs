@@ -23,7 +23,7 @@ fn main() {
         let mode = Mode {
             big: image.endian() == turbonop_core::Endian::Big,
             mips_flags: image.elf().map(|e| e.header().flags),
-            mips_gp: None,
+            global_pointer: None,
             ..Mode::default()
         };
         let code: Vec<(u64, &[u8])> = image

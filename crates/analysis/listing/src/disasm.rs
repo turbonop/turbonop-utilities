@@ -187,7 +187,7 @@ pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mod
             .elf()
             .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
-        mips_gp: image.elf().and_then(turbonop_elf::Elf::mips_gp),
+        global_pointer: image.elf().and_then(turbonop_elf::Elf::global_pointer),
         position_independent,
         arm_big_code: image.elf().is_some_and(|e| {
             /// Big-endian data, but little-endian instructions.

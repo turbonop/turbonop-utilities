@@ -24,8 +24,9 @@ use turbonop_isa::{
 use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::{Flow, Mode};
 
-/// `ebx`'s number.
-const EBX: usize = 3;
+mod convention;
+
+use convention::Convention;
 
 /// How many arguments of a call are followed.
 pub(super) const ARGUMENTS: usize = 4;
@@ -66,6 +67,10 @@ pub(super) struct Site {
     pub to: Value,
     /// Its first arguments, those known.
     pub arguments: [Option<Held>; ARGUMENTS],
+    /// Where the register a stub it goes to reaches the global offset table
+    /// from points, if known (32-bit PowerPC's `r30`: each object file's
+    /// code has its own).
+    pub base: Option<u64>,
 }
 
 /// What a function's code does that matters here.
@@ -90,39 +95,6 @@ pub(super) trait Memory: Sync {
     fn address(&self, constant: u64) -> u64;
     /// The first bytes of the code at `address`.
     fn code(&self, address: u64) -> &[u8];
-    /// Where 32-bit x86's `ebx` points when the code at `address` runs, if
-    /// that is a stub that takes it to (the global offset table).
-    fn global(&self, _address: u64) -> Option<u64> {
-        None
-    }
-    /// 64-bit PowerPC's table of contents' pointer (`r2`'s value).
-    fn contents(&self) -> Option<u64> {
-        None
-    }
-}
-
-/// The registers calls use, by an instruction set and its platform.
-struct Convention<R> {
-    /// Those of the first arguments; none: they are on the stack.
-    arguments: Vec<R>,
-    /// Whether a call may change it.
-    clobbered: fn(R) -> bool,
-    /// The result's.
-    result: R,
-    stack: R,
-    /// The width of an address, in bytes.
-    width: u32,
-    /// 32-bit x86: a call may take its arguments off the stack.
-    pops: bool,
-    /// Registers that hold the same wherever code is (MIPS's `$gp`,
-    /// PowerPC's table of contents' pointer), whoever sets them.
-    pinned: Vec<(R, u64)>,
-    /// What others hold where the function starts (MIPS's `$t9`,
-    /// PowerPC's `r12`: its own address).
-    initial: Vec<(R, u64)>,
-    /// Whether an address's low bit says how the code there is read (32-bit
-    /// ARM's, MIPS's).
-    low_bit: bool,
 }
 
 /// Whether [`follow`] reads `arch`'s code.
@@ -146,7 +118,9 @@ pub(super) fn reads(arch: Arch) -> bool {
 
 /// The calls of the function `code`, at `address`. `windows`: the platform
 /// passes arguments as Windows does. `entries`: where code apart from it
-/// jumps into it. Nothing, if [`reads`] isn't so.
+/// jumps into it. `base`: where a stub's caller has the register it reaches
+/// the global offset table from point (32-bit x86's `ebx`, 32-bit PowerPC's
+/// `r30`). Nothing, if [`reads`] isn't so.
 pub(super) fn follow(
     arch: Arch,
     mode: Mode,
@@ -154,6 +128,7 @@ pub(super) fn follow(
     code: &[u8],
     address: u64,
     entries: &[u64],
+    base: Option<u64>,
     memory: &dyn Memory,
 ) -> Followed {
     if !reads(arch) {
@@ -172,157 +147,45 @@ pub(super) fn follow(
         code: &turbonop_isa_code::little_endian(arch, mode, code, entry),
         address,
         entries,
+        base,
         memory,
         blocks: blocks(&flows),
         flows: &flows,
-        whole: stop.is_none(),
+        whole: stop.is_none_or(|at| only_padding(&flows, code, address, at)),
     };
+    let pointer = mode.global_pointer;
     match turbonop_isa_code::isa(arch, mode, entry) {
-        Some(AnyIsa::X86(isa)) => {
-            use turbonop_x86::{Register, RegisterClass};
-            let wide = width == 8;
-            let class = if wide {
-                RegisterClass::Gpr64
-            } else {
-                RegisterClass::Gpr32
-            };
-            let general = |n: u8| Register::new(class, n);
-            let arguments: &[u8] = match (wide, windows) {
-                (false, _) => &[],
-                // (rcx, rdx, r8, r9; rdi, rsi, rdx, rcx.)
-                (true, true) => &[1, 2, 8, 9],
-                (true, false) => &[7, 6, 2, 1],
-            };
-            let convention = Convention {
-                arguments: arguments.iter().map(|&n| general(n)).collect(),
-                // (rbx, rbp, r12 to r15 live through a call everywhere, and
-                // rsp; rsi and rdi, on Windows and on 32-bit x86.)
-                clobbered: if wide && !windows {
-                    |r: Register| !matches!(r.full().index(), 3 | 4 | 5 | 12..=15) || !is_gpr(r)
-                } else {
-                    |r: Register| !matches!(r.full().index(), 3..=7 | 12..=15) || !is_gpr(r)
-                },
-                result: general(0),
-                stack: general(4),
-                width,
-                pops: !wide,
-                pinned: Vec::new(),
-                initial: Vec::new(),
-                low_bit: false,
-            };
-            run(&isa, &input, &convention)
-        }
-        Some(AnyIsa::Arm64(isa)) => {
-            use turbonop_arm64::Register;
-            let convention = Convention {
-                arguments: (0..4).map(Register::X).collect(),
-                clobbered: |r| {
-                    !matches!(
-                        r,
-                        Register::X(19..=29) | Register::W(19..=29) | Register::Sp | Register::Wsp
-                    )
-                },
-                result: Register::X(0),
-                stack: Register::Sp,
-                width,
-                pops: false,
-                pinned: Vec::new(),
-                initial: Vec::new(),
-                low_bit: false,
-            };
-            run(&isa, &input, &convention)
-        }
-        Some(AnyIsa::RiscV(isa)) => {
-            use turbonop_riscv::Register;
-            let convention = Convention {
-                arguments: (10..14).map(Register::X).collect(),
-                clobbered: |r| !matches!(r, Register::X(2..=4 | 8 | 9 | 18..=27)),
-                result: Register::X(10),
-                stack: Register::X(2),
-                width,
-                pops: false,
-                pinned: Vec::new(),
-                initial: Vec::new(),
-                low_bit: false,
-            };
-            run(&isa, &input, &convention)
-        }
-        Some(AnyIsa::LoongArch(isa)) => {
-            use turbonop_loongarch::Register;
-            let convention = Convention {
-                arguments: (4..8).map(Register::R).collect(),
-                clobbered: |r| !matches!(r, Register::R(2 | 3 | 21..=31)),
-                result: Register::R(4),
-                stack: Register::R(3),
-                width,
-                pops: false,
-                pinned: Vec::new(),
-                initial: Vec::new(),
-                low_bit: false,
-            };
-            run(&isa, &input, &convention)
-        }
-        Some(AnyIsa::A32(isa)) => run(&isa, &input, &arm32()),
-        Some(AnyIsa::T32(isa)) => run(&isa, &input, &arm32()),
-        Some(AnyIsa::Mips(isa)) => {
-            use turbonop_mips::Register;
-            let gp = Register::Gpr(28);
-            let convention = Convention {
-                arguments: (4..8).map(Register::Gpr).collect(),
-                // ($s0 to $s7, $gp, $sp, $fp.)
-                clobbered: |r| !matches!(r, Register::Gpr(0 | 16..=23 | 26..=30)),
-                result: Register::Gpr(2),
-                stack: Register::Gpr(29),
-                width,
-                pops: false,
-                pinned: mode.mips_gp.map(|v| (gp, v)).into_iter().collect(),
-                initial: vec![(Register::Gpr(25), address)],
-                low_bit: true,
-            };
-            run(&isa, &input, &convention)
-        }
+        Some(AnyIsa::X86(isa)) => run(&isa, &input, &convention::x86(width, windows)),
+        Some(AnyIsa::Arm64(isa)) => run(&isa, &input, &convention::arm64()),
+        Some(AnyIsa::RiscV(isa)) => run(&isa, &input, &convention::riscv(width, pointer)),
+        Some(AnyIsa::LoongArch(isa)) => run(&isa, &input, &convention::loongarch(width)),
+        Some(AnyIsa::A32(isa)) => run(&isa, &input, &convention::arm32()),
+        Some(AnyIsa::T32(isa)) => run(&isa, &input, &convention::arm32()),
+        Some(AnyIsa::Mips(isa)) => run(&isa, &input, &convention::mips(width, pointer, address)),
         Some(AnyIsa::PowerPc(isa)) => {
-            use turbonop_powerpc::Register;
-            let contents = memory.contents().filter(|_| width == 8);
-            let convention = Convention {
-                arguments: (3..7).map(Register::R).collect(),
-                clobbered: |r| !matches!(r, Register::R(1 | 2 | 13..=31)),
-                result: Register::R(3),
-                stack: Register::R(1),
-                width,
-                pops: false,
-                pinned: contents.map(|v| (Register::R(2), v)).into_iter().collect(),
-                initial: vec![(Register::R(12), address)],
-                low_bit: false,
-            };
-            run(&isa, &input, &convention)
+            run(&isa, &input, &convention::powerpc(width, pointer, address))
         }
         _ => Followed::default(),
     }
 }
 
-/// 32-bit ARM's procedure call standard.
-fn arm32() -> Convention<turbonop_arm32::Register> {
-    use turbonop_arm32::Register;
-    Convention {
-        arguments: (0..4).map(Register::R).collect(),
-        clobbered: |r| !matches!(r, Register::R(4..=11 | 13)),
-        result: Register::R(0),
-        stack: Register::SP,
-        width: 4,
-        pops: false,
-        pinned: Vec::new(),
-        initial: Vec::new(),
-        low_bit: true,
-    }
-}
-
-fn is_gpr(r: turbonop_x86::Register) -> bool {
-    use turbonop_x86::RegisterClass as C;
-    matches!(
-        r.class(),
-        C::Gpr8 | C::Gpr8High | C::Gpr16 | C::Gpr32 | C::Gpr64
-    )
+/// Whether what doesn't decode in `code`, from `stop` on, is no more than
+/// zeros that no instruction goes on to: what is between functions
+/// (PowerPC's end in a table that says nothing).
+fn only_padding(
+    flows: &[turbonop_isa_code::InstructionFlow],
+    code: &[u8],
+    address: u64,
+    stop: u64,
+) -> bool {
+    let rest = stop
+        .checked_sub(address)
+        .and_then(|at| code.get(usize::try_from(at).ok()?..));
+    rest.is_some_and(|rest| rest.iter().all(|&b| b == 0))
+        && flows
+            .last()
+            .is_some_and(|i| matches!(i.flow, Flow::Jump | Flow::Return | Flow::Stop))
+        && flows.iter().all(|i| i.target != Some(stop))
 }
 
 /// A function to follow.
@@ -330,6 +193,7 @@ struct Input<'a> {
     code: &'a [u8],
     address: u64,
     entries: &'a [u64],
+    base: Option<u64>,
     memory: &'a dyn Memory,
     flows: &'a [turbonop_isa_code::InstructionFlow],
     blocks: Vec<turbonop_flow::Block>,
@@ -559,10 +423,8 @@ impl<I: Assignments> Machine<'_, I> {
             }
         }
         self.set(&mut state, c.stack, Some(certain(Value::Stack(0, 0))));
-        if c.pops
-            && let Some(at) = self.input.memory.global(self.input.address)
-        {
-            state.registers[EBX] = Some(certain(Value::Address(at)));
+        if let (Some(r), Some(at)) = (c.stubs, self.input.base) {
+            self.set(&mut state, r, Some(certain(Value::Address(at))));
         }
         state
     }
@@ -918,10 +780,19 @@ impl<I: Assignments> Machine<'_, I> {
     fn site(&self, t: &Transfer, state: &State, out: Option<&mut Followed>) {
         let Some(out) = out else { return };
         out.jumps |= !t.is_call && t.to.is_none();
-        out.sites.extend(t.to.map(|to| Site {
-            at: t.at,
-            to,
-            arguments: self.arguments(state, t.is_call),
+        out.sites.extend(t.to.map(|to| {
+            Site {
+                at: t.at,
+                to,
+                arguments: self.arguments(state, t.is_call),
+                base: self
+                    .convention
+                    .stubs
+                    .and_then(|r| match self.read(state, r)?.value {
+                        Value::Address(a) => Some(a),
+                        _ => None,
+                    }),
+            }
         }));
     }
 

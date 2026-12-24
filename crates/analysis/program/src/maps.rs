@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use turbonop_debuginfo::bytecode_backend::Shares;
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_linkmap::LinkMap;
 use turbonop_macho::SliceChoice;
@@ -73,7 +74,7 @@ pub fn maps_of(
         // (The whole file's maps, kept too, less what a strip removes.)
         return cache::remember(&all, slice, &format!("{what} stripped"), || {
             let whole = maps_of(files, sources, false, slice)?;
-            let data = Mmap::open(path).map_err(Error::io(path))?;
+            let data = turbonop_member::open(path).map_err(Error::io(path))?;
             let mut maps = Arc::unwrap_or_clone(whole);
             maps.strip(&turbonop_size::strip::ranges(&data));
             Ok(maps)
@@ -99,7 +100,7 @@ pub fn crates(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Crates {
     {
         return Crates::read(&program.image, Some(&program.debug));
     }
-    let Ok(data) = Mmap::open(path) else {
+    let Ok(data) = turbonop_member::open(path) else {
         return Crates::default();
     };
     AnyImage::parse_with(&data, slice)
@@ -130,26 +131,37 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
 }
 
 /// What is to be said of the sizes `sources` give of the parts of a file of
-/// bytecode's classes, or of LLVM bitcode, if anything is: that a JAR's are
-/// shares of what its classes are compressed to, that bitcode's are its
+/// bytecode's classes, of its classes, or of LLVM bitcode, if anything is:
+/// that they are shares of what was compressed, that bitcode's are its
 /// IR's, and what couldn't be read.
 pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Option<String> {
-    // (A class's own size, and its package's, are what they are.)
-    let of_parts =
+    let of_members =
         |s: &Source| s.is_symbols() || matches!(s, Source::Inlines | Source::SourceFiles);
-    if !sources.iter().any(of_parts) {
+    // (These are what they are, but for classes that are in something
+    // compressed whole.)
+    let of_classes = |s: &Source| {
+        matches!(
+            s,
+            Source::CompileUnits | Source::ArMembers | Source::Libraries | Source::Crates
+        )
+    };
+    let with_members = sources.iter().any(of_members);
+    if !with_members && !sources.iter().any(of_classes) {
         return None;
     }
-    let data = Mmap::open(files.image).ok()?;
+    let data = turbonop_member::open(files.image).ok()?;
     if turbonop_image::BytecodeKind::of(&data).is_none() && !turbonop_image::is_bitcode(&data) {
         return None;
     }
     let opened = Opened::open_with(files.image, None, slice).ok()?;
-    let notes: Vec<String> = opened
-        .sizes_note()
-        .into_iter()
-        .chain(opened.unread())
-        .collect();
+    if !with_members {
+        let debug = opened.debug.parse(slice).ok()?;
+        if debug.bytecode()?.shares() != Shares::Classes {
+            return None;
+        }
+    }
+    let notes = opened.sizes_note().into_iter().chain(opened.unread());
+    let notes: Vec<String> = notes.collect();
     (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
@@ -162,7 +174,9 @@ fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice
         return;
     }
     let path = files.image;
-    let Ok(data) = Mmap::open(path) else { return };
+    let Ok(data) = turbonop_member::open(path) else {
+        return;
+    };
     let whole = if turbonop_archive::Archive::is_archive(&data) {
         path.display().to_string()
     } else {
@@ -203,7 +217,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         map,
         debug_file,
     } = *files;
-    let image_map = Mmap::open(path).map_err(Error::io(path))?;
+    let image_map = turbonop_member::open(path).map_err(Error::io(path))?;
     // (-pdb and -debug name an ELF, Mach-O, or WebAssembly file's DWARF
     // too, as -debug-file does.)
     let debug_file = debug_file.or(debug);
@@ -433,7 +447,7 @@ pub fn source_map_for(image: &Path, maps: &[(String, PathBuf)]) -> Option<PathBu
     if let Some((_, p)) = maps.iter().find(|(id, _)| *id == given) {
         return Some(p.clone());
     }
-    let data = Mmap::open(image).ok()?;
+    let data = turbonop_member::open(image).ok()?;
     let module = turbonop_wasm::Module::parse(&data).ok()?;
     let url = String::from_utf8_lossy(module.source_mapping_url()?).into_owned();
     maps.iter()
@@ -443,7 +457,7 @@ pub fn source_map_for(image: &Path, maps: &[(String, PathBuf)]) -> Option<PathBu
 
 /// The debug file at `path`, mapped.
 fn debug_map(path: Option<&Path>) -> Result<Option<Mmap>, Error> {
-    path.map(|p| Mmap::open(p).map_err(Error::io(p)))
+    path.map(|p| turbonop_member::open(p).map_err(Error::io(p)))
         .transpose()
 }
 

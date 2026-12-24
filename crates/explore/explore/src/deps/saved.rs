@@ -10,7 +10,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use turbonop_deps::order::{Searched, Step};
-use turbonop_deps::process::{Process, Protection, Reason, Requirement, Verdict};
+use turbonop_deps::process::{Place, Process, Protection, Reason, Requirement, Verdict};
 use turbonop_deps::run_time::{Call, Does, Known, Of};
 use turbonop_deps::{
     Built, Checksum, Dep, DepKind, Facts, Found, Graph, Import, ImportStatus, Module, Problem,
@@ -155,6 +155,7 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
     };
     let process = Process {
         program: form.process.program,
+        place: word(&form.process.place, "place", Place::named)?,
         startup: indexes(form.process.startup)?,
         unread: indexes(form.process.unread)?,
         unfollowed: indexes(form.process.unfollowed)?,
@@ -327,6 +328,8 @@ fn module(
         tried,
         arch,
         why,
+        version,
+        wanted_version,
     } = detail;
     let (host, arch, why) = (owned(host), owned(arch), owned(why));
     let tried = paths(tried.unwrap_or_default());
@@ -348,6 +351,11 @@ fn module(
             path: place()?,
             arch: arch.unwrap_or_default(),
         },
+        "wrong-version" => Status::WrongVersion {
+            path: place()?,
+            version: owned(version).unwrap_or_default(),
+            wanted: owned(wanted_version).unwrap_or_default(),
+        },
         "unreadable" => Status::Unreadable {
             path: place()?,
             why: why.unwrap_or_default(),
@@ -364,6 +372,7 @@ fn module(
         "unsearched" => Status::Unsearched,
         "host" => Status::Host,
         "assembly" => Status::Assembly { dir: place()? },
+        "framework" => Status::Framework { dir: place()? },
         "unknown" => Status::Unknown {
             why: why.unwrap_or_default(),
         },

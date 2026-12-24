@@ -101,7 +101,7 @@ pub(crate) const LAYOUTS: Why = Why {
     bitcode: Some("the types that LLVM bitcode's debug metadata describes aren't read"),
 };
 pub(crate) const LOADS: Why = Why {
-    dotnet: "a .NET assembly: the native libraries its methods are declared to be in (P/Invoke), and what its IL loads by name, aren't followed",
+    dotnet: "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for",
     bytecode: "a file of bytecode: the native libraries it loads by name aren't followed",
     bitcode: Some(
         "LLVM bitcode is compiled and linked before anything loads it: what it will look up by name isn't known",

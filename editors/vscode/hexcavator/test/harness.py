@@ -1198,6 +1198,19 @@ def deps_checks(exe, shot):
     dom = render(None, html_page=page("document.getElementById('dynamic').click();"))
     assert '"dynamic":true' in posted_of(dom).rsplit('"command"', 1)[1], posted_of(dom)
     assert "data-view=\"calls\"" not in dom, "a view of what wasn't looked for"
+    # A .NET program's: its framework, assemblies, and P/Invokes.
+    with tempfile.TemporaryDirectory() as laid:
+        put = lambda name, to: (os.makedirs(os.path.dirname(os.path.join(laid, to)), exist_ok=True), shutil.copy(os.path.join(REPO, "testdata", "deps", "dotnet", name), os.path.join(laid, to)))
+        for name in ("System.Private.CoreLib.dll", "System.Runtime.dll"):
+            put(name, f"net/shared/Microsoft.NETCore.App/8.0.1/{name}")
+        for name, to in (("nat.dll", "windows/System32/ntdll.dll"), ("app.dll", "app/app.dll"), ("Lib-1.dll", "app/Lib.dll"), ("nat.dll", "app/nat.dll")):
+            put(name, to)
+        with open(os.path.join(laid, "app", "app.runtimeconfig.json"), "w") as f:
+            f.write('{"runtimeOptions": {"framework": {"name": "Microsoft.NETCore.App", "version": "8.0.0"}}}')
+        managed = read("--sysroot", os.path.join(laid, "windows"), "--dotnet-root", os.path.join(laid, "net"), os.path.join(laid, "app", "app.dll"))
+    text = text_of(render(None, shot=shot("deps-dotnet"), html_page=page("", dict(message, graph=managed))))
+    for part in ("[framework]", "[.NET assembly]", "[P/Invoke]", "wrong version: ", "is 1.0.0.0, not 2.0.0.0"):
+        assert part in text, f"{part}: {text}"
     # What can't be told, what goes round, and what is only optional.
     odd = json.loads(json.dumps(graph))
     odd["cycles"] = [[1, 2]]

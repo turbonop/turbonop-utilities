@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use regex::Regex;
 use serde::{Serialize, Serializer};
-use turbonop_mmap::Mmap;
 use turbonop_program::maps::Files;
 use turbonop_size::rust_builds;
 use turbonop_size::sources::Source;
@@ -92,7 +91,7 @@ pub fn table(
     let path = images.image.image;
     let given = !sources.is_empty();
     let sources = if sources.is_empty() {
-        let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+        let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
         // (Objects are read as PE images are.)
         let mangled = !data.starts_with(b"MZ") && !turbonop_size::objects::is_input(&data);
         [

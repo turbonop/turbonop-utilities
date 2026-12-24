@@ -70,6 +70,11 @@ the command line; 3, it couldn't be done).
   assembly can't have, or its runtime decides (a layout, virtual function
   tables, inlining), is said, not shown as none. `hexcavator diff` compares
   methods by what their tokens name, not by the rows a build gave them.
+- `hexcavator deps`, of a .NET program: the shared frameworks it gets and the
+  runtime's own files, the assemblies it and its libraries refer to, found as
+  .NET (or .NET Framework) finds them, and the native libraries its P/Invokes
+  name; a version that won't do, and types and functions that aren't there.
+  `--dotnet-root` says where .NET is installed.
 - Java class files, JARs, and Android DEX files in every command and page but
   `dump`: methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,
@@ -84,6 +89,15 @@ the command line; 3, it couldn't be done).
   functions from `-g`'s metadata; references, those to functions only declared
   included; IR as `llvm-dis` writes it, by block, by source line, and as a
   graph; and comparison by what instructions name, not by their numbers.
+- Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
+  JMODs likewise: every byte of the archive charged once, to a class or method of
+  its DEX files and of the archives in it, a native library, a resource, the
+  signing block, or the padding that aligns them; `-d archs` has native libraries
+  by what they are for. `hexcavator info` has a package's name, version, API
+  levels, permissions, and signatures, its size as a file, and the least that it
+  takes installed.
+- A file in a ZIP archive opens by the archive's path, `!/`, and its own, in every
+  command: `hexcavator size app.apk!/lib/arm64-v8a/liba.so`.
 - `hexcavator size --list-sources` says what each data source is in each format,
   and which have it; after a file, in its own. `-d inlines` reads a PE image's
   source lines from its PDB.

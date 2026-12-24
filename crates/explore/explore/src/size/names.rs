@@ -3,7 +3,6 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use turbonop_mmap::Mmap;
 use turbonop_program::maps::Files;
 use turbonop_program_model::linkage::LinkageNames;
 use turbonop_size::rangemap::Label;
@@ -42,7 +41,7 @@ pub fn mangled_names(session: &Session, images: &Images<'_>) -> Result<Noted<Man
     let path = images.image.image;
     let mut notes = Vec::new();
     let mut names: Vec<MangledName> = Vec::new();
-    let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     if data.starts_with(b"MZ") {
         let opened = session.open(path, images.image.debug)?;
         let program = opened.program()?;

@@ -17,8 +17,9 @@ const { HexcServer } = require("./lib/server.js");
 let sidebar = null;
 
 // Binaries hexcavator reads: PE images and COFF objects and libraries, ELF and
-// Mach-O files and archives, and WebAssembly modules.
-const EXTENSIONS = ["exe", "dll", "sys", "efi", "obj", "lib", "so", "o", "a", "ko", "elf", "axf", "out", "dylib", "bundle", "wasm", "class", "jar", "dex", "bc"];
+// Mach-O files and archives, WebAssembly modules, and Java's and Android's
+// classes and packages, and LLVM bitcode.
+const EXTENSIONS = ["exe", "dll", "sys", "efi", "obj", "lib", "so", "o", "a", "ko", "elf", "axf", "out", "dylib", "bundle", "wasm", "class", "jar", "dex", "war", "ear", "jmod", "aar", "apk", "aab", "apks", "bc"];
 const BINARIES = { Binaries: EXTENSIONS, "All files": ["*"] };
 
 /** The server, for the configured hexcavator (restarted when that changes). */

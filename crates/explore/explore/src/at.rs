@@ -4,7 +4,6 @@ use std::path::Path;
 
 use serde::{Serialize, Serializer};
 use turbonop_image::{AnyImage, FileType, Format, ImageView};
-use turbonop_mmap::Mmap;
 use turbonop_program::Opened;
 use turbonop_program::maps::{Files, maps_of};
 use turbonop_size::sources::{Maps, Source};
@@ -91,7 +90,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         in_file,
     } = *request;
     session.check()?;
-    let data = Mmap::open(path).map_err(|error| turbonop_program::Error::Io {
+    let data = turbonop_member::open(path).map_err(|error| turbonop_program::Error::Io {
         path: path.to_path_buf(),
         error,
     })?;

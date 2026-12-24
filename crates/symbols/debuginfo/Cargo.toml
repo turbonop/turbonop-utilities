@@ -23,6 +23,7 @@ turbonop-dex.workspace = true
 turbonop-java.workspace = true
 turbonop-llvm-bitcode.workspace = true
 turbonop-llvm-module.workspace = true
+turbonop-android.workspace = true
 turbonop-zip.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true

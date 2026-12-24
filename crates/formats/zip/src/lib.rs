@@ -482,6 +482,33 @@ impl<'d> LocalHeader<'d> {
     pub fn has_zip64(&self) -> bool {
         ExtraFields::find(self.extra, extra::ZIP64).is_some()
     }
+
+    /// How many bytes of the header, at its end, are there only so that the
+    /// data is aligned: Android's alignment field, or zeros that are no
+    /// field.
+    pub fn alignment_padding(&self) -> usize {
+        let extra = self.extra;
+        let mut at = 0;
+        while let Some(id) = extra::le16(extra, at) {
+            let is_padding = match id {
+                extra::ANDROID_ALIGNMENT => true,
+                0 => extra[at..].iter().all(|&b| b == 0),
+                _ => false,
+            };
+            let size = usize::from(extra::le16(extra, at + 2).unwrap_or(0));
+            if is_padding && (id == 0 || at + 4 + size == extra.len()) {
+                return extra.len() - at;
+            }
+            at += 4 + size;
+        }
+        // (Fewer zeros than an id takes.)
+        let rest = extra.get(at..).unwrap_or_default();
+        if rest.iter().all(|&b| b == 0) {
+            rest.len()
+        } else {
+            0
+        }
+    }
 }
 
 /// A data descriptor: the CRC-32 and sizes, after the data.
@@ -1088,36 +1115,39 @@ impl<'d> Archive<'d> {
     /// `entry`'s data, decompressed (borrowed if it's stored), with its
     /// size and CRC-32 checked against the central directory's.
     pub fn read(&self, entry: &Entry<'d>) -> Result<Cow<'d, [u8]>> {
-        let at = entry.central_offset;
         if entry.is_encrypted() {
+            let at = entry.central_offset;
             return Err(Error::new(ErrorKind::Unsupported, at, "encrypted entry"));
         }
         let h = self.local_header(entry)?;
         let raw = self.raw_data_after(&h, entry)?;
-        let out: Cow<'d, [u8]> = match entry.method {
-            method::STORED => {
-                if entry.compressed_size != entry.uncompressed_size {
-                    return Err(Error::new(
-                        ErrorKind::Malformed,
-                        at,
-                        "stored entry's sizes differ",
-                    ));
-                }
-                Cow::Borrowed(raw)
-            }
-            method::DEFLATED => Cow::Owned(inflate(raw, entry.uncompressed_size, h.data_offset)?),
-            _ => {
-                return Err(Error::new(
-                    ErrorKind::Unsupported,
-                    at,
-                    "compression method (only stored and deflated are read)",
-                ));
-            }
-        };
-        if checksum(&out) != entry.crc32 {
-            return Err(Error::new(ErrorKind::Malformed, at, "CRC-32 mismatch"));
+        unpack(
+            entry.method,
+            raw,
+            entry.uncompressed_size,
+            entry.crc32,
+            h.data_offset,
+        )
+    }
+
+    /// The first bytes of `entry`'s data, `most` at most (fewer, if it has
+    /// fewer, or is damaged further on): to see what it is. Nothing is
+    /// checked.
+    pub fn read_start(&self, entry: &Entry<'d>, most: usize) -> Result<Cow<'d, [u8]>> {
+        if entry.is_encrypted() {
+            let at = entry.central_offset;
+            return Err(Error::new(ErrorKind::Unsupported, at, "encrypted entry"));
         }
-        Ok(out)
+        let raw = self.raw_data(entry)?;
+        match entry.method {
+            method::STORED => Ok(Cow::Borrowed(&raw[..raw.len().min(most)])),
+            method::DEFLATED => Ok(Cow::Owned(inflate_start(raw, most))),
+            _ => Err(Error::new(
+                ErrorKind::Unsupported,
+                entry.central_offset,
+                METHODS_READ,
+            )),
+        }
     }
 
     /// The entry named `name`'s data, if there's such an entry.
@@ -1146,6 +1176,54 @@ impl<'d> Archive<'d> {
     {
         self.par_map(|e| self.read(e))
     }
+}
+
+/// What a method not read is said to be.
+const METHODS_READ: &str = "compression method (only stored and deflated are read)";
+
+/// `raw`, an entry's data compressed by `method`, decompressed (borrowed if
+/// it is stored) to exactly `size` bytes whose CRC-32 is `crc32`. (`offset`
+/// is where it is in the file, for an error to say.)
+///
+/// # Errors
+///
+/// If it is damaged, or by a method that isn't read.
+pub fn unpack(
+    method: u16,
+    raw: &[u8],
+    size: u64,
+    crc32: u32,
+    offset: u64,
+) -> Result<Cow<'_, [u8]>> {
+    let out = match method {
+        method::STORED if raw.len() as u64 != size => {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                offset,
+                "stored entry's sizes differ",
+            ));
+        }
+        method::STORED => Cow::Borrowed(raw),
+        method::DEFLATED => Cow::Owned(inflate(raw, size, offset)?),
+        _ => return Err(Error::new(ErrorKind::Unsupported, offset, METHODS_READ)),
+    };
+    if checksum(&out) != crc32 {
+        return Err(Error::new(ErrorKind::Malformed, offset, "CRC-32 mismatch"));
+    }
+    Ok(out)
+}
+
+/// The first `most` bytes at most that `packed` (raw deflate) holds.
+fn inflate_start(packed: &[u8], most: usize) -> Vec<u8> {
+    use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
+    let ratio = usize::try_from(MAX_DEFLATE_RATIO).unwrap_or(usize::MAX);
+    let room = most.min(packed.len().saturating_mul(ratio).saturating_add(1024));
+    let mut out = vec![0u8; room];
+    let mut state = Box::new(DecompressorOxide::new());
+    let flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    let (_, _, written) = decompress(&mut state, packed, &mut out, 0, flags);
+    out.truncate(written);
+    out
 }
 
 /// Deflate's best ratio is 1032 to 1 (a 258-byte match in a bit or two):

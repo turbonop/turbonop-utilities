@@ -7,8 +7,11 @@ what a binary holds, how it was built, what its code refers to and why,
 and where its bytes go.
 
 - **Formats:** PE images, COFF objects, and libraries; ELF and Mach-O
-  (thin and universal) files and archives; WebAssembly modules; and
-  MS-DOS, NE, LE, and LX executables.
+  (thin and universal) files and archives; WebAssembly modules; .NET
+  assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
+  files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
+  executables. A file in any of the archives that are ZIP files opens as
+  `app.apk!/lib/arm64-v8a/liba.so`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and
   DWARF (in the file, beside it, in a dSYM, or from a symbol server or
   debuginfod), for any format: a MinGW-built PE image's DWARF too, and a
@@ -202,6 +205,13 @@ headers apart), and symbols nearly all of them. These differ on purpose:
 - **WebAssembly**: `symbols` has variables by name, if the module has DWARF or
   is an object (without either, data is by segment, as in bloaty);
   `compileunits` and `inlines` read its DWARF, or its source map.
+- **Java's and Android's**: every byte is charged once. `compileunits` are
+  classes and other files, `libraries` their packages; `archs` has an
+  archive's native libraries by what they are for. What is in something
+  compressed whole (a method in a JAR's class, a class in an APK's DEX file)
+  has a share of its compressed size, by its size uncompressed: that is said,
+  since it isn't measured. What an archive spends on each file (headers,
+  names, the padding that aligns it) is `[ZIP]`'s.
 - **Diffs**: `[N Others]` is a percentage of what those rows were, and
   `--source-filter` says how much it left out.
 
@@ -253,8 +263,8 @@ hexcavator deps --program app.exe plugin.dll    # a library, as that program loa
 hexcavator deps --sysroot /mnt/linux-root prog  # another system's libraries (an ELF or Mach-O image on Windows)
 ```
 
-Like Dependency Walker, for PE, ELF, and Mach-O, from the files alone (but
-for `--run`).
+Like Dependency Walker, for PE, ELF, Mach-O, and .NET, from the files alone
+(but for `--run`).
 First, whether it loads; then what its process gets by the marks of every
 module it starts with: one library can turn shadow stacks off for all of
 them, or make their stack executable, or need a newer processor or system.
@@ -272,7 +282,11 @@ symbols with their versions; Mach-O binds, re-exports followed). System
 libraries are leaves unless `--system`. What the code loads by name as it
 runs, and the symbols it looks up (`--dynamic`), are shown as far as its
 calls' arguments can be followed, each with how it is known, and are never
-counted as missing. `tools/deps` builds the test's
+counted as missing. Of a .NET program: the shared frameworks it gets and the
+runtime's own files, the assemblies it refers to (by its `.runtimeconfig.json`
+and `.deps.json`, or .NET Framework's configuration files, global assembly
+cache, and probing) with their versions and types checked, and the native
+libraries its P/Invokes name. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 `--run` is the one option of Hexcavator's that runs what it is given, with your

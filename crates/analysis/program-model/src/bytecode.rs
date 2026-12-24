@@ -1,5 +1,5 @@
-//! Files of Java's and Android's bytecode (class files, JARs, DEX files):
-//! their symbols, from what they say of themselves
+//! Files of Java's and Android's bytecode (class files, DEX files, JARs,
+//! APKs, and the like): their symbols, from what they say of themselves
 //! ([`turbonop_debuginfo::bytecode_backend`]). Their model is made as any
 //! file's is, from each part's class and its package.
 //!
@@ -8,12 +8,12 @@
 //! - a method's code, as the method (`a.b.C.name(int)`);
 //! - a field's declaration, as the field (`a.b.C.name`);
 //! - what else a class, method, or field has, as `[metadata] <its name>`;
-//! - what a JAR spends on a class's entry, or a file's, as `[ZIP] <name>`;
+//! - what an archive spends on a class's entry, or a file's, as `[ZIP] <name>`;
 //! - and what is no class's by what it is: `[string data]`, a resource's
 //!   path.
 
 use turbonop_debuginfo::bytecode_backend::{
-    BytecodeInfo, DEFAULT_PACKAGE, DEX_GROUP, Method, Owner, ZIP_GROUP,
+    BytecodeInfo, DEFAULT_PACKAGE, DEX_GROUP, Method, NATIVE_GROUP, Owner, ZIP_GROUP,
 };
 
 use crate::symbols::{Symbol, SymbolKind};
@@ -61,7 +61,8 @@ pub fn symbols(info: &BytecodeInfo<'_>) -> Vec<Symbol> {
                 let kind = match o.group {
                     DEX_GROUP => SymbolKind::BytecodeTable,
                     ZIP_GROUP => SymbolKind::ZipEntry,
-                    _ => SymbolKind::JarResource,
+                    NATIVE_GROUP => SymbolKind::NativeLibrary,
+                    _ => SymbolKind::ArchiveFile,
                 };
                 (kind, o.name.clone())
             }

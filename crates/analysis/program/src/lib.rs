@@ -36,6 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub use error::Error;
+use turbonop_debuginfo::bytecode_backend::Shares;
 use turbonop_debuginfo::clr_backend::{self, ClrInfo};
 use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
@@ -114,7 +115,7 @@ impl DebugFile {
             if named {
                 Mmap::open_named(path)
             } else {
-                Mmap::open(path)
+                turbonop_member::open(path)
             }
             .map(Self::Mapped)
         }
@@ -172,7 +173,8 @@ pub fn find_debug_file(
     }
     if managed.is_none() && DebugInfo::parse(image.data()).is_ok() {
         // (An image fetched into memory has no file to map again.)
-        let map = Mmap::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
+        let map =
+            turbonop_member::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
         return Ok((image_path.to_path_buf(), DebugFile::Mapped(map)));
     }
     // (A COFF object's CodeView: read as the PDB a linker would write of
@@ -228,7 +230,8 @@ pub fn find_debug_file(
         }
     }
     if managed.is_some() {
-        let map = Mmap::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
+        let map =
+            turbonop_member::open(image_path).unwrap_or_else(|_| Mmap::from(image.data().to_vec()));
         return Ok((image_path.to_path_buf(), DebugFile::Mapped(map)));
     }
     // (PE images name PDBs; the others' debug information is DWARF.)
@@ -523,7 +526,7 @@ impl Opened {
     ///
     /// As [`Opened::open`].
     pub fn open_with(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Result<Self, Error> {
-        let data = Mmap::open(path).map_err(Error::io(path))?;
+        let data = turbonop_member::open(path).map_err(Error::io(path))?;
         Self::open_mapped_with(path, data, debug, slice)
     }
 
@@ -544,7 +547,7 @@ impl Opened {
     ) -> Result<Self, Error> {
         match Self::open_with(path, debug, slice) {
             Err(missing @ Error::NoDebug { .. }) if debug.is_none() => {
-                let open = || Mmap::open(path).map_err(Error::io(path));
+                let open = || turbonop_member::open(path).map_err(Error::io(path));
                 Ok(Self {
                     path: path.to_path_buf(),
                     data: open()?,
@@ -602,12 +605,19 @@ impl Opened {
         let debug = self.debug.parse(self.slice).ok()?;
         let info = debug.bytecode()?;
         let mut out = Vec::new();
-        if info.is_apportioned() {
-            out.push(
+        match info.shares() {
+            Shares::None => {}
+            Shares::Members => out.push(
                 "a class is compressed whole: the sizes of its methods, fields, and lines are \
                  its compressed size shared out by their sizes uncompressed, not measured"
                     .to_string(),
-            );
+            ),
+            Shares::Classes => out.push(
+                "a DEX file, a class, or an archive in this one is compressed whole: the sizes of \
+                 what is in it (classes, methods, fields, lines, files) are its compressed size \
+                 shared out by their sizes uncompressed, not measured"
+                    .to_string(),
+            ),
         }
         out.extend(first_unread(&info.contents().unread));
         let path = self.path.display();
@@ -668,7 +678,8 @@ impl Opened {
                     return Err(e);
                 }
                 // (An image fetched into memory has no file to map again.)
-                let again = Mmap::open(path).unwrap_or_else(|_| Mmap::from(data.to_vec()));
+                let again =
+                    turbonop_member::open(path).unwrap_or_else(|_| Mmap::from(data.to_vec()));
                 return Ok(Self {
                     path: path.to_path_buf(),
                     data,

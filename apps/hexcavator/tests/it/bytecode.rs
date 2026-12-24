@@ -1,4 +1,4 @@
-//! Java class files, JARs, and Android DEX files, asked what native images
+//! Java class files, JARs, Android DEX files, and packages, asked what native images
 //! are: what they say of themselves answers, or the answer says why it
 //! can't.
 
@@ -18,6 +18,29 @@ const CONTAINER: &str = testdata!("dex/Sample-041.dex");
 const CLASS: &str = testdata!("java/main/fixture/Everything.class");
 const JAR: &str = testdata!("java/fixtures.jar");
 const MULTI_RELEASE: &str = testdata!("java/mr.jar");
+const APK: &str = testdata!("android/debug.apk");
+const RELEASE_APK: &str = testdata!("android/release.apk");
+const BUNDLE: &str = testdata!("android/app.aab");
+const AAR: &str = testdata!("android/library.aar");
+const WAR: &str = testdata!("android/web.war");
+const EAR: &str = testdata!("android/suite.ear");
+const JMOD: &str = testdata!("android/shared.jmod");
+
+/// A file of each kind.
+const ALL: [&str; 12] = [
+    DEX,
+    CONTAINER,
+    CLASS,
+    JAR,
+    MULTI_RELEASE,
+    APK,
+    RELEASE_APK,
+    BUNDLE,
+    AAR,
+    WAR,
+    EAR,
+    JMOD,
+];
 
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
@@ -43,7 +66,7 @@ fn notes(v: &Value) -> String {
 
 #[test]
 fn every_command_answers_of_every_file_of_bytecode() {
-    for image in [DEX, CONTAINER, CLASS, JAR, MULTI_RELEASE] {
+    for image in ALL {
         for command in [
             "info",
             "size",
@@ -92,7 +115,7 @@ fn what_does_not_apply_says_why() {
         ("types", "where an object's fields are"),
         ("recommend", "nothing is recommended for bytecode"),
     ] {
-        for image in [DEX, CLASS, JAR] {
+        for image in [DEX, CLASS, JAR, APK] {
             let said = notes(&json(command, &[image]));
             assert!(said.contains(why), "{command} {image}: {said}");
         }
@@ -120,7 +143,7 @@ fn a_method_is_a_function() {
 /// The sizes of a class's parts are the file's, whichever source has them.
 #[test]
 fn every_byte_is_a_class_s_or_a_table_s() {
-    for image in [DEX, CONTAINER, CLASS, JAR, MULTI_RELEASE] {
+    for image in ALL {
         let size = std::fs::metadata(image).unwrap().len();
         for source in ["symbols", "compileunits", "libraries", "crates", "sections"] {
             let (ok, out, err) = run(&["size", image, "-d", source, "-n", "0", "--csv"]);
@@ -151,6 +174,73 @@ fn a_jar_s_shares_are_said_to_be_shares() {
     assert!(!of(JAR, "compileunits").contains(said));
     assert!(!of(DEX, "symbols").contains(said));
     assert!(notes(&json("symbols", &[JAR])).contains(said));
+    // (A class in a compressed DEX file, or a JAR in a WAR, is one too.)
+    for image in [RELEASE_APK, BUNDLE, AAR, EAR] {
+        for source in ["compileunits", "libraries", "symbols"] {
+            assert!(of(image, source).contains(said), "{image} {source}");
+        }
+        assert!(!of(image, "sections").contains(said), "{image}");
+        assert!(run(&["size", image]).2.contains(said), "{image}");
+    }
+}
+
+/// A package says what it is, and which size is which.
+#[test]
+fn info_of_a_package() {
+    let info = json("info", &[RELEASE_APK]);
+    let file = &info["files"][0];
+    assert_eq!(file["format"], "apk");
+    let package = &file["package"];
+    assert_eq!(package["name"], "org.turbonop.sample");
+    assert_eq!(package["versionCode"], 42);
+    assert_eq!(package["versionName"], "1.2.3");
+    assert_eq!(package["minSdk"], "24");
+    assert_eq!(package["targetSdk"], "36");
+    assert_eq!(package["debuggable"], false);
+    // (Its largest ABI's libraries are 2,400 bytes, its smallest's 1,552.)
+    let size = std::fs::metadata(RELEASE_APK).unwrap().len();
+    assert_eq!(package["fileSize"], size);
+    assert_eq!(package["installedSizeAtLeast"], size + 1552);
+    let schemes = |image: &str| -> Vec<String> {
+        let all = json("info", &[image])["files"][0]["package"]["signatures"].clone();
+        let all = all.as_array().unwrap().iter();
+        // (What apksigner says of the certificate.)
+        let dump = std::fs::read_to_string(format!("{image}.signatures.txt")).unwrap();
+        all.map(|s| {
+            let sha256 = s["certificate"]["sha256"].as_str().unwrap();
+            assert!(dump.contains(sha256), "{image}: {s}");
+            s["scheme"].as_str().unwrap().to_string()
+        })
+        .collect()
+    };
+    assert_eq!(schemes(RELEASE_APK), ["v2"]);
+    assert_eq!(schemes(APK), ["v1", "v2", "v3"]);
+    let (_, text, _) = run(&["info", BUNDLE]);
+    assert!(text.contains("not signed"), "{text}");
+    assert!(text.contains("Android App Bundle"), "{text}");
+}
+
+/// Native libraries are what they are for, and open as files do.
+#[test]
+fn a_package_s_native_libraries() {
+    let (ok, out, err) = run(&["size", APK, "-d", "archs", "--csv"]);
+    assert!(ok, "{err}");
+    for arch in ["arm64,4408,", "arm,3152,", "x64,3808,", "dalvik,"] {
+        assert!(out.contains(arch), "{out}");
+    }
+    let library = format!("{APK}!/lib/x86_64/libsample.so");
+    let info = json("info", &[&library]);
+    assert_eq!(info["files"][0]["format"], "elf");
+    assert_eq!(info["files"][0]["size"], 3808);
+    let (ok, out, err) = run(&["size", &library, "-d", "symbols", "--csv", "-n", "0"]);
+    assert!(ok && out.contains("sample"), "{out}{err}");
+    let nested = format!("{EAR}!/web.war!/WEB-INF/lib/shared.jar");
+    let (ok, out, err) = run(&["symbols", &nested]);
+    assert!(ok && out.contains("org.turbonop.shared.Shared"), "{err}");
+    let (ok, _, err) = run(&["size", &format!("{APK}!/lib/none.so")]);
+    assert!(!ok && err.contains("has no file lib/none.so"), "{err}");
+    let (ok, out, _) = run(&["diff", APK, RELEASE_APK, "--functions"]);
+    assert!(!ok && out.starts_with("Functions: "), "{out}");
 }
 
 /// A listing's branches are to its labels, its handlers are blocks, and its

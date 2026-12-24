@@ -3,6 +3,7 @@
 
 use turbonop_global_alloc as _;
 
+mod dotnet;
 mod elf;
 mod macho;
 mod order;

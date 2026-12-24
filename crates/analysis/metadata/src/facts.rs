@@ -6,30 +6,48 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::dwarf_backend::DwarfInfo;
-use turbonop_image::{AnyImage, FileType, ImageView as _};
+use turbonop_image::{AnyImage, BytecodeKind, FileType, ImageView as _};
 use turbonop_macho::SliceChoice;
 use turbonop_size::crates::has_rust;
 
 /// The formats the analyses read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
     /// PE, and COFF objects.
     Pe,
     Elf,
     MachO,
     Wasm,
-    /// Android's Dalvik bytecode.
-    Dex,
-    /// A Java class.
-    Class,
-    /// A Java archive.
-    Jar,
+    /// Java's or Android's bytecode, or an archive of it.
+    Bytecode(BytecodeKind),
     /// LLVM bitcode.
     Bitcode,
     /// Archives (static and import libraries).
     Archive,
     Other,
+}
+
+impl Format {
+    /// Its name in one word.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Format::Pe => "pe",
+            Format::Elf => "elf",
+            Format::MachO => "macho",
+            Format::Wasm => "wasm",
+            Format::Bytecode(kind) => kind.word(),
+            Format::Bitcode => "llvm-bitcode",
+            Format::Archive => "archive",
+            Format::Other => "other",
+        }
+    }
+}
+
+impl Serialize for Format {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.word())
+    }
 }
 
 /// What a file of its format is.
@@ -114,9 +132,7 @@ impl Facts {
             Some(turbonop_image::Format::Elf) => Format::Elf,
             Some(turbonop_image::Format::MachO) => Format::MachO,
             Some(turbonop_image::Format::Wasm) => Format::Wasm,
-            Some(turbonop_image::Format::Dex) => Format::Dex,
-            Some(turbonop_image::Format::Class) => Format::Class,
-            Some(turbonop_image::Format::Jar) => Format::Jar,
+            Some(turbonop_image::Format::Bytecode(kind)) => Format::Bytecode(kind),
             Some(turbonop_image::Format::Bitcode) => Format::Bitcode,
             None if coff => Format::Pe,
             None => Format::Other,

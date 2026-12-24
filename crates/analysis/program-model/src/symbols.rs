@@ -97,11 +97,13 @@ pub enum SymbolKind {
     BytecodeMetadata,
     /// What no class of such a file owns: a DEX file's ids and strings.
     BytecodeTable,
-    /// What a JAR spends on an entry besides its data (`[ZIP] <class>`),
+    /// What an archive spends on an entry besides its data (`[ZIP] <class>`),
     /// or on itself.
     ZipEntry,
-    /// A file in a JAR that is no class.
-    JarResource,
+    /// A file in a JAR, or a package, that is no class.
+    ArchiveFile,
+    /// A native library in one.
+    NativeLibrary,
     /// Another name for a function or variable (LLVM bitcode's aliases and
     /// ifuncs).
     Alias,
@@ -162,7 +164,8 @@ impl SymbolKind {
             K::BytecodeMetadata => "bytecode-metadata",
             K::BytecodeTable => "bytecode-table",
             K::ZipEntry => "zip-entry",
-            K::JarResource => "jar-resource",
+            K::ArchiveFile => "archive-file",
+            K::NativeLibrary => "native-library",
             K::Alias => "alias",
             K::Declaration => "declaration",
             K::BitcodeMetadata => "bitcode-metadata",
@@ -211,7 +214,8 @@ impl SymbolKind {
             SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
             SymbolKind::BytecodeTable => "BytecodeTableSymbol",
             SymbolKind::ZipEntry => "ZipEntrySymbol",
-            SymbolKind::JarResource => "JarResourceSymbol",
+            SymbolKind::ArchiveFile => "ArchiveFileSymbol",
+            SymbolKind::NativeLibrary => "NativeLibrarySymbol",
             SymbolKind::Alias => "AliasSymbol",
             SymbolKind::Declaration => "DeclarationSymbol",
             SymbolKind::BitcodeMetadata => "BitcodeMetadataSymbol",
@@ -221,7 +225,7 @@ impl SymbolKind {
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 42] = [
+    pub const ALL: [SymbolKind; 43] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -258,7 +262,8 @@ impl SymbolKind {
         SymbolKind::BytecodeMetadata,
         SymbolKind::BytecodeTable,
         SymbolKind::ZipEntry,
-        SymbolKind::JarResource,
+        SymbolKind::ArchiveFile,
+        SymbolKind::NativeLibrary,
         SymbolKind::Alias,
         SymbolKind::Declaration,
         SymbolKind::BitcodeMetadata,

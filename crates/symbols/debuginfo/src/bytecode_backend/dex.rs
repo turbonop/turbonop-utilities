@@ -8,9 +8,11 @@ use turbonop_dex::insn::{self, IndexType, Kind, Payload};
 use turbonop_dex::value::{EncodedValue, parse_array_sized};
 use turbonop_dex::{ClassDef, Dex, MapItemType, NO_INDEX, mutf8, reader, text};
 
+use super::contents::{Class, Contents, DEX_GROUP, Field, Method, Other, Owner};
+use super::units::{Found, Stored, Unit};
 use super::{
-    Body, Class, Contents, Control, DEX_GROUP, Field, Handler, Instruction, Line, Local, Method,
-    Named, Other, Owner, Reference, index, java_type, method_name, package_of, source_path,
+    At, Body, Control, Handler, Instruction, Line, Local, Named, Reference, index, java_type,
+    method_name, package_of, source_path,
 };
 
 /// `AccessFlags`' `ACC_STATIC`.
@@ -18,10 +20,36 @@ const STATIC: u32 = 0x8;
 
 /// What the DEX files of `data` (one, or a container's) hold.
 ///
+/// # Errors
+///
+/// If it isn't one, or is damaged.
+pub(super) fn found(data: &[u8]) -> turbonop_core::Result<Found> {
+    let all = Dex::parse_all(data)?;
+    let len = data.len() as u64;
+    let unit = |dex: &Dex<'_>| Unit {
+        stored: Stored {
+            blob: 0,
+            start: 0,
+            end: data.len(),
+            packing: None,
+        },
+        dex: Some(dex.offset()),
+        packed: len,
+        whole: len,
+    };
+    Ok(Found {
+        units: all.iter().map(unit).collect(),
+        contents: contents(&all, data),
+        ..Found::default()
+    })
+}
+
+/// What `all`, the DEX files of `data`, hold.
+///
 /// What several classes share (an annotation, a method's debug information)
 /// is the first's that refers to it, in class definition order, as
 /// `turbonop_dex::size::class_sizes` counts it.
-pub(super) fn contents(all: &[Dex<'_>], data: &[u8]) -> Contents {
+fn contents(all: &[Dex<'_>], data: &[u8]) -> Contents {
     let mut c = Contents::default();
     let mut seen = turbonop_hash::Set::default();
     for (unit, dex) in all.iter().enumerate() {
@@ -33,8 +61,6 @@ pub(super) fn contents(all: &[Dex<'_>], data: &[u8]) -> Contents {
             }
         }
     }
-    c.order();
-    c.tell_apart();
     let mut kinds: Vec<(u64, MapItemType)> = Vec::new();
     for dex in all {
         tables(&mut c, dex, &mut kinds);
@@ -278,6 +304,7 @@ fn add_class(
         access: class.access_flags,
         unit,
         release: None,
+        origin: None,
     });
     let owner = Owner::Class(id);
     c.part(at, 32, owner);
@@ -599,7 +626,7 @@ pub(super) fn body(dex: &Dex<'_>, method: &Method) -> Option<Body> {
             code.ins_size,
             code.outs_size
         ),
-        start: method.code,
+        start: u64::from(code.insns_offset()),
         locals,
     })
 }
@@ -619,6 +646,7 @@ fn without_target(i: &insn::Instruction) -> String {
 pub(super) fn references(
     dex: &Dex<'_>,
     method: &Method,
+    address: &At<'_>,
     resolve: &dyn Fn(&Method, &Named<'_>) -> Option<u64>,
 ) -> Vec<Reference> {
     let Ok(code) = dex.code_item(method.code_off) else {
@@ -658,7 +686,7 @@ pub(super) fn references(
     };
     let mut out = Vec::new();
     for i in insn::decode(code.insns).flatten() {
-        let from = method.code + u64::from(bytes(i.address));
+        let from = address(method, bytes(i.address));
         let Some(at) = i.index() else { continue };
         let mut add = |to: Option<u64>, call| {
             out.extend(to.map(|to| Reference { from, to, call }));

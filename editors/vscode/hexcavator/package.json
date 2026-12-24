@@ -854,6 +854,27 @@
             "filenamePattern": "*.dex"
           },
           {
+            "filenamePattern": "*.war"
+          },
+          {
+            "filenamePattern": "*.ear"
+          },
+          {
+            "filenamePattern": "*.jmod"
+          },
+          {
+            "filenamePattern": "*.aar"
+          },
+          {
+            "filenamePattern": "*.apk"
+          },
+          {
+            "filenamePattern": "*.aab"
+          },
+          {
+            "filenamePattern": "*.apks"
+          },
+          {
             "filenamePattern": "*.bc"
           },
           {

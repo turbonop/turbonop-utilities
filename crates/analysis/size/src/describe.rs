@@ -10,7 +10,7 @@
 //! (`__SEGMENT,__section`), and WebAssembly (as bloaty names them: `Code`,
 //! `Data`, ...).
 
-use turbonop_image::Format;
+use turbonop_image::{BytecodeKind, Format};
 
 /// What the section (or segment) `name` of a file of `format` holds, if it
 /// is one whose purpose is known.
@@ -20,9 +20,10 @@ pub fn section(format: Format, name: &str) -> Option<&'static str> {
         Format::Elf => elf_section(name),
         Format::MachO => macho_section(name),
         Format::Wasm => wasm_section(name),
-        Format::Dex => dex_section(name),
+        Format::Bytecode(BytecodeKind::Dex) => dex_section(name),
+        Format::Bytecode(BytecodeKind::Class) => java_section(name),
+        Format::Bytecode(_) => archive_section(name),
         Format::Bitcode => bitcode_section(name),
-        Format::Class | Format::Jar => java_section(name),
     }
 }
 
@@ -80,7 +81,7 @@ fn dex_section(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The parts of a class file, and of a JAR.
+/// The parts of a class file.
 fn java_section(name: &str) -> Option<&'static str> {
     Some(match name {
         "header" => "the format's version",
@@ -89,9 +90,45 @@ fn java_section(name: &str) -> Option<&'static str> {
         "fields" => "the fields",
         "methods" => "the methods, with their bytecode",
         "attributes" => "the class's attributes",
+        _ => return None,
+    })
+}
+
+/// The parts of a JAR, and of a package: each directory of its files, and
+/// what isn't a file. (An app bundle's modules have a package's.)
+fn archive_section(name: &str) -> Option<&'static str> {
+    let of_module = name.split_once('/').map_or(name, |(_, rest)| rest);
+    Some(match name {
+        "header" => "the format's version",
         "entries" => "the files in the archive, compressed or not",
         "central directory" => "the list of the archive's files",
-        _ => return None,
+        "signing block" => "the package's signatures, of version 2 and after",
+        "AndroidManifest.xml" => "what the package is, needs, and offers, as compiled XML",
+        "resources.arsc" => "the resources' names and values, for each configuration",
+        "res/" => "compiled XML, images, and other resources that are files",
+        "assets/" => "files the app reads by their names",
+        "META-INF/" => "the manifest, signatures, and services",
+        "META-INF/com/" => "what libraries say of themselves",
+        "WEB-INF/classes/" => "the web application's own classes",
+        "WEB-INF/lib/" => "the libraries it uses, each a JAR",
+        "BundleConfig.pb" => "how packages are to be made of the bundle",
+        "BUNDLE-METADATA/" => "what tools say of the bundle, in no package",
+        "classes/" => "the module's classes",
+        "bin/" | "conf/" | "legal/" | "man/" | "include/" => {
+            "the module's files that aren't classes"
+        }
+        name if name.starts_with("classes") && name.ends_with(".dex") => "the methods' bytecode",
+        name if name.starts_with("lib/") || of_module.starts_with("lib/") => {
+            "native libraries, by what they are for"
+        }
+        _ => match of_module {
+            "dex/" => "the module's bytecode",
+            "res/" => "the module's resources that are files",
+            "assets/" => "files the app reads by their names",
+            "manifest/" => "what the module is, needs, and offers",
+            "root/" => "files for the package's top directory",
+            _ => return None,
+        },
     })
 }
 

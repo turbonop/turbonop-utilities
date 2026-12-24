@@ -1,9 +1,11 @@
-//! The data sources of a file of bytecode (a DEX file, a Java class, a JAR)
-//! or LLVM bitcode, whose program is a [`turbonop_program_model::Model`]: its
-//! compilands are its classes (or modules), its libraries their packages, and
-//! its symbols cover every byte of the file. A file is what it is in memory: a
-//! part's address is where it is in the file.
+//! The data sources of a file of bytecode (a DEX file, a Java class, a JAR,
+//! an APK, and the like) or LLVM bitcode, whose program is a
+//! [`turbonop_program_model::Model`]: its compilands are its classes (or
+//! modules), its libraries their packages, and its symbols cover every byte of
+//! the file. A file is what it is in memory: a part's address is where it is
+//! in the file.
 
+use turbonop_debuginfo::bytecode_backend::BytecodeInfo;
 use turbonop_image::{AnyImage, Arch, ImageView as _};
 
 use crate::builder::{self, Architecture, Extent, Format, Image, Input, Name, Part, Place};
@@ -73,12 +75,26 @@ impl<'d> Format<'d> for Of<'_, 'd> {
         }]
     }
 
+    /// The native libraries', and then (what is left) the virtual
+    /// machine's.
     fn architectures(&self) -> Vec<Architecture> {
-        vec![Architecture {
-            name: self.file.arch().name().to_string(),
-            bytes: (0, u64::MAX),
-            memory: vec![(0, u64::MAX)],
-        }]
+        let of = |arch: Arch, start: u64, end: u64| Architecture {
+            name: arch.name().to_string(),
+            bytes: (start, end),
+            memory: vec![(start, end)],
+        };
+        let mut out = Vec::new();
+        if self
+            .file
+            .bytecode()
+            .is_some_and(|f| f.bytecode().is_archive())
+            && let Ok(info) = BytecodeInfo::parse(self.file.data())
+        {
+            let native = info.contents().native_libraries.iter();
+            out.extend(native.filter_map(|l| Some(of(l.arch?, l.addr, l.addr + l.size))));
+        }
+        out.push(of(self.file.arch(), 0, u64::MAX));
+        out
     }
 
     fn absorbs_padding(&self) -> bool {

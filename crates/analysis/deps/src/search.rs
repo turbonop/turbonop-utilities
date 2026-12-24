@@ -174,12 +174,7 @@ pub(crate) fn identify(
         Format::Pe | Format::Elf | Format::MachO => {}
         // (A module, not a relocatable object, which nothing loads.)
         Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}
-        Format::Wasm
-        | Format::Coff
-        | Format::Dex
-        | Format::Class
-        | Format::Jar
-        | Format::Bitcode => return None,
+        Format::Wasm | Format::Coff | Format::Bytecode(_) | Format::Bitcode => return None,
     }
     Some(Identified {
         format: image.format(),
@@ -229,7 +224,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                 key: Key::Wasm { memory64 },
             })
         }
-        Format::Dex | Format::Class | Format::Jar | Format::Bitcode => None,
+        Format::Bytecode(_) | Format::Bitcode => None,
     }
 }
 
@@ -247,9 +242,7 @@ pub(crate) fn host_sysroot(format: Format) -> Option<PathBuf> {
         | Format::Elf
         | Format::MachO
         | Format::Wasm
-        | Format::Dex
-        | Format::Class
-        | Format::Jar
+        | Format::Bytecode(_)
         | Format::Bitcode => return None,
     };
     root.is_dir().then_some(root)
@@ -329,6 +322,20 @@ impl Search {
 
     /// The image at `path`, if the root could load it.
     pub fn open(&self, path: &Path) -> Result<Loaded, Reject> {
+        self.open_if(path, |_| false)
+    }
+
+    /// The same, or a .NET assembly for any processor.
+    pub fn open_assembly(&self, path: &Path) -> Result<Loaded, Reject> {
+        self.open_if(path, |loaded| {
+            let image = loaded.image();
+            let pe = image.as_ref().and_then(|i| i.pe());
+            pe.is_some_and(crate::dotnet::is_for_any_processor)
+        })
+    }
+
+    /// The image at `path`, if the root could load it, or `anyway` says so.
+    fn open_if(&self, path: &Path, anyway: fn(&Loaded) -> bool) -> Result<Loaded, Reject> {
         let path = &normalize(path);
         if !turbonop_mmap::is_local_path(path) {
             return Err(Reject::Absent);
@@ -363,14 +370,12 @@ impl Search {
                 self.format.name()
             )));
         }
-        match (&identified.arch, &self.arch) {
-            (Some(a), Some(root)) if !a.loads_in(root) => Err(Reject::WrongArch(a.name.clone())),
-            _ => Ok(Loaded::new(
-                map,
-                identified.range,
-                identified.format,
-                identified.arch,
-            )),
+        let loaded = Loaded::new(map, identified.range, identified.format, identified.arch);
+        match (&loaded.arch, &self.arch) {
+            (Some(a), Some(root)) if !a.loads_in(root) && !anyway(&loaded) => {
+                Err(Reject::WrongArch(a.name.clone()))
+            }
+            _ => Ok(loaded),
         }
     }
 }

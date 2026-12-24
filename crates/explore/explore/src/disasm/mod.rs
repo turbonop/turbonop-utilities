@@ -253,7 +253,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 /// What is to be said, if the image's functions are what it shows without
 /// debug information. (A managed one's metadata names its own.)
 fn notes(session: &Session, request: &Request<'_>) -> Vec<String> {
-    if Mmap::open(request.image).is_ok_and(|d| turbonop_program_model::clr::is_managed(&d)) {
+    if turbonop_member::open(request.image)
+        .is_ok_and(|d| turbonop_program_model::clr::is_managed(&d))
+    {
         return Vec::new();
     }
     // (What can't be opened as a program, an archive, was read without.)
@@ -268,7 +270,7 @@ fn of_file(path: &Path) -> impl Fn(String) -> Error + '_ {
 }
 
 fn read(path: &Path) -> Result<Mmap, Error> {
-    Mmap::open(path).map_err(|error| {
+    turbonop_member::open(path).map_err(|error| {
         Error::Program(turbonop_program::Error::Io {
             path: path.to_path_buf(),
             error,

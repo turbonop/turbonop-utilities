@@ -113,7 +113,11 @@ fn find(symbolizer: &mut Symbolizer<'_>, request: &Request<'_>) -> Response {
     let mut found: Vec<Outcome> = resolved
         .iter()
         .map(|place| Outcome::Failed {
-            error: place.as_ref().err().cloned().unwrap_or_default(),
+            error: place
+                .as_ref()
+                .err()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
         })
         .collect();
     for (i, place) in order {

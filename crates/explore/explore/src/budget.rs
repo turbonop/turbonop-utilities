@@ -51,24 +51,22 @@ pub struct Response {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     session.check()?;
     let path = request.budget;
-    let wrong = |why: String| Error::Request(format!("{}: {why}", path.display()));
+    let wrong = |why: &dyn std::fmt::Display| Error::Request(format!("{}: {why}", path.display()));
     let text = std::fs::read_to_string(path).map_err(turbonop_program::Error::io(path))?;
-    let budget = Budget::parse(&text).map_err(wrong)?;
+    let budget = Budget::parse(&text).map_err(|why| wrong(&why))?;
     let names = budget.sources();
     let sources = names
         .iter()
         .map(|name| {
             Source::parse(name).ok_or_else(|| {
-                wrong(format!(
+                wrong(&format!(
                     "unknown data source '{name}' (hexcavator size --list-sources lists them)"
                 ))
             })
         })
         .collect::<Result<Vec<Source>, Error>>()?;
     if budget.needs_base() && request.base.is_none() {
-        return Err(wrong(
-            "its growth limits need a base image (-- <base>)".into(),
-        ));
+        return Err(wrong(&"its growth limits need a base image (-- <base>)"));
     }
     let mut notes = Vec::new();
     let mut totals = |files: &Files<'_>| -> Result<Totals, Error> {
@@ -94,7 +92,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     };
     let current = totals(&request.image)?;
     let base = request.base.as_ref().map(&mut totals).transpose()?;
-    let violations = budget.check(&current, base.as_ref()).map_err(wrong)?;
+    let violations = budget
+        .check(&current, base.as_ref())
+        .map_err(|why| wrong(&why))?;
     Ok(Response {
         met: violations.is_empty(),
         rule_count: budget.rules.len(),

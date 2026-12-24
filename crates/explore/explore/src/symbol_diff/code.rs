@@ -251,7 +251,8 @@ fn listing(
         return whole(turbonop_size::wasm::listing(data, &name));
     }
     if turbonop_program_model::clr::is_managed(data) {
-        return whole(turbonop_program_model::clr::listing(data, &blocks[0].name));
+        let text = turbonop_program_model::clr::listing(data, &blocks[0].name);
+        return whole(text.map_err(|why| why.to_string()));
     }
     if !turbonop_isa_code::decodes(x.arch) {
         return Ok(Err(format!("no disassembler for {}", x.arch.name())));

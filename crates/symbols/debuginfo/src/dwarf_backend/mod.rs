@@ -1923,20 +1923,23 @@ impl<'data> DwarfInfo<'data> {
 
     /// The variables (see [`crate::DebugInfo::data_symbols`]).
     pub fn data_symbols(&self) -> Vec<DataSymbol> {
-        let units = self.walk(Threads::Pool, |out: &mut Vec<DataSymbol>, w| {
-            if w.die.tag == DW_TAG_VARIABLE
-                && let Some((addr, false)) = self.variable_address(w.unit, w.die)
-                && let Some(size) = self.type_size(self.declared_type(w.at))
+        let units = self.scan(
+            Threads::Pool,
+            is_located_variable,
+            |out: &mut Vec<DataSymbol>, u, m, d| {
+                let at = to_ref(m.file, m.section, d.offset);
+                if let Some((addr, false)) = self.variable_address(u, d)
+                && let Some(size) = self.type_size(self.declared_type(at))
                 && size > 0
                 // (A string literal has none.)
-                && let name = self.linkage_name(w.at).unwrap_or_default()
+                && let name = self.linkage_name(at).unwrap_or_default()
                 // (A class's vtable, described as one pointer in it.)
                 && !name.starts_with("_ZTV")
-            {
-                out.push(DataSymbol { addr, size, name });
-            }
-            Walk::Into
-        });
+                {
+                    out.push(DataSymbol { addr, size, name });
+                }
+            },
+        );
         let mut out: Vec<DataSymbol> = units.into_iter().flatten().collect();
         out.sort_by(|a, b| {
             (a.addr, std::cmp::Reverse(a.size), &a.name).cmp(&(
@@ -2080,34 +2083,27 @@ impl<'data> DwarfInfo<'data> {
             return Ok(HashMap::default());
         }
         type Found = Vec<((u64, u32), crate::VariableDefinition)>;
-        let units = self.walk(Threads::Pool, |out: &mut Found, w| {
-            let (u, d) = (w.unit, w.die);
-            let Some(compiland) = w.meta.compiland else {
-                return Walk::Into;
-            };
-            if d.tag != DW_TAG_VARIABLE {
-                return Walk::Into;
-            }
-            let Some(loc) = d.attr(DW_AT_LOCATION) else {
-                return Walk::Into;
-            };
-            let Some((addr, false, _)) = static_address(u, &loc.value) else {
-                return Walk::Into;
-            };
-            let Some(addr) = self.image_data_addr(u.source, addr) else {
-                return Walk::Into;
-            };
-            if wanted.contains(&(addr, compiland)) {
-                out.push((
-                    (addr, compiland),
-                    crate::VariableDefinition {
-                        declared: self.type_definition(w.at),
-                        constant: self.constant(self.declared_type(w.at)),
-                    },
-                ));
-            }
-            Walk::Into
-        });
+        let units = self.scan(
+            Threads::Pool,
+            is_located_variable,
+            |out: &mut Found, u, m, d| {
+                if let Some(compiland) = m.compiland
+                    && let Some(loc) = d.attr(DW_AT_LOCATION)
+                    && let Some((addr, false, _)) = static_address(u, &loc.value)
+                    && let Some(addr) = self.image_data_addr(u.source, addr)
+                    && wanted.contains(&(addr, compiland))
+                {
+                    let at = to_ref(m.file, m.section, d.offset);
+                    out.push((
+                        (addr, compiland),
+                        crate::VariableDefinition {
+                            declared: self.type_definition(at),
+                            constant: self.constant(self.declared_type(at)),
+                        },
+                    ));
+                }
+            },
+        );
         // (Of several at one address, the last.)
         Ok(units.into_iter().flatten().collect())
     }
@@ -2327,6 +2323,11 @@ impl UnitLines<'_> {
     fn path(&self, index: u64) -> Option<String> {
         self.program.path(index, self.comp_dir.as_bytes())
     }
+}
+
+/// Whether an abbreviation is of variables that are somewhere.
+fn is_located_variable(a: &turbonop_dwarf::Abbrev) -> bool {
+    a.tag == DW_TAG_VARIABLE && a.attrs.iter().any(|s| s.name == DW_AT_LOCATION)
 }
 
 struct Walked<'a, 'u> {

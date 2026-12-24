@@ -251,7 +251,10 @@ pub fn finished(written: io::Result<bool>) -> ExitCode {
 
 /// [`finished`], of `command`, which says why what it was asked for
 /// couldn't be done.
-pub fn finished_with(command: &str, written: io::Result<Result<(), String>>) -> ExitCode {
+pub fn finished_with(
+    command: &str,
+    written: io::Result<Result<(), turbonop_dump::Error>>,
+) -> ExitCode {
     finished(written.map(|done| {
         if let Err(e) = &done {
             stderr_line(&format!("hexcavator {command}: {e}"));

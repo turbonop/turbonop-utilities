@@ -129,7 +129,7 @@ impl Facts {
         let (debug, debug_error, rust) = match &image {
             Some(i) if kind == Kind::Linked => match debug_of(path, i, slice) {
                 Ok((d, rust)) => (Some(d), None, rust),
-                Err(e) => (None, Some(e), has_rust(i, None)),
+                Err(e) => (None, Some(e.to_string()), has_rust(i, None)),
             },
             _ => (None, None, false),
         };
@@ -175,7 +175,7 @@ fn debug_of(
     path: &Path,
     image: &AnyImage<'_>,
     slice: SliceChoice,
-) -> Result<(Debug, bool), String> {
+) -> Result<(Debug, bool), turbonop_program::Error> {
     match turbonop_program::find_debug(path, image, None, slice) {
         Ok((found, data)) => {
             let debug = DebugInfo::parse_with(&data, slice);
@@ -203,7 +203,7 @@ fn debug_of(
                 // (Its symbols, which it has: a debug map is made of them.)
                 Ok((debug, has_rust(image, None)))
             }
-            _ => Err(e.to_string()),
+            _ => Err(e),
         },
     }
 }

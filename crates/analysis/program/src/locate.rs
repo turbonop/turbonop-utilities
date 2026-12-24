@@ -12,11 +12,10 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use turbonop_image::{AnyImage, CodeId, ImageView};
 use turbonop_mmap::Mmap;
 
 pub use crate::server::ImageKey;
-use crate::server::{self, Request, Servers};
+use crate::server::{self, Location, Servers};
 
 /// An image found.
 #[derive(Debug)]
@@ -43,51 +42,6 @@ pub struct NotFound {
     /// Each place tried, and why it wasn't there ("(not found)", "(not
     /// this image)", "(not there)").
     pub tried: Vec<String>,
-}
-
-impl ImageKey {
-    /// The part of `data` that is the image this names, if it's there (a
-    /// universal file's slice; else all of it).
-    pub fn matches(&self, data: &[u8]) -> Option<Range<usize>> {
-        if let ImageKey::Uuid { uuid, .. } = self
-            && let Some(archs) = turbonop_macho::fat_archs(data)
-        {
-            return archs.iter().find_map(|a| {
-                let start = usize::try_from(a.offset).ok()?;
-                let end = start.checked_add(usize::try_from(a.size).ok()?)?;
-                let slice = data.get(start..end)?;
-                let m = turbonop_macho::MachO::parse(slice).ok()?;
-                (m.uuid() == Some(*uuid)).then_some(start..end)
-            });
-        }
-        let image = AnyImage::parse(data).ok()?;
-        let all = 0..data.len();
-        let same = match (self, image.code_id()?) {
-            (
-                ImageKey::Pe {
-                    time_date_stamp,
-                    size_of_image,
-                    ..
-                },
-                CodeId::Pe {
-                    time_date_stamp: stamp,
-                    size_of_image: size,
-                    ..
-                },
-            ) => stamp == *time_date_stamp && size == *size_of_image,
-            // (Older Breakpad recorded a build ID's first 16 bytes.)
-            (ImageKey::BuildId { build_id, .. }, CodeId::BuildId(id)) => {
-                id == build_id.as_slice()
-                    || (build_id.len() == 16 && id.len() > 16 && id.starts_with(build_id))
-            }
-            (ImageKey::Uuid { uuid, .. }, CodeId::Uuid(id)) => id == *uuid,
-            (
-                ImageKey::Pe { .. } | ImageKey::BuildId { .. } | ImageKey::Uuid { .. },
-                CodeId::Pe { .. } | CodeId::BuildId(_) | CodeId::Uuid(_),
-            ) => false,
-        };
-        same.then_some(all)
-    }
 }
 
 /// The places on this machine to look for an image: `hints` first (where
@@ -174,7 +128,7 @@ pub fn find_images_in(
         turbonop_par::map(wanted, 1, |(key, hints)| find_local_in(key, hints, &dirs));
     // Then the servers: round after round, each still missing asking its
     // next location, all of a round at once.
-    let locations: Vec<Vec<(String, Option<PathBuf>)>> = wanted
+    let locations: Vec<Vec<Location>> = wanted
         .iter()
         .map(|(key, _)| server::image_locations(servers, key))
         .collect();
@@ -186,32 +140,22 @@ pub fn find_images_in(
         if asking.is_empty() {
             break;
         }
-        let requests: Vec<Request> = asking
+        let round_of: Vec<Location> = asking
             .iter()
-            .map(|&i| {
-                let (url, cached) = &locations[i][round];
-                Request {
-                    url: url.clone(),
-                    cached: cached.clone(),
-                }
-            })
+            .map(|&i| locations[i][round].clone())
             .collect();
-        let got = server::fetch_batch(&requests);
-        // (Checked on every core: each check parses an image.)
-        let pairs: Vec<(usize, &Option<Mmap>)> = asking.iter().copied().zip(&got).collect();
-        let slices = turbonop_par::map(&pairs, 1, |(k, data)| {
-            data.as_ref().map(|d| wanted[*k].0.matches(d))
+        let got = server::fetch_batch(&round_of, |n, data| {
+            let slice = wanted[asking[n]].0.matches(data);
+            slice.ok_or_else(|| "not this image".to_string())
         });
-        for ((k, data), slice) in asking.iter().zip(got).zip(slices) {
-            let (url, cached) = &locations[*k][round];
-            let Err(nf) = &mut out[*k] else { continue };
-            match (data, slice) {
-                (Some(data), Some(Some(slice))) => {
-                    let path = cached.clone().unwrap_or_else(|| PathBuf::from(url));
-                    out[*k] = Ok(FoundImage { path, data, slice });
+        for ((k, at), got) in asking.into_iter().zip(round_of).zip(got) {
+            let Err(nf) = &mut out[k] else { continue };
+            match got {
+                Ok((data, slice)) => {
+                    let path = at.cached.unwrap_or_else(|| PathBuf::from(at.url));
+                    out[k] = Ok(FoundImage { path, data, slice });
                 }
-                (Some(_), _) => nf.tried.push(format!("{url} (not this image)")),
-                (None, _) => nf.tried.push(format!("{url} (not there)")),
+                Err(missed) => nf.tried.push(format!("{} ({missed})", at.url)),
             }
         }
         round += 1;

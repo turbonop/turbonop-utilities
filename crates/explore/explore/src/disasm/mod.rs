@@ -373,27 +373,31 @@ fn compared(one: &str, two: &str) -> Compared {
 
 /// A function's listing, by its name as [`disassembly_of`] finds it; else
 /// as the debug information has it (an ELF symbol table's `total(Order
-/// const&)` is DWARF's `total(const Order&)`).
+/// const&)` is DWARF's `total(const Order&)`), whose name for it it then has.
 fn disassembly(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
     let why = match disassembly_of(session, request) {
         Ok(found) => return Ok(found),
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(why) => why,
     };
-    let raw = || -> Option<String> {
+    let raw = || -> Option<(String, String)> {
         let opened = session.open(request.image, request.debug).ok()?;
         let program = opened.program().ok()?;
         let found = crate::about::find(program.symbols().ok()?, request.function).ok()?;
-        crate::symbol_diff::raw_name(&program.image, found.first()?.addr)
+        let symbol = found.first()?;
+        let raw = crate::symbol_diff::raw_name(&program.image, symbol.addr)?;
+        Some((raw, symbol.name.clone()))
     };
-    let Some(raw) = raw() else {
+    let Some((raw, name)) = raw() else {
         return Err(why);
     };
     let request = Request {
         function: &raw,
         ..*request
     };
-    disassembly_of(session, &request).map_err(|_| why)
+    let mut found = disassembly_of(session, &request).map_err(|_| why)?;
+    found.name = name;
+    Ok(found)
 }
 
 fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembly, Error> {
@@ -403,20 +407,18 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
         _ => (Labels::Bloaty, false),
     };
     let data = read(path)?;
-    let structured = |isa, listing: Result<String, String>| {
-        let text = listing.map_err(of_file(path))?;
-        let name = text.lines().next().unwrap_or(function);
-        Ok(Disassembly {
-            name: name.trim_end_matches(':').to_string(),
-            isa,
-            body: Body::Text { text },
-        })
-    };
     if turbonop_size::wasm::is_wasm_input(&data) {
         return wasm(session, request, &data, labels, sources);
     }
     if turbonop_program_model::clr::is_managed(&data) {
-        return structured("cil", turbonop_program_model::clr::listing(&data, function));
+        let text = turbonop_program_model::clr::listing(&data, function)
+            .map_err(|why| of_file(path)(why.to_string()))?;
+        let name = text.lines().next().unwrap_or(function);
+        return Ok(Disassembly {
+            name: name.trim_end_matches(':').to_string(),
+            isa: "cil",
+            body: Body::Text { text },
+        });
     }
     if data.starts_with(b"MZ") {
         return pe::disassembly(session, request, &data, labels, sources);

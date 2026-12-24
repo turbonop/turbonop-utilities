@@ -9,5 +9,5 @@
     "types": ["node", "vscode"],
     "skipLibCheck": true
   },
-  "files": ["../../extension.js"]
+  "files": ["../../extension.js", "../integration/index.js", "../integration/run.js"]
 }

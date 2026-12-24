@@ -440,6 +440,17 @@ fn functions_have_lines() {
     }
 }
 
+/// A function's code has the name that the other commands give it, though
+/// the symbol tables have others for it (`run`, `_run`).
+#[test]
+fn code_is_named_as_elsewhere() {
+    for format in FORMATS {
+        let out = ok(&["disasm", "--json", "@", "run(int)"], format);
+        let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(json["name"], "run(int)", "{format}");
+    }
+}
+
 /// A function's instructions, in blocks, with the source lines and
 /// variables its debug information gives them; and at the address that the
 /// other commands say.

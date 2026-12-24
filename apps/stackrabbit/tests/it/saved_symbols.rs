@@ -415,7 +415,7 @@ fn the_symbols_report_says_what_became_of_each_pdb() {
     let r = report(&[open, wait.clone()]);
     assert_eq!(row_of(&r, &lines)["status"], "saved");
 
-    // Downloading from a server that refuses connections: on no server.
+    // Downloading from a server that refuses connections: not known to be on none.
     let r = report(&[
         json!({"method": "open", "params": {
             "path": path, "useIndex": false, "symbolCache": cache,
@@ -425,8 +425,10 @@ fn the_symbols_report_says_what_became_of_each_pdb() {
     ]);
     let rows = r["rows"].as_array().unwrap();
     assert!(
-        rows.iter()
-            .all(|x| x["download"] == "on no server" && x["status"] == "not found"),
+        rows.iter().all(
+            |x| x["download"].as_str().unwrap().starts_with("not fetched: ")
+                && x["status"] == "not found"
+        ),
         "{rows:?}"
     );
 }

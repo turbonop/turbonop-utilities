@@ -99,7 +99,8 @@ fn asked(args: &Arguments) -> Result<Options, options::Failure> {
         if !o.images.is_empty() && addresses::is_address(a) {
             o.addresses.push(a.clone());
         } else {
-            o.images.push(ImageAt::parse(a).map_err(options::misused)?);
+            o.images
+                .push(ImageAt::parse(a).map_err(|why| options::misused(why.to_string()))?);
         }
     }
     if o.images.is_empty() {

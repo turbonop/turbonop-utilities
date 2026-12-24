@@ -26,8 +26,13 @@ const SECTION_TYPES: &[&str] = &[
     "TAG",
 ];
 
-pub fn dump(out: &mut String, file_name: &str, data: &[u8], parts: &Parts) -> Result<(), String> {
-    let m = Module::parse(data).map_err(|e| e.to_string())?;
+pub fn dump(
+    out: &mut String,
+    file_name: &str,
+    data: &[u8],
+    parts: &Parts,
+) -> turbonop_core::Result<()> {
+    let m = Module::parse(data)?;
     let mut p = Printer::new(out);
     p.raw("");
     p.line("File", file_name);

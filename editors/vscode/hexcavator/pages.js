@@ -160,7 +160,7 @@ class Page {
   /** What its state keeps of it, to restore it by, and to draw its history. */
   memory() {
     const title = (v) => v && KINDS[v.kind].title(v.what);
-    return { visits: this.visits, at: this.at, back: title(this.visits[this.at - 1]), forward: title(this.visits[this.at + 1]), kind: this.now.kind };
+    return { visit: this.visit.id, visits: this.visits, at: this.at, back: title(this.visits[this.at - 1]), forward: title(this.visits[this.at + 1]), kind: this.now.kind };
   }
 
   /** Follows a link: shows another thing in place, after what it shows. */
@@ -187,7 +187,7 @@ class Page {
     this.forget();
     this.visits[this.at] = { kind: this.now.kind, what };
     openPages.set(keyOf(this.now.kind, what), this);
-    this.panel.webview.postMessage({ kind: "visits", page: this.memory() });
+    this.visit.post({ kind: "visits", page: this.memory() });
   }
 
   forget() {
@@ -219,13 +219,22 @@ class Page {
   }
 }
 
-/** One thing a page shows. What it says after the page has left it is dropped. */
+/** How many visits there have been. */
+let visits = 0;
+
+/**
+ * One thing a page shows. What it says after the page has left it is
+ * dropped; what it says before the page listens waits until it does.
+ */
 class Visit {
   constructor(page, kind, what, options) {
+    this.id = ++visits;
     this.page = page;
     this.what = what;
     this.options = options;
     this.running = new Set();
+    /** What the page is to be told once it listens; null: it does. @type {object[] | null} */
+    this.unheard = [];
     this.wasRead = false;
     this.stale = false;
     this.does = KINDS[kind].open(this);
@@ -246,9 +255,30 @@ class Visit {
   }
 
   post(m) {
-    if (this.current) {
+    if (!this.current) {
+      return;
+    }
+    if (this.unheard) {
+      this.unheard.push(m);
+    } else {
       this.page.panel.webview.postMessage(m);
     }
+  }
+
+  /**
+   * The page listens. (VS Code can lose what is posted before, as its first
+   * webview starts.) If it did already, it was loaded again (its tab moved
+   * to another window, say), and has nothing: it is told all again.
+   */
+  listens() {
+    const unheard = this.unheard;
+    this.unheard = null;
+    if (unheard) {
+      unheard.forEach((m) => this.post(m));
+      return undefined;
+    }
+    this.post({ kind: "visits", page: this.page.memory() });
+    return this.does.load(false);
   }
 
   /**
@@ -341,6 +371,12 @@ class Visit {
       return;
     }
     switch (m.command) {
+      case "listening":
+        // (An earlier visit's page may say so late.)
+        if (m.visit === this.id) {
+          await this.listens();
+        }
+        break;
       case "cancel":
         this.running.forEach((r) => r.cancel());
         break;

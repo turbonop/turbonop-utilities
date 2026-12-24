@@ -43,7 +43,7 @@ fn of_its_format(data: &[u8]) -> Vec<String> {
         dex_details(data)
     } else if let Ok(o) = turbonop_coff_object::ltcg::LtcgObject::parse(data) {
         ltcg_details(&o)
-    } else if let Ok(o) = turbonop_coff_object::ObjectFile::parse(data) {
+    } else if let Some(o) = turbonop_coff_object::ObjectFile::detect(data) {
         coff_details(&o)
     } else if let Ok(a) = turbonop_zip::Archive::parse(data) {
         zip_details(a)

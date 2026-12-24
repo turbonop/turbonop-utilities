@@ -188,3 +188,30 @@ fn methods_are_compared_by_what_they_name() {
     let (ok, out, _) = run(&["diff", JAR, JAR, "--functions"]);
     assert!(ok, "{out}");
 }
+
+/// A ZIP archive's first bytes read as a COFF object's header of 1,027
+/// sections, which a file of 41 KB or more has room for.
+#[test]
+fn a_large_jar_is_not_a_coff_object() {
+    let mut data = std::fs::read(JAR).unwrap();
+    // (The end record's last field is its comment's length.)
+    let comment = 0x4000_u16;
+    let at = data.len() - 2;
+    data[at..].copy_from_slice(&comment.to_le_bytes());
+    data.resize(data.len() + usize::from(comment), b' ');
+    let path = std::env::temp_dir().join(format!("hexc-large-{}.jar", std::process::id()));
+    std::fs::write(&path, &data).unwrap();
+    let image = path.to_str().unwrap();
+    let size = run(&["size", "-d", "compileunits", "--csv", "-n", "0", image]);
+    let info = run(&["info", image]);
+    std::fs::remove_file(&path).unwrap();
+    let (ok, out, err) = size;
+    assert!(ok && out.contains("fixture.Everything"), "{out}{err}");
+    let in_memory: u64 = out
+        .lines()
+        .skip(1)
+        .map(|l| l.rsplit(',').nth(1).unwrap().parse::<u64>().unwrap())
+        .sum();
+    assert_eq!(in_memory, data.len() as u64, "{out}");
+    assert!(info.0 && !info.1.contains("1,027 sections"), "{}", info.1);
+}

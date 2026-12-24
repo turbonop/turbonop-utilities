@@ -102,6 +102,16 @@ impl<'data> ObjectFile<'data> {
         self.coff.data()
     }
 
+    /// Reads `data` if it is a COFF object, for telling what a file of any
+    /// kind is. An object has no magic number, and [`ObjectFile::parse`]
+    /// reads any data whose first bytes give few enough sections for its
+    /// size (a ZIP archive's give 1,027: one of 41 KB or more reads), so
+    /// this takes only machines that have a name.
+    pub fn detect(data: &'data [u8]) -> Option<Self> {
+        let object = Self::parse(data).ok()?;
+        object.machine().name().is_some().then_some(object)
+    }
+
     /// The file header (see [`Coff::file_header`]).
     #[inline]
     pub fn file_header(&self) -> &FileHeader {

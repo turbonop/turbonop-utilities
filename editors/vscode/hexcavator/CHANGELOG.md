@@ -18,6 +18,9 @@ the command line; 3, it couldn't be done).
 - `hexcavator about`, of a name that isn't there, says why: folded, inlined
   everywhere (and where), discarded, only declared, or not known of; and what
   the file doesn't record.
+- `hexcavator info`, of a PE image: what it is and runs under, what linked it
+  and when, the libraries it needs, how much it imports and exports, and the PDB
+  it names.
 - `hexcavator part`: one library, object, section, or COFF group, its symbols,
   and what it was built with.
 - `hexcavator part <image> <name> --in <section>`: an object's or library's

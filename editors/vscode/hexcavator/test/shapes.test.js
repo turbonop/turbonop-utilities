@@ -7,13 +7,16 @@ const assert = require("assert");
 const path = require("path");
 const { execFileSync } = require("child_process");
 Object.assign(globalThis, require("../media/format.js")); // (A page loads it first.)
-const { SHAPES, laidOut } = require("../media/shapes.js");
+const { SHAPES, isOfSymbol, laidOut } = require("../media/shapes.js");
 const { cellText } = require("../media/table.js");
 const h = require("../lib/hexcavator.js");
 
 const testdata = path.join(__dirname, "..", "..", "..", "..", "testdata");
 const data = (...parts) => path.join(testdata, ...parts);
 const exe = process.argv[2] || h.hexcPath("");
+
+// What stands for no symbol isn't a link; a name in an anonymous namespace is.
+assert.deepStrictEqual(["f", "(anonymous namespace)::f", "(in no symbol)", "[section .data]", ""].map(isOfSymbol), [true, true, false, false, false]);
 
 /** A command's answer as the page shows it: { summary, notes, tables }. */
 function shown(args) {

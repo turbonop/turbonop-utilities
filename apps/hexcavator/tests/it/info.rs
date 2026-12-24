@@ -34,6 +34,24 @@ fn wasm() {
     );
 }
 
+/// A PE image says what it is, what linked it, what it needs, and its PDB.
+#[test]
+fn pe() {
+    assert_eq!(
+        info("xref/xref-x64.exe"),
+        "PE32+ image, x64, 14336 bytes\n  \
+         program, Windows CUI subsystem 6.0, entry 0x140001910\n  \
+         linker version 14.51, a reproducible build\n  \
+         needs: KERNEL32.dll, VCRUNTIME140.dll, api-ms-win-crt-stdio-l1-1-0.dll, \
+         api-ms-win-crt-heap-l1-1-0.dll, api-ms-win-crt-runtime-l1-1-0.dll, \
+         api-ms-win-crt-math-l1-1-0.dll, api-ms-win-crt-locale-l1-1-0.dll\n  \
+         5 sections, 44 imports, 1 export\n  \
+         PDB: R:\\target\\fixtures\\xref-x64\\xref-x64.pdb \
+         {383BF288-494F-0409-B1D9-83BBA6A25E8C}, age 1\n  \
+         Rich header: 10 tool builds, 103 objects\n"
+    );
+}
+
 #[test]
 fn elf() {
     assert_eq!(
@@ -124,6 +142,12 @@ fn managed() {
     assert!(
         sample.starts_with(
             "PE32 image, x86, 18432 bytes\n  \
+             DLL, Windows CUI subsystem 4.0, entry 0x10005eea\n  \
+             linker version 48.0, a reproducible build\n  \
+             needs: mscoree.dll\n  \
+             3 sections, 1 import, 0 exports\n  \
+             PDB: R:\\target\\fixtures\\clr\\Sample.pdb \
+             {96FCCB02-5933-4E7D-ADC7-B5D3D89513F8}, age 1\n  \
              managed: CLR 2.5, metadata v4.0.30319 (IL only, strong-name signed)\n  \
              assembly Sample 1.2.3.4, 5 assembly references\n  \
              24 types, 105 methods, 51 fields; 82 type references, 89 member references\n  \

@@ -21,8 +21,8 @@
 // under Node.
 "use strict";
 
-/** Whether a name is a symbol's (not "[section .data]", "(none)"). */
-const isOfSymbol = (name) => typeof name === "string" && name !== "" && !/^[[(]/.test(name);
+/** Whether a name is a symbol's (not "[section .data]", "(in no symbol)"). */
+const isOfSymbol = (name) => typeof name === "string" && name !== "" && !/^(\[|\((?!anonymous namespace\)))/.test(name);
 
 /** What the kinds of parts of a binary are called. */
 const KIND_NAMES = { section: "section", group: "COFF group", object: "object", library: "library" };
@@ -938,5 +938,5 @@ function findingsDiff(json) {
 const SHAPES = { typesDiff, layoutDiff, templates, about, aboutDiff, inlines, copies, part, partDiff, recommend, findingsDiff, generics, panics, futures };
 
 if (typeof module !== "undefined") {
-  module.exports = { SHAPES, laidOut };
+  module.exports = { SHAPES, isOfSymbol, laidOut };
 }

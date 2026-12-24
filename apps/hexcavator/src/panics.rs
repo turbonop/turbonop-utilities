@@ -96,17 +96,22 @@ fn shown(found: &Response) -> String {
         found.location_files.count
     );
     if !found.crates.is_empty() {
-        let _ = writeln!(out, "\nBy crate:");
+        let _ = writeln!(out, "\nBy crate (bytes: the code's and the locations'):");
         let _ = writeln!(
             out,
-            "  {:>8}  {:>6}  {:>9}  {:>9}  crate",
-            "code", "calls", "functions", "locations"
+            "  {:>8}  {:>8}  {:>6}  {:>9}  {:>9}  crate",
+            "bytes", "code", "calls", "functions", "locations"
         );
         for c in &found.crates {
             let _ = writeln!(
                 out,
-                "  {:>8}  {:>6}  {:>9}  {:>9}  {}",
-                c.code.size, c.call_count, c.code.count, c.locations.count, c.name
+                "  {:>8}  {:>8}  {:>6}  {:>9}  {:>9}  {}",
+                c.code.size + c.locations.size,
+                c.code.size,
+                c.call_count,
+                c.code.count,
+                c.locations.count,
+                c.name
             );
         }
     }

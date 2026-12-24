@@ -1766,6 +1766,7 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-mz",
  "turbonop-ne",
+ "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-program",
  "turbonop-program-model",

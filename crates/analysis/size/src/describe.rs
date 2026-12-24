@@ -132,6 +132,9 @@ fn exact_group(name: &str) -> Option<&'static str> {
         ".text$zy" => "blocks of functions PGO found dead",
         ".text$zs" => "functions PGO found rarely called",
         ".text$zz" => "whole functions PGO's training never ran",
+        ".text$unlikely" => {
+            "functions LLVM sets apart as unlikely to run (marked cold, such as Rust's #[cold])"
+        }
         ".text$a" | ".text$z" => "markers bounding the section's code",
         // The CRT's lists: each is the pointers between an A and a Z marker.
         ".CRT$XCA" => "the first C++ initializer (a marker)",
@@ -180,6 +183,7 @@ fn exact_group(name: &str) -> Option<&'static str> {
         ".rdata$zETW9" => "TraceLogging's fixed footer",
         // Read/write data.
         ".data$r" => "RTTI that is written to (type descriptors' cached names)",
+        ".data$rs" => "RTTI's type descriptors",
         ".data$d" => "RTTI's read/write data",
         ".data$pr" => "variables PGO's training only read",
         ".data$00" | ".data$01" => "read/write data ordered by PGO's Pri7 phases",
@@ -440,6 +444,8 @@ mod tests {
         assert_eq!(group(".text$mn"), Some("ordinary code (not placed by PGO)"));
         assert!(group(".CRT$XCU").unwrap().contains("dynamic initializers"));
         // Families.
+        assert!(group(".text$unlikely").unwrap().contains("cold"));
+        assert_eq!(group(".data$rs"), Some("RTTI's type descriptors"));
         assert!(group(".text$lp00foo").unwrap().contains("hottest"));
         assert!(group(".text$lp07").unwrap().contains("loader phase"));
         assert!(group(".rdata$zETW5").unwrap().contains("TraceLogging"));

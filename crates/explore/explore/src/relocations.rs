@@ -222,10 +222,10 @@ impl Summary {
 fn response(s: &Summary, limit: usize, listed: bool) -> Response {
     let list = &s.relocs.list;
     let patched = |ranges: &[Named], i: usize| within(ranges, list[i].addr).map(str::to_string);
-    let types = breakdown(s, |i| Some(list[i].kind.clone()));
-    let sections = breakdown(s, |i| patched(&s.sections, i));
-    let symbols = breakdown(s, |i| patched(&s.symbols, i));
-    let targets = breakdown(s, |i| target_name(s, i));
+    let types = breakdown(s, |i| Some(list[i].kind.clone()), "");
+    let sections = breakdown(s, |i| patched(&s.sections, i), "(in no section)");
+    let symbols = breakdown(s, |i| patched(&s.symbols, i), "(in no symbol)");
+    let targets = breakdown(s, |i| target_name(s, i), "(nothing with a name)");
     let pointers = pointer_tables(&s.relocs, &s.symbols, 2);
     let rows = |rows: Rows| -> Vec<Row> {
         rows.into_iter()
@@ -341,10 +341,10 @@ fn whole(b: f64) -> u64 {
 /// A breakdown: (name, count, bytes), largest first.
 type Rows = Vec<(String, u64, f64)>;
 
-fn breakdown(s: &Summary, key: impl Fn(usize) -> Option<String>) -> Rows {
+fn breakdown(s: &Summary, key: impl Fn(usize) -> Option<String>, unnamed: &str) -> Rows {
     let mut by: std::collections::HashMap<String, (u64, f64)> = std::collections::HashMap::new();
     for (i, r) in s.relocs.list.iter().enumerate() {
-        let k = key(i).unwrap_or_else(|| "(none)".to_string());
+        let k = key(i).unwrap_or_else(|| unnamed.to_string());
         let e = by.entry(k).or_default();
         e.0 += 1;
         e.1 += s.relocs.share(r);

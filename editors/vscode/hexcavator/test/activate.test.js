@@ -166,7 +166,7 @@ assert.strictEqual(virtualWorkspaces.supported, false);
 assert.ok(untrustedWorkspaces.description && virtualWorkspaces.description);
 
 // An export has every row, by the page's own grouping.
-assert.deepStrictEqual(ext.sizeArgs("a.exe", null, "-csv", ["sections", "symbols"]), ["size", "-d", "sections,symbols", "-n", "0", "-csv", "a.exe"]);
-assert.deepStrictEqual(ext.sizeArgs("a.exe", "b.exe", "-json", ["symbols"]), ["size", "-d", "symbols", "-n", "0", "-json", "a.exe", "--", "b.exe"]);
+assert.deepStrictEqual(ext.sizeArgs("a.exe", null, "--csv", ["sections", "symbols"]), ["size", "-d", "sections,symbols", "-n", "0", "--csv", "a.exe"]);
+assert.deepStrictEqual(ext.sizeArgs("a.exe", "b.exe", "--json", ["symbols"]), ["size", "-d", "symbols", "-n", "0", "--json", "a.exe", "--", "b.exe"]);
 console.log(`ok   activates: ${declared.length} commands, ${views.length} view`);
 console.log("all passed");

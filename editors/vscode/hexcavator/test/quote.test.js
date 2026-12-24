@@ -35,7 +35,7 @@ const NAMES = [
   '"',
   '" "',
   '\\" \\\\" \\\\\\',
-  'x" -save here out "',
+  'x" --save here out "',
   "$(echo PWNED)",
   "`echo PWNED`",
   "$env:PATH ${HOME} $HOME",

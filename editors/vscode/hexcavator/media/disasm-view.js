@@ -1,4 +1,4 @@
-// The disassembly view: a function's code (hexcavator disasm -json) as
+// The disassembly view: a function's code (hexcavator disasm --json) as
 // a listing (raw), by basic block, with its source lines, or as a graph of
 // its blocks. Labels and calls are links; it talks to the extension through
 // messages (disassemble, openSource, openText, copy, mode).

@@ -1,4 +1,4 @@
-// A tool's output as tables (hexcavator ... -json): its numbers as a summary,
+// A tool's output as tables (hexcavator ... --json): its numbers as a summary,
 // each list as a sortable table with a filter (of every row, however many:
 // only those in view are drawn), names that open their
 // symbols, and source paths that open their files. A query's view has

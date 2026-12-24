@@ -40,12 +40,12 @@ const test = (name, f) => tests.push([name, f]);
 
 test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-n", "0", "a", "--", "b"]), "typesDiff");
-  assert.strictEqual(h.shapeOf(["types", "-layout", "T", "a", "--", "b"]), "layoutDiff");
-  assert.strictEqual(h.shapeOf(["types", "-templates", "-n", "0", "a"]), "templates");
+  assert.strictEqual(h.shapeOf(["types", "--layout", "T", "a", "--", "b"]), "layoutDiff");
+  assert.strictEqual(h.shapeOf(["types", "--templates", "-n", "0", "a"]), "templates");
   assert.deepStrictEqual(["generics", "panics", "futures"].map((c) => h.shapeOf([c, "-n", "0", "a"])), ["generics", "panics", "futures"]);
   assert.strictEqual(h.shapeOf(["about", "a", "f", "--", "b"]), "aboutDiff");
   assert.strictEqual(h.shapeOf(["about", "a", "--"]), "about", "a symbol of that name");
-  for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "-refs", "T", "a"], ["findings", "-n", "0", "a"]]) {
+  for (const plain of [["types", "-n", "0", "a"], ["refs", "a"], ["types", "--refs", "T", "a"], ["findings", "-n", "0", "a"]]) {
     assert.strictEqual(h.shapeOf(plain), undefined, plain.join(" "));
   }
 });
@@ -66,7 +66,7 @@ test("types compared: the largest change first, each leading to its layout", () 
 test("a layout before and after, in every format", () => {
   for (const format of ["x86_64-windows.dll", "x86_64-linux", "wasm.wasm"]) {
     const [file, base] = layouts(format);
-    const answer = shown(["types", "-layout", "layouts::Everything", file, "--", base]);
+    const answer = shown(["types", "--layout", "layouts::Everything", file, "--", base]);
     assert.deepStrictEqual(answer.summary.map((s) => s.value), ["32 → 24 B (−8)", "5 → 3 B (−2)"], format);
     const parts = titled(answer, "Its parts");
     assert.deepStrictEqual(texts(parts), [
@@ -87,14 +87,14 @@ test("a layout before and after, in every format", () => {
 
 test("a type of one build, and one that is the same in both", () => {
   const [file, base] = layouts("x86_64-linux");
-  assert.match(shown(["types", "-layout", "layouts::New", file, "--", base]).notes[0], /^Added/);
-  assert.match(shown(["types", "-layout", "layouts::Old", file, "--", base]).notes[0], /^Removed/);
-  assert.match(shown(["types", "-layout", "layouts::Same", file, "--", base]).notes[0], /same in both/);
+  assert.match(shown(["types", "--layout", "layouts::New", file, "--", base]).notes[0], /^Added/);
+  assert.match(shown(["types", "--layout", "layouts::Old", file, "--", base]).notes[0], /^Removed/);
+  assert.match(shown(["types", "--layout", "layouts::Same", file, "--", base]).notes[0], /same in both/);
 });
 
 test("a Rust enum's variants, with their members", () => {
   const [a, b] = ["enums-x86_64-linux", "enums-wasm.wasm"].map((f) => data("rust", f));
-  const parts = titled(shown(["types", "-layout", "enums::Shape", a, "--", b]), "Its parts");
+  const parts = titled(shown(["types", "--layout", "enums::Shape", a, "--", b]), "Its parts");
   assert.deepStrictEqual(parts.columns.map((c) => c.label).slice(4, 6), ["Variant", "Part"]);
   const rows = texts(parts);
   assert.ok(rows.some((r) => r[4] === "Circle" && r[5] === "[variant]" && r[6] === "discriminant 1"), JSON.stringify(rows));
@@ -103,7 +103,7 @@ test("a Rust enum's variants, with their members", () => {
 
 test("templates, and every instance of each", () => {
   for (const format of ["x86_64-windows.dll", "x86_64-linux", "x86_64-linux-folded", "arm64-macos.dylib", "wasm.wasm"]) {
-    const args = ["types", "-templates", "-n", "0", data("generics", "generics-" + format)];
+    const args = ["types", "--templates", "-n", "0", data("generics", "generics-" + format)];
     const answer = shown(args);
     const all = titled(answer, "Templates");
     const each = titled(answer, "Instances");
@@ -116,13 +116,13 @@ test("templates, and every instance of each", () => {
     }
     assert.deepStrictEqual(link(each, each.rows[0], "Instance"), { name: each.rows[0].name });
   }
-  const windows = shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-windows.dll")]);
+  const windows = shown(["types", "--templates", "-n", "0", data("generics", "generics-x86_64-windows.dll")]);
   assert.deepStrictEqual(texts(titled(windows, "Templates")), [
     ["100", "201", "4", "4", "2", "33%", "generics::fill<>"],
     ["0", "24", "2", "2", "2", "83%", "generics::weigh<>"],
   ]);
   assert.deepStrictEqual(texts(titled(windows, "Instances"))[0].slice(0, 5), ["50", "generics::fill<char>(*[char; 16], *char)", "1", "0x1000", "identical to 2 others"]);
-  const folded = titled(shown(["types", "-templates", "-n", "0", data("generics", "generics-x86_64-linux-folded")]), "Instances");
+  const folded = titled(shown(["types", "--templates", "-n", "0", data("generics", "generics-x86_64-linux-folded")]), "Instances");
   assert.ok(folded.rows.some((r) => /^folded into/.test(r.note)), "what the linker folded");
 });
 
@@ -307,7 +307,7 @@ test("a link's question, of what it can be asked of", () => {
   assert.strictEqual(h.asked("a", { about: 5 }), null);
   assert.strictEqual(h.asked("a", {}), null);
   assert.strictEqual(h.asked("a", { layoutOf: "T" }), null, "nothing to compare with");
-  assert.deepStrictEqual(h.asked("a", { part: "x", kind: "object", within: ".text", withinKind: "constructor" }).args, ["part", "-n", "0", "-kind", "object", "-in", ".text", "a", "x"]);
+  assert.deepStrictEqual(h.asked("a", { part: "x", kind: "object", within: ".text", withinKind: "constructor" }).args, ["part", "-n", "0", "--kind", "object", "--in", ".text", "a", "x"]);
   assert.strictEqual(h.shapeOf(["part", "a", "x", "--", "b"]), "partDiff");
   assert.ok(h.follows(["about", "-n", "0", "a", "f"], ["part", "-n", "0", "a", "x.obj"]));
   assert.ok(!h.follows(["about", "-n", "0", "a", "f"], ["generics", "a"]));
@@ -373,7 +373,7 @@ test("a program without Rust: said so", () => {
 test("a .NET assembly: what the runtime decides isn't known, and why each table is empty", () => {
   const image = data("clr", "Sample.dll");
   for (const [args, why] of [
-    [["types", "-templates", "-n", "0", image], "instantiated as a .NET assembly runs"],
+    [["types", "--templates", "-n", "0", image], "instantiated as a .NET assembly runs"],
     [["inlines", "-n", "0", image], "nothing is inlined in IL"],
     [["recommend", "-n", "0", image], "no linker drops or folds"],
     [["generics", "-n", "0", image], "a .NET assembly"],
@@ -382,7 +382,7 @@ test("a .NET assembly: what the runtime decides isn't known, and why each table 
   ]) {
     assert.match(shown(args).notes.join(" "), new RegExp(why), args[0]);
   }
-  const layout = shown(["types", "-layout", "Sample.Circle", image, "--", image]);
+  const layout = shown(["types", "--layout", "Sample.Circle", image, "--", image]);
   assert.deepStrictEqual(layout.summary.map((s) => s.value), ["unknown", "unknown"]);
   assert.ok(texts(titled(layout, "Its parts")).some((r) => r.includes("?") && r.includes("radius")));
   const changed = shown(["types", "-n", "0", image, "--", data("clr", "Hello.exe")]);

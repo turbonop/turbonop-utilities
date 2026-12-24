@@ -1790,6 +1790,7 @@ dependencies = [
 name = "turbonop-member"
 version = "0.0.7"
 dependencies = [
+ "turbonop-archive",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-mmap",

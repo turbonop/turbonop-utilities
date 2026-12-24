@@ -18,7 +18,7 @@ pub fn describe(data: &[u8]) -> String {
     if data.starts_with(MSF7_MAGIC) {
         return "PDB (MSF 7.00)".to_string();
     }
-    if data.starts_with(b"!<arch>\n") {
+    if turbonop_archive::Archive::is_archive(data) {
         return "ar archive".to_string();
     }
     if turbonop_java::is_class(data) {

@@ -1,0 +1,18 @@
+[package]
+name = "turbonop-msdelta"
+description = "Windows' binary deltas (PA30), applied to what they were made from: the compressed manifests of WinSxS (DCM)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

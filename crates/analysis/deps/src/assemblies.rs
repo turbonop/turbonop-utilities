@@ -12,10 +12,14 @@
 //!   directory, its language's, or one of the assembly's name.
 //!
 //! An assembly's files are those its manifest names, and only those come
-//! from it: one missing there isn't looked for elsewhere.
+//! from it: one missing there isn't looked for elsewhere. Windows keeps most
+//! of the store's manifests and policies compressed, as deltas from one that
+//! the servicing stack has (see `turbonop_msdelta`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use turbonop_coff::Machine;
 
 use crate::manifest::{self, Assembly, Manifest, Redirect, Version};
 
@@ -29,6 +33,13 @@ pub(crate) struct Store {
     root: PathBuf,
     installed: Vec<String>,
     policies: Vec<String>,
+    /// Whether the system is for ARM64: it runs x64 programs too, on the
+    /// same assemblies.
+    arm64: bool,
+    /// The user's languages, where the system is the one running.
+    languages: Option<Vec<String>>,
+    /// What its compressed manifests are deltas from, once looked for.
+    base: std::cell::OnceCell<Option<Vec<u8>>>,
 }
 
 /// An assembly found: its directory, and its files by name (lower case).
@@ -45,13 +56,15 @@ pub(crate) struct Found {
 pub(crate) enum Lookup {
     Found(Found),
     Missing,
-    /// Its policy's manifest can't be read, so its version isn't known.
+    /// Which it is isn't known: its policy's manifest can't be read, or the
+    /// user's language decides.
     Unknown(String),
 }
 
 impl Store {
-    /// The Windows directory `windows`' store.
-    pub fn read(windows: &Path) -> Self {
+    /// The Windows directory `windows`' store; `running`: whether that is the
+    /// system running.
+    pub fn read(windows: &Path, running: bool) -> Self {
         let root = windows.join("WinSxS");
         let list = |dir: &Path| -> Vec<String> {
             std::fs::read_dir(dir)
@@ -81,7 +94,53 @@ impl Store {
             root,
             installed,
             policies,
+            arm64: crate::pe::system_machine(windows) == Some(Machine::ARM64),
+            languages: running
+                .then(turbonop_windows_settings::user_languages)
+                .filter(|l| !l.is_empty()),
+            base: std::cell::OnceCell::new(),
         }
+    }
+
+    /// What the compressed manifests are deltas from: a resource of the
+    /// newest servicing stack's `wcp.dll`. (Those installed side by side
+    /// have the same one.)
+    fn base(&self) -> Option<&[u8]> {
+        const STACK: &str = "_microsoft-windows-servicingstack_31bf3856ad364e35_";
+        let read = || {
+            let mut stacks: Vec<(Version, &String)> = self
+                .installed
+                .iter()
+                .filter_map(|n| {
+                    let (_, rest) = n.split_once(STACK)?;
+                    Some((manifest::version(rest.split('_').next()?)?, n))
+                })
+                .collect();
+            stacks.sort_by(|a, b| b.cmp(a));
+            stacks.iter().find_map(|(_, name)| {
+                let directory = in_any_case(&self.root.join(name));
+                let path = in_any_case(&directory.join("wcp.dll"));
+                if !turbonop_mmap::is_local_path(&path) || !path.is_file() {
+                    return None;
+                }
+                let map = turbonop_mmap::Mmap::open_named(&path).ok()?;
+                let pe = turbonop_pe_image::ImageFile::parse(&map).ok()?;
+                let (kind, name) = turbonop_msdelta::BASE_MANIFEST;
+                crate::pe::resource(&pe, kind, Some(name)).map(<[u8]>::to_vec)
+            })
+        };
+        self.base.get_or_init(read).as_deref()
+    }
+
+    /// The manifest `name` it has, expanded if it is compressed; `None` if
+    /// it has none, or that can't be done.
+    fn manifest(&self, name: &str) -> Option<Manifest> {
+        let data = read_file(&self.root.join("Manifests").join(name))?;
+        if !turbonop_msdelta::is_compressed_manifest(&data) {
+            return (!data.starts_with(b"DCM")).then(|| manifest::parse(&data));
+        }
+        let expanded = turbonop_msdelta::manifest(&data, self.base()?, MAX_EXPANDED).ok()?;
+        Some(manifest::parse(&expanded))
     }
 
     /// The names of `names` that are of `arch`, `name`, and `token`: each
@@ -100,8 +159,56 @@ impl Store {
         })
     }
 
+    /// The names installed that are the assembly `wanted` asks for, of the
+    /// store's `arch`, of any version and language.
+    fn installed<'s>(&'s self, wanted: &Assembly, arch: &str) -> Vec<(&'s str, Version, &'s str)> {
+        Self::of(&self.installed, arch, &wanted.name, &wanted.token).collect()
+    }
+
     /// The assembly `wanted` of `arch`, installed.
     fn find(&self, wanted: &Assembly, arch: &str) -> Lookup {
+        let arches: &[&str] = match arch {
+            // (An ARM64 system has one for both, though a manifest asks for
+            // the other's.)
+            "amd64" | "arm64" if self.arm64 => &["arm64", "amd64"],
+            _ => &[arch],
+        };
+        arches
+            .iter()
+            .map(|arch| self.find_of(wanted, arch))
+            .find(|found| *found != Lookup::Missing)
+            .unwrap_or(Lookup::Missing)
+    }
+
+    /// Which of `languages`, those that there is an assembly for, the user's
+    /// is (`None`: none of them), or why that isn't known.
+    fn of_user<'l>(&self, languages: &[&'l str]) -> Result<Option<&'l str>, String> {
+        if languages.is_empty() {
+            return Ok(None);
+        }
+        let Some(users) = &self.languages else {
+            return Err(match languages {
+                [one] => format!("there is one for one language, {one}, and the user's decides"),
+                many => format!(
+                    "there is one for each of {} languages, and the user's decides",
+                    many.len()
+                ),
+            });
+        };
+        // (Each, or what it is a variety of: `en-US`, `en`.)
+        Ok(users
+            .iter()
+            .flat_map(|user| {
+                std::iter::successors(Some(user.as_str()), |l| Some(l.rsplit_once('-')?.0))
+            })
+            .find_map(|user| {
+                let same = |l: &&&str| l.eq_ignore_ascii_case(user);
+                languages.iter().find(same).copied()
+            }))
+    }
+
+    /// The assembly `wanted` of the store's `arch`, installed.
+    fn find_of(&self, wanted: &Assembly, arch: &str) -> Lookup {
         let Some(version) = manifest::version(&wanted.version) else {
             return Lookup::Missing;
         };
@@ -112,38 +219,51 @@ impl Store {
             &wanted.token,
         )
         .max_by_key(|(_, v, _)| *v);
-        let installed: Vec<_> = Self::of(&self.installed, arch, &wanted.name, &wanted.token)
-            .filter(|(_, _, language)| {
-                *language == "none"
-                    || wanted.language == *language
-                    || matches!(wanted.language.as_str(), "" | "*" | "neutral")
-            })
-            .collect();
-        let chosen = if let Some((policy, ..)) = policy {
-            let path = self.root.join("Manifests").join(policy);
-            let Some(policy) = read(&path) else {
+        let mut installed = self.installed(wanted, arch);
+        if let Some((policy, ..)) = policy {
+            let Some(policy) = self.manifest(policy) else {
                 return Lookup::Unknown(format!(
-                    "its publisher's policy, {}, is compressed",
-                    path.display()
+                    "its publisher's policy, {}, can't be read",
+                    self.root.join("Manifests").join(policy).display()
                 ));
             };
             let version = redirected(&policy.redirects, wanted, version);
-            installed.into_iter().find(|(_, v, _)| *v == version)
+            installed.retain(|(_, v, _)| *v == version);
         } else {
-            installed
-                .into_iter()
-                .filter(|(_, v, _)| v[..2] == version[..2] && *v >= version)
-                .max_by_key(|(_, v, _)| *v)
-        };
+            installed.retain(|(_, v, _)| v[..2] == version[..2] && *v >= version);
+        }
+        match language(wanted) {
+            Language::Neutral => installed.retain(|(.., l)| *l == "none"),
+            Language::One(wanted) => installed.retain(|(.., l)| *l == wanted),
+            Language::Users => {
+                let mut languages: Vec<&str> = installed.iter().map(|(.., l)| *l).collect();
+                languages.retain(|l| *l != "none");
+                languages.sort_unstable();
+                languages.dedup();
+                match self.of_user(&languages) {
+                    Ok(language) => {
+                        let language = language.unwrap_or("none").to_string();
+                        installed.retain(|(.., l)| *l == language);
+                    }
+                    Err(why) => return Lookup::Unknown(why),
+                }
+            }
+        }
+        let chosen = installed.into_iter().max_by_key(|(_, v, _)| *v);
         let Some((name, ..)) = chosen else {
             return Lookup::Missing;
         };
         let directory = self.root.join(name);
-        if let Some(m) = read(&self.root.join("Manifests").join(format!("{name}.manifest"))) {
-            return Lookup::Found(found(directory, m));
+        if let Some(m) = self.manifest(&format!("{name}.manifest")) {
+            // (Most of what is installed is parts of Windows, not assemblies
+            // a program can ask for.)
+            return if m.identity.as_ref().is_none_or(|i| i.kind == KIND) {
+                Lookup::Found(found(directory, m))
+            } else {
+                Lookup::Missing
+            };
         }
-        // (A manifest that can't be read, as most of the system's own are
-        // compressed: the files that are there.)
+        // (A manifest that can't be read: the files that are there.)
         let files = {
             std::fs::read_dir(&directory)
                 .map(|entries| {
@@ -162,6 +282,25 @@ impl Store {
                 ..Manifest::default()
             },
         ))
+    }
+}
+
+/// The languages that will do.
+enum Language<'w> {
+    /// None in particular: what an assembly without one is.
+    Neutral,
+    /// The one named, and no other.
+    One(&'w str),
+    /// The user's, or what it is a variety of; or else none in particular.
+    Users,
+}
+
+/// The languages of the assembly `wanted` (or of one's own identity).
+fn language(wanted: &Assembly) -> Language<'_> {
+    match wanted.language.as_str() {
+        "" | "neutral" => Language::Neutral,
+        "*" => Language::Users,
+        l => Language::One(l),
     }
 }
 
@@ -207,8 +346,15 @@ fn redirected(redirects: &[Redirect], wanted: &Assembly, version: Version) -> Ve
         .unwrap_or(version)
 }
 
+/// The type of the assemblies that a program can ask for: it, and theirs
+/// that are found, have to say so.
+pub(crate) const KIND: &str = "win32";
+
 /// The most of a manifest file read (as much as is parsed).
 const MAX_MANIFEST: u64 = 1 << 20;
+
+/// The largest manifest a compressed one is expanded to.
+const MAX_EXPANDED: usize = 1 << 24;
 
 /// `path`, or what is there by its last name in another case (as Windows
 /// finds it), where files' names have one.
@@ -228,9 +374,13 @@ fn in_any_case(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// The manifest file at `path`; `None` if there is none, or it is
-/// compressed (`DCM`, as Windows keeps its own).
+/// The manifest file at `path`, if there is one.
 pub(crate) fn read(path: &Path) -> Option<Manifest> {
+    read_file(path).map(|data| manifest::parse(&data))
+}
+
+/// The contents of the manifest file at `path`, if there is one.
+fn read_file(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let path = &in_any_case(path);
     if !turbonop_mmap::is_local_path(path) || !path.is_file() {
@@ -242,7 +392,7 @@ pub(crate) fn read(path: &Path) -> Option<Manifest> {
         .take(MAX_MANIFEST)
         .read_to_end(&mut data)
         .ok()?;
-    (!data.starts_with(b"DCM")).then(|| manifest::parse(&data))
+    Some(data)
 }
 
 /// Finds `wanted`, a dependency of an image of `arch` in `directory`:
@@ -255,54 +405,116 @@ pub(crate) fn find(
     directory: &Path,
     redirects: &[Redirect],
 ) -> Lookup {
+    if wanted.kind != KIND {
+        return Lookup::Missing;
+    }
     let mut wanted = wanted.clone();
     if let Some(v) = manifest::version(&wanted.version) {
         let [a, b, c, d] = redirected(redirects, &wanted, v);
         wanted.version = format!("{a}.{b}.{c}.{d}");
     }
-    let arch = match wanted.arch.as_str() {
-        "" | "*" => arch.to_string(),
-        a => a.to_string(),
-    };
+    // (`*` is the process's. Without one, it is one that has none either.)
+    if wanted.arch == "*" {
+        wanted.arch = arch.to_string();
+    }
+    let arch = wanted.arch.clone();
     match store.map(|s| s.find(&wanted, &arch)) {
         None | Some(Lookup::Missing) => {}
         Some(other) => return other,
     }
-    for d in private(&wanted, directory) {
-        let name = &wanted.name;
-        let candidates = [
-            embedded(&d.join(format!("{name}.dll"))),
-            read(&d.join(format!("{name}.manifest"))),
-        ];
-        for m in candidates.into_iter().flatten() {
-            let same = m.identity.as_ref().is_some_and(|i| {
-                i.name.eq_ignore_ascii_case(name)
-                    && manifest::version(&i.version) == manifest::version(&wanted.version)
-                    && i.token == wanted.token
-            });
-            if same {
-                return Lookup::Found(found(d, m));
-            }
+    // (For `*`, the user's language first, by its own directory.)
+    if matches!(language(&wanted), Language::Users) {
+        let languages = private_languages(&wanted, directory, store);
+        let names: Vec<&str> = languages.iter().map(String::as_str).collect();
+        match store.map_or_else(|| Store::default().of_user(&names), |s| s.of_user(&names)) {
+            Ok(None) => wanted.language = String::new(),
+            Ok(Some(l)) => wanted.language = l.to_ascii_lowercase(),
+            Err(why) => return Lookup::Unknown(why),
         }
     }
-    Lookup::Missing
+    private_one(&wanted, directory, store).map_or(Lookup::Missing, Lookup::Found)
+}
+
+/// The assembly `wanted`, of a language or none, private to `directory`.
+fn private_one(wanted: &Assembly, directory: &Path, store: Option<&Store>) -> Option<Found> {
+    private(wanted, directory).into_iter().find_map(|d| {
+        let there = [
+            embedded(&d.join(format!("{}.dll", wanted.name))),
+            read(&d.join(format!("{}.manifest", wanted.name))),
+        ];
+        let is_it = |m: &Manifest| {
+            m.identity
+                .as_ref()
+                .is_some_and(|i| is_same(wanted, i, store))
+        };
+        let m = there.into_iter().flatten().find(is_it)?;
+        Some(found(d, m))
+    })
+}
+
+/// The languages that `directory` has directories of with the assembly
+/// `wanted`.
+fn private_languages(wanted: &Assembly, directory: &Path, store: Option<&Store>) -> Vec<String> {
+    let mut languages = subdirectories(directory);
+    languages.retain(|language| {
+        let wanted = Assembly {
+            language: language.to_ascii_lowercase(),
+            ..wanted.clone()
+        };
+        private_one(&wanted, directory, store).is_some()
+    });
+    languages
+}
+
+/// Whether `identity` is what `wanted`, of a language or none, asks for.
+fn is_same(wanted: &Assembly, identity: &Assembly, store: Option<&Store>) -> bool {
+    let both = |arch: &str| matches!(arch, "amd64" | "arm64");
+    let either = store.is_some_and(|s| s.arm64) && both(&wanted.arch) && both(&identity.arch);
+    identity.kind == KIND
+        && identity.name.eq_ignore_ascii_case(&wanted.name)
+        && manifest::version(&identity.version)
+            .is_some_and(|v| Some(v) == manifest::version(&wanted.version))
+        && identity.token == wanted.token
+        && match (language(wanted), language(identity)) {
+            (Language::Neutral, Language::Neutral) => true,
+            (Language::One(a), Language::One(b)) => a == b,
+            _ => false,
+        }
+        && (identity.arch == wanted.arch || either)
+}
+
+/// The names of `directory`'s directories.
+fn subdirectories(directory: &Path) -> Vec<String> {
+    if !turbonop_mmap::is_local_path(directory) {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(MAX_LISTED)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    out.sort();
+    out
 }
 
 /// The directories an assembly private to an image in `directory` may be
-/// in: the language's, the image's, or one of the assembly's name there.
+/// in: the image's, or its language's there; or one of the assembly's name
+/// in that.
 fn private(wanted: &Assembly, directory: &Path) -> Vec<PathBuf> {
     let name = &wanted.name;
     let mut directories = Vec::new();
     if !crate::search::is_relative_name(name) {
         return directories;
     }
-    if !matches!(wanted.language.as_str(), "" | "*" | "neutral")
-        && crate::search::is_relative_name(&wanted.language)
-    {
-        let own = in_any_case(&directory.join(&wanted.language));
-        directories.extend([own.clone(), in_any_case(&own.join(name))]);
-    }
-    directories.extend([directory.to_path_buf(), in_any_case(&directory.join(name))]);
+    let own = match language(wanted) {
+        Language::One(l) if crate::search::is_relative_name(l) => in_any_case(&directory.join(l)),
+        Language::One(_) => return directories,
+        Language::Neutral | Language::Users => directory.to_path_buf(),
+    };
+    directories.extend([own.clone(), in_any_case(&own.join(name))]);
     directories
 }
 
@@ -320,7 +532,7 @@ pub(crate) fn places(store: Option<&Store>, wanted: &Assembly, directory: &Path)
         .collect()
 }
 
-/// The manifest in the DLL at `path`, if it has one.
+/// The manifest in the DLL at `path`, if it has one: its first, by any ID.
 fn embedded(path: &Path) -> Option<Manifest> {
     let path = &in_any_case(path);
     if !turbonop_mmap::is_local_path(path) || !path.is_file() {
@@ -328,5 +540,5 @@ fn embedded(path: &Path) -> Option<Manifest> {
     }
     let map = turbonop_mmap::Mmap::open_named(path).ok()?;
     let pe = turbonop_pe_image::ImageFile::parse(&map).ok()?;
-    crate::pe::manifest_resource(&pe, &[1, 2]).map(manifest::parse)
+    crate::pe::manifest_resource(&pe, None).map(manifest::parse)
 }

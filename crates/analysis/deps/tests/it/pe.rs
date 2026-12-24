@@ -352,7 +352,8 @@ fn known_dlls() {
     }
 }
 
-/// Which of an image's manifests counts.
+/// Which of an image's manifests counts. (As Windows 11 24H2 has it, tried
+/// with programs of our own: a program's is its first alone.)
 #[test]
 fn manifests() {
     let t = tree();
@@ -360,7 +361,7 @@ fn manifests() {
         .write("app/Asm/Asm.manifest", asm().as_bytes());
     for (fixture, place) in [
         ("manifest1.exe", "app/Asm/who.dll"),
-        ("manifest2.exe", "app/Asm/who.dll"),
+        ("manifest2.exe", "app/who.dll"),
         ("manifest3.exe", "app/who.dll"),
         ("plain.exe", "app/who.dll"),
     ] {
@@ -433,6 +434,23 @@ fn private_assemblies() {
     // (Its name in any case, wherever the files are.)
     needs(&depends("", "ASM", "1.0.0.0"));
     assert_eq!(who(&t).to_lowercase(), "app/asm/who.dll");
+    // In its DLL, by any ID, before one beside it.
+    t.put("asm-manifest3.dll", &["app/Asm/Asm.dll"]).write(
+        "app/Asm/Asm.manifest",
+        assembly(&identity("Asm", "1.0.0.0")).as_bytes(),
+    );
+    assert_eq!(who(&t).to_lowercase(), "app/asm/who.dll");
+    std::fs::remove_file(t.path("app/Asm/Asm.dll")).unwrap();
+    assert_eq!(who(&t), "app/who.dll", "(its manifest has no files)");
+    // Both it and what asks for it have to say it is of the type win32.
+    let untyped = |s: String| s.replace(" type=\"win32\"", "");
+    t.write("app/Asm/Asm.manifest", untyped(asm()).as_bytes());
+    let missing = ["Asm 1.0.0.0 (loaded by main.exe): not found"];
+    needs(&depends("", "Asm", "1.0.0.0"));
+    assert_eq!(errors(&analyze(&t, "app/main.exe")), missing);
+    t.write("app/Asm/Asm.manifest", asm().as_bytes());
+    needs(&untyped(depends("", "Asm", "1.0.0.0")));
+    assert_eq!(errors(&analyze(&t, "app/main.exe")), missing);
     // Through another.
     needs(&depends("", "Outer", "1.0.0.0"));
     t.write(
@@ -501,6 +519,19 @@ fn installed_assemblies() {
     needs("6.0.13.0");
     let g = analyze(&t, "app/main.exe");
     assert_eq!(errors(&g), ["Asm 6.0.13.0 (loaded by main.exe): not found"]);
+    // Part of Windows, not an assembly a program can ask for.
+    let part = format!(
+        "win/WinSxS/Manifests/{}.manifest",
+        &highest["win/WinSxS/".len()..]
+    );
+    let typed = assembly(&(identity("Asm", "6.0.12.0") + "<file name=\"who.dll\"/>"));
+    t.write(&part, typed.replace(" type=\"win32\"", "").as_bytes());
+    needs("6.0.0.0");
+    let g = analyze(&t, "app/main.exe");
+    assert_eq!(errors(&g), ["Asm 6.0.0.0 (loaded by main.exe): not found"]);
+    t.write(&part, typed.as_bytes());
+    assert_eq!(needs("6.0.0.0"), format!("{highest}/who.dll"));
+    std::fs::remove_file(t.path(&part)).unwrap();
     // A policy: exact, but for the versions it redirects.
     let nine = install("9.0.2.0");
     install("9.0.3.0");
@@ -521,14 +552,143 @@ fn installed_assemblies() {
     assert_eq!(needs("9.0.2.0"), format!("{nine}/who.dll"));
     needs("9.0.1.5");
     assert_eq!(errors(&analyze(&t, "app/main.exe")).len(), 1);
-    // One that can't be read: which version isn't known.
-    t.write(&policy, b"DCM\x01compressed");
+    // The same policy, compressed: which version isn't known without the
+    // servicing stack, which has what it is a delta from.
+    t.put("policy.dcm", &[&policy]);
     needs("9.0.0.5");
     let g = analyze(&t, "app/main.exe");
     assert!(matches!(
         &g.modules[g.modules[0].deps[0].module].status,
-        Status::Unknown { why } if why.contains("compressed")
+        Status::Unknown { why } if why.contains("can't be read")
     ));
+    let stack = "amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1.0_none_00";
+    t.put("wcp.dll", &[&format!("win/WinSxS/{stack}/wcp.dll")]);
+    assert_eq!(needs("9.0.0.5"), format!("{nine}/who.dll"));
+    // One that is damaged.
+    t.write(&policy, b"DCM\x01compressed");
+    let g = analyze(&t, "app/main.exe");
+    assert!(matches!(
+        &g.modules[g.modules[0].deps[0].module].status,
+        Status::Unknown { .. }
+    ));
+}
+
+/// An assembly private to a program is of the processor and the language it
+/// is asked for by: as Windows 11 25H2 has it, tried with programs of our own.
+#[test]
+fn private_assemblies_by_processor_and_language() {
+    let t = tree();
+    t.put("plain.exe", &["app/main.exe"]).put(
+        "who.dll",
+        &["app/who.dll", "app/en-US/who.dll", "app/Asm/who.dll"],
+    );
+    let with = |s: String, arch: &str, language: &str| {
+        let arch = match arch {
+            "" => String::new(),
+            a => format!(" processorArchitecture=\"{a}\""),
+        };
+        let language = match language {
+            "" => String::new(),
+            l => format!(" language=\"{l}\""),
+        };
+        s.replace(
+            " processorArchitecture=\"amd64\"",
+            &format!("{arch}{language}"),
+        )
+    };
+    let needs = |arch: &str, language: &str| {
+        let list = with(depends("", "Asm", "1.0.0.0"), arch, language);
+        t.write("app/main.exe.manifest", assembly(&list).as_bytes());
+        analyze(&t, "app/main.exe")
+    };
+    let found = |g: &Graph| errors(g).is_empty();
+    // By processor: `*` is the process's, and none is none.
+    for (wanted, has, finds) in [
+        ("amd64", "amd64", true),
+        ("*", "amd64", true),
+        ("", "", true),
+        ("", "amd64", false),
+        ("amd64", "", false),
+        ("*", "", false),
+        ("*", "x86", false),
+        ("*", "*", false),
+        ("arm64", "amd64", false),
+    ] {
+        t.write("app/Asm/Asm.manifest", with(asm(), has, "").as_bytes());
+        assert_eq!(found(&needs(wanted, "")), finds, "{wanted} {has}");
+    }
+    // By language: one's is in its own directory, and no other will do.
+    let place = |at: &str, language: &str| {
+        t.write(at, with(asm(), "amd64", language).as_bytes());
+    };
+    place("app/Asm/Asm.manifest", "neutral");
+    for (wanted, finds) in [("", true), ("neutral", true), ("*", true), ("en-us", false)] {
+        assert_eq!(found(&needs("amd64", wanted)), finds, "{wanted}");
+    }
+    place("app/Asm/Asm.manifest", "en-us");
+    for wanted in ["", "*", "en-us"] {
+        assert!(!found(&needs("amd64", wanted)), "{wanted}");
+    }
+    place("app/en-US/Asm.manifest", "en-us");
+    assert!(found(&needs("amd64", "en-US")));
+    assert_eq!(who(&t).to_lowercase(), "app/en-us/who.dll");
+    assert!(!found(&needs("amd64", "")));
+    // (Whose, isn't known of another's system.)
+    let g = needs("amd64", "*");
+    assert!(
+        matches!(
+            &g.modules[g.modules[0].deps[0].module].status,
+            Status::Unknown { why } if why.contains("one language, en-US")
+        ),
+        "{:?}",
+        g.modules
+    );
+}
+
+/// An installed assembly by the language and the processor it is asked for
+/// by: an ARM64 system has one for x64 programs too.
+#[test]
+fn installed_assemblies_by_processor_and_language() {
+    let t = tree();
+    let token = "0123456789abcdef";
+    let install = |arch: &str, language: &str| {
+        let name = format!("win/WinSxS/{arch}_asm_{token}_1.0.0.0_{language}_0011223344556677");
+        t.put("who.dll", &[&format!("{name}/who.dll")]);
+        format!("{name}/who.dll")
+    };
+    let needs = |arch: &str, language: &str| {
+        let list = depends("", "Asm", "1.0.0.0").replace(
+            " processorArchitecture=\"amd64\"",
+            &format!(
+                " publicKeyToken=\"{token}\" processorArchitecture=\"{arch}\" language=\"{language}\""
+            ),
+        );
+        t.write("app/main.exe.manifest", assembly(&list).as_bytes());
+        analyze(&t, "app/main.exe")
+    };
+    t.put("plain.exe", &["app/main.exe"])
+        .put("who.dll", &["app/who.dll"]);
+    let khmer = install("amd64", "km-kh");
+    assert!(!errors(&needs("amd64", "neutral")).is_empty());
+    assert!(!errors(&needs("amd64", "en-us")).is_empty());
+    assert!(errors(&needs("amd64", "km-KH")).is_empty());
+    assert_eq!(who(&t), khmer);
+    let g = needs("amd64", "*");
+    assert!(matches!(
+        &g.modules[g.modules[0].deps[0].module].status,
+        Status::Unknown { why } if why.contains("the user's decides")
+    ));
+
+    let arm64 = install("arm64", "none");
+    assert!(!errors(&needs("amd64", "neutral")).is_empty());
+    t.put(
+        "../../run/windows-arm64/plugin.dll",
+        &["win/System32/ntdll.dll"],
+    );
+    for asked in ["amd64", "*", "arm64"] {
+        needs(asked, "neutral");
+        assert_eq!(who(&t), arm64, "{asked}");
+    }
 }
 
 /// The manifest Windows installs an assembly by names its files, where it

@@ -1,0 +1,21 @@
+[package]
+name = "turbonop-android"
+description = "Android packages: compiled XML and manifests (an APK's, and an app bundle's), the resource table, and the APK signing block"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+# Its strings are written as a DEX file's are.
+turbonop-dex.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
+turbonop-zip.workspace = true

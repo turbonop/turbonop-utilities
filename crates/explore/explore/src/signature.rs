@@ -4,7 +4,6 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
-use turbonop_mmap::Mmap;
 use turbonop_signature::{
     CertInfo, Chain, Check, CodeSignature, Link, Report, Roots, Signature, Signer, Status,
     Timestamp, roots,
@@ -78,7 +77,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             .map_err(|e| Error::Request(format!("the root {}: {e}", path.display())))?;
     }
     let path = request.image;
-    let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     let report = turbonop_signature::of_file(&data, &roots)
         .map_err(|why| Error::NotFound(format!("{}: {why}", path.display())))?;
     Ok(Response {

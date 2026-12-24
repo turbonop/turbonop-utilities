@@ -28,7 +28,6 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_debuginfo::{DebugInfo, TypeRef};
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 use catalog::{Catalog, with_catalog};
@@ -162,7 +161,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     } = *request;
     // (Of the image's functions: no type is read.)
     if let Question::Templates { filter, limit } = question {
-        let pdb = Mmap::open(image).is_ok_and(|data| turbonop_pdb::check(&data).is_ok());
+        let pdb = turbonop_member::open(image).is_ok_and(|data| turbonop_pdb::check(&data).is_ok());
         if pdb {
             return Err(templates::no_code());
         }

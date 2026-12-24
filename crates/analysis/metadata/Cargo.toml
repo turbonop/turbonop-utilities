@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 turbonop-program-model.workspace = true
+turbonop-android.workspace = true
 turbonop-archive.workspace = true
 turbonop-llvm-bitcode.workspace = true
 turbonop-llvm-bitcode-embedded.workspace = true

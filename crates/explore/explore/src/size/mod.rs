@@ -24,7 +24,6 @@ use std::sync::Arc;
 
 use regex::Regex;
 use turbonop_image::{AnyImage, Format, ImageView as _};
-use turbonop_mmap::Mmap;
 use turbonop_program::maps::{Files, libraries_note, maps_of, shares_note, source_map_for};
 use turbonop_size::custom::CustomSource;
 use turbonop_size::rollup::{Options, Report, Rollup};
@@ -232,12 +231,12 @@ fn customized(maps: Arc<Maps>, sources: &[DataSource]) -> Arc<Maps> {
 /// The format of the image at `path` (none for an archive, a universal
 /// Mach-O file, or what isn't an image).
 pub fn format_of(path: &Path, session: &Session) -> Option<Format> {
-    let data = Mmap::open(path).ok()?;
+    let data = turbonop_member::open(path).ok()?;
     let image = AnyImage::parse_with(&data, session.slice()).ok()?;
     Some(image.format())
 }
 
 /// Whether the file at `path` is a .NET assembly (or netmodule).
 pub fn is_assembly(path: &Path) -> bool {
-    Mmap::open(path).is_ok_and(|data| turbonop_program_model::clr::is_managed(&data))
+    turbonop_member::open(path).is_ok_and(|data| turbonop_program_model::clr::is_managed(&data))
 }

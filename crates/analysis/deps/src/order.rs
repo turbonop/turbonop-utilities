@@ -105,7 +105,7 @@ impl Step {
             Format::MachO => &[Environment, InstallName, Given],
             Format::Wasm => &[Beside, Given],
             // (Read as they are, not by a loader of the system.)
-            Format::Dex | Format::Class | Format::Jar => &[],
+            Format::Bytecode(_) => &[],
         }
     }
 

@@ -1,7 +1,7 @@
 //! What the methods of a file of bytecode do, to compare: their
 //! instructions, with what they name by name.
 
-use turbonop_debuginfo::bytecode_backend::{Body, BytecodeInfo};
+use turbonop_debuginfo::bytecode_backend::{Body, BytecodeInfo, Method};
 use turbonop_fingerprint::Item;
 use turbonop_hash::Map;
 
@@ -9,21 +9,22 @@ use turbonop_hash::Map;
 /// instructions, where each goes (from itself), and its handlers. (What it
 /// calls is part of it by name: a method whose callee changed is the same.)
 pub fn code(info: &BytecodeInfo<'_>, address: u64) -> Option<Item> {
-    Some(of_body(info, &info.body(info.method_at(address)?)?))
+    let method = info.method_at(address)?;
+    Some(of_body(info, method, &info.body(method)?))
 }
 
 /// [`code`], of every method, by address.
 pub fn codes(info: &BytecodeInfo<'_>) -> Map<u64, Item> {
-    let all = info.each_body(|m, body| (m.size > 0).then(|| (m.addr, of_body(info, &body))));
+    let all = info.each_body(|m, body| (m.size > 0).then(|| (m.addr, of_body(info, m, &body))));
     all.into_iter().flatten().collect()
 }
 
-fn of_body(info: &BytecodeInfo<'_>, body: &Body) -> Item {
+fn of_body(info: &BytecodeInfo<'_>, m: &Method, body: &Body) -> Item {
     let mut own = Vec::new();
     for i in &body.instructions {
         // (A method's number is its place in a table: the name is what it
         // is.)
-        own.extend_from_slice(info.unnumbered(&i.text).as_bytes());
+        own.extend_from_slice(info.unnumbered(m, &i.text).as_bytes());
         own.push(0);
         for t in &i.targets {
             own.extend_from_slice(&t.wrapping_sub(i.offset).to_le_bytes());

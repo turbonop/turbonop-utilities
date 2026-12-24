@@ -7,7 +7,6 @@ use std::process::ExitCode;
 
 use turbonop_dump::ltcg::Options;
 use turbonop_explore::Session;
-use turbonop_mmap::Mmap;
 
 pub(crate) const ABOUT: &str = "\
 Dumps Visual C++ LTCG objects (compiled with /GL), and those in libraries:
@@ -82,7 +81,7 @@ pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
     let mut out = io::BufWriter::new(crate::out::stdout());
     let mut ok = true;
     for path in paths {
-        let result = match Mmap::open(path) {
+        let result = match turbonop_member::open(path) {
             Ok(map) => turbonop_dump::ltcg::dump(&mut out, &o, path, &map),
             Err(e) => Ok(Err(turbonop_program::Error::io(path.as_ref())(e).into())),
         };

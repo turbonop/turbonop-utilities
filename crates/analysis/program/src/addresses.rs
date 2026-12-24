@@ -251,7 +251,7 @@ pub fn with_symbolizer<R>(
         opened.push(match crate::Opened::open_or_infer(path, debug, slice) {
             Ok(x) => File::Debug(Box::new(x)),
             Err(e) if debug.is_some() => return Err(e),
-            Err(_) => File::Plain(Mmap::open(path).map_err(Error::io(path))?),
+            Err(_) => File::Plain(turbonop_member::open(path).map_err(Error::io(path))?),
         });
     }
     let debug: Vec<Option<DebugInfo<'_>>> = opened

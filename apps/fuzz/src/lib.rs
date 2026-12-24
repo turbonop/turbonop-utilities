@@ -11,6 +11,7 @@
 use std::path::{Path, PathBuf};
 use turbonop_image::ImageView;
 
+mod android;
 pub mod link;
 
 mod models;
@@ -2430,6 +2431,12 @@ pub const TARGETS: &[Target] = &[
         about: "ZIP archives and JARs: entries, extra fields, inflate, manifests, classes",
         seeds: is_zip,
         run: zip,
+    },
+    Target {
+        name: "android",
+        about: "APKs and other archives of bytecode: compiled XML, resource tables, signing blocks, every byte's part",
+        seeds: android::is_package,
+        run: android::android,
     },
     Target {
         name: "clr",

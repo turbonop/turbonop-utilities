@@ -238,7 +238,7 @@ pub fn note(objects: &[Known], format: Format) -> Option<String> {
                  size as --map)"
             }
             // (A class's is its package, which its name says.)
-            Format::Dex | Format::Class | Format::Jar => return None,
+            Format::Bytecode(_) => return None,
         };
         out.push(format!("{whose}: {says}"));
     }

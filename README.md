@@ -38,6 +38,7 @@ Each tool is released on its own, with tags named for it
 | `crates/base/core` (`turbonop-core`) | Endian types, `Pod` overlays, bounds-checked readers, typed addresses, a bump arena |
 | `crates/base/mmap` (`turbonop-mmap`) | Read-only file mapping (Win32 / POSIX `mmap`) |
 | `crates/base/serve` (`turbonop-serve`) | The plumbing of a program that answers requests on its standard input and output: lines of JSON for an editor, run at once and cancelled, and the Model Context Protocol for any set of tools |
+| `crates/formats/android` (`turbonop-android`) | Android packages' own formats: compiled XML (an APK's, and an app bundle's), resource tables, manifests, and APK signing blocks (schemes v2 and v3), written as `aapt2 dump` does |
 | `crates/formats/archive` (`turbonop-archive`) | `ar` archives (`.lib`, `.a`) in their GNU, Microsoft, BSD, and Darwin dialects, and thin archives: members, long names, symbol tables, written as `lib.exe`, `llvm-lib`, GNU `ar`, and `llvm-ar` write them, their indexes computed from the members' object views (members opened as models and replaced) |
 | `crates/formats/llvm-bitcode` (`turbonop-llvm-bitcode`) | LLVM bitcode's container: any bitstream, read and written, `llvm-bcanalyzer`'s dump, LLVM's record codes, the identification, string, and LTO symbol tables, and bitcode as an object on `turbonop-object`'s view |
 | `crates/formats/llvm-bitcode-embedded` (`turbonop-llvm-bitcode-embedded`) | LLVM bitcode where it's kept: objects' and images' sections (ELF, Mach-O, COFF, WebAssembly), universal files' slices, archives' members |
@@ -60,6 +61,7 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/macho` (`turbonop-macho`) | Mach-O's definitions (CPU types and subtypes, file types, load commands, section, symbol, and stab types, platforms and tools, flags, each CPU's relocation types) and what every kind of Mach-O file shares, of either width and byte order: header, load commands, segments and sections, symbols, relocations; universal files; which kind of Mach-O file a file is |
 | `crates/formats/macho-image` (`turbonop-macho-image`) | Mach-O images (executables, dylibs, bundles, dSYMs, core files): the dylibs they link and their run paths, fixups (chained, and dyld's opcodes), exports, the entry point, function starts, the code signature, compact unwind, the debug map, Objective-C metadata, address mapping, and core files' threads and memory |
 | `crates/formats/macho-object` (`turbonop-macho-object`) | Mach-O relocatable objects: read in place, and an editable model written back byte for byte, or laid out afresh as LLVM does |
+| `crates/formats/member` (`turbonop-member`) | Opens files, and files in ZIP archives by one path: `app.apk!/lib/arm64-v8a/liba.so` |
 | `crates/formats/minidump` (`turbonop-minidump`) | Minidumps (MDMP): Windows, Breakpad, and Crashpad crash dumps (threads, modules, memory, exception, system information) |
 | `crates/formats/mz` (`turbonop-mz`) | MS-DOS MZ headers; dispatch to PE/NE/LE/LX new headers |
 | `crates/formats/ne` (`turbonop-ne`) | 16-bit NE (New Executable) files: Windows 1.x-3.x and OS/2 1.x modules and fonts |

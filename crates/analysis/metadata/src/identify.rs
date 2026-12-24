@@ -76,18 +76,13 @@ fn describe_class(data: &[u8]) -> String {
     format!("Java class file, version {major}.{minor} ({java}{preview})")
 }
 
-/// A ZIP archive: a JAR if it has a manifest or classes.
+/// A ZIP archive: a JAR, an APK, ..., by what is in it.
 fn describe_zip(data: &[u8]) -> String {
     match turbonop_zip::Archive::parse(data) {
         Ok(a) => {
-            let jar = a.entries().iter().any(|e| {
-                let n = e.name();
-                n.eq_ignore_ascii_case(turbonop_java::jar::MANIFEST_NAME) || n.ends_with(".class")
-            });
-            let kind = if jar {
-                "JAR (ZIP archive)"
-            } else {
-                "ZIP archive"
+            let kind = match turbonop_image::BytecodeKind::of(data) {
+                Some(kind) => format!("{} (ZIP archive)", kind.name()),
+                None => "ZIP archive".into(),
             };
             format!(
                 "{kind}, {}",

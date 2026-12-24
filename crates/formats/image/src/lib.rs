@@ -134,12 +134,8 @@ pub enum Format {
     MachO,
     /// A WebAssembly module.
     Wasm,
-    /// An Android DEX file.
-    Dex,
-    /// A Java class file.
-    Class,
-    /// A JAR.
-    Jar,
+    /// A file of Java's or Android's bytecode, or an archive of them.
+    Bytecode(BytecodeKind),
 }
 
 impl Format {
@@ -152,9 +148,7 @@ impl Format {
             Format::Elf => "ELF",
             Format::MachO => "Mach-O",
             Format::Wasm => "WebAssembly",
-            Format::Dex => "DEX",
-            Format::Class => "Java class",
-            Format::Jar => "JAR",
+            Format::Bytecode(kind) => kind.name(),
         }
     }
 }

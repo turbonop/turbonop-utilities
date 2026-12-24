@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Serialize;
 use turbonop_advice::findings::WastefulVirtual;
 use turbonop_image::{AnyImage, FileType, ImageView as _};
-use turbonop_mmap::Mmap;
 use turbonop_program_model::Size;
 
 use crate::size::{Named, libraries, named};
@@ -176,7 +175,7 @@ fn collect(
 /// Whether the file at `path` is a linked image (an executable or shared
 /// library, not an object, a dump, or a debug file).
 fn is_image(session: &Session, path: &Path) -> bool {
-    let Ok(data) = Mmap::open(path) else {
+    let Ok(data) = turbonop_member::open(path) else {
         return false;
     };
     AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() == FileType::Linked)

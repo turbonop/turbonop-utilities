@@ -97,11 +97,13 @@ pub enum SymbolKind {
     BytecodeMetadata,
     /// What no class of such a file owns: a DEX file's ids and strings.
     BytecodeTable,
-    /// What a JAR spends on an entry besides its data (`[ZIP] <class>`),
+    /// What an archive spends on an entry besides its data (`[ZIP] <class>`),
     /// or on itself.
     ZipEntry,
-    /// A file in a JAR that is no class.
-    JarResource,
+    /// A file in a JAR, or a package, that is no class.
+    ArchiveFile,
+    /// A native library in one.
+    NativeLibrary,
     /// A function no symbol names, found by what the image keeps when it
     /// is stripped (see [`crate::inferred`]): called `sub_` and its address.
     Inferred,
@@ -149,7 +151,8 @@ impl SymbolKind {
             K::BytecodeMetadata => "bytecode-metadata",
             K::BytecodeTable => "bytecode-table",
             K::ZipEntry => "zip-entry",
-            K::JarResource => "jar-resource",
+            K::ArchiveFile => "archive-file",
+            K::NativeLibrary => "native-library",
             K::Inferred => "inferred",
         }
     }
@@ -194,13 +197,14 @@ impl SymbolKind {
             SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
             SymbolKind::BytecodeTable => "BytecodeTableSymbol",
             SymbolKind::ZipEntry => "ZipEntrySymbol",
-            SymbolKind::JarResource => "JarResourceSymbol",
+            SymbolKind::ArchiveFile => "ArchiveFileSymbol",
+            SymbolKind::NativeLibrary => "NativeLibrarySymbol",
             SymbolKind::Inferred => "InferredFunctionSymbol",
         }
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 38] = [
+    pub const ALL: [SymbolKind; 39] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -237,7 +241,8 @@ impl SymbolKind {
         SymbolKind::BytecodeMetadata,
         SymbolKind::BytecodeTable,
         SymbolKind::ZipEntry,
-        SymbolKind::JarResource,
+        SymbolKind::ArchiveFile,
+        SymbolKind::NativeLibrary,
         SymbolKind::Inferred,
     ];
 

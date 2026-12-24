@@ -59,12 +59,46 @@ fn of_its_format(data: &[u8], bytecode: &mut Bytecode) -> Vec<String> {
         ltcg_details(&o)
     } else if let Some(o) = turbonop_coff_object::ObjectFile::detect(data) {
         coff_details(&o)
+    } else if let Ok(a) = turbonop_archive::Archive::parse(data) {
+        library_details(&a)
     } else if let Ok(a) = turbonop_zip::Archive::parse(data) {
         *bytecode = Bytecode::of_archive(data, a);
         Vec::new()
     } else {
         legacy_details(data)
     }
+}
+
+/// A static library's: how many members it has, and how many of each kind,
+/// most first.
+fn library_details(library: &turbonop_archive::Archive<'_>) -> Vec<String> {
+    let mut kinds: Vec<(String, usize)> = Vec::new();
+    let mut members = 0;
+    for member in library.files() {
+        members += 1;
+        // (A thin library's are elsewhere.)
+        if library.is_thin() {
+            continue;
+        }
+        let kind = crate::describe(member.data);
+        match kinds.iter_mut().find(|k| k.0 == kind) {
+            Some(known) => known.1 += 1,
+            None => kinds.push((kind, 1)),
+        }
+    }
+    let thin = if library.is_thin() {
+        ", each a file outside it (a thin archive)"
+    } else {
+        ""
+    };
+    let mut out = vec![format!("{}{thin}", count(members, "member", "members"))];
+    kinds.sort_by_key(|k| core::cmp::Reverse(k.1));
+    out.extend(
+        kinds
+            .iter()
+            .map(|(kind, n)| format!("{}: {kind}", num(*n as u64))),
+    );
+    out
 }
 
 /// A COFF object's: its sections and symbols, and whether it has DWARF

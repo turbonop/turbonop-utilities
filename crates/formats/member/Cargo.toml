@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-archive.workspace = true
 turbonop-core.workspace = true
 turbonop-mmap.workspace = true
 turbonop-zip.workspace = true

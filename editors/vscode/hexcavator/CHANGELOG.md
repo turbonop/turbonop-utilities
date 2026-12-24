@@ -78,6 +78,10 @@ the command line; 3, it couldn't be done).
   refers to them.
 - Libraries are named where the file itself says: a Mach-O image's debug map, and
   a Rust program's crates. Where nothing does, that is said, with what would.
+- `hexcavator recommend --importers`, of a WebAssembly module: the exports the
+  modules given don't import, and the functions kept for those exports alone;
+  and what exception handling costs each function (in JSON, and on the Findings
+  page), in both of WebAssembly's encodings of it.
 - `hexcavator security` says a mitigation is not known where the binary doesn't
   show it (a stripped static program's stack canaries, say), and why, in place
   of "no". It checks more: Rust's overflow checks, in every format; code apart

@@ -1600,11 +1600,15 @@
       const needless = (eh.functions || []).filter((x) => x.needless);
       section(
         "Exception handling",
-        `What each function's exception handling costs: its unwind information (${formatSize(eh.unwindSize)} in all), and its cleanups' and handlers' data (${formatSize(eh.handlerSize)}).${
+        `What each function's exception handling costs: ${
+          all.toolchain === "wasm"
+            ? `the instructions that say what it catches (${formatSize(eh.unwindSize)} in all), and its cleanups' and handlers' code (${formatSize(eh.handlerSize)})`
+            : `its unwind information (${formatSize(eh.unwindSize)} in all), and its cleanups' and handlers' data (${formatSize(eh.handlerSize)})`
+        }.${
           needless.length ? ` ${needless.length} carry cleanups though nothing they call can throw: noexcept on what they call would remove them.` : ""
         }`,
         `${formatSize(eh.unwindSize + eh.handlerSize)} in all`,
-        ["Size", "Unwind", "Handlers", "Function"],
+        ["Size", all.toolchain === "wasm" ? "Catching" : "Unwind", "Handlers", "Function"],
         (eh.functions || []).map((x) => [
           size(x.unwindSize + x.handlerSize),
           size(x.unwindSize),

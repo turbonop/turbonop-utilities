@@ -59,31 +59,44 @@ line by line. If the answer differs by version or by architecture, say how.
     namespaces, and what it does differently by the program's target API
     level?
 
-## Windows: to find by experiment
-
-There is no source to ask. Each is to be settled with small programs and
-DLLs of our own.
-
-17. Without a publisher policy, is the highest version of an assembly with
-    the same major and minor version always chosen?
-18. An executable has manifests with both resource IDs 1 and 2. Which
-    counts?
-19. Which system directories do ARM32, ARM64EC, and ARM64X processes use?
-21. Which machines' programs does each version of ARM64 Windows run?
-
-23. `WinSxS` holds manifests and policies in a compressed form (`DCM`,
-    `PA30`) that isn't documented. To be worked out clean-room: from the
-    files themselves, and from what the system's own delta functions return
-    for them; never by disassembling or decompiling those functions.
-
 ## Answered
 
-20. **Shadow stacks (CET) on ARM64 Windows**: believed to be off, for
-    ARM64's own programs (Windows doesn't require the Armv9.4 extension that
-    adds guarded control stacks) and for emulated x64 ones (the emulator
-    isn't believed to support CET). (The maintainer, 2026-12-23.)
+17. **Without a publisher policy**, the highest version with the same major
+    and minor version is chosen, if it isn't lower than the one asked for:
+    so for each of 118 assemblies installed on Windows 11 24H2 that has none
+    (`CreateActCtx`, asked). Those that are there but aren't of the type
+    `win32`, parts of Windows, are never found (300 asked), nor is one that is
+    asked for without that type.
+18. **A program's manifest is its resource 1**, and no other: with 2 alone it
+    has none, and one beside the program counts. A DLL's is 2, and no other.
+    A private assembly's DLL's is its first, by any ID. Of several languages
+    the neutral one counts, or else the first. (Small programs, Windows 11
+    24H2.)
+19. **System directories on ARM64 Windows**: `System32` for ARM64, ARM64EC,
+    and ARM64X programs, and for x64 ones: each file there serves both.
+    `SysWOW64` for x86 ones. `GetSystemWow64Directory2` names `SysArm32` for
+    32-bit Arm's, but 25H2 has no such directory. (A program of each kind,
+    Windows 11 25H2.)
+20. **Shadow stacks (CET) on ARM64 Windows** are off, for its own programs
+    and for the x64 ones it runs: one linked with `/CETCOMPAT` has none
+    there (its shadow stack pointer is 0, and the process has no such
+    policy), and has them on x64 systems. (A program of ours, Windows 11
+    25H2, Windows Server 2022 and 2025; and as the maintainer believed.)
+21. **ARM64 Windows runs** ARM64, ARM64EC, ARM64X, x64, and x86 programs, and
+    not 32-bit Arm's. (The same.) By Microsoft's documentation x64 ones run
+    from Windows 11 on, and 32-bit Arm's until its 24H2.
 22. **Extensions of the API set schema**: a registered one is loaded and
     counts as the system's own sets do. One that isn't registered doesn't:
     its names are searched for as others are, and the forwarding DLL is
     loaded from `System32` or the program's directory. (The maintainer,
     2026-12-23.)
+23. **`WinSxS`'s compressed manifests**: worked out by experiment, and read
+    by `turbonop-msdelta`, whose documentation describes the format.
+24. **What an assembly is asked for by** (found with 17 and 18): its type is
+    `win32`; its processor is the same, `*` being the process's, and none
+    given matching only one that has none; all four parts of its version;
+    its key's token. Without a language or with `neutral`, one without a
+    language; with a language, one of exactly that, which if private is in
+    the directory of its name; with `*`, the user's, or what that is a
+    variety of (`en` for `en-US`), or else one without. An ARM64 system has
+    its assemblies as `arm64` alone, and gives them to who asks for `amd64`.

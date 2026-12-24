@@ -23,7 +23,8 @@ Windows' own DLLs are stand-ins of the same names.
 - search/pe: a DLL, programs and DLLs that import it (by its name, an API
   set's, delay-loaded, from an assembly, with /DEPENDENTLOADFLAG), and
   forwarders of every kind. The tests put manifests beside them, and other
-  names of the same length in the file.
+  names of the same length in the file. And a servicing stack's wcp.dll,
+  whose base manifest policy.dcm is compressed from (by Windows).
 - search/elf: a library, one that needs it, programs that need them by
   every kind of run path, filters, versions, packed relocations; a loader
   with its built-in directories, and musl's.
@@ -37,6 +38,9 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "msdelta"))
+from fixtures import create  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(HERE))
 BIN = os.environ.get("LLVM_BIN") or sys.exit("set LLVM_BIN to LLVM's bin directory")
 WORK = os.path.join(ROOT, "target", "fixtures", "deps-more")
@@ -246,14 +250,14 @@ def process_pe():
     pe(f"{out}/unmarked.exe", use.format("marked") + body.format("marked(1)"), "marked.lib", "/highentropyva:no")
 
 
-def resource(manifest, name):
-    """A .res file: `manifest`, as RT_MANIFEST `name`."""
+def resource(manifest, name, kind=24):
+    """A .res file: `manifest`, as the resource `name` of type `kind` (RT_MANIFEST)."""
     global _count
     _count += 1
     path = os.path.join(WORK, f"m{_count}.res")
     data = manifest.encode()
     head = struct.pack("<II4H", 0, 32, 0xFFFF, 0, 0xFFFF, 0) + bytes(16)
-    head += struct.pack("<II4H", len(data), 32, 0xFFFF, 24, 0xFFFF, name) + struct.pack("<IHHII", 0, 0x1030, 1033, 0, 0)
+    head += struct.pack("<II4H", len(data), 32, 0xFFFF, kind, 0xFFFF, name) + struct.pack("<IHHII", 0, 0x1030, 1033, 0, 0)
     with open(path, "wb") as f:
         f.write(head + data + bytes(-len(data) % 4))
     return path
@@ -280,6 +284,10 @@ def search_pe():
     pe(f"{out}/plain.exe", who + start.format("who()"), "who.lib")
     for name in (1, 2, 3):
         pe(f"{out}/manifest{name}.exe", who + start.format("who()"), "who.lib", resource(depends_on("Asm"), name))
+    # An assembly with its manifest in its DLL, by an ID no program's has.
+    asm = ('<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><assemblyIdentity type="win32" name="Asm"'
+           ' version="1.0.0.0" processorArchitecture="amd64"/><file name="who.dll"/></assembly>')
+    pe(f"{out}/asm-manifest3.dll", "int none;", resource(asm, 3), dll=True)
     delay = "int __delayLoadHelper2(void) { return 0; }\n"
     pe(f"{out}/delay.exe", who + delay + start.format("who()"), "who.lib", "/delayload:who.dll")
     # DLLs between: one with a manifest, and some with load flags. (Each of
@@ -316,6 +324,17 @@ def search_pe():
         pe(f"{out}/forward-{name}.exe", f"__declspec(dllimport) int {name}(void);\n" + start.format(f"{name}()"), "forward.lib")
     pe(f"{out}/forward-delay.exe", "__declspec(dllimport) int lost(void);\n" + delay + start.format("lost()"), "forward.lib",
        "/delayload:forward.dll")
+    # WinSxS's compressed manifests: the servicing stack's DLL, with the base
+    # they are deltas from, and a policy.
+    base = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">\r\n'
+    base += '<assemblyIdentity type="win32" name="base" version="1.0.0.0" processorArchitecture="amd64"/><dependency><dependentAssembly>'
+    pe(f"{out}/wcp.dll", "int none;", resource(base, 1, 614), dll=True)
+    policy = ('<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">'
+              '<assemblyIdentity type="win32" name="policy.9.0.Asm" version="9.0.3.0" processorArchitecture="amd64"/>'
+              '<dependency><dependentAssembly><assemblyIdentity name="Asm" publicKeyToken="0123456789abcdef"/>'
+              '<bindingRedirect oldVersion="9.0.0.0-9.0.1.0" newVersion="9.0.2.0"/></dependentAssembly></dependency></assembly>')
+    with open(f"{out}/policy.dcm", "wb") as f:
+        f.write(b"DCM\x01" + create(base.encode(), policy.encode()))
 
 
 def blob(magic, data):

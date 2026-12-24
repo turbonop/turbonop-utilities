@@ -77,6 +77,7 @@ turbonop-hash = { path = "crates/base/hash" }
 turbonop-mz = { path = "crates/formats/mz" }
 turbonop-ne = { path = "crates/formats/ne" }
 turbonop-lx = { path = "crates/formats/lx" }
+turbonop-msdelta = { path = "crates/formats/msdelta" }
 turbonop-archive = { path = "crates/formats/archive" }
 turbonop-linkerlog = { path = "crates/formats/linkerlog" }
 turbonop-linkmap = { path = "crates/formats/linkmap" }
@@ -160,6 +161,7 @@ turbonop-frames = { path = "crates/debugger/frames" }
 turbonop-eval = { path = "crates/debugger/eval" }
 turbonop-paths = { path = "crates/debugger/paths" }
 turbonop-process = { path = "crates/system/process" }
+turbonop-windows-settings = { path = "crates/system/windows-settings" }
 
 [workspace.lints.rust]
 # `unsafe` is confined to a few audited spots (Pod casts, mmap FFI) that opt in

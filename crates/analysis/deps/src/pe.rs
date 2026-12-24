@@ -268,7 +268,10 @@ impl State {
         s.apiset = schema.and_then(|p| ApiSetSchema::parse(&schema_section(&p)?));
         if let (Some(schema), None, Some(root)) = (&mut s.apiset, &ctx.options.apiset, &ctx.sysroot)
         {
-            for path in schema_extensions(&root.join("System32")) {
+            // (The registry is this system's, and no other's.)
+            let own = is_running(root);
+            let counts = |guid: &str, file: &str| !own || is_registered(guid, file);
+            for path in schema_extensions(&root.join("System32"), counts) {
                 let sets = schema_section(&path).and_then(|d| ApiSetSchema::parse_extension(&d));
                 schema.extend(sets.unwrap_or_default());
             }
@@ -276,8 +279,8 @@ impl State {
         if let (Some(windows), Some(image)) = (
             &ctx.sysroot,
             ctx.search.arch.as_ref().and_then(Arch::pe_machine),
-        ) && let Some(machine) = system_machine(windows)
-            && runs(machine, image) == Some(false)
+        ) && let Some((machine, build)) = system_machine_and_build(windows)
+            && runs(machine, build, image) == Some(false)
         {
             s.other_system = Some(machine.short_name());
         }
@@ -285,6 +288,8 @@ impl State {
         if ctx.sysroot.is_some() {
             let default = Manifest {
                 dependencies: vec![Assembly {
+                    kind: assemblies::KIND.into(),
+                    arch: "*".into(),
                     name: "Microsoft.Windows.SystemCompatible".into(),
                     version: "6.0.0.0".into(),
                     token: "6595b64144ccf1df".into(),
@@ -323,8 +328,9 @@ impl State {
         if let Some(c) = assemblies::read(&beside(".config")) {
             self.redirects = c.redirects;
         }
-        // (An embedded one, by either name; else one beside it.)
-        let manifest = manifest_resource(&pe, &[1, 2])
+        // (Its first resource, `CREATEPROCESS_MANIFEST_RESOURCE_ID`; else one
+        // beside it.)
+        let manifest = manifest_resource(&pe, Some(1))
             .map(manifest::parse)
             .or_else(|| assemblies::read(&beside(".manifest")));
         if let Some(m) = manifest {
@@ -353,7 +359,7 @@ impl State {
             if self.store.is_none()
                 && let Some(root) = &ctx.sysroot
             {
-                self.store = Some(Store::read(root));
+                self.store = Some(Store::read(root, is_running(root)));
             }
             let store = self.store.as_ref();
             let status = match assemblies::find(store, &wanted, arch, directory, &self.redirects) {
@@ -386,10 +392,25 @@ impl State {
     }
 }
 
+/// Whether `windows` is the Windows directory of the system running.
+fn is_running(windows: &Path) -> bool {
+    std::env::var_os("SystemRoot").is_some_and(|own| {
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        real(Path::new(&own)).is_some_and(|own| real(windows) == Some(own))
+    })
+}
+
 /// The machine the system in `windows` runs on: its ntdll.dll's.
-fn system_machine(windows: &Path) -> Option<Machine> {
+pub(crate) fn system_machine(windows: &Path) -> Option<Machine> {
+    system_machine_and_build(windows).map(|(machine, _)| machine)
+}
+
+/// That, and its build (`26100` of 10.0.26100.1), by the same file.
+fn system_machine_and_build(windows: &Path) -> Option<(Machine, Option<u16>)> {
     let map = turbonop_mmap::Mmap::open_named(windows.join("System32").join("ntdll.dll")).ok()?;
-    Some(ImageFile::parse(&map).ok()?.machine())
+    let pe = ImageFile::parse(&map).ok()?;
+    let version = pe.version_info().and_then(|v| v.fixed);
+    Some((pe.machine(), version.map(|v| v.file_version[2])))
 }
 
 /// The architecture of the process of `root`, a .NET program for any
@@ -406,18 +427,21 @@ pub(crate) fn process_arch(root: &Loaded, windows: &Path) -> Option<Arch> {
         .then(|| system_machine(windows).map(Arch::pe))?
 }
 
-/// Whether a system of `machine` runs programs of `image`'s: `None` where
-/// that depends on its version.
-fn runs(machine: Machine, image: Machine) -> Option<bool> {
+/// Whether a system of `machine` and `build` runs programs of `image`'s:
+/// `None` where that depends on a build that isn't known.
+fn runs(machine: Machine, build: Option<u16>, image: Machine) -> Option<bool> {
+    /// Windows 11, whose ARM64 systems are the first to run x64 programs.
+    const X64: u16 = 22000;
+    /// Windows 11 24H2, whose ARM64 systems no longer run 32-bit Arm's.
+    const NO_ARM: u16 = 26100;
     let x86 = matches!(image, Machine::I386);
     let x64 = matches!(image, Machine::AMD64 | Machine::ARM64EC);
     match machine {
         Machine::AMD64 => Some(x86 || image == Machine::AMD64),
         Machine::I386 => Some(x86),
-        // (x64 programs from Windows 11, 32-bit Arm's before its 24H2.)
-        Machine::ARM64 => (x86 || image == Machine::ARM64 || image == Machine::ARM64X)
-            .then_some(true)
-            .or((!x64 && image != Machine::ARMNT).then_some(false)),
+        Machine::ARM64 if x64 => build.map(|b| b >= X64),
+        Machine::ARM64 if image == Machine::ARMNT => build.map(|b| b < NO_ARM),
+        Machine::ARM64 => Some(x86 || image == Machine::ARM64 || image == Machine::ARM64X),
         _ => None,
     }
 }
@@ -425,11 +449,21 @@ fn runs(machine: Machine, image: Machine) -> Option<bool> {
 /// The most extensions of the API set schema read.
 const MAX_EXTENSIONS: usize = 256;
 
+/// Whether this system's registry has `file`, the extension of the API set
+/// schema that is `guid`'s.
+fn is_registered(guid: &str, file: &str) -> bool {
+    const EXTENSIONS: &str =
+        r"SYSTEM\CurrentControlSet\Control\Session Manager\ApiSetSchemaExtensions";
+    turbonop_windows_settings::local_machine_string(&format!(r"{EXTENSIONS}\{guid}"), "FileName")
+        .is_some_and(|f| f.eq_ignore_ascii_case(file))
+}
+
 /// The files in `system` that extend the API set schema, for the optional
-/// parts of Windows installed: `<GUID>_<name>.dll`. (The registry lists
-/// those that count, `Session Manager\ApiSetSchemaExtensions`; a copy of a
-/// system's files doesn't have that, so all there are taken to.)
-fn schema_extensions(system: &Path) -> Vec<PathBuf> {
+/// parts of Windows installed: `<GUID>_<name>.dll`, of those that `counts`
+/// says do, by GUID and name. (Only those that are registered do: the names
+/// in another are ordinary ones. A copy of a system's files doesn't say, so
+/// all of its are taken to.)
+fn schema_extensions(system: &Path, counts: impl Fn(&str, &str) -> bool) -> Vec<PathBuf> {
     let is_one = |name: &str| {
         let Some((guid, rest)) = name.split_at_checked(36) else {
             return false;
@@ -450,7 +484,11 @@ fn schema_extensions(system: &Path) -> Vec<PathBuf> {
     };
     let mut out: Vec<PathBuf> = entries
         .flatten()
-        .filter(|e| e.file_name().to_str().is_some_and(is_one))
+        .filter(|e| {
+            let name = e.file_name();
+            name.to_str()
+                .is_some_and(|n| is_one(n) && counts(&n[..36], n))
+        })
         .take(MAX_EXTENSIONS)
         .map(|e| e.path())
         .collect();
@@ -501,7 +539,7 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     let mut imports = imports(pe);
     // (A DLL's own manifest is its second; a program's was read.)
     let is_dll = pe.is_dll();
-    let manifest = manifest_resource(pe, &[2])
+    let manifest = manifest_resource(pe, Some(2))
         .filter(|_| is_dll)
         .map(manifest::parse);
     let own = match (manifest, ctx.graph.modules[m].status.path()) {
@@ -552,32 +590,40 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     out
 }
 
-/// The manifest `pe` has embedded, by the first of `names` that is there.
-pub(crate) fn manifest_resource<'d>(pe: &ImageFile<'d>, names: &[u16]) -> Option<&'d [u8]> {
-    use turbonop_pe_image::resources::{ResourceName, ResourceTarget, resource_type};
+/// The manifest `pe` has embedded as the resource `name`, or its first.
+pub(crate) fn manifest_resource<'d>(pe: &ImageFile<'d>, name: Option<u16>) -> Option<&'d [u8]> {
+    resource(
+        pe,
+        turbonop_pe_image::resources::resource_type::MANIFEST,
+        name,
+    )
+}
+
+/// `pe`'s resource of the type `kind` and the ID `name`, or its first, in
+/// its first language.
+pub(crate) fn resource<'d>(pe: &ImageFile<'d>, kind: u16, name: Option<u16>) -> Option<&'d [u8]> {
+    use turbonop_pe_image::resources::{ResourceName, ResourceTarget};
     let root = pe.resource_root()?;
     let types = root
         .iter()
-        .find(|e| e.name == Some(ResourceName::Id(resource_type::MANIFEST)))?;
+        .find(|e| e.name == Some(ResourceName::Id(kind)))?;
     let ResourceTarget::Directory(types) = types.target else {
         return None;
     };
     let types = pe.resource_directory(root.base(), types)?;
-    names.iter().find_map(|&name| {
-        let named = types
-            .iter()
-            .find(|e| e.name == Some(ResourceName::Id(name)))?;
-        let ResourceTarget::Directory(languages) = named.target else {
-            return None;
-        };
-        let languages = pe.resource_directory(root.base(), languages)?;
-        let ResourceTarget::Data(entry) = languages.iter().next()?.target else {
-            return None;
-        };
-        let entry = pe.resource_data_entry(entry)?;
-        pe.bytes_at_rva(turbonop_core::Rva(entry.data.get()), entry.size.get())
-            .ok()
-    })
+    let named = types
+        .iter()
+        .find(|e| name.is_none_or(|name| e.name == Some(ResourceName::Id(name))))?;
+    let ResourceTarget::Directory(languages) = named.target else {
+        return None;
+    };
+    let languages = pe.resource_directory(root.base(), languages)?;
+    let ResourceTarget::Data(entry) = languages.iter().next()?.target else {
+        return None;
+    };
+    let entry = pe.resource_data_entry(entry)?;
+    pe.bytes_at_rva(turbonop_core::Rva(entry.data.get()), entry.size.get())
+        .ok()
 }
 
 /// The flags module `m` was linked with for the DLLs it names
@@ -1182,4 +1228,54 @@ pub(crate) fn lookup(ctx: &mut Ctx<'_>, m: usize, import: &Import, kind: DepKind
         };
     }
     status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Machine, runs, schema_extensions};
+
+    /// Which programs a system runs, by its processor and build.
+    #[test]
+    fn programs_run() {
+        let arm64 = |build, image| runs(Machine::ARM64, build, image);
+        for image in [Machine::ARM64, Machine::ARM64X, Machine::I386] {
+            assert_eq!(arm64(None, image), Some(true));
+        }
+        for image in [Machine::AMD64, Machine::ARM64EC] {
+            assert_eq!(arm64(Some(19045), image), Some(false));
+            assert_eq!(arm64(Some(26100), image), Some(true));
+            assert_eq!(arm64(None, image), None);
+        }
+        assert_eq!(arm64(Some(22631), Machine::ARMNT), Some(true));
+        assert_eq!(arm64(Some(26100), Machine::ARMNT), Some(false));
+        let x64 = |image| runs(Machine::AMD64, Some(26100), image);
+        assert_eq!(x64(Machine::I386), Some(true));
+        for image in [
+            Machine::ARM64,
+            Machine::ARM64EC,
+            Machine::ARM64X,
+            Machine::ARMNT,
+        ] {
+            assert_eq!(x64(image), Some(false));
+        }
+    }
+
+    /// Of the DLLs named as extensions of the API set schema, those that
+    /// are registered.
+    #[test]
+    fn extensions_that_count() {
+        let directory =
+            std::env::temp_dir().join(format!("turbonop-deps-extensions-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let guid = "01234567-89ab-cdef-0123-456789abcdef";
+        let (one, other) = (format!("{guid}_One.dll"), format!("{guid}_Other.dll"));
+        for name in [&one, &other, "ntdll.dll", "01234567_Short.dll"] {
+            std::fs::write(directory.join(name), b"").unwrap();
+        }
+        let all = schema_extensions(&directory, |_, _| true);
+        let registered = schema_extensions(&directory, |g, file| g == guid && file == one);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert_eq!(all, [directory.join(&one), directory.join(&other)]);
+        assert_eq!(registered, [directory.join(&one)]);
+    }
 }

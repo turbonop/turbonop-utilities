@@ -50,6 +50,7 @@ turbonop-codeview.workspace = true
 turbonop-coff.workspace = true
 turbonop-core.workspace = true
 turbonop-macho.workspace = true
+turbonop-msdelta.workspace = true
 turbonop-macho-object.workspace = true
 turbonop-moduledef.workspace = true
 turbonop-object.workspace = true

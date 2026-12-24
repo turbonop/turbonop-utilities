@@ -93,6 +93,7 @@ Without it, mutation is blind (but much faster per input).
 | `link-directives` | turbonop-link: an object with the directives (`.drectve`) linked beside a small program's |
 | `link-relink` | turbonop-link: a small program relinked, one object changed, from an `.ilk` and a PDB with a few words of each changed. Where a patch relink patches from damaged state, it must end in an image or an error (that the image is right isn't checked). Not on Linux: the state isn't taken for an image whose times aren't its own |
 | `llvm-bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
+| `msdelta` | Windows' binary deltas (`PA30`) and compressed manifests (`DCM`), applied to a small source and to none |
 | `java` | Java class files: the constant pool and its lookups, every attribute, descriptors and signatures, bytecode, javap's text; `info` |
 | `zip` | ZIP archives and JARs: entries, extra fields, data descriptors, inflated data, manifests, multi-release layout, every class; `info` |
 | `android` | APKs, app bundles, AARs, WARs, EARs, JMODs, and JARs: compiled XML and resource tables (as they are, and damaged after they are inflated), signing blocks, every byte one part's, every method; `info`, `size`, `symbols` |

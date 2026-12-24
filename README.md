@@ -56,6 +56,7 @@ Each tool is released on its own, with tags named for it
 | `crates/formats/object-any` (`turbonop-object-any`) | `AnyObject`: a COFF, ELF, or Mach-O object or LLVM bitcode, detected (any ELF or Mach-O file read as one too), on `turbonop-object`'s interface, and generic code run on it; `AnyModel`, its model; a file's format by its signature |
 | `crates/formats/linkerlog` (`turbonop-linkerlog`) | The MSVC linker's `/VERBOSE` output: why each library member was linked, what `/OPT:REF` discarded and `/OPT:ICF` folded |
 | `crates/formats/linkmap` (`turbonop-linkmap`) | Linker maps (MSVC `/MAP` so far): COFF groups, and every symbol with its object and library |
+| `crates/formats/msdelta` (`turbonop-msdelta`) | Windows' binary deltas (`PA30`), applied to what they were made from; the compressed manifests of `WinSxS` |
 | `crates/formats/lx` (`turbonop-lx`) | LE and LX (linear executable) files: VxDs, DOS extenders, and 32-bit OS/2 modules |
 | `crates/formats/macho` (`turbonop-macho`) | Mach-O's definitions (CPU types and subtypes, file types, load commands, section, symbol, and stab types, platforms and tools, flags, each CPU's relocation types) and what every kind of Mach-O file shares, of either width and byte order: header, load commands, segments and sections, symbols, relocations; universal files; which kind of Mach-O file a file is |
 | `crates/formats/macho-image` (`turbonop-macho-image`) | Mach-O images (executables, dylibs, bundles, dSYMs, core files): the dylibs they link and their run paths, fixups (chained, and dyld's opcodes), exports, the entry point, function starts, the code signature, compact unwind, the debug map, Objective-C metadata, address mapping, and core files' threads and memory |
@@ -119,6 +120,7 @@ Each tool is released on its own, with tags named for it
 | `apps/cargo-hexcavator` | `cargo hexcavator`: builds a cargo project's program, and asks hexcavator about it |
 | `apps/hexcavator` | `hexcavator`: the command line, the MCP server for agents, and the server the VS Code extension runs |
 | `apps/dump-analyzer` | `dump-analyzer`: post-mortem debugging of crash dumps (minidumps; Linux and Mach-O core files) from the command line, the server the "Dump Analyzer" VS Code extension runs, and an MCP server for agents |
+| `crates/system/windows-settings` (`turbonop-windows-settings`) | What this Windows system keeps of its settings: values of its registry, the user's languages |
 | `crates/system/process` (`turbonop-process`) | This machine's processes: snapshots of each (counters and details) on Windows (`NtQuerySystemInformation`), Linux (`/proc`), and macOS (`libproc`); rates between them; kill, suspend, and resume by a key that a reused ID can't reach |
 | `apps/procupine` | `procupine`: the command line, and the server its VS Code extension runs |
 | `apps/turbonop-shuffle` | `turbonop-shuffle`: shuffles the basic blocks of every function in a program's objects and libraries, regenerating their unwind, exception-handling and debug information, and relinks it; checks the result's unwinding and lines against the original's (a test of `turbonop-raise`) |

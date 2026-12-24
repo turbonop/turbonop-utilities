@@ -2354,3 +2354,53 @@ fn managed_images() {
     let il = run(&["disasm", "Sample.Code::Switch(int32)"]);
     assert!(il.contains(": switch (IL_"), "{il}");
 }
+
+/// What an editor asks: the sources there are with a configuration's own,
+/// from its text; a table by them, filtered; and where the symbols are.
+#[test]
+fn what_an_editor_asks() {
+    let run = |args: &[&str]| {
+        let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
+        let (ok, stdout, stderr) = hexcavator(&args);
+        assert!(ok, "{stderr}");
+        serde_json::from_str::<serde_json::Value>(&stdout).unwrap()
+    };
+    let config = r#"custom_data_source: {
+        name: "kind" base_data_source: "sections"
+        rewrite: { pattern: "^(.).*" replacement: "starts with \\1" }
+    }"#;
+    let listed = run(&["size", "--list-sources", "--json", "--config-text", config]);
+    assert_eq!(listed["custom"][0]["name"], "kind");
+    assert_eq!(listed["custom"][0]["base"], "sections");
+    let built_in = listed["sources"].as_array().unwrap();
+    assert!(built_in.iter().any(|s| s["name"] == "compileunits"));
+
+    for format in ["exe", "elf", "macho", "wasm"] {
+        let testdata = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/four-formats");
+        let image = format!("{testdata}/shop.{format}");
+        let by = ["--by", "kind,symbols", "--config-text", config];
+        let table = run(&[&["size", "--table"][..], &by, &[&image]].concat());
+        let report = run(&[&["size", "--json", "-n", "0"][..], &by, &[&image]].concat());
+        assert_eq!(table["file"], report["total"]["file"], "{format}");
+        let filter = ["--source-filter", "shop::"];
+        let less = run(&[&["size", "--table"][..], &by, &filter, &[&image]].concat());
+        assert!(less["file"].as_u64() < table["file"].as_u64(), "{format}");
+
+        let addresses = run(&["size", "--addresses", &image]);
+        let names = addresses["names"].as_array().unwrap();
+        let find = |n: &str| names.iter().find(|s| s["name"] == n);
+        let about = run(&["about", &image, "shop::price_table", "--json"]);
+        assert_eq!(
+            find("shop::price_table").unwrap()["addresses"][0],
+            about["address"],
+            "{format}"
+        );
+    }
+
+    let bad = "custom_data_source: { name: }";
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .args(["size", "--list-sources", "--config-text", bad])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+}

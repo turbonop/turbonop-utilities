@@ -564,6 +564,7 @@ pub fn find(
         }
         Err(_) => Vec::new(),
     };
+    debug.prepare();
     let ((duplicates, families), virtuals) = turbonop_par::join(
         || {
             turbonop_par::join(

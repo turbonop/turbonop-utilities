@@ -98,7 +98,10 @@ VS Code reloads.
 page again, from a document or a chat; so can a build make one:
 `vscode://turbonop.hexcavator-vscode/open?file=<path>&page=report`, or
 `&about=<symbol>` in place of the page. (The path is a whole one, of this
-machine; `&`, `%`, and `#` in a value are encoded twice.)
+machine; `&`, `%`, and `#` in a value are encoded twice.) A page of the
+sidebar's tools is `&tool=<id>` and a query's `&query=<query>`: a link names
+what to show, never a command line. It says which binaries and which page, not
+how a Symbols page is grouped or filtered.
 
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
@@ -244,21 +247,46 @@ sizes:
   toggles. In the maps, click a box to zoom in, and Backspace or the
   breadcrumbs to zoom out; hover for sizes, shares, and the path; the table
   below lists the current level (sort by any column, copy as Markdown).
-- **Group by** chips: **Section**, **Library**, **Object**, **Group** (a PE
-  image's COFF groups), **Source** (the source file each byte of code came
+- **Group by** chips: **Section**, **Library**, **Object**, **Symbol**,
+  **Group** (a PE image's COFF groups), **Crate** and **Crate origin**
+  (Rust's), **Source** (the source file each byte of code came
   from, by the line tables: a header's inlined code is the header's; data
-  stays in its section). Click one to group by it, or not; drag the ones on
-  (or Alt+Left and Alt+Right) to order them, outermost first. With none,
-  the symbols are a list. The grouping is remembered. (`hexcavator` sends every
+  stays in its section), and the custom sources there are. Click one to group
+  by it, or not; drag the ones on (or Alt+Left and Alt+Right) to order them,
+  outermost first: any of them, in any order, each inside the one before,
+  symbols too (by symbol, then section, say). With symbols alone, they are a
+  list. The grouping is remembered. (`hexcavator` sends every
   symbol's labels once, `hexcavator size --table`; the page regroups them itself,
   at once. The source files' are sent apart, when **Source** is on, being
   costlier: `hexcavator size --table -d sourcefiles,...`.)
+- **More…** opens the rest of what `hexcavator size` can do as Bloaty does:
+  - **Levels**: every data source there is, with what it is; each checked is a
+    level, moved up or down.
+  - **Source filter**: only the bytes that some level's name for matches a
+    regular expression (`--source-filter`); what is left out is counted.
+  - **Custom sources**: another source's names, rewritten by regular
+    expressions: directories from objects' paths, say, or components from
+    symbols. Choose a configuration file (Bloaty's; what is wrong with one is
+    said, and it isn't kept), or define a source here: its rules' effect on
+    this binary's names is shown as they are typed, every name listed. They
+    are kept with the workspace, and can be saved as a configuration file that
+    `hexcavator` and Bloaty read.
+  - **Files**: more files, summed with the first (a diff's base too), and the
+    debug information, linker's map, or separate DWARF file to use if the one
+    found isn't it. (For this report: a page opened from it finds its own.)
+  - **Copy Command Line**: the `hexcavator size` that prints this report.
+- **File**, **Virtual**, or **Larger** (the larger of the two): the size the
+  shares are of and the maps are drawn by.
 - **Filter** (`/`): as you type, the symbols whose name or mangled name has
-  the text, and what they are in (opened), their sizes summed again; `.*`
+  the text, and what they are in (opened), their sizes summed again; or, by
+  the list beside it, what another level's names have, or any level's, with all
+  that is in it; `.*`
   makes it a regular expression (one that doesn't compile is marked, and
   the last that did stays). Esc clears it.
 - **Mangled names** (in the tree's bar): a column of each symbol's mangled
   (decorated) name; the name's tooltip has it either way.
+- **Addresses** (beside it): a column of where each symbol is, to sort by (of
+  one binary; several of one name have the first's, and how many more).
 - **Right-click a symbol**: **Disassemble**, **View Data**, **Why Is This
   Here?** (the chain of references from a root, as a page), **References**
   (what refers to it and what it refers to, as a page), **View
@@ -287,7 +315,12 @@ sizes:
   JSON, or an Excel workbook; or all of the binary's tables (its sections,
   objects, symbols, and inlined copies) as a workbook, or as SQL for SQLite.
   A section, COFF group, library, or object has a page of its own (▤, or D):
-  its symbols, what it is made of, and what it was built with.
+  its symbols, what it is made of, and what it was built with. One nested in
+  another (an object in a section, or the other way around) opens what of the
+  one is in the other: its share of each, and its symbols there; so does **Its
+  share** on their pages. In a diff, ▤ shows the part before and after: which of
+  its symbols, objects, and sections were added or removed, or have another
+  size, and what it was built with, where that differs.
 
 **Open With… → Hexcavator Size** on a binary opens it too. The status bar shows the
 active page's totals. The views take their colors from the editor's theme.

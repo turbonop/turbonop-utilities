@@ -377,6 +377,7 @@ fn analyses(f: &str, debug: &[&str], s: &Scratch) {
         run("at", json, &["0x1000"]);
         run("symbols", json, &["kind=function sort by file desc"]);
         run("types", json, &[]);
+        run("part", json, &[".text"]);
         run("init", json, &[]);
         run("findings", json, &["--", f]);
     }
@@ -387,6 +388,7 @@ fn analyses(f: &str, debug: &[&str], s: &Scratch) {
     hexcavator(&limits);
     run("relocations", &["-list"], &[]);
     run("refs", &["-identical"], &[]);
+    run("export", &[], &[]);
     run("refs", &["-vtables"], &[]);
     // (Itself for a base: every function is matched.)
     let mut functions = vec!["diff", "-functions", "-json", f, f];

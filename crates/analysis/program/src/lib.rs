@@ -24,6 +24,7 @@ use turbonop_global_alloc as _;
 
 pub mod addresses;
 pub mod cache;
+pub mod classes;
 pub mod data;
 mod error;
 pub mod locate;
@@ -32,9 +33,8 @@ pub mod server;
 pub mod variables;
 pub mod vtables;
 
-use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 pub use error::Error;
 use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
@@ -650,9 +650,9 @@ impl Opened {
             image,
             debug,
             slice: self.slice,
-            model: OnceCell::new(),
-            symbols: OnceCell::new(),
-            references: OnceCell::new(),
+            model: OnceLock::new(),
+            symbols: OnceLock::new(),
+            references: OnceLock::new(),
         })
     }
 
@@ -755,9 +755,9 @@ pub struct Program<'a> {
     pub debug: DebugInfo<'a>,
     /// A universal file's image: the one chosen.
     pub slice: SliceChoice,
-    model: OnceCell<Arc<Model>>,
-    symbols: OnceCell<Arc<Vec<Symbol>>>,
-    references: OnceCell<Arc<Xref>>,
+    model: OnceLock<Arc<Model>>,
+    symbols: OnceLock<Arc<Vec<Symbol>>>,
+    references: OnceLock<Arc<Xref>>,
 }
 
 /// Whether a program dropped leaves what it built for the process's exit
@@ -875,6 +875,17 @@ impl Program<'_> {
     /// If the debug information is damaged.
     pub fn source_lines(&self) -> Result<Arc<SourceLines>, Error> {
         source_lines(&self.debug, &self.files(), self.slice).map_err(Error::format(self.debug_path))
+    }
+
+    /// The classes its debug information defines: kept (see [`cache`]), or
+    /// read.
+    ///
+    /// # Errors
+    ///
+    /// If the debug information is damaged.
+    pub fn classes(&self) -> Result<Arc<classes::Classes>, Error> {
+        classes::classes(&self.debug, &self.files(), self.slice)
+            .map_err(Error::format(self.debug_path))
     }
 
     /// Every copy of a function inlined into another: kept (see [`cache`]),

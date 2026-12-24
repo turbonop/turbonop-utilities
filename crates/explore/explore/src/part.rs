@@ -1,7 +1,10 @@
 //! One part of an image: a library, an object (a compiland: an object file,
 //! or a compile unit), a section, or a COFF group. How large it is and
 //! where, what it holds or is made of, its symbols, and what it was built
-//! with.
+//! with. Or its share of a section or group; or it in two builds, compared
+//! ([`compare`]).
+
+pub mod compare;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,8 +31,20 @@ pub struct Request<'a> {
     pub name: &'a str,
     /// What it is (`None`: whichever has that name).
     pub kind: Option<Kind>,
+    /// Only its share of a section or COFF group (it is an object or a
+    /// library then).
+    pub within: Option<Within<'a>>,
     /// How many of each list to give, at most.
     pub limit: usize,
+}
+
+/// The section or COFF group a share is of.
+#[derive(Clone, Copy, Debug)]
+pub struct Within<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// Which it is (`None`: a section, if one has that name).
+    pub kind: Option<Kind>,
 }
 
 /// What a part is.
@@ -75,6 +90,10 @@ pub struct Response {
     pub name: String,
     /// What else has exactly that name.
     pub also: Vec<Kind>,
+    /// What its size, symbols, and all else here are only a share of, if one
+    /// was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub within: Option<Share>,
     /// What it holds, if it is a section or group whose name says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<&'static str>,
@@ -110,6 +129,22 @@ pub struct Response {
     pub builds: Vec<Build>,
     /// How many there are.
     pub build_count: usize,
+}
+
+/// The section or group that what a [`Response`] says is only there of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Share {
+    /// What it is.
+    pub kind: Kind,
+    /// Its name.
+    pub name: String,
+    /// What it holds, if its name says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<&'static str>,
+    /// The size of all of it.
+    pub size: Size,
+    /// The size of all of the part, there and elsewhere.
+    pub part: Size,
 }
 
 /// A section or group, and how much of a part is there.
@@ -177,6 +212,16 @@ struct Part<'m> {
 }
 
 impl Part<'_> {
+    /// Its size as the image's tables have it, if it is a section or a group.
+    fn extent(&self) -> Size {
+        let sum = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::default(), |a, s| a + s);
+        match self.kind {
+            Kind::Section => sum(&mut chosen(self, &self.model.sections).map(|s| s.size)),
+            Kind::Group => sum(&mut chosen(self, &self.model.groups).map(|g| g.size)),
+            Kind::Object | Kind::Library => Size::default(),
+        }
+    }
+
     fn has(&self, index: u32) -> bool {
         self.indexes.contains(&index)
     }
@@ -273,15 +318,75 @@ fn merged(ranges: impl Iterator<Item = Range>) -> Vec<Range> {
 /// # Errors
 ///
 /// If the image or its debug information can't be read, if no part (or no
-/// one part) has the name, or `session` was cancelled.
+/// one part) has the name, if a share is asked for of what isn't an object
+/// or library, or `session` was cancelled.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
+    examine(session, request, Match::Text)?.map_err(|missing| Error::NotFound(missing.message))
+}
+
+/// How freely a name is taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Match {
+    /// Whole, or as its file's name.
+    Name,
+    /// Or as text only its name has.
+    Text,
+}
+
+/// Why no part is the one named.
+#[derive(Debug)]
+struct Missing {
+    /// Whether the name could be any of several.
+    several: bool,
+    message: String,
+}
+
+/// [`compute`], but that a part isn't there is an answer too.
+fn examine(
+    session: &Session,
+    request: &Request<'_>,
+    by: Match,
+) -> Result<Result<Response, Missing>, Error> {
+    let kinds = match (request.kind, request.within) {
+        (Some(kind @ (Kind::Section | Kind::Group)), Some(_)) => {
+            return Err(Error::Request(format!(
+                "a {} has no share of a section: an object or a library does",
+                kind.name()
+            )));
+        }
+        (Some(kind), _) => vec![kind],
+        (None, Some(_)) => vec![Kind::Object, Kind::Library],
+        (None, None) => Kind::ALL.to_vec(),
+    };
+    let places = match request.within.and_then(|w| w.kind) {
+        Some(kind @ (Kind::Object | Kind::Library)) => {
+            return Err(Error::Request(format!(
+                "a share is of a section or a group, not of a {}",
+                kind.name()
+            )));
+        }
+        Some(kind) => vec![kind],
+        None => vec![Kind::Section, Kind::Group],
+    };
     let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let model = program.model()?;
     session.check()?;
     let format = program.image.format();
     let compilands = program.debug.compilands().unwrap_or_default();
-    let (mut part, name, also) = find(model, &compilands, request)?;
+    let (mut part, name, also) = match find(model, &compilands, request.name, &kinds, by) {
+        Ok(found) => found,
+        Err(missing) => return Ok(Err(missing)),
+    };
+    let place = match request
+        .within
+        .map(|w| find(model, &[], w.name, &places, by))
+    {
+        None => None,
+        Some(Ok((place, name, _))) => Some((place, name)),
+        Some(Err(missing)) => return Ok(Err(missing)),
+    };
+    let place_extents = place.as_ref().map(|(p, _)| p.extents());
     part.modules = (0u32..)
         .zip(&compilands)
         .filter(|(_, c)| {
@@ -300,15 +405,28 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let is_file = matches!(part.kind, Kind::Object | Kind::Library);
 
     // Its bytes, and whose or where they are.
-    let mine = |p: &Piece| part.has_piece(p);
+    let there = |p: &Piece| place.as_ref().is_none_or(|(w, _)| w.has_piece(p));
+    let mine = |p: &Piece| part.has_piece(p) && there(p);
     let its = model.totals(|p| mine(p).then_some(())).remove(&());
     let its = its.unwrap_or_default();
     let sum = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::default(), |a, s| a + s);
     let size = match part.kind {
-        Kind::Section => sum(&mut chosen(&part, &model.sections).map(|s| s.size)),
-        Kind::Group => sum(&mut chosen(&part, &model.groups).map(|g| g.size)),
+        Kind::Section | Kind::Group => part.extent(),
         Kind::Object | Kind::Library => its.size,
     };
+    let share = place.as_ref().map(|(w, name)| Share {
+        kind: w.kind,
+        name: name.clone(),
+        description: match w.kind {
+            Kind::Section => describe::section(format, name),
+            _ => describe::group(name),
+        },
+        size: w.extent(),
+        part: (model.totals(|p| part.has_piece(p).then_some(())))
+            .remove(&())
+            .unwrap_or_default()
+            .size,
+    });
     let sections = named(
         model.totals(|p| (is_file && mine(p)).then_some(p.section)),
         |s| s.file,
@@ -351,6 +469,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let found: Vec<&Symbol> = (symbols.iter())
         .filter(|s| part.has_symbol(s, &extents))
+        .filter(|s| place_extents.as_ref().is_none_or(|e| within(e, s.addr)))
         .collect();
     let covered = merged(
         (found.iter())
@@ -385,7 +504,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         (rank(a), &a.name, a.address).cmp(&(rank(b), &b.name, b.address))
     });
 
-    let mut builds = match is_file {
+    // (Of all of it, not of a share.)
+    let mut builds = match is_file && share.is_none() {
         true => builds(&part, &program.debug.compile_options().unwrap_or_default()),
         false => Vec::new(),
     };
@@ -399,7 +519,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     objects.truncate(limit);
     shown.truncate(limit);
     builds.truncate(limit);
-    Ok(Response {
+    Ok(Ok(Response {
         note: crate::session::note(&opened),
         kind: part.kind,
         description: match part.kind {
@@ -409,6 +529,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         },
         name,
         also,
+        within: share,
         address: extents
             .first()
             .map(|r| Address(program.image.shown_address(r.addr))),
@@ -426,7 +547,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         symbol_count,
         builds,
         build_count,
-    })
+    }))
 }
 
 /// Those of `all` that are `part`.
@@ -491,12 +612,21 @@ fn builds(part: &Part<'_>, options: &[turbonop_debuginfo::CompileOptions]) -> Ve
     out
 }
 
-/// The part `request` names, and its name; and what else has just that.
+/// The file's name of a path, in lower case.
+fn last(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.to_lowercase()
+}
+
+/// The part of one of `kinds` that `name` names, and its whole name; and
+/// what else has just that.
 fn find<'m>(
     model: &'m Model,
     compilands: &[turbonop_debuginfo::Compiland],
-    request: &Request<'_>,
-) -> Result<(Part<'m>, String, Vec<Kind>), Error> {
+    name: &str,
+    kinds: &[Kind],
+    by: Match,
+) -> Result<(Part<'m>, String, Vec<Kind>), Missing> {
     let names = |kind| -> Vec<&'m str> {
         match kind {
             Kind::Section => model.sections.iter().map(|s| s.name.as_str()).collect(),
@@ -517,19 +647,20 @@ fn find<'m>(
     };
     let all: Vec<(Kind, Vec<&str>)> = Kind::ALL
         .into_iter()
-        .filter(|&k| request.kind.is_none_or(|only| only == k))
+        .filter(|k| kinds.contains(k))
         .map(|k| (k, names(k)))
         .collect();
-    let text = request.name.to_lowercase();
-    let last = |path: &str| {
-        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        name.to_lowercase()
-    };
+    let given = name;
+    let text = given.to_lowercase();
     // As it is; its file's name; and what has it in its name.
     type Same<'a> = &'a dyn Fn(&str) -> bool;
-    let ways: [Same<'_>; 3] = [&|n| n == request.name, &|n| last(n) == text, &|n| {
+    let ways: [Same<'_>; 3] = [&|n| n == given, &|n| last(n) == text, &|n| {
         n.to_lowercase().contains(&text)
     }];
+    let ways = match by {
+        Match::Name => &ways[..2],
+        Match::Text => &ways[..],
+    };
     let mut several: Vec<(Kind, &str)> = Vec::new();
     for same in ways {
         let found: BTreeSet<(Kind, &str)> = all
@@ -562,21 +693,28 @@ fn find<'m>(
         };
         return Ok((part, name.to_string(), also));
     }
-    let what = request
-        .kind
-        .map_or("section, group, object, or library", Kind::name);
+    let names: Vec<&str> = kinds.iter().map(|k| k.name()).collect();
+    let what = match names.as_slice() {
+        [one] => (*one).to_string(),
+        [one, other] => format!("{one} or {other}"),
+        all => match all.split_last() {
+            Some((end, rest)) => format!("{}, or {end}", rest.join(", ")),
+            None => "part".into(),
+        },
+    };
     // (Linked, but all of it folded into others' code, or dropped.)
-    let empty = compilands.iter().find(|c| {
-        request.kind.is_none_or(|k| k == Kind::Object) && ways[..2].iter().any(|same| same(&c.name))
-    });
-    Err(Error::NotFound(
-        if let (true, Some(c)) = (several.is_empty(), empty) {
+    let empty = compilands
+        .iter()
+        .find(|c| kinds.contains(&Kind::Object) && ways[..2].iter().any(|same| same(&c.name)));
+    Err(Missing {
+        several: !several.is_empty(),
+        message: if let (true, Some(c)) = (several.is_empty(), empty) {
             format!(
                 "the debug information has the object {}, but none of the image's bytes are from it",
                 c.name
             )
         } else if several.is_empty() {
-            format!("no {what} '{}'", request.name)
+            format!("no {what} '{given}'")
         } else {
             const LISTED: usize = 10;
             let list: Vec<String> = several
@@ -589,13 +727,12 @@ fn find<'m>(
                 n => format!("\n  and {n} more"),
             };
             format!(
-                "'{}' could be any of {}; give one's name exactly:{}{more}",
-                request.name,
+                "'{given}' could be any of {}; give one's name exactly:{}{more}",
                 several.len(),
                 list.concat()
             )
         },
-    ))
+    })
 }
 
 #[cfg(test)]

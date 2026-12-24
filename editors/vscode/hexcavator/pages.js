@@ -16,6 +16,8 @@ const crypto = require("crypto");
 const disasm = require("./media/disasm.js");
 const sidebarModule = require("./sidebar.js");
 const lib = require("./lib/hexcavator.js");
+const reports = require("./lib/report.js");
+const { reportPage: ofReport } = require("./lib/report-page.js");
 
 /** How long a binary written again is left alone before it is read (ms). */
 const SETTLE = 1500;
@@ -25,6 +27,8 @@ const HISTORY = 50;
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 const shortened = (name) => (name.length > 40 ? name.slice(0, 39) + "…" : name);
 const isName = (s) => typeof s === "string" && s !== "";
+/** A file's name, and how many `more` are with it. */
+const named = (file, more) => path.basename(file) + (Array.isArray(more) && more.length ? ` + ${more.length} more` : "");
 
 /** A kind of page with a header, a toolbar, and one part below them. */
 const plain = (type, scripts, rest) => ({ type, styles: ["view.css"], bodyClass: "treemode", body: '<div id="main"></div>', scripts, ...rest });
@@ -37,7 +41,7 @@ const mapped = (type, rest) => ({
   type,
   styles: ["view.css"],
   body: '<div id="main"><div id="map" role="tree"></div><div id="tip" role="tooltip"></div></div>\n<div id="legend"></div>\n<div id="details"></div>',
-  scripts: ["treemap.js", "disasm.js", "list.js", "table.js", "view.js"],
+  scripts: ["treemap.js", "disasm.js", "list.js", "table.js", "report-options.js", "view.js"],
   ...rest,
 });
 
@@ -49,7 +53,7 @@ const mapped = (type, rest) => ({
  */
 const KINDS = {
   report: mapped("hexcSize", {
-    title: ({ file, base, sources }) => (base ? `Symbols: ${path.basename(file)} vs ${path.basename(base)}` : `${sources ? "Sources" : "Symbols"}: ${path.basename(file)}`),
+    title: ({ file, base, sources, more, moreBases }) => (base ? `Symbols: ${named(file, more)} vs ${named(base, moreBases)}` : `${sources ? "Sources" : "Symbols"}: ${named(file, more)}`),
     open: reportPage,
   }),
   findings: mapped("hexcFindings", { title: ({ file }) => `Size Reduction: ${path.basename(file)}`, open: findingsPage }),
@@ -270,7 +274,11 @@ class Visit {
    */
   async show(read, failed) {
     try {
-      this.post(await read());
+      const m = await read();
+      if (!m) {
+        return;
+      }
+      this.post(m);
       this.wasRead = true;
       this.tries = 0;
     } catch (e) {
@@ -367,8 +375,8 @@ class Visit {
         }
         break;
       case "ask":
-        // (`base`: of what only the other build has.)
-        await ask(m.base && this.what.base ? this.what.base : this.what.file, m, this.page, m.aside);
+        // (`base`: of what only the other build has; `both`: compared.)
+        await ask(m.base && this.what.base ? this.what.base : this.what.file, m, this.page, m.aside, m.both ? this.what.base : undefined);
         break;
       case "layout":
         // (A type's: in both builds, or in the one that has the page's.)
@@ -485,117 +493,11 @@ function showStatus(report) {
   status.show();
 }
 
-/**
- * hexcavator size's arguments for a report on `file` (against `base`), in
- * `format` (its option, or its options): every row, grouped by `sources`.
- */
-function sizeArgs(file, base, format, sources) {
-  const args = ["size", "-d", sources.join(","), "-n", "0", ...[format].flat(), file];
-  if (base) {
-    args.push("--", base);
-  }
-  return args;
-}
-
-/** The table of a binary's labels for `sources` (hexcavator size -table): every
- * one but the source files' unless they're asked for, which are apart; with
- * `base`, a diff's (each row's change, and its base's sizes); as if
- * stripped if `stripped`. */
-function tableArgs(file, sources, base, stripped) {
-  const args = (sources || []).includes("sourcefiles") ? ["size", "-table", "-d", sources.join(","), file] : ["size", "-table", file];
-  if (base) {
-    args.push("--", base);
-  }
-  return lib.withStripped(args, stripped);
-}
+/** hexcavator size's arguments for a report on `file` (against `base`), as reportArgs gives them. */
+const sizeArgs = (file, base, format, sources) => reports.reportArgs({ file, ...(base ? { base } : {}) }, { sources }, format);
 
 function reportPage(visit) {
-  const { file, base, sources } = visit.what;
-  const name = path.basename(file);
-  // The grouping last picked on a Symbols page (else none: every symbol).
-  // (The Sources page: grouped by source file at first; remembered apart.)
-  const viewKey = sources ? "hexcavator.sourcesView" : "hexcavator.symbolsView";
-  const view = Object.assign({ sources: sources ? ["sourcefiles", "symbols"] : ["symbols"] }, context.globalState.get(viewKey) || {});
-  // (As if stripped: this page's own choice, its Stripped box; unchecked at first.)
-  let stripped = false;
-  let report = null;
-  let named = false;
-  // Each symbol's mangled name, read in the background (a PE image's: the
-  // table has the others').
-  const names = async () => {
-    try {
-      visit.post({ kind: "names", names: lib.parsed(await deps.runHexc(["size", "-mangled", file])).names || [] });
-    } catch {
-      // (No names: the column stays empty.)
-    }
-  };
-  const load = async (refresh) => {
-    // Every label of every symbol at once (a diff's: each one's change),
-    // which the page groups itself, as the chips choose.
-    await visit.show(async () => {
-      const text = base ? `Comparing ${name} with ${path.basename(base)}…` : `Reading ${name}…`;
-      const asked = stripped;
-      const t = await visit.run(text, tableArgs(file, view.sources, base, asked));
-      named = !!base || t.columns.includes("rawsymbols");
-      report = { diff: !!t.diff, stripped: asked, total: { name: "TOTAL", file: t.file, vm: t.vm, old_file: t.old_file, old_vm: t.old_vm } };
-      // (What hexcavator says the file supports, for the page's menus and chips.)
-      const caps = await deps.sidebar().caps({ file, base: null }).catch(() => null);
-      return {
-        kind: "report",
-        file,
-        base,
-        table: t,
-        levels: (view.sources || ["symbols"]).filter((x) => x !== "symbols"),
-        refresh,
-        at: refresh ? undefined : visit.options.at,
-        tools: caps && Array.isArray(caps.tools) ? caps.tools : undefined,
-        format: caps && caps.format,
-        // (The Stripped box: for files a strip takes something from.)
-        stripped: asked,
-        strippable: lib.can(caps, "stripped"),
-      };
-    });
-    if (report && visit.current) {
-      if (visit.page.panel.active) {
-        showStatus(report);
-      }
-      if (!named) {
-        names();
-      }
-    }
-  };
-  const on = {
-    regroup: async (m) => {
-      if (Array.isArray(m.sources) && m.sources.every((s) => typeof s === "string")) {
-        view.sources = m.sources;
-        context.globalState.update(viewKey, { sources: view.sources });
-        // (The page regrouped its table itself.)
-        if (!m.local) {
-          await load(true);
-        }
-      }
-    },
-    compare: async () => {
-      const last = context.workspaceState.get(`hexcavator.base:${file}`);
-      const picked = await vscode.window.showOpenDialog({
-        title: `Base build to compare ${name} with`,
-        canSelectMany: false,
-        filters: deps.binaries,
-        defaultUri: last ? vscode.Uri.file(last) : undefined,
-      });
-      if (picked && picked[0]) {
-        context.workspaceState.update(`hexcavator.base:${file}`, picked[0].fsPath);
-        await openReport(file, picked[0].fsPath);
-      }
-    },
-    export: () => exportReport(file, base, view, stripped),
-    stripped: async (m) => {
-      stripped = !!m.on;
-      await load(true);
-    },
-    compareInstances: (m) => deps.compareInstances(file, m.names),
-  };
-  return { load, on, active: (is) => showStatus(is ? report : null) };
+  return ofReport(visit, { deps: { ...deps, openReport: showReport }, context, showStatus, saveAs });
 }
 
 /**
@@ -604,27 +506,13 @@ function reportPage(visit) {
  * same page grouped by source file at first (its grouping remembered apart).
  */
 function openReport(file, base, at, sources) {
-  deps.sidebar().add(file, base);
-  return openPage("report", { file, ...(base ? { base } : {}), ...(sources ? { sources: true } : {}) }, { at });
+  return showReport({ file, base, sources }, { at });
 }
 
-async function exportReport(file, base, view, stripped) {
-  const size = (...format) => lib.withStripped(sizeArgs(file, base, format, view.sources), stripped);
-  const report = [
-    { label: "CSV", description: "hexcavator size -csv", args: () => size("-csv"), prints: true, ext: "csv" },
-    { label: "TSV", description: "hexcavator size -tsv", args: () => size("-tsv"), prints: true, ext: "tsv" },
-    { label: "JSON", description: "hexcavator size -json", args: () => size("-json"), prints: true, ext: "json" },
-    { label: "Excel workbook", description: "hexcavator size -xlsx", args: (target) => size("-xlsx", target), ext: "xlsx" },
-  ];
-  // (Of one build: its sections, objects, symbols, and inlined copies.)
-  const all = [
-    { label: "All tables, as an Excel workbook", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "xlsx", file], ext: "xlsx", of: "tables" },
-    { label: "All tables, as SQL for SQLite", description: "hexcavator export", args: (target) => ["export", "-o", target, "-format", "sql", file], ext: "sql", of: "tables" },
-  ];
-  const choice = await vscode.window.showQuickPick(base ? report : [...report, ...all], { title: "Export the report as" });
-  if (choice) {
-    await saveAs(choice, `${file}.${choice.of || "size"}.${choice.ext}`);
-  }
+/** The same, of all that `what` says (see lib/report.js). */
+function showReport(what, options) {
+  deps.sidebar().add(what.file, what.base);
+  return openPage("report", reports.report(what), options);
 }
 
 /**
@@ -678,11 +566,12 @@ function findingsPage(visit) {
 /**
  * A tool's output (hexcavator `args` with -json) as tables. `options.file` is
  * the binary (for opening symbols), `options.base` that it is compared with
- * (for those only it has); `options.query`, a query to edit.
+ * (for those only it has); `options.query`, a query to edit;
+ * `options.tool`, the sidebar's tool it is, for a link to it.
  */
 function openTable(title, args, options) {
-  const { file, base, query } = options || {};
-  return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }) });
+  const { file, base, query, tool } = options || {};
+  return openPage("table", { title, args, file: file || "", ...(base ? { base } : {}), ...(query === undefined ? {} : { query }), ...(tool ? { tool } : {}) });
 }
 
 /**
@@ -700,21 +589,20 @@ async function followTable(page, what, aside) {
   await openPage("table", what, { column: beside ? vscode.ViewColumn.Beside : page && page.panel.viewColumn });
 }
 
-/** Opens what answers a link's question of `file` (lib.asked's), from `page`, if given. */
-async function ask(file, link, page, aside) {
-  const answer = isName(file) ? lib.asked(file, link) : null;
+/** Opens what answers a link's question of `file` (lib.asked's), or of it and `base` compared; from `page`, if given. */
+async function ask(file, link, page, aside, base) {
+  const answer = isName(file) ? lib.asked(file, link, base) : null;
   if (answer) {
     // (What was asked, for a link to the page: see copyLink.)
-    await followTable(page, { ...answer, file, link: lib.askedOf(link) }, aside);
+    await followTable(page, { ...answer, file, link: lib.askedOf(link, base) }, aside);
   }
 }
 
 /** A type's layout in `base` and in `file`, member by member (from a link of `page`, if given). */
-const openLayoutDiff = (file, base, name, page, aside) =>
-  followTable(page, { title: `Layout Before and After: ${name}`, args: ["types", "-layout", name, file, "--", base], file, base }, aside);
+const openLayoutDiff = (file, base, name, page, aside) => ask(file, { layoutOf: name }, page, aside, base);
 
 /** A symbol in `base` and in `file`: what differs of it, its code or bytes too. */
-const openBeforeAfter = (file, base, name, page, aside) => followTable(page, { title: `Before and After: ${name}`, args: ["about", file, name, "--", base], file, base }, aside);
+const openBeforeAfter = (file, base, name, page, aside) => ask(file, { about: name }, page, aside, base);
 
 function tablePage(visit) {
   const load = async () => {
@@ -1100,10 +988,12 @@ async function copyLink() {
 async function openLink(uri) {
   try {
     const to = lib.linked(uri.path, uri.query);
-    if (to.link) {
-      await ask(to.file, to.link);
+    if ("table" in to) {
+      await openTable(to.table.title, to.table.args, to.table);
+    } else if ("link" in to) {
+      await ask(to.file, to.link, undefined, false, to.base);
     } else if (to.kind === "report") {
-      await openReport(to.what.file, to.what.base, undefined, to.what.sources);
+      await showReport(to.what);
     } else {
       await openPage(to.kind, to.what);
     }

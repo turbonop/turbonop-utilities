@@ -220,6 +220,47 @@ test("a section, and the objects it is made of", () => {
   }
 });
 
+test("an object's share of a section, from the page of either", () => {
+  for (const [format, name] of [["exe", ".text"], ["elf", ".text"], ["macho", "__TEXT,__text"], ["wasm", "Code"]]) {
+    const section = followed(shop(format), { part: name, kind: "section" });
+    const objects = titled(section, "Objects");
+    const row = objects.rows[0];
+    const question = link(objects, row, "Its share");
+    assert.deepStrictEqual(question, { part: row.name, kind: "object", within: name, withinKind: "section" });
+    const object = followed(shop(format), { part: row.name, kind: "object" });
+    const places = titled(object, "Sections it is in");
+    assert.deepStrictEqual(link(places, places.rows.find((r) => r.name === name), "Its share"), question, format);
+    const share = followed(shop(format), question);
+    assert.strictEqual(share.summary[1].value, row.size.vm, format);
+    const of = titled(share, "What it is a share of");
+    assert.deepStrictEqual(of.rows.map((r) => r.name), [name, row.name]);
+    assert.ok(texts(of).every((r) => /%$/.test(r[0])), format);
+    assert.ok(titled(share, "Symbols").rows.length < titled(object, "Symbols").rows.length, format);
+    assert.ok(!share.tables.some((t) => t.title === "Built with" || t.title === "Sections it is in"));
+  }
+});
+
+test("a part before and after: what of it differs", () => {
+  const between = (format, link) => shown(h.asked(data("four-formats", `shop-v2.${format}`), link, shop(format)).args);
+  for (const [format, name] of [["exe", ".text"], ["elf", ".text"], ["macho", "__TEXT,__text"], ["wasm", "Code"]]) {
+    const answer = between(format, { part: name, kind: "section" });
+    const symbols = answer.tables.find((t) => /^Symbols that differ/.test(t.title));
+    const refund = symbols.rows.find((r) => r.name === "shop::refund(int)");
+    assert.strictEqual(symbols.mark(refund), "added", format);
+    assert.strictEqual(refund.vmBefore, 0);
+    assert.deepStrictEqual(link(symbols, refund, "Name"), { about: refund.name, both: true });
+    assert.match(answer.summary[1].value, / → .*[(][+]/, format);
+    const objects = answer.tables.find((t) => /^Objects that differ/.test(t.title));
+    assert.strictEqual(link(objects, objects.rows[0], "Name").both, true, format);
+  }
+  const share = between("elf", { part: "shop.cpp", kind: "object", within: ".text", withinKind: "section" });
+  assert.ok(share.notes.includes("Only what of it is in .text."), share.notes);
+  const added = between("exe", { part: "shop-v2-shop.obj", kind: "object" });
+  assert.match(added.notes[0], /^Added: /);
+  assert.match(added.notes[1], /^In the old build: no object /);
+  assert.ok(titled(added, "Built differently").rows.length === 1);
+});
+
 test("every inlined function, each leading to its copies", () => {
   const answer = shown(["inlines", "-n", "0", shop("elf")]);
   const all = titled(answer, "Inlined functions");
@@ -262,6 +303,9 @@ test("a link's question, of what it can be asked of", () => {
   assert.strictEqual(h.asked("a", { part: ".text", kind: "constructor" }), null);
   assert.strictEqual(h.asked("a", { about: 5 }), null);
   assert.strictEqual(h.asked("a", {}), null);
+  assert.strictEqual(h.asked("a", { layoutOf: "T" }), null, "nothing to compare with");
+  assert.deepStrictEqual(h.asked("a", { part: "x", kind: "object", within: ".text", withinKind: "constructor" }).args, ["part", "-n", "0", "-kind", "object", "-in", ".text", "a", "x"]);
+  assert.strictEqual(h.shapeOf(["part", "a", "x", "--", "b"]), "partDiff");
   assert.ok(h.follows(["about", "-n", "0", "a", "f"], ["part", "-n", "0", "a", "x.obj"]));
   assert.ok(!h.follows(["about", "-n", "0", "a", "f"], ["generics", "a"]));
 });

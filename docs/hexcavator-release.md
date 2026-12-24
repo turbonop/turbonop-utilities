@@ -115,14 +115,14 @@ are.
   (`about`), one inlinee's call sites (`inlines --of`), findings that link to
   what they name, a library's and an object's own pages (`part`), Excel
   (`--xlsx`, `export`), SQLite (`export`: SQL text, which needs no writer of
-  its file format), and links to a page. Left: symbols' addresses as a column
-  of the Symbols page; `part` of two builds compared; a page for one
-  object's share of one section; links to the pages of tools that ask nothing
-  by name.
-- **Bloaty**: custom data sources, source filters, and hierarchical
-  profiles in the UI; WebAssembly at least as fast. (Every difference on
-  the fixtures is shown to be the more accurate number, or removed:
-  tools/bloaty/README.md; `bytes.py` there fails on a new kind.)
+  its file format), links to every page, symbols' addresses in the Symbols
+  page, a part before and after, and an object's share of one section
+  (`part ... --in`).
+- **Bloaty**: done are custom data sources (a configuration file's, or defined
+  in the page), source filters, several files, and any data sources nested to
+  any depth, in the Symbols page. Left: WebAssembly at least as fast. (Every
+  difference on the fixtures is shown to be the more accurate number, or
+  removed: tools/bloaty/README.md; `bytes.py` there fails on a new kind.)
 - **Four formats**: stripped images analyzed by their unwind data, exports,
   and function tables, an ELF image without section headers too, each answer
   saying what isn't known (done); findings' goldens from DWARF, worked out
@@ -267,17 +267,16 @@ couldn't look at, and doesn't call it missing.
 
 ## Performance
 
-Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB), `serve` asked
-each question three times: most answers after the first take 0.1 to 0.3 s,
-from what is kept of the program. What doesn't: `about` (3 s: most likely
-every class, read to find one), `inlines` (4 s: every site's own bytes worked out again),
-`recommend` (7 s), `disasm` (1 to 1.5 s: its variables' types, most
-likely the PDB's type stream read again, as no file is held open between
-questions), and all the
-symbols as JSON (6 s, 447 MB).
+Measured on 2026-12-23 on clang.exe (175 MB, a 1.1 GB PDB): `serve` asked a
+question again answers in 0.02 to 0.3 s from what is kept of the program
+(`inlines` 0.02 s, `about` 0.04 s, `recommend` 0.2 s, `disasm` 0.3 s; the
+last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
+447 MB).
 
-- What those work out, kept (`findings`, source lines, and inline sites are);
-  the index on disk, by default.
+- [x] What analyses work out, kept between questions.
+- [x] The index of symbols on disk (`--cache`) stays something asked for:
+  measured, it saves `symbols` 1.4 s of 2.3 on clang.exe and the other
+  commands nothing, for 14 MB written for each program.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
 - A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.

@@ -10,7 +10,9 @@
 //               all that is known of a symbol, { inlinee } an inlined
 //               function's copies, { template, base } a function template's
 //               instances, or { part, kind } a section, group, object, or
-//               library
+//               library, or ({ within, withinKind }) an object's or
+//               library's share of a section or group; of { about } and
+//               { part }, `both`: it before and after
 //   mono        shown as code, its spaces kept
 //
 // and a table `mark(row)`, which says what became of a row in a comparison
@@ -21,6 +23,9 @@
 
 /** Whether a name is a symbol's (not "[section .data]", "(none)"). */
 const isOfSymbol = (name) => typeof name === "string" && name !== "" && !/^[[(]/.test(name);
+
+/** What the kinds of parts of a binary are called. */
+const KIND_NAMES = { section: "section", group: "COFF group", object: "object", library: "library" };
 
 /** A column of sizes in bytes. */
 const sizeColumn = (key, label, more) => ({ key, label, numeric: true, size: true, ...more });
@@ -525,6 +530,7 @@ function about(json) {
 function part(json) {
   const isFile = json.kind === "object" || json.kind === "library";
   const share = (n, of) => (of ? `${((100 * n) / of).toFixed(1)}%` : "none");
+  const { within } = json;
   const summary = [
     { label: "File", value: json.size.file, size: true },
     { label: "Memory", value: json.size.vm, size: true },
@@ -532,12 +538,21 @@ function part(json) {
     ...(isFile ? [] : [{ label: "Known to be some object's", value: share(json.attributed.vm, json.size.vm) }]),
     { label: "Has a symbol", value: share(json.named, json.size.vm) },
   ];
-  const kinds = { section: "section", group: "COFF group", object: "object", library: "library" };
-  const notes = [json.note, isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
+  const kinds = KIND_NAMES;
+  const notes = [json.note, within ? `Only what of this ${kinds[json.kind]} is in ${within.name}.` : "", isFile ? "" : `At ${json.address}${json.description ? `: ${json.description}` : ""}.`].filter(Boolean);
   const sizes = [sizeColumn("file", "File"), sizeColumn("vm", "Memory")];
+  const isPlace = (kind) => kind === "section" || kind === "group";
+  // (Of an object or library and a section or group: that share, by itself.)
+  const shareOf = (r, kind) => (isFile ? { part: json.name, kind: json.kind, within: r.name, withinKind: kind } : { part: r.name, kind, within: json.name, withinKind: json.kind });
+  const shares = (kind) => (!within && isFile === isPlace(kind) ? [textColumn("share", "Its share", { title: `Only what of the ${isFile ? kinds[json.kind] : "row's"} is in the ${isFile ? "row's" : kinds[json.kind]}`, text: () => "its symbols there", link: (r) => shareOf(r, kind) })] : []);
   const named = (title, kind, rows) => ({
     title,
-    columns: [...sizes, textColumn("name", "Name", { link: (r) => ({ part: r.name, kind }) }), ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : [])],
+    columns: [
+      ...sizes,
+      textColumn("name", "Name", { link: (r) => ({ part: r.name, kind }) }),
+      ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : []),
+      ...shares(kind),
+    ],
     rows: rows.map((r) => ({ ...r, ...r.size })),
   });
   const tables = [];
@@ -545,27 +560,30 @@ function part(json) {
   if ((json.also || []).length) {
     tables.push({ title: "Of the same name", columns: [textColumn("kind", "Kind", { text: (r) => kinds[r.kind], link: (r) => ({ part: json.name, kind: r.kind }) })], rows: json.also.map((kind) => ({ kind })) });
   }
-  list("Sections it is in", "section", json.sections);
+  if (within) {
+    const whole = (name, kind, size, description) => ({ name, kind, description: description || "", file: size.file, vm: size.vm, share: json.size.vm / (size.vm || 1) });
+    tables.push({
+      title: "What it is a share of",
+      columns: [
+        numberColumn("share", "Share", { title: "This share, of all its bytes in memory", text: (r) => share(json.size.vm, r.vm) }),
+        ...sizes,
+        textColumn("kind", "Kind", { text: (r) => kinds[r.kind] }),
+        textColumn("name", "Name", { link: (r) => ({ part: r.name, kind: r.kind }) }),
+        textColumn("description", "What it holds"),
+      ],
+      rows: [whole(within.name, within.kind, within.size, within.description), whole(json.name, json.kind, within.part)],
+      unsorted: true,
+    });
+  }
+  list("Sections it is in", "section", within ? [] : json.sections);
   list("COFF groups", "group", json.groups);
   list(json.kind === "object" ? "Its library" : "Libraries", "library", json.libraries);
   list("Objects", "object", json.objects);
-  if (isFile) {
-    const whole = json.kind === "object";
+  if (isFile && !within) {
     tables.push({
       title: "Built with",
       empty: "How it was built isn't recorded.",
-      columns: [
-        ...(whole ? [] : [numberColumn("objects", "Objects", { title: "Linked: some may have left no bytes in the binary" })]),
-        textColumn("compiler", "Compiler", { text: (r) => r.compiler || "(not recorded)" }),
-        textColumn("language", "Language", { text: (r) => r.language || "(not recorded)" }),
-        ...(whole
-          ? [
-              textColumn("source", "Source", { link: (r) => (r.source ? { file: r.source, line: 1 } : null) }),
-              textColumn("directory", "Directory"),
-              textColumn("arguments", "Command line", { mono: true, text: (r) => (r.arguments ? r.arguments.join(" ") : "(not recorded)") }),
-            ]
-          : []),
-      ],
+      columns: buildColumns(json.kind),
       rows: json.builds || [],
       unsorted: true,
     });
@@ -583,6 +601,99 @@ function part(json) {
     ],
     rows: json.symbols || [],
   });
+  return { summary, notes, tables };
+}
+
+/** What was built how: the columns of an object's or a library's builds. */
+function buildColumns(kind) {
+  const whole = kind === "object";
+  return [
+    ...(whole ? [] : [numberColumn("objects", "Objects", { title: "Linked: some may have left no bytes in the binary" })]),
+    textColumn("compiler", "Compiler", { text: (r) => r.compiler || "(not recorded)" }),
+    textColumn("language", "Language", { text: (r) => r.language || "(not recorded)" }),
+    ...(whole
+      ? [
+          textColumn("source", "Source", { link: (r) => (r.source ? { file: r.source, line: 1 } : null) }),
+          textColumn("directory", "Directory"),
+          textColumn("arguments", "Command line", { mono: true, text: (r) => (r.arguments ? r.arguments.join(" ") : "(not recorded)") }),
+        ]
+      : []),
+  ];
+}
+
+/** A part of two builds: what of it differs (hexcavator part <new> <name> -- <old>). */
+function partDiff(json) {
+  const { before, after } = json;
+  const kind = KIND_NAMES[json.kind];
+  const within = (after || before || {}).within;
+  const none = { size: { file: 0, vm: 0 }, of: { vm: 0 } };
+  const [b, a] = [before || none, after || none];
+  const both = (was, is) => (was === is ? formatSize(is) : `${formatSize(was)} → ${formatSize(is)} (${is > was ? "+" : "−"}${formatSize(Math.abs(is - was))})`);
+  const summary = [
+    { label: "File", value: both(b.size.file, a.size.file) },
+    { label: "Memory", value: both(b.size.vm, a.size.vm) },
+  ];
+  const states = {
+    added: `Added: the old build doesn't have this ${kind}.`,
+    removed: `Removed: the new build doesn't have this ${kind}.`,
+    changed: `Changed: this ${kind}, and what of it differs.`,
+    sameSizes: `This ${kind} and all in it have the same sizes in both builds. (Their code may still differ.)`,
+  };
+  const notes = [
+    states[json.state],
+    json.absence ? `In the ${json.state === "added" ? "old" : "new"} build: ${json.absence}.` : "",
+    within ? `Only what of it is in ${within.name}.` : "",
+    before && after && before.name !== after.name ? `In the old build: ${before.name}` : "",
+    before && before.note ? `In the old build: ${before.note}` : "",
+    after && after.note ? `In the new build: ${after.note}` : "",
+  ].filter(Boolean);
+  const tables = [];
+  const list = (title, found, link, isSymbols) => {
+    const all = (found || {}).changed || [];
+    if (!all.length) {
+      return;
+    }
+    const zero = { file: 0, vm: 0, copies: 0 };
+    const rows = all.map((c) => {
+      const [was, is] = [c.before || zero, c.after || zero];
+      return { mark: c.state, name: c.name, was: c.was || "", kind: c.kind || "", file: is.file - was.file, fileBefore: was.file, fileAfter: is.file, vm: is.vm - was.vm, vmBefore: was.vm, vmAfter: is.vm, copies: c.before && c.after ? is.copies - was.copies : 0, copiesText: fromTo(was.copies, is.copies) };
+    });
+    tables.push({
+      title: `${title} that differ (${found.same.toLocaleString()} have the same size)`,
+      columns: [
+        markColumn,
+        sizeColumn("file", "File change", { signed: true }),
+        sizeColumn("fileBefore", "File before"),
+        sizeColumn("fileAfter", "File after"),
+        sizeColumn("vm", "Memory change", { signed: true }),
+        sizeColumn("vmBefore", "Memory before"),
+        sizeColumn("vmAfter", "Memory after"),
+        ...(isSymbols ? [textColumn("kind", "Kind")] : []),
+        textColumn("name", "Name", { link: (r) => link(r.name) }),
+        ...(rows.some((r) => r.was) ? [textColumn("was", "Name before")] : []),
+        ...(isSymbols && rows.some((r) => r.copies) ? [numberColumn("copies", "Of that name", { title: "How many symbols have the name: their sizes are added up", text: (r) => r.copiesText })] : []),
+      ],
+      rows,
+      mark: (r) => r.mark,
+      // (What changed the most first, as hexcavator gives them.)
+      unsorted: true,
+    });
+  };
+  const ofPart = (of) => (name) => ({ part: name, kind: of, both: true, ...(within && (of === "object" || of === "library") ? { within: within.name, withinKind: within.kind } : {}) });
+  list("Sections", json.sections, ofPart("section"));
+  list("COFF groups", json.groups, ofPart("group"));
+  list("Libraries", json.libraries, ofPart("library"));
+  list("Objects", json.objects, ofPart("object"));
+  list("Symbols", json.symbols, (name) => (isOfSymbol(name) ? { about: name, both: true } : null), true);
+  if ((json.builds || []).length) {
+    tables.push({
+      title: "Built differently",
+      columns: [markColumn, ...buildColumns(json.kind)],
+      rows: json.builds.map((r) => ({ ...r, mark: r.state })),
+      mark: (r) => r.mark,
+      unsorted: true,
+    });
+  }
   return { summary, notes, tables };
 }
 
@@ -821,7 +932,7 @@ function findingsDiff(json) {
 }
 
 /** The answers with tables of their own, by what lib/hexcavator.js's shapeOf calls them. */
-const SHAPES = { typesDiff, layoutDiff, templates, about, aboutDiff, inlines, copies, part, recommend, findingsDiff, generics, panics, futures };
+const SHAPES = { typesDiff, layoutDiff, templates, about, aboutDiff, inlines, copies, part, partDiff, recommend, findingsDiff, generics, panics, futures };
 
 if (typeof module !== "undefined") {
   module.exports = { SHAPES, laidOut };

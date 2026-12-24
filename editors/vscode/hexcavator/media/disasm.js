@@ -130,12 +130,6 @@ function fieldAt(fields, offset) {
   return best;
 }
 
-/**
- * What an instruction's registers and memory operands hold, at `address`
- * (a BigInt), by `variables` (hexcavator disasm --json's): "rcx = p",
- * "ecx = s.count" (a field in a register), "[rsp+40h] = buf.len" (a
- * variable in memory), "[rbp+4] = p->b" (through a pointer variable).
- */
 /** LLVM IR in parts: `{ kind, text }`, whose texts are `text` together. A
  *  value (`%5`), a function or variable (`@f`), a label (`L2`), a number, the
  *  operation (`load`), or neither (kind ""). */
@@ -159,6 +153,12 @@ function irParts(text) {
   return parts;
 }
 
+/**
+ * What an instruction's registers and memory operands hold, at `address`
+ * (a BigInt), by `variables` (hexcavator disasm --json's): "rcx = p",
+ * "ecx = s.count" (a field in a register), "[rsp+40h] = buf.len" (a
+ * variable in memory), "[rbp+4] = p->b" (through a pointer variable).
+ */
 function annotate(text, address, variables, isa) {
   const notes = [];
   const add = (n) => !notes.includes(n) && notes.push(n);

@@ -1160,6 +1160,16 @@ def deps_checks(exe, shot):
     assert "(a saved graph)" in text and "null" not in text.split("[{")[0], text
     named = [m["name"] for part in ("removed", "added", "changed") for m in differs[part]]
     assert named and all(n in text for n in named), named
+    # Of a program that was run by whoever saved it: what it loaded then. The
+    # page has no way to run one.
+    ran = os.path.join(REPO, "testdata", "deps", "saved-run.json")
+    ran = dict(message, file=ran, graph=read(ran))
+    dom = render(None, shot=shot("deps-run"), html_page=page("document.querySelector('[data-view=run]').click();", ran))
+    text = text_of(dom)
+    for part in ("exited with status 3", "Found only by running it", "Not loaded in this run", "computed.dll", "plugin_absent", "not found (0xc0000135)", "just before 0x1054"):
+        assert part in text, f"{part}: {text}"
+    assert dom.count("<tr") > len(ran["graph"]["run"]["loaded"]) and '"command":"refresh"' not in posted_of(dom), text
+    assert 'data-view="run"' not in render(None, html_page=page("")), "a run that wasn't"
     # A chain deeper than calls can go: found, and shown.
     deep = json.loads(json.dumps(graph))
     model = deep["modules"][1]

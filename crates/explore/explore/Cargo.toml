@@ -40,6 +40,7 @@ turbonop-advice.workspace = true
 turbonop-signature.workspace = true
 turbonop-references.workspace = true
 turbonop-size.workspace = true
+turbonop-watch.workspace = true
 turbonop-xlsx.workspace = true
 turbonop-xref.workspace = true
 memchr.workspace = true

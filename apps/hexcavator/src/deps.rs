@@ -14,6 +14,7 @@ use turbonop_explore::deps::{self, Request, Response};
 
 mod compare;
 mod csv;
+mod run;
 mod run_time;
 
 pub(crate) const ABOUT: &str = "\
@@ -171,6 +172,19 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["follow-dynamic"],
         "the same, and what those libraries load in turn",
     ),
+    options::flag(
+        &["run"],
+        "run the program (nothing else here does), and add what it loads as it runs: who asked, \
+         what fails, and what only running it, or only its files, show. What follows -- is its \
+         arguments. This system's programs only; it does whatever it does",
+    )
+    .running(),
+    options::value(
+        &["time-limit"],
+        "<seconds>",
+        "how long --run lets it run, before it and all it started are ended (default 30)",
+    )
+    .running(),
     options::flag(&["no-symbols"], "don't check imports against exports"),
     options::flag(
         &["csv"],
@@ -221,7 +235,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let environment = environment.collect::<Result<Vec<_>, _>>()?;
     let (save, save_order) = (args.path("save"), args.path("save-order"));
     let csv = args.has("csv");
-    let base = args.one_base()?;
+    let launching = launching(args)?;
+    let base = match launching {
+        Some(_) => None,
+        None => args.one_base()?,
+    };
     if base.is_some()
         && let Some(o) = ["exports", "save", "save-order"]
             .iter()
@@ -245,7 +263,15 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         follow_run_time: args.has("follow-dynamic"),
         facts: args.has("modules") || save.is_some() || (csv && !args.has("imports")),
         order,
+        run: launching,
     };
+    if let Some(l) = &request.run {
+        crate::out::notes(&[format!(
+            "running {}, for {} seconds at most",
+            request.image.display(),
+            l.limit.as_secs()
+        )]);
+    }
     if let Some(base) = &base {
         let before = Request {
             image: base,
@@ -295,7 +321,8 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         deps::save(&found, std::io::BufWriter::new(file)).map_err(|e| failed(path, &e))?;
         crate::out::notes(&[format!("wrote the graph to {}", path.display())]);
     }
-    let loads = found.loads();
+    let not_started = |r: &deps::run::Run| matches!(r.ended, deps::run::Ended::NotStarted(_));
+    let loads = found.loads() && !found.run.as_ref().is_some_and(not_started);
     let printed = if csv {
         let text = if shown.imports {
             csv::imports(&found.graph)
@@ -310,6 +337,35 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         return Ok(ExitCode::from(options::NO));
     }
     Ok(printed)
+}
+
+/// How the program is to be run, if it is.
+fn launching(args: &Arguments) -> Result<Option<deps::run::Launching>, options::Failure> {
+    /// A day: as good as no limit, and no more than a clock can count.
+    const MOST: u64 = 24 * 60 * 60;
+    let limit: Option<u64> = args.number("time-limit")?;
+    if !args.has("run") {
+        return match limit {
+            Some(_) => Err(options::misused("--time-limit is for --run")),
+            None => Ok(None),
+        };
+    }
+    if let Some(o) = ["exports", "csv", "sysroot"].iter().find(|o| args.has(o)) {
+        return Err(options::misused(format!("--run or --{o}, not both")));
+    }
+    // (All of them after `--`: none is a base's, by --base.)
+    if args.dashes.unwrap_or(args.base.len()) > 0 {
+        return Err(options::misused("--run or --base, not both"));
+    }
+    match limit.unwrap_or(30) {
+        seconds @ 1..=MOST => Ok(Some(deps::run::Launching {
+            arguments: args.base.iter().map(Into::into).collect(),
+            limit: std::time::Duration::from_secs(seconds),
+        })),
+        _ => Err(options::misused(format!(
+            "--time-limit needs 1 to {MOST} seconds"
+        ))),
+    }
 }
 
 /// The largest file read for a search order.
@@ -456,6 +512,15 @@ fn process(g: &Graph, all: bool, out: &mut String) {
 }
 
 fn as_text(found: &Response, a: &Shown) -> String {
+    let mut out = files_text(found, a);
+    if let Some(run) = &found.run {
+        run::text(&found.graph, run, &mut out);
+    }
+    out
+}
+
+/// What its files say.
+fn files_text(found: &Response, a: &Shown) -> String {
     let g = &found.graph;
     let mut out = String::new();
     if a.protections {

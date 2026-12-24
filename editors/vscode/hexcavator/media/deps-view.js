@@ -230,7 +230,7 @@
           post(question("refresh"));
         },
       });
-    if (state.view === "calls" && !byName) {
+    if ((state.view === "calls" && !byName) || (state.view === "run" && !g.run)) {
       state.view = "tree";
     }
     $("toolbar").replaceChildren(
@@ -242,6 +242,7 @@
         view("libraries", "Libraries", "each library once, with what its file says of it"),
         view("process", "Process", "what the process gets and needs, by the marks of every module in it"),
         byName ? view("calls", "By name", "each call that loads a library, or looks a symbol up, by name as the program runs") : "",
+        g.run ? view("run", "When run", "what the program loaded when it was run (hexcavator deps --run), beside what its files say") : "",
         state.comparison ? view("comparison", "Comparison", "what differs from the graph it is compared with") : ""
       ),
       el("span", { class: "spacer" }),
@@ -268,6 +269,8 @@
       renderCalls(body);
     } else if (state.view === "comparison") {
       renderComparison(body);
+    } else if (state.view === "run") {
+      renderRun(body);
     } else {
       body.append(processView());
     }
@@ -346,8 +349,8 @@
   function renderComparison(body) {
     const c = state.comparison;
     const rows = [
-      ...c.removed.map((m) => ({ what: "Only before", name: m.name, before: m.place, after: "", more: m.loadedBy.join(", ") })),
-      ...c.added.map((m) => ({ what: "Only after", name: m.name, before: "", after: m.place, more: m.loadedBy.join(", ") })),
+      ...c.removed.map((m) => ({ what: "Only before", name: m.name, before: m.place, after: "", more: m.loadedHow.join(", ") })),
+      ...c.added.map((m) => ({ what: "Only after", name: m.name, before: "", after: m.place, more: m.loadedHow.join(", ") })),
       ...c.changed.flatMap((m) => m.differences.map((d) => ({ what: `Another ${d.what}`, name: m.name, before: d.old, after: d.new, more: "" }))),
       ...c.newlyMissing.map((s) => symbolRow("Import newly missing", s)),
       ...c.noLongerMissing.map((s) => symbolRow("Import no longer missing", s)),
@@ -371,6 +374,37 @@
       state.table = sortableTable(columns, rows, { cls: "comparison", cell: (r, i) => ({ text: r[members[i]], title: r[members[i]] }), filter: matching() });
       body.append(state.table);
     }
+  }
+
+  /**
+   * What the program loaded when it was run: only in a graph saved by whoever
+   * ran it, since this page runs nothing.
+   */
+  function renderRun(body) {
+    const g = state.graph;
+    const run = g.run;
+    const by = (a) => (a ? `${a.name}${a.rva ? `, just before ${a.rva}` : ""}${a.function ? `, in ${a.function}` : ""}${a.certainty === "likely" ? " (likely)" : ""}` : "");
+    const how = (l) => ({ start: "as it started", linked: "with what is linked with it", name: "by name", unknown: l.loadedDuring ? `while ${l.loadedDuring} was being loaded` : "not known" })[l.loadedHow] || l.loadedHow;
+    const found = (l) => (l.elsewhere ? "Loaded from another place than was found" : l.module !== null ? "Loaded, as was found" : l.isSystem ? "Found only by running it (the system's)" : "Found only by running it");
+    const failed = { load: "Not loaded: it failed", lookup: "No such symbol", initializer: "Its initializer failed" };
+    const rows = [
+      ...run.loaded.map((l) => ({ what: found(l), name: l.name, place: l.path, how: how(l) + (l.unloaded ? "; unloaded later" : ""), by: by(l.askedBy) })),
+      ...run.failures.map((f) => ({ what: failed[f.kind] || f.kind, name: f.name, place: f.library || "", how: f.why || "", by: by(f.askedBy) })),
+      ...run.notSeen.map((m) => ({ what: "Not loaded in this run", name: g.modules[m].name, place: where(g.modules[m]).text, how: "", by: "" })),
+    ];
+    body.append(
+      el(
+        "div",
+        { class: "sides" },
+        el("div", {}, run.conclusion, run.arguments.length ? el("span", { class: "muted" }, "  Its arguments: ", el("span", { class: "mono" }, run.arguments.join(" "))) : null),
+        run.complete ? null : el("div", {}, "More happened than was kept."),
+        (run.notes || []).map((n) => el("div", { class: "muted" }, n))
+      )
+    );
+    const members = ["what", "name", "place", "how", "by"];
+    const columns = [{ label: "In this run" }, { label: "Name" }, { label: "Where" }, { label: "How, or why not" }, { label: "Asked for by" }];
+    state.table = sortableTable(columns, rows, { cls: "ran", cell: (r, i) => ({ text: r[members[i]], title: r[members[i]] }), filter: matching() });
+    body.append(state.table);
   }
 
   const KNOWN = {

@@ -32,8 +32,8 @@
 //! and CodeGen's, 8,866 modules, after LLVM's upgrade of old ones
 //! (llvm-dis's text, assembled again). All are alike but one, where LLVM
 //! renames a block called `phi.constexpr`, a name its reader keeps for
-//! itself. The text of old bitcode as it is, not upgraded, is checked only
-//! by eye: llvm-dis can't write it.
+//! itself. The text of old bitcode as it is, not upgraded, isn't checked:
+//! llvm-dis can't write it.
 //!
 //! # Provenance
 //!

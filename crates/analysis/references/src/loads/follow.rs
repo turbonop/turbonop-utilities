@@ -284,6 +284,10 @@ enum Place {
     Unknown,
 }
 
+/// What an instruction computes: the value, if it is known, and where in
+/// memory it goes, if it does.
+type Computes<R> = (Assignment<R>, Option<Held>, Option<Place>);
+
 /// A call, or a jump out of the function.
 #[derive(Clone, Copy, Debug)]
 struct Transfer {
@@ -817,7 +821,7 @@ impl<I: Assignments> Machine<'_, I> {
         }
         let transfer = self.transfer(i, f, state);
         // What it computes, from what was; and where it stores it.
-        let assignments: Vec<(Assignment<I::Register>, Option<Held>, Option<Place>)> = isa
+        let assignments: Vec<Computes<I::Register>> = isa
             .assignments(cx, i, pc)
             .map(|a| {
                 let place = match a.destination {
@@ -866,7 +870,7 @@ impl<I: Assignments> Machine<'_, I> {
         i: &I::EncodedInstruction,
         pc: u64,
         state: &mut State,
-        assignments: &[(Assignment<I::Register>, Option<Held>, Option<Place>)],
+        assignments: &[Computes<I::Register>],
         is_call: bool,
     ) {
         let (isa, cx, c) = (self.isa, &self.context, self.convention);
@@ -886,7 +890,7 @@ impl<I: Assignments> Machine<'_, I> {
                 let by = match m.update {
                     Update::None => None,
                     _ if !always => None,
-                    Update::Pre => Some(m.displacement).filter(|_| m.index.is_none()),
+                    Update::Pre => m.index.is_none().then_some(m.displacement),
                     Update::Post(turbonop_isa::Offset::Immediate(n)) => Some(n),
                     Update::Post(_) => None,
                 };

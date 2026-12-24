@@ -420,7 +420,7 @@ impl<'a, 'data> Reader<'a, 'data> {
             Arch::Mips | Arch::Mips64 => flows
                 .iter()
                 .find(|i| i.address >= last.end())
-                .map_or(last.end(), |i| i.end()),
+                .map_or(last.end(), turbonop_isa_code::InstructionFlow::end),
             _ => last.end(),
         };
         let code = &code[..usize::try_from(end.checked_sub(address)?).ok()?];

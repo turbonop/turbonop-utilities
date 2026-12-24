@@ -467,15 +467,20 @@ fn calls_unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref, start: u64, end
             word & 0xFFFF_FC1F == 0xD63F_0000 || word & 0xFEFF_F800 == 0xD63F_0800
         }),
         // (A call through a register, or to what isn't a function's start;
-        // but one just past itself, which is how code reads the PC.)
+        // but one just past itself, which is how MIPS's and PowerPC's code
+        // reads the PC. Elsewhere, that's an unresolved symbol's.)
         _ => {
             let (instructions, _) =
                 turbonop_isa_code::sweep_in(arch, x.mode, code, x.code_entry(start));
+            let reads_pc = matches!(
+                arch,
+                Arch::Mips | Arch::Mips64 | Arch::PowerPc | Arch::PowerPc64
+            );
             instructions.iter().any(|i| {
                 i.flow == turbonop_isa_code::Flow::Call
                     && i.target.is_none_or(|t| {
                         let past = t.wrapping_sub(i.address);
-                        !known(t & !1) && !(1..=16).contains(&past)
+                        !known(t & !1) && !(reads_pc && (1..=16).contains(&past))
                     })
             })
         }

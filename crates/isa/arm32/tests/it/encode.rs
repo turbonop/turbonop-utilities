@@ -335,7 +335,7 @@ fn references_and_fixups() {
     );
     let mut fixups = Vec::new();
     A32.encode(&Context::new(), &movw, PLACE, &Numeric, &mut out, |f| {
-        fixups.push(f)
+        fixups.push(f);
     })
     .unwrap();
     assert_eq!(u32::from_le_bytes(out), 0xE305_0678);

@@ -101,7 +101,7 @@ fn functions_without_symbols() {
                 .unwrap();
             let h = elf.header();
             (
-                h.shoff as usize + symtab.index * usize::from(h.shentsize) + 4,
+                usize::try_from(h.shoff).unwrap() + symtab.index * usize::from(h.shentsize) + 4,
                 program.image.endian() == turbonop_core::Endian::Big,
             )
         };

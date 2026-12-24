@@ -407,6 +407,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "budget" => "@budget.json",
         "order" => "@order.txt",
         "step" | "search" => "default",
+        "name=value" => "DYLD_FALLBACK_LIBRARY_PATH=lib",
         "name" | "function" | "symbol" => "run",
         "query" => "kind=function sort by file desc limit 5",
         "address" | "addr" if of == "dump pdb" => "0x1000",

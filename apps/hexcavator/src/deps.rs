@@ -63,7 +63,8 @@ the one in effect. A line of the file is a step, the first taken first:
   <step>            takes one of the loader's there. PE: assemblies, loaded,
                     known-dlls, local, loading-dll, program, system, system16,
                     windows, given (-L), path. ELF: loaded, rpath, given,
-                    runpath, cache, built-in. Mach-O: install-name, given.
+                    runpath, cache, built-in. Mach-O: environment,
+                    install-name, given.
                     WebAssembly: beside, given.
   # ...             a comment
 (What if a directory came first: --search \"directory C:\\x\" --search default.)
@@ -112,6 +113,14 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["save-order"],
         "write the search order in effect to a file, to change and give to --order",
     ),
+    options::value(
+        &["environment"],
+        "<name=value>",
+        "a variable of dyld's, for a Mach-O image (any number): DYLD_LIBRARY_PATH, \
+         DYLD_FRAMEWORK_PATH, DYLD_FALLBACK_LIBRARY_PATH, DYLD_FALLBACK_FRAMEWORK_PATH, \
+         DYLD_INSERT_LIBRARIES",
+    )
+    .repeated(),
     options::value(
         &["cpu"],
         "<level>",
@@ -198,6 +207,18 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         )));
     }
     let order = order(args)?;
+    let environment = args.values("environment").map(|v| match v.split_once('=') {
+        Some((name, value)) if turbonop_deps::is_environment(name) => {
+            Ok((name.to_string(), value.to_string()))
+        }
+        _ => Err(options::misused(format!(
+            "--environment {v}: not <name>=<value>, of {}",
+            turbonop_deps::environment_names()
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))),
+    });
+    let environment = environment.collect::<Result<Vec<_>, _>>()?;
     let (save, save_order) = (args.path("save"), args.path("save-order"));
     let csv = args.has("csv");
     let base = args.one_base()?;
@@ -215,6 +236,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         sysroot: sysroot.as_deref(),
         program: program.as_deref(),
         directories: args.values("L").map(PathBuf::from).collect(),
+        environment,
         cpu,
         api_sets: api_sets.as_deref(),
         symbols: !args.has("nosymbols"),

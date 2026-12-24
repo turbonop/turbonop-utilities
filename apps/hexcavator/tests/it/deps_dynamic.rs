@@ -199,3 +199,29 @@ fn text() {
         "{out}"
     );
 }
+
+/// dyld's variables: given by name, and no others.
+#[test]
+fn environment() {
+    let main = testdata("macho/app/main");
+    let root = testdata("macho/sysroot");
+    let ask = |variable: &str| {
+        hexcavator(&[
+            "--sysroot",
+            root.to_str().unwrap(),
+            "--environment",
+            variable,
+            main.to_str().unwrap(),
+        ])
+    };
+    let (_, out, _) = ask("DYLD_INSERT_LIBRARIES=/not/there.dylib");
+    assert!(
+        out.contains("/not/there.dylib  NOT FOUND  [preloaded]"),
+        "{out}"
+    );
+    for wrong in ["DYLD_LIBRARY_PATH", "PATH=/x"] {
+        let (code, _, err) = ask(wrong);
+        assert_eq!(code, 2, "{err}");
+        assert!(err.contains("not <name>=<value>"), "{err}");
+    }
+}

@@ -83,6 +83,9 @@ pub struct Options {
     /// More directories to search: for PE, after the system's (as the
     /// current directory and `PATH` are); for ELF, as `LD_LIBRARY_PATH` is; for Mach-O, after all else.
     pub dirs: Vec<PathBuf>,
+    /// dyld's environment variables, for a Mach-O image: each one's name (one
+    /// of [`is_environment`]) and value.
+    pub environment: Vec<(String, String)>,
     /// A search order in place of the loader's (`None`: the loader's).
     pub order: Option<order::Order>,
     /// The processor level (`x86-64-v3`) whose `glibc-hwcaps` directories
@@ -119,6 +122,7 @@ impl Default for Options {
             sysroot: None,
             program: None,
             dirs: Vec::new(),
+            environment: Vec::new(),
             order: None,
             cpu: None,
             apiset: None,
@@ -159,6 +163,8 @@ pub enum Found {
     SearchDir,
     /// A directory of the search order given ([`Options::order`]).
     OrderDir,
+    /// A directory `DYLD_FRAMEWORK_PATH` or `DYLD_LIBRARY_PATH` names.
+    Environment,
     /// A directory `PATH` names.
     PathDir,
     /// `DT_RPATH`, or a Mach-O run path.
@@ -178,7 +184,7 @@ pub enum Found {
 }
 
 impl Found {
-    const ALL: [Found; 19] = [
+    const ALL: [Found; 20] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
@@ -190,6 +196,7 @@ impl Found {
         Found::LoaderDir,
         Found::SearchDir,
         Found::OrderDir,
+        Found::Environment,
         Found::PathDir,
         Found::Rpath,
         Found::Runpath,
@@ -232,6 +239,7 @@ impl Found {
             Found::LoaderDir => "the loading DLL's directory",
             Found::SearchDir => "directory given",
             Found::OrderDir => "the search order's directory",
+            Found::Environment => "DYLD_FRAMEWORK_PATH or DYLD_LIBRARY_PATH",
             Found::PathDir => "PATH",
             Found::Rpath => "rpath",
             Found::Runpath => "runpath",
@@ -327,7 +335,7 @@ pub enum DepKind {
     /// The ELF interpreter (`PT_INTERP`).
     Interpreter,
     /// A library `/etc/ld.so.preload` names (loaded into every program;
-    /// missing is no failure).
+    /// missing is no failure), or `DYLD_INSERT_LIBRARIES`.
     Preload,
     /// `DT_FILTER`: the library it stands for, whose symbols are its own.
     Filter,
@@ -1254,6 +1262,9 @@ impl Ctx<'_> {
                         d.name,
                         match d.kind {
                             DepKind::DelayLoad => "delay-loaded by",
+                            DepKind::Preload if self.format == Format::MachO => {
+                                "inserted (DYLD_INSERT_LIBRARIES) into"
+                            }
                             DepKind::Preload => "preloaded by /etc/ld.so.preload into",
                             DepKind::Filter => "stood for by",
                             DepKind::Auxiliary => "taken before its own symbols by",
@@ -1339,6 +1350,16 @@ fn list(items: &[String]) -> String {
         ));
     }
     s
+}
+
+/// Whether `name` is a variable of [`Options::environment`].
+pub fn is_environment(name: &str) -> bool {
+    macho::VARIABLES.contains(&name)
+}
+
+/// The variables of [`Options::environment`].
+pub fn environment_names() -> impl Iterator<Item = &'static str> {
+    macho::VARIABLES.into_iter()
 }
 
 /// Whether `level` names a processor level whose libraries glibc keeps

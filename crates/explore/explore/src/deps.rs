@@ -29,6 +29,9 @@ pub struct Request<'a> {
     pub program: Option<&'a Path>,
     /// Other directories to search.
     pub directories: Vec<PathBuf>,
+    /// dyld's environment variables, of a Mach-O image: each one's name and
+    /// value ([`turbonop_deps::is_environment`]).
+    pub environment: Vec<(String, String)>,
     /// The search order, in place of the loader's (`None`: the loader's).
     pub order: Option<Order>,
     /// The processor's level (`x86-64-v3`), for glibc's libraries of a level
@@ -59,6 +62,7 @@ impl<'a> Request<'a> {
             sysroot: None,
             program: None,
             directories: Vec::new(),
+            environment: Vec::new(),
             order: None,
             cpu: None,
             api_sets: None,
@@ -216,6 +220,7 @@ fn saved_note(found: &Response, request: &Request<'_>) -> Option<String> {
         (request.sysroot.is_some(), "--sysroot"),
         (request.program.is_some(), "--program"),
         (!request.directories.is_empty(), "-L"),
+        (!request.environment.is_empty(), "--environment"),
         (request.order.is_some(), "a search order"),
         (request.cpu.is_some(), "--cpu"),
         (request.api_sets.is_some(), "--apiset"),
@@ -359,6 +364,7 @@ fn options(session: &Session, request: &Request<'_>) -> Result<Options, Error> {
         sysroot: request.sysroot.map(Path::to_path_buf),
         program: request.program.map(Path::to_path_buf),
         dirs: request.directories.clone(),
+        environment: request.environment.clone(),
         order: request.order.clone(),
         cpu: request.cpu.map(str::to_string),
         apiset: request.api_sets.map(Path::to_path_buf),

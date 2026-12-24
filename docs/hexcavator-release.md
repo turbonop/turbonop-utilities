@@ -207,16 +207,20 @@ follows; each rule has a test. What's left is under each:
    the program is for:
    - [x] Windows: API sets, with hosts that depend on the importer, and the
      extensions of the schema that optional parts of Windows bring;
-     side-by-side assemblies. Left: compressed policies in `WinSxS` (said
-     not to be known); the API set schemas of other versions of Windows;
-     ARM64EC's and ARM64X's system directories.
+     side-by-side assemblies; ARM64EC's and ARM64X's libraries, which
+     Microsoft's documentation has in `System32` with ARM64's own. Left:
+     compressed policies in `WinSxS` (said not to be known: their format
+     isn't documented); the API set schemas of other versions of Windows;
+     what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
      rules.
    - macOS: [x] re-exported and upward libraries, a universal file's own
-     image, the fallback directories (said not to be known). Left: the dyld
-     shared cache, its libraries' names and exports; frameworks' versions;
-     Mac Catalyst's own copies of the system's; dyld's environment.
+     image, the fallback directories (said not to be known), compatibility
+     versions (a warning), dyld's environment as its manual has it
+     (`--environment`). Left: the dyld shared cache, its libraries' names and
+     exports; `DYLD_VERSIONED_*`, and the variables a program carries itself
+     (said not to be looked at); Mac Catalyst's own copies of the system's.
 3. [x] **What every module must have for the process to have it**
    (`deps --protections`): whether the process gets it, which modules
    prevent it, what loads them, and what happens when a library without it

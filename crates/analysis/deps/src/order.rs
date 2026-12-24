@@ -75,6 +75,11 @@ pub enum Step {
     Cache,
     /// ELF: the directories built into the loader.
     BuiltIn,
+    /// Mach-O: `DYLD_FRAMEWORK_PATH`'s and `DYLD_LIBRARY_PATH`'s directories
+    /// ([`Options::environment`]).
+    ///
+    /// [`Options::environment`]: crate::Options::environment
+    Environment,
     /// Mach-O: where the install name says, its run paths tried.
     InstallName,
     /// WebAssembly: beside the module that imports it.
@@ -85,8 +90,8 @@ impl Step {
     /// The steps of the searches of `format`'s loaders, in their order.
     pub fn of(format: Format) -> &'static [Step] {
         use Step::{
-            Assemblies, Beside, BuiltIn, Cache, Given, InstallName, KnownDlls, Loaded, LoadingDll,
-            Local, Path, Program, Rpath, Runpath, System, System16, Windows,
+            Assemblies, Beside, BuiltIn, Cache, Environment, Given, InstallName, KnownDlls, Loaded,
+            LoadingDll, Local, Path, Program, Rpath, Runpath, System, System16, Windows,
         };
         match format {
             Format::Pe | Format::Coff => &[
@@ -94,12 +99,12 @@ impl Step {
                 Windows, Given, Path,
             ],
             Format::Elf => &[Loaded, Rpath, Given, Runpath, Cache, BuiltIn],
-            Format::MachO => &[InstallName, Given],
+            Format::MachO => &[Environment, InstallName, Given],
             Format::Wasm => &[Beside, Given],
         }
     }
 
-    const ALL: [Step; 17] = [
+    const ALL: [Step; 18] = [
         Step::Assemblies,
         Step::Loaded,
         Step::KnownDlls,
@@ -115,6 +120,7 @@ impl Step {
         Step::Runpath,
         Step::Cache,
         Step::BuiltIn,
+        Step::Environment,
         Step::InstallName,
         Step::Beside,
     ];
@@ -137,6 +143,7 @@ impl Step {
             Step::Runpath => "runpath",
             Step::Cache => "cache",
             Step::BuiltIn => "built-in",
+            Step::Environment => "environment",
             Step::InstallName => "install-name",
             Step::Beside => "beside",
         }
@@ -160,6 +167,7 @@ impl Step {
             Step::Runpath => "DT_RUNPATH, the loading object's",
             Step::Cache => "ld.so.cache (or ld.so.conf's directories, without one)",
             Step::BuiltIn => "the directories built into the loader",
+            Step::Environment => "DYLD_FRAMEWORK_PATH's and DYLD_LIBRARY_PATH's directories",
             Step::InstallName => "where the install name says, by the run paths",
             Step::Beside => "beside the module that imports it",
         }

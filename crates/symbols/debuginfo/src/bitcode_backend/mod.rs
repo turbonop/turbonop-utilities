@@ -17,6 +17,10 @@
 //! were linked into (LTO's, llvm-link's) has several compile units if it has
 //! debug information, each of which is one, with its functions, and the
 //! module another, with the rest.
+//!
+//! `tests/it/bitcode.rs` checks that each function refers to what llvm-dis's
+//! text of it names, and that each instruction's line is its location's
+//! there.
 
 mod references;
 mod scopes;

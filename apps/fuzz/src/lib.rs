@@ -682,6 +682,14 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
+    if let Ok(info) = turbonop_debuginfo::bitcode_backend::BitcodeInfo::parse(data) {
+        let total: u64 = info.contents().parts.iter().map(|p| p.size).sum();
+        assert_eq!(total, data.len() as u64);
+        let _ = (info.references(), info.has_debug_information());
+        if let Ok(debug) = turbonop_debuginfo::DebugInfo::parse(data) {
+            let _ = (debug.source_lines(), debug.inline_sites());
+        }
+    }
     for e in turbonop_llvm_bitcode_embedded::find(data) {
         module(e.data);
     }

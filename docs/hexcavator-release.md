@@ -20,11 +20,10 @@ release, and nothing is published to crates.io until we decide to.
 3. Parity: SizeBench's gaps, Rust, stripped images, DWARF on every core.
 4. UI: links, diffs, search, accessibility, the Marketplace's material.
 5. The remaining crate splits, each when its commands are touched.
-6. After all of that: bitcode in every command and page (its reader is
-   done: TODO.md, *Managed and other non-native binaries*). .NET assemblies
-   are in them all (done), but for ReadyToRun code by method; and so are
-   Java class files, JARs, DEX files, and packages (APKs, app bundles, AARs,
-   WARs, EARs, JMODs), but for `dump`.
+6. After all of that: every command and page answers of LLVM bitcode files
+   (done), but for `dump` and types; of .NET assemblies (done), but for
+   ReadyToRun code by method; and of Java class files, JARs, DEX files, and
+   packages (APKs, app bundles, AARs, WARs, EARs, JMODs), but for `dump`.
 
 ## 1. Blockers
 

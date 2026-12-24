@@ -1,7 +1,8 @@
 //! What a question about native code comes to for code that a virtual
 //! machine runs (a .NET assembly's IL, Java's bytecode, Android's), or that
-//! isn't machine code yet (LLVM bitcode). The runtime compiles it, and makes the tables a native compiler and linker
-//! would have, as it runs. (An empty answer is then said with why.)
+//! isn't machine code yet (LLVM bitcode). The runtime compiles it, and makes
+//! the tables a native compiler and linker would have, as it runs. (An empty
+//! answer is then said with why.)
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_program::Program;

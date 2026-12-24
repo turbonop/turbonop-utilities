@@ -23,8 +23,10 @@ pub fn layout(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Layout> {
     let names = section_names(image);
     let linked = image.kind() != FileType::Object;
     // (An object's sections at 0 aren't laid out, but a WebAssembly
-    // object's code is at its offsets, from 0, as a module's is.)
+    // object's code is at its offsets, from 0, as a module's is; and all of
+    // a bitcode file is.)
     let wasm = image.wasm().is_some();
+    let linked = linked || image.format() == turbonop_image::Format::Bitcode;
     let mut sections: Vec<Section> = image
         .sections()
         .iter()

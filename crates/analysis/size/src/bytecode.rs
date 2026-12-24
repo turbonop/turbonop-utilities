@@ -54,10 +54,7 @@ impl<'d> Format<'d> for Of<'_, 'd> {
                 (s.address, s.address + s.vm_size),
             );
             let name = String::from_utf8_lossy(s.name);
-            if is_fallback && self.file.format() == turbonop_image::Format::Bitcode {
-                // (As its symbols name what no function has.)
-                add(&format!("[{name}]"), extent);
-            } else if is_fallback {
+            if is_fallback {
                 add(&format!("[section {name}]"), extent);
             } else {
                 add(&name, extent);

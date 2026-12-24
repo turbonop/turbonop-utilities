@@ -3,6 +3,7 @@
 
 use turbonop_global_alloc as _;
 
+mod bitcode;
 mod bytecode;
 mod clr;
 mod dwarf;

@@ -31,7 +31,7 @@
     const out = [];
     const add = (f, key, depth, chain, number) => {
       const recursive = f.node != null && chain.includes(f.node);
-      const expandable = f.node != null && f.callees > 0 && !recursive;
+      const expandable = f.node != null && f.calleeCount > 0 && !recursive;
       const open = expandable && state.open.has(key);
       out.push({ f, key, depth, number, open, expandable, recursive });
       if (open) {

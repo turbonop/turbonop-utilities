@@ -994,7 +994,9 @@
       state.report = m.report || {};
       state.signature = m.signature || null;
       state.error = null;
-      const builds = (state.report.audit && state.report.audit.builds) || [];
+      // (What isn't recorded is no text here: sorted, searched, and shown so.)
+      const texts = ["library", "compiler", "language", "source", "directory", "tool", "pdb", "command"];
+      const builds = ((state.report.audit && state.report.audit.builds) || []).map((b) => ({ ...b, ...Object.fromEntries(texts.map((t) => [t, b[t] || ""])) }));
       state.builds = builds.map((b, order) => Object.assign({ order }, b));
       if (state.only) {
         state.only = null;

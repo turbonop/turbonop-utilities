@@ -71,7 +71,8 @@ hexcavator symbols --json app.exe "kind=function limit 2"
   unit) and its `library`.
 - **Two builds**: what the old one had is `old...`, and the new one,
   `new...`: `oldFile` beside `file` and `oldVm` beside `vm`; `before` and
-  `after`, where each is an object. A line of two listings compared is `in`
+  `after`, where each is an object. What only the new one has is `added`,
+  and only the old, `removed`. A line of two listings compared is `in`
   the `"old"`, the `"new"`, or `"both"`.
 - **One of a few** (`kind`, `state`, `status`, `severity`) is lower-case
   words with hyphens: `"tail-padding"`.

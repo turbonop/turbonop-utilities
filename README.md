@@ -72,6 +72,7 @@ Each tool is released on its own, with tags named for it
 | `crates/symbols/demangle` (`turbonop-demangle`) | Symbol demanglers: Microsoft C++ (a syntax tree of the name, for queries, printed exactly as `UnDecorateSymbolName` does), Itanium C++, Rust (v0 and legacy), and Swift |
 | `crates/symbols/dwarf` (`turbonop-dwarf`) | DWARF 2-5: units, abbreviations, DIEs and attributes, string and address indirection, range and location lists, aranges, name tables, each with where its bytes lie |
 | `crates/symbols/pdb` (`turbonop-pdb`) | The PDB container: MSF, info, DBI, TPI/IPI with their hash streams, publics and globals, module streams |
+| `crates/symbols/symbol-server` (`turbonop-symbol-server`) | Files from symbol servers (Microsoft's layout) and debuginfod: images and their debug information, fetched many at once, checked, and kept in a symbol cache |
 | `crates/symbols/symbolize` (`turbonop-symbolize`) | Finding an image's symbols and the function at an address, for traces and dumps |
 | `crates/isa/arm32` (`turbonop-arm32`) | AArch32 (A32 and T32) instruction decoder |
 | `crates/isa/riscv` (`turbonop-riscv`) | RISC-V instruction decoder (RV32 and RV64, the standard extensions: compressed, vector, crypto, ...), from LLVM's TableGen records, written as LLVM writes it |

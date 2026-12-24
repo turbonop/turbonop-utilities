@@ -409,7 +409,7 @@ pub struct Downloaded {
     pub cached: usize,
     /// Downloaded.
     pub downloaded: usize,
-    /// On no server.
+    /// On no server (or couldn't be asked for).
     pub missing: usize,
     /// What became of each, by its key.
     pub fetched: FxHashMap<DebugKey, Fetched>,
@@ -434,7 +434,7 @@ pub fn download(
         match fetched {
             Fetched::Cached(_) => c.cached += 1,
             Fetched::Downloaded(_) => c.downloaded += 1,
-            Fetched::Missing | Fetched::BadName => c.missing += 1,
+            Fetched::Missing | Fetched::Failed(_) | Fetched::BadName => c.missing += 1,
         }
         progress(&c);
     });

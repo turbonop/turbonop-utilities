@@ -97,10 +97,12 @@ pub use turbonop_debuginfo::symbol_store_key;
 /// is the path the trace records: a hostile trace could name a network
 /// share, a device, or a FIFO, so only a local regular file is opened.)
 fn matches(path: &Path, guid: &[u8; 16], age: u32) -> bool {
-    let Ok(map) = turbonop_mmap::Mmap::open_named(path) else {
-        return false;
-    };
-    let Ok(pdb) = Pdb::parse(&map) else {
+    turbonop_mmap::Mmap::open_named(path).is_ok_and(|map| is_pdb(&map, guid, age))
+}
+
+/// Whether `data` is the PDB with `guid` and `age`.
+fn is_pdb(data: &[u8], guid: &[u8; 16], age: u32) -> bool {
+    let Ok(pdb) = Pdb::parse(data) else {
         return false;
     };
     let info = pdb.info();

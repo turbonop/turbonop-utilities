@@ -285,7 +285,8 @@ symbols as JSON (6 s, 447 MB).
 ## Code and tests
 
 - `Result<_, String>` replaced by typed errors.
-- One symbol-server client (one CRC-32, one parser of addresses: done).
+- [x] One symbol-server client (`turbonop-symbol-server`; one CRC-32, one
+  parser of addresses).
 - [x] One crate for the plumbing of `serve` and `mcp` (`turbonop-serve`),
   which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
   stays an executable of its own, with its own commands; Stackrabbit's

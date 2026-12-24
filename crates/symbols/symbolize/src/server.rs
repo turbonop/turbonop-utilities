@@ -7,25 +7,17 @@
 //! (Microsoft's layout, which `msdl.microsoft.com`, `symstore` shares over
 //! HTTP and .NET's symbol servers serve).
 //!
-//! Files are fetched with the system's `curl` (on Windows 10 and later,
-//! macOS and Linux), limited in size and time, written beside their place
-//! and renamed into it when complete, and kept only if they are the PDB
-//! asked for: what a server sends is hostile like any input. Many fetches
-//! run at once ([`SymbolServers::fetch_all`]), so that a fast connection
-//! is kept busy.
+//! They are fetched as [`turbonop_symbol_server`] fetches files, and kept
+//! only if they are the PDB asked for. Many fetches run at once
+//! ([`SymbolServers::fetch_all`]), so that a fast connection is kept busy.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::{matches, symbol_store_key};
+use turbonop_image::DebugId;
+pub use turbonop_symbol_server::MICROSOFT;
+use turbonop_symbol_server::{Location, Missed, Servers, at_once, fetch, locations};
 
-/// The largest file fetched.
-const MAX_FILE: u64 = 4 << 30;
-/// The longest a fetch may take, in seconds.
-const MAX_SECONDS: u32 = 900;
-/// Microsoft's public symbol server.
-pub const MICROSOFT: &str = "https://msdl.microsoft.com/download/symbols";
+use crate::{is_pdb, matches};
 
 /// A PDB to find: its file name and identity.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +39,9 @@ pub enum Fetched {
     Downloaded(PathBuf),
     /// No server has it (or what came wasn't it).
     Missing,
+    /// It couldn't be asked for, or kept: why. (Whether a server has it isn't
+    /// known.)
+    Failed(String),
     /// Its name can't be used in a path or URL.
     BadName,
 }
@@ -56,7 +51,7 @@ impl Fetched {
     pub fn path(&self) -> Option<&Path> {
         match self {
             Self::Cached(p) | Self::Downloaded(p) => Some(p),
-            Self::Missing | Self::BadName => None,
+            Self::Missing | Self::Failed(_) | Self::BadName => None,
         }
     }
 }
@@ -96,40 +91,47 @@ impl SymbolServers {
         })
     }
 
+    /// Where each server would have `id`, and the cache keep it (nowhere, if
+    /// its name isn't usable).
+    fn locations(&self, id: &PdbId) -> Vec<Location> {
+        let servers = Servers {
+            symbol_servers: self.urls.clone(),
+            debuginfod: Vec::new(),
+            cache: Some(self.cache.clone()),
+        };
+        locations(&servers, &id.debug_id())
+    }
+
     /// Where the cache keeps `id`, if its name is usable.
     pub fn cached_path(&self, id: &PdbId) -> Option<PathBuf> {
-        let name = file_name(&id.name)?;
-        Some(
-            self.cache
-                .join(&name)
-                .join(symbol_store_key(&id.guid, id.age))
-                .join(&name),
-        )
+        let key = turbonop_symbol_server::ssqp_key(&id.debug_id())?;
+        Some(key.split('/').fold(self.cache.clone(), |p, n| p.join(n)))
     }
 
     /// `id` in the cache: there already, or downloaded from the first
     /// server that has it.
     pub fn fetch(&self, id: &PdbId) -> Fetched {
-        let Some(name) = file_name(&id.name) else {
-            return Fetched::BadName;
-        };
         let Some(path) = self.cached_path(id) else {
             return Fetched::BadName;
         };
         if matches(&path, &id.guid, id.age) {
             return Fetched::Cached(path);
         }
-        let key = format!("{name}/{}/{name}", symbol_store_key(&id.guid, id.age));
-        for url in &self.urls {
-            if download(&format!("{url}/{key}"), &path) {
-                if matches(&path, &id.guid, id.age) {
-                    return Fetched::Downloaded(path);
-                }
-                // Not what was asked for: not kept.
-                let _ = std::fs::remove_file(&path);
+        let mut failed = None;
+        for at in self.locations(id) {
+            let is_it = |data: &[u8]| {
+                let is_it = is_pdb(data, &id.guid, id.age);
+                is_it
+                    .then_some(())
+                    .ok_or_else(|| "does not match".to_string())
+            };
+            match fetch(&at, is_it) {
+                Ok(_) => return Fetched::Downloaded(path),
+                Err(Missed::Failed(why)) => failed = failed.or(Some(why)),
+                Err(_) => {}
             }
         }
-        Fetched::Missing
+        failed.map_or(Fetched::Missing, Fetched::Failed)
     }
 
     /// Fetches each of `ids` (see [`SymbolServers::fetch`]), `concurrency`
@@ -142,101 +144,20 @@ impl SymbolServers {
         concurrency: usize,
         progress: impl Fn(usize, &PdbId, &Fetched) + Sync,
     ) -> Vec<Fetched> {
-        let next = AtomicUsize::new(0);
-        let results: Vec<Mutex<Option<Fetched>>> = ids.iter().map(|_| Mutex::new(None)).collect();
-        std::thread::scope(|scope| {
-            for _ in 0..concurrency.clamp(1, ids.len().max(1)) {
-                scope.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(id) = ids.get(i) else { return };
-                        let r = self.fetch(id);
-                        progress(i, id, &r);
-                        *results[i]
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(r);
-                    }
-                });
-            }
-        });
-        results
-            .into_iter()
-            .map(|m| {
-                m.into_inner()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .unwrap_or(Fetched::Missing)
-            })
-            .collect()
+        at_once(ids, concurrency, |i, id| {
+            let fetched = self.fetch(id);
+            progress(i, id, &fetched);
+            fetched
+        })
     }
 }
 
-/// A PDB's file name from the path an image records, lower case, if it is
-/// usable in a path and a URL: letters, digits and `._-+` only (no
-/// separators, no `..`).
-fn file_name(path: &str) -> Option<String> {
-    let name = path.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
-    let ok = !name.is_empty()
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b));
-    ok.then_some(name)
-}
-
-/// Downloads `url` to `path` with `curl`: written beside it, then renamed
-/// (a half-fetched file is never found). Whether it worked.
-fn download(url: &str, path: &Path) -> bool {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return false;
+impl PdbId {
+    fn debug_id(&self) -> DebugId<'_> {
+        DebugId::Pdb {
+            guid: self.guid,
+            age: self.age,
+            path: self.name.as_bytes(),
+        }
     }
-    let Some(dir) = path.parent() else {
-        return false;
-    };
-    if std::fs::create_dir_all(dir).is_err() {
-        return false;
-    }
-    // (Named for this process and this download: two at once never share
-    // one.)
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(
-        ".{}.{}.part",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = PathBuf::from(tmp);
-    let ok = std::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--location",
-            "--compressed",
-            "--proto",
-            "=https,http",
-            "--proto-redir",
-            "=https,http",
-            "--max-redirs",
-            "5",
-            "--max-time",
-            &MAX_SECONDS.to_string(),
-            "--max-filesize",
-            &MAX_FILE.to_string(),
-            "--user-agent",
-            concat!("stackrabbit/", env!("CARGO_PKG_VERSION")),
-            "--output",
-        ])
-        .arg(&tmp)
-        .arg("--")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok || std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return false;
-    }
-    true
 }

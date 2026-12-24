@@ -22,6 +22,7 @@ turbonop-archive.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-references.workspace = true
 turbonop-size.workspace = true
+turbonop-symbol-server.workspace = true
 turbonop-core.workspace = true
 turbonop-pdb.workspace = true
 turbonop-wasm.workspace = true

@@ -28,7 +28,6 @@ pub mod data;
 mod error;
 pub mod locate;
 pub mod maps;
-pub mod server;
 pub mod variables;
 pub mod vtables;
 
@@ -45,6 +44,8 @@ use turbonop_program_model::symbols::{self, Symbol};
 use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
 use turbonop_references::xref::{self, Xref};
+/// Where debug information is asked for, when it is.
+pub use turbonop_symbol_server as server;
 
 /// The source lines `debug` gives the code of `files` (an image, then its
 /// debug files): kept (see [`cache`]), or read.
@@ -204,16 +205,18 @@ pub fn find_debug_file(
     }
     // Then the symbol servers, if any are given.
     for id in &ids {
-        for (url, cached) in server::locations(&servers, id) {
-            let Some(map) = server::fetch(&url, cached.as_deref()) else {
-                tried.push(format!("{url} (not there)"));
-                continue;
+        for at in server::locations(&servers, id) {
+            let is_it = |data: &[u8]| match DebugInfo::parse_with(data, slice) {
+                Ok(d) if d.matches(id) => Ok(()),
+                Ok(_) => Err("does not match".to_string()),
+                Err(e) => Err(e.to_string()),
             };
-            let found = cached.unwrap_or_else(|| PathBuf::from(&url));
-            match DebugInfo::parse_with(&map, slice) {
-                Ok(d) if d.matches(id) => return Ok((found, DebugFile::Mapped(map))),
-                Ok(_) => tried.push(format!("{url} (does not match)")),
-                Err(e) => tried.push(format!("{url} ({e})")),
+            match server::fetch(&at, is_it) {
+                Ok((map, ())) => {
+                    let found = at.cached.unwrap_or_else(|| PathBuf::from(at.url));
+                    return Ok((found, DebugFile::Mapped(map)));
+                }
+                Err(missed) => tried.push(format!("{} ({missed})", at.url)),
             }
         }
     }

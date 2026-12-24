@@ -1026,6 +1026,7 @@ dependencies = [
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "sha1",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-global-alloc",
@@ -1130,7 +1131,6 @@ version = "0.0.7"
 dependencies = [
  "memchr",
  "serde_json",
- "sha1",
  "sha2",
  "turbonop-clr",
  "turbonop-coff",
@@ -1167,6 +1167,7 @@ dependencies = [
  "turbonop-android",
  "turbonop-archive",
  "turbonop-arm64",
+ "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-coff-object",
@@ -1185,6 +1186,7 @@ dependencies = [
  "turbonop-macho-image",
  "turbonop-member",
  "turbonop-mmap",
+ "turbonop-msil",
  "turbonop-mz",
  "turbonop-par",
  "turbonop-pdb",

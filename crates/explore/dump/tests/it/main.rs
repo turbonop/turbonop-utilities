@@ -2,6 +2,8 @@
 
 use turbonop_global_alloc as _;
 
+mod dotnet;
+
 use std::path::{Path, PathBuf};
 
 use turbonop_dump::{Error, dwarf, image, ltcg, pdb};

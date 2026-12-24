@@ -39,7 +39,8 @@
 //! Its oracles, and how they're checked:
 //!
 //! - System.Reflection.Metadata, through tools/clr/ClrDump.cs:
-//!   `tests/oracle.rs` dumps testdata/clr's fixtures as ClrDump does (every
+//!   turbonop-dump's `tests/it/dotnet.rs` (`hexcavator dump dotnet`) writes
+//!   testdata/clr's fixtures as ClrDump does (every
 //!   row, body and its IL, signature, attribute, resource, portable PDB
 //!   record) and compares them line for line with its committed output
 //!   (CI: `sample_dll_matches_the_oracle`, `sample_pdb_matches_the_oracle`,
@@ -80,6 +81,7 @@ pub mod attributes;
 pub mod body;
 pub mod header;
 pub mod heaps;
+pub mod identity;
 pub mod metadata;
 pub mod names;
 pub mod pdb;

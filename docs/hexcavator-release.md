@@ -234,9 +234,10 @@ follows; each rule has a test. What's left is under each:
    is expanded; every module once, by its strongest kind of dependency; the
    parent's imports beside the module's exports (`deps --exports`), unused
    ones told apart; the log of what's wrong. No list cut short.
-6. **The search order given by the user**, saved and loaded; the graph saved
-   and opened on another machine, compared with another's, and as text and
-   CSV.
+6. [x] **The search order given by the user** (`deps --search`, `--order`,
+   `--save-order`), a small text file; the graph saved (`--save`) and opened
+   on another machine without the files, compared with another's
+   (`deps <after> -- <before>`), and as text and CSV. All on the page too.
 7. **Dynamic dependencies.** From the file alone, names that code gives
    `LoadLibrary`, `GetProcAddress`, `dlopen`, and `dlsym`, said to be
    possible, not certain. Then by running the program, only when asked to:

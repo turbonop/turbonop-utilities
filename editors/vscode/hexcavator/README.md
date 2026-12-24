@@ -170,6 +170,15 @@ On Windows, the system searched is this machine's; for other platforms'
 binaries, give `hexcavator deps --sysroot` a copy of their system (or their
 system libraries are listed as not searched).
 
+**Search order** has where libraries are looked for, in order. Move a step, leave
+one out, or put a directory first, to see what would load then; the order can be
+saved to a text file (`hexcavator help deps` has its form) and read from one.
+**Save graph...** writes the whole graph to a file that **Hexcavator: Open a Saved
+Dependency Graph...** opens on any machine, without the libraries; **Compare
+with...** says what differs from another build, or from a graph saved on another
+machine: libraries only one has, other files or versions, imports newly missing,
+protections changed.
+
 ## The Initialization page
 
 What runs when the binary is loaded, before its `main` (or, a library,

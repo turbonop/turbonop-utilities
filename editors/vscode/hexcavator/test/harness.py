@@ -1106,6 +1106,41 @@ def deps_checks(exe, shot):
     used = [e for e in exports["exports"] if e["usedBy"]]
     assert f"Exports ({len(exports['exports'])}; {len(used)} used)" in details, details
     assert all((e["name"] or "") in details for e in exports["exports"]), details
+    # The search order: a step moved, a directory put first, the loader's again.
+    steps = [s["step"] for s in graph["searched"]]
+    dom = render(None, html_page=page("document.querySelectorAll('#searchorder li')[1].querySelector('button').click();"))
+    moved = json.dumps([steps[1], steps[0], *steps[2:]], separators=(",", ":"))
+    assert f'"search":{moved}' in posted_of(dom), posted_of(dom)
+    dom = render(None, html_page=page("window.postMessage({ kind: 'directory', path: 'C:/mine' }, '*');"))
+    assert '"search":["directory C:/mine",' in posted_of(dom), posted_of(dom)
+    first = asked("--search", "directory " + os.path.join(pe, "app"), "--search", "default")
+    lines = [s["step"] or "directory " + s["directories"][0] for s in first["searched"]]
+    own = dict(message, graph=first, search=lines)
+    dom = render(None, shot=shot("deps-order"), html_page=page("document.querySelector('#searchorder').open = true;", own))
+    assert "yours, not the loader's</b>" in dom and "<b>a directory given</b>" in dom, text_of(dom)
+    dom = render(None, html_page=page("document.getElementById('loaders').click();", own))
+    assert '"search":null' in posted_of(dom).rsplit('"command"', 1)[1], posted_of(dom)
+    # A saved graph: nothing is asked of the files it names; compared, each
+    # difference is a row.
+    kept = os.path.join(REPO, "testdata", "deps", "saved-graph.json")
+    read = lambda *more: json.loads(subprocess.run([exe, "deps", "-json", *more], capture_output=True, text=True, encoding="utf-8").stdout)
+    dom = render(None, html_page=page(libraries, dict(message, file=kept, graph=read(kept))))
+    assert "Saved graph" in text_of(dom) and '"command":"refresh"' not in posted_of(dom), posted_of(dom)
+    assert 'data-command="saveGraph"' in dom and 'data-command="pickDirectory"' not in dom, "what needs files"
+    differs = read("--sysroot", os.path.join(pe, "windows"), "--search", "program", image, "--", kept)
+    assert differs["differs"], differs
+    dom = render(None, shot=shot("deps-compared"), html_page=page(f"window.postMessage({json.dumps(dict(kind='compared', comparison=differs))}, '*');"))
+    text = text_of(dom)
+    assert "(a saved graph)" in text and "null" not in text.split("[{")[0], text
+    named = [m["name"] for part in ("onlyBefore", "onlyAfter", "changed") for m in differs[part]]
+    assert named and all(n in text for n in named), named
+    # A chain deeper than calls can go: found, and shown.
+    deep = json.loads(json.dumps(graph))
+    model = deep["modules"][1]
+    deep["problems"], deep["cycles"], deep["process"] = [], [], dict(program=True, protections=[], requirements=[])
+    deep["modules"] = [dict(model, id=i, name=f"m{i}.dll", deps=[dict(module=i + 1, name=f"m{i + 1}.dll", kind="import", imports=[], missing=0)] if i < 4000 else []) for i in range(4001)]
+    dom = render(None, html_page=page("var s = document.querySelector('.searchbox input'); s.value = 'm4000'; s.dispatchEvent(new Event('input')); document.body.setAttribute('data-rows', document.querySelector('table.deps').getAttribute('aria-rowcount') || document.querySelectorAll('table.deps tbody tr').length);", dict(message, graph=deep)))
+    assert re.search(r'data-rows="\d+"', dom), "a deep graph"
     # What can't be told, what goes round, and what is only optional.
     odd = json.loads(json.dumps(graph))
     odd["cycles"] = [[1, 2]]

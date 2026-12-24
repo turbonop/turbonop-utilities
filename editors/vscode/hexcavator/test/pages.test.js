@@ -229,6 +229,59 @@ test("Dependencies: asked as the page wants them, and a library's exports", asyn
   p.dispose();
 });
 
+test("Dependencies: another search order, saved graphs, and a comparison", async () => {
+  const loaders = [
+    { step: "program", what: "the program's directory", directories: ["/b"] },
+    { step: "system", what: "the system directory", directories: ["/s"] },
+  ];
+  const own = [{ step: null, what: "a directory", directories: ["/mine"] }, loaders[0]];
+  answers.deps = (args) => (args.includes("--") ? { differs: true } : { modules: [], searched: args.includes("--order") ? own : loaders });
+  asked.length = 0;
+  await pages.openPage("deps", { file: "/b/a.exe" });
+  const p = last();
+  const of = () => asked.splice(0).filter((a) => a[0] === "deps");
+  await p.says({ command: "ready", system: false, facts: false });
+  assert.strictEqual(p.of("deps")[0].search, null);
+  // An order of the page's; what isn't one isn't asked.
+  await p.says({ command: "refresh", search: ["directory /x", "default"] });
+  await p.says({ command: "refresh", search: ["directory /x\ndefault"] });
+  assert.deepStrictEqual(of(), [
+    ["deps", "-json", "/b/a.exe"],
+    ["deps", "-json", "--search", "directory /x", "--search", "default", "/b/a.exe"],
+    ["deps", "-json", "/b/a.exe"],
+  ]);
+  // A file's, which the page then has the lines of.
+  made.open = ["/o/order.txt"];
+  await p.says({ command: "loadOrder" });
+  assert.deepStrictEqual(p.of("deps").pop().search, ["directory /mine", "program"]);
+  await p.says({ command: "pickDirectory" });
+  assert.deepStrictEqual(p.of("directory"), [{ kind: "directory", path: "/o/order.txt" }]);
+  made.open = ["/b/old.json"];
+  await p.says({ command: "compare" });
+  assert.deepStrictEqual(p.of("compared"), [{ kind: "compared", comparison: { differs: true } }]);
+  made.saveAs = "/o/out";
+  await p.says({ command: "saveOrder" });
+  await p.says({ command: "saveGraph" });
+  const searched = ["--search", "directory /mine", "--search", "program"];
+  assert.deepStrictEqual(of(), [
+    ["deps", "-json", "--order", "/o/order.txt", "/b/a.exe"],
+    ["deps", "-json", ...searched, "/b/a.exe", "--", "/b/old.json"],
+    ["deps", ...searched, "--save-order", "/o/out", "/b/a.exe"],
+    ["deps", ...searched, "--save", "/o/out", "/b/a.exe"],
+  ]);
+  made.open = [];
+  made.saveAs = undefined;
+  // An order that can't be read: the page keeps the one it had.
+  answers.deps = (args) => (args.includes("--order") ? Promise.reject(new Error("line 1: what?")) : { modules: [], searched: own });
+  made.open = ["/o/bad.txt"];
+  await p.says({ command: "loadOrder" });
+  await p.says({ command: "exports", module: 1, path: "/b/b.dll" });
+  assert.deepStrictEqual(of().pop(), ["deps", "-json", ...searched, "-exports", "/b/b.dll", "/b/a.exe"]);
+  made.open = [];
+  made.errors.length = 0;
+  p.dispose();
+});
+
 test("an answer to a page that has moved on is dropped", async () => {
   let answer;
   answers.disasm = (args) => (args[args.length - 1] === "slow" ? new Promise((r) => (answer = r)) : usual.disasm(args));

@@ -1126,7 +1126,11 @@ dependencies = [
 name = "turbonop-deps"
 version = "0.0.7"
 dependencies = [
+ "memchr",
+ "serde_json",
+ "sha1",
  "sha2",
+ "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
  "turbonop-elf",

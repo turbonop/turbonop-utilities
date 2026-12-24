@@ -208,6 +208,33 @@ fn saved_graph(data: &[u8], s: &Scratch) {
     hexcavator(&["deps", &f, "--", &f]);
 }
 
+fn is_dotnet_configuration(p: &Path, _: &[u8]) -> bool {
+    p.file_name().is_some_and(|n| {
+        let name = n.to_string_lossy();
+        name.ends_with(".deps.json") || name.ends_with(".runtimeconfig.json")
+    }) || p.extension().is_some_and(|e| e == "config")
+}
+
+/// What stands beside a .NET program: as its `.runtimeconfig.json`, its
+/// `.deps.json`, and .NET Framework's configuration file.
+fn dotnet_configuration(data: &[u8], s: &Scratch) {
+    const CORE: &[u8] = include_bytes!("../../../testdata/deps/dotnet/app.dll");
+    const FRAMEWORK: &[u8] = include_bytes!("../../../testdata/deps/dotnet/signed.exe");
+    let core = s.file("app.dll", CORE);
+    let framework = s.file("signed.exe", FRAMEWORK);
+    // (No system but this directory.)
+    let root = s.dir.to_string_lossy().into_owned();
+    let given = ["deps", "--json", "--sysroot", &root, "--dotnet-root", &root];
+    for name in ["app.runtimeconfig.json", "app.deps.json"] {
+        let file = s.file(name, data);
+        hexcavator(&[&given[..], &[&core]].concat());
+        // (The second alone, too: a program without a configuration.)
+        std::fs::remove_file(file).ok();
+    }
+    s.file("signed.exe.config", data);
+    hexcavator(&[&given[..], &[&framework]].concat());
+}
+
 /// A search order's text: what is one is written and read again the same.
 fn search_order(data: &[u8], _: &Scratch) {
     use turbonop_deps::order::Order;
@@ -2616,6 +2643,12 @@ pub const TARGETS: &[Target] = &[
         about: "a saved graph of dependencies (deps --save): shown each way, compared",
         seeds: is_saved_graph,
         run: saved_graph,
+    },
+    Target {
+        name: "dotnet-configuration",
+        about: "the files beside a .NET program that say what it loads (.runtimeconfig.json, .deps.json, .config)",
+        seeds: is_dotnet_configuration,
+        run: dotnet_configuration,
     },
     Target {
         name: "search-order",

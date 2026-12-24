@@ -104,11 +104,13 @@ fn call(g: &Graph, m: &Module, c: &Call) -> String {
             Status::Missing { .. } | Status::ApiSetHostMissing { .. } => "not found",
             Status::ApiSet { known: true, .. } => "not found",
             Status::WrongArch { .. } => "only for another architecture",
+            Status::WrongVersion { .. } => "only in another version",
             Status::Unreadable { .. } => "unreadable",
             Status::Unknown { .. }
             | Status::Unsearched
             | Status::ApiSet { .. }
             | Status::Assembly { .. }
+            | Status::Framework { .. }
             | Status::Host => "not looked for",
         }
     });

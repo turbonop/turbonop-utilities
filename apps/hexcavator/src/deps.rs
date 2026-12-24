@@ -50,6 +50,16 @@ exports, and which modules use each.
       path file or built-in directories.
   Mach-O: install names, @executable_path, @loader_path, @rpath; system
       libraries in the dyld shared cache.
+  .NET: the program's frameworks (its .runtimeconfig.json, and those that
+      --dotnet-root has), with the runtime's own files; the assemblies it
+      and its assemblies refer to: by the program's .deps.json (or all in
+      its directory, without one) and the frameworks'. Of .NET Framework:
+      binding redirects and publishers' policies, the global assembly
+      cache, codeBase, the program's directory and its private paths. The
+      native libraries methods are declared to be in (DllImport): in the
+      directories .deps.json and the frameworks have them in, the
+      assembly's own, then as LoadLibrary looks. Both are loaded when first
+      used. With an assembly's --imports: its types, and native functions.
   WebAssembly: its imports' modules, its host's (its runtime's, or
       JavaScript's) unless a module of the name is beside it or in the -L
       directories; dylink.0's needed libraries, there too.
@@ -63,8 +73,8 @@ the one in effect. A line of the file is a step, the first taken first:
   without <step>    leaves out one of the loader's
   <step>            takes one of the loader's there. PE: assemblies, loaded,
                     known-dlls, local, loading-dll, program, drivers, system,
-                    system16, windows, given (-L), path. ELF: loaded, rpath, given,
-                    runpath, cache, built-in. Mach-O: environment,
+                    system16, windows, given (-L), path. ELF: loaded, rpath,
+                    given, runpath, cache, built-in. Mach-O: environment,
                     install-name, given.
                     WebAssembly: beside, given.
   # ...             a comment
@@ -132,6 +142,11 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         &["apiset-schema"],
         "<file>",
         "the API set schema (apisetschema.dll; default: the system's)",
+    ),
+    options::value(
+        &["dotnet-root"],
+        "<dir>",
+        "where .NET is installed, for .NET programs (default: the system's Program Files\\dotnet)",
     ),
     options::flag(
         &["imports"],
@@ -210,7 +225,7 @@ struct Shown {
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let (sysroot, api_sets) = (args.path("sysroot"), args.path("apiset-schema"));
-    let program = args.path("program");
+    let (program, dotnet) = (args.path("program"), args.path("dotnet-root"));
     let cpu = args.value("cpu");
     if let Some(level) = cpu.filter(|c| !turbonop_deps::is_processor_level(c)) {
         return Err(options::misused(format!(
@@ -257,6 +272,7 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         environment,
         cpu,
         api_sets: api_sets.as_deref(),
+        dotnet: dotnet.as_deref(),
         symbols: !args.has("no-symbols"),
         system: args.has("system"),
         run_time: args.has("dynamic") || args.has("follow-dynamic"),
@@ -421,6 +437,14 @@ fn where_is(status: &Status, pe: bool) -> String {
         Status::WrongArch { path, arch } => {
             format!("WRONG ARCHITECTURE: {} is {arch}", display(path))
         }
+        Status::WrongVersion {
+            path,
+            version,
+            wanted,
+        } => format!(
+            "WRONG VERSION: {} is {version}, not {wanted}",
+            display(path)
+        ),
         Status::Unreadable { path, why } => format!("UNREADABLE: {}: {why}", display(path)),
         Status::ApiSet {
             host: None,
@@ -432,6 +456,7 @@ fn where_is(status: &Status, pe: bool) -> String {
         Status::SharedCache => "(in the dyld shared cache)".into(),
         Status::Unsearched => "(a system library: not searched)".into(),
         Status::Host => "(the host's: its runtime, or JavaScript)".into(),
+        Status::Framework { dir } => format!("{}  (.NET's framework)", display(dir)),
         Status::Assembly { dir } => format!("{}  (side-by-side assembly)", display(dir)),
         Status::Unknown { why } => format!("CAN'T BE TOLD: {why}"),
     }
@@ -455,6 +480,11 @@ fn tag(kind: DepKind) -> &'static str {
         DepKind::Assembly => "  [assembly]",
         DepKind::OptionalAssembly => "  [optional assembly]",
         DepKind::RunTime => "  [by name, as it runs]",
+        DepKind::Framework => "  [framework]",
+        DepKind::Runtime => "  [the runtime]",
+        DepKind::Application => "  [its application]",
+        DepKind::Reference => "  [.NET assembly]",
+        DepKind::PlatformInvoke => "  [P/Invoke]",
         // (How most are loaded: unmarked.)
         DepKind::Import | DepKind::ApiSetHost | DepKind::Needed | DepKind::Dylib => "",
     }
@@ -795,7 +825,10 @@ fn rows<'g>(g: &'g Graph, a: &Shown, m: usize, depth: usize) -> Vec<Row<'g>> {
             continue;
         }
         let last = d.name.rsplit(['/', '\\']).next().unwrap_or(&d.name);
-        let name = if last.eq_ignore_ascii_case(&t.name) || t.status.path().is_none() {
+        let name = if d.kind == DepKind::Reference {
+            // (By its assembly's name and version, never its file's.)
+            d.name.as_str().into()
+        } else if last.eq_ignore_ascii_case(&t.name) || t.status.path().is_none() {
             d.name.as_str().into()
         } else {
             format!("{} -> {}", d.name, t.name).into()

@@ -92,7 +92,8 @@ fn tests_read_nothing_outside_the_repository() {
     ))
     .unwrap();
     // The dependency test's Windows directory of stand-ins
-    // (testdata/deps/pe/windows) has a System32 and a SysWOW64 of its own:
+    // (testdata/deps/pe/windows; for .NET, one laid out in a temporary
+    // directory) has a System32 and a SysWOW64 of its own:
     // its tests name those (as deps's own do), and give that directory, never the
     // system's.
     let stand_ins = Regex::new(r"System32|SysWOW64").unwrap();
@@ -105,6 +106,7 @@ fn tests_read_nothing_outside_the_repository() {
         for (n, line) in text.lines().enumerate() {
             if let Some(m) = outside.find(line) {
                 let of_stand_ins = rel == "apps/hexcavator/tests/it/deps.rs"
+                    || rel == "apps/hexcavator/tests/it/deps_dotnet.rs"
                     || rel == "apps/hexcavator/tests/it/deps_graphs.rs"
                     || rel == "apps/hexcavator/tests/it/deps_process.rs"
                     || rel.starts_with("crates/analysis/deps/tests/");

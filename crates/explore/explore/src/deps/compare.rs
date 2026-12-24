@@ -269,6 +269,9 @@ impl<'g> Keyed<'g> {
             Status::Found { path: p, .. } => path(p),
             Status::Missing { .. } => "not found".into(),
             Status::WrongArch { path: p, arch } => format!("only for {arch}: {}", path(p)),
+            Status::WrongVersion {
+                path: p, version, ..
+            } => format!("only as {version}: {}", path(p)),
             Status::Unreadable { path: p, why } => format!("unreadable ({why}): {}", path(p)),
             Status::ApiSet { host: None, known } => {
                 if *known {
@@ -286,6 +289,7 @@ impl<'g> Keyed<'g> {
             Status::SharedCache => "in the dyld shared cache".into(),
             Status::Unsearched => "not searched for".into(),
             Status::Assembly { dir } => format!("an assembly: {}", path(dir)),
+            Status::Framework { dir } => format!("a framework: {}", path(dir)),
             Status::Unknown { why } => format!("not known: {why}"),
             Status::Host => "the host's".into(),
         }

@@ -27,6 +27,7 @@ fn status(status: &Status) -> &'static str {
         Status::Found { .. } => "found",
         Status::Missing { .. } => "not found",
         Status::WrongArch { .. } => "wrong architecture",
+        Status::WrongVersion { .. } => "another version",
         Status::Unreadable { .. } => "unreadable",
         Status::ApiSet { known: true, .. } => "API set without a host",
         Status::ApiSet { .. } => "API set not looked up",
@@ -34,6 +35,7 @@ fn status(status: &Status) -> &'static str {
         Status::SharedCache => "in the dyld shared cache",
         Status::Unsearched => "not searched for",
         Status::Assembly { .. } => "assembly",
+        Status::Framework { .. } => "framework",
         Status::Unknown { .. } => "not known",
         Status::Host => "the host's",
     }
@@ -84,7 +86,9 @@ pub(super) fn modules(g: &Graph) -> String {
         let (path, how) = match &m.status {
             Status::Found { path, how } => (path.display().to_string(), how.describe()),
             Status::WrongArch { path, .. }
+            | Status::WrongVersion { path, .. }
             | Status::Unreadable { path, .. }
+            | Status::Framework { dir: path }
             | Status::Assembly { dir: path } => (path.display().to_string(), ""),
             _ => (String::new(), ""),
         };

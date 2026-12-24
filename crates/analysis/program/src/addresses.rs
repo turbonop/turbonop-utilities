@@ -4,14 +4,14 @@
 //! address in it.
 //!
 //! ```no_run
-//! # fn f() -> Result<(), String> {
-//! use turbonop_program::addresses::{self, ImageAt};
+//! # fn f() -> Result<(), Box<dyn std::error::Error>> {
+//! use turbonop_program::addresses::{self, ImageAt, Misread};
 //! let images = [ImageAt::parse("app.exe@0x7ff6a1b20000")?];
 //! let slice = turbonop_macho::SliceChoice::Host;
 //! let text = addresses::with_symbolizer(&images, None, slice, |symbolizer| {
 //!     let place = symbolizer.resolve("app.exe+0x1043", false)?;
 //!     let frames = symbolizer.frames(place, false);
-//!     Ok::<_, String>(frames.iter().map(|f| f.function()).collect::<Vec<_>>().join(" < "))
+//!     Ok::<_, Misread>(frames.iter().map(|f| f.function()).collect::<Vec<_>>().join(" < "))
 //! })??;
 //! # Ok(())
 //! # }
@@ -29,6 +29,37 @@ use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::Error;
 
+/// Why text doesn't say what address, or what image, is meant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Misread {
+    /// What follows an image's `@` isn't an address.
+    Base(String),
+    /// It isn't an address: neither a number nor `image+offset`.
+    Address(String),
+    /// It is in an image that wasn't given.
+    NoImage {
+        /// The address, as written.
+        address: String,
+        /// The image it names.
+        name: String,
+    },
+}
+
+impl std::fmt::Display for Misread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Misread::Base(base) => write!(f, "'{base}' is not a base address"),
+            Misread::Address(address) => write!(f, "'{address}' is not an address"),
+            Misread::NoImage { address, name } => {
+                write!(f, "{address}: no image named '{name}' was given")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Misread {}
+
 /// An image, and where it was loaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageAt {
@@ -42,12 +73,11 @@ pub struct ImageAt {
 impl ImageAt {
     /// The image `text` names: its path, or `path@base`, unless the whole
     /// of it names a file.
-    pub fn parse(text: &str) -> Result<ImageAt, String> {
+    pub fn parse(text: &str) -> Result<ImageAt, Misread> {
         if let Some((path, base)) = text.rsplit_once('@')
             && !Path::new(text).exists()
         {
-            let base =
-                hexadecimal(base).ok_or_else(|| format!("'{base}' is not a base address"))?;
+            let base = hexadecimal(base).ok_or_else(|| Misread::Base(base.to_string()))?;
             return Ok(ImageAt {
                 path: path.into(),
                 base: Some(base),
@@ -274,7 +304,7 @@ impl Symbolizer<'_> {
 
     /// Where the address `arg` is (see [`is_address`]). `offset`: a number
     /// is an offset from the first image's start.
-    pub fn resolve(&self, arg: &str, offset: bool) -> Result<Place, String> {
+    pub fn resolve(&self, arg: &str, offset: bool) -> Result<Place, Misread> {
         if let Some(v) = hexadecimal(arg) {
             if offset {
                 return Ok(Place {
@@ -288,11 +318,13 @@ impl Symbolizer<'_> {
                 at: Address::Loaded(v),
             });
         }
-        let (name, off) = arg.rsplit_once('+').ok_or("not an address")?;
-        let off = hexadecimal(off).ok_or("not an address")?;
-        let module = self
-            .named(name)
-            .ok_or_else(|| format!("{arg}: no image named '{name}' was given"))?;
+        let misread = || Misread::Address(arg.to_string());
+        let (name, off) = arg.rsplit_once('+').ok_or_else(misread)?;
+        let off = hexadecimal(off).ok_or_else(misread)?;
+        let module = self.named(name).ok_or_else(|| Misread::NoImage {
+            address: arg.to_string(),
+            name: name.to_string(),
+        })?;
         Ok(Place {
             module,
             at: Address::Offset(off),
@@ -547,5 +579,36 @@ mod tests {
         ] {
             assert_eq!(hexadecimal(bad), None, "{bad}");
         }
+    }
+
+    /// Text that is no address, or of no image given, is quoted in the
+    /// error.
+    #[test]
+    fn misread_addresses() {
+        assert_eq!(
+            ImageAt::parse("no-such.exe@here"),
+            Err(Misread::Base("here".into()))
+        );
+        let image = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../testdata/four-formats/shop.exe"
+        );
+        let images = [ImageAt::parse(image).unwrap()];
+        with_symbolizer(&images, None, SliceChoice::Host, |s| {
+            assert!(s.resolve("shop.exe+0x1000", false).is_ok());
+            for bad in ["shop", "shop.exe+zz"] {
+                let e = s.resolve(bad, false).err().unwrap();
+                assert_eq!(e, Misread::Address(bad.into()));
+                assert_eq!(e.to_string(), format!("'{bad}' is not an address"));
+            }
+            assert_eq!(
+                s.resolve("other.dll+0x10", false).err().unwrap(),
+                Misread::NoImage {
+                    address: "other.dll+0x10".into(),
+                    name: "other.dll".into()
+                }
+            );
+        })
+        .unwrap();
     }
 }

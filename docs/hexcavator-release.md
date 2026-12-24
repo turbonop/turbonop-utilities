@@ -283,7 +283,10 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Code and tests
 
-- `Result<_, String>` replaced by typed errors.
+- [x] `Result<_, String>` replaced by typed errors, each with the file or the
+  thing it is about, in what `turbonop-explore` and the application call.
+  Left: `turbonop-size`'s own (`wasm::function`, the Unix disassembly's),
+  and the parsing of the command line, whose errors are only shown.
 - [x] One symbol-server client (`turbonop-symbol-server`; one CRC-32, one
   parser of addresses).
 - [x] One crate for the plumbing of `serve` and `mcp` (`turbonop-serve`),

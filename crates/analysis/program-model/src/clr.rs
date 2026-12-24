@@ -878,15 +878,67 @@ pub fn namespace_of(model: &Model, compiland: u32) -> Option<&str> {
     (lib != CLR_LIBRARY).then_some(lib.as_str())
 }
 
+/// Why a method's IL couldn't be listed.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Unlisted {
+    /// The image has no managed code.
+    NotManaged,
+    /// Its metadata, or the method's body, couldn't be read.
+    Unread(Error),
+    /// No method has the name.
+    NoMethod(String),
+    /// Several methods have the name.
+    Several {
+        /// The name.
+        name: String,
+        /// Each method's whole name.
+        methods: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for Unlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        /// The most methods named in a message.
+        const NAMED: usize = 10;
+        match self {
+            Unlisted::NotManaged => f.write_str("not a managed image"),
+            Unlisted::Unread(error) => error.fmt(f),
+            Unlisted::NoMethod(name) => write!(f, "no method named {name}"),
+            Unlisted::Several { name, methods } => write!(
+                f,
+                "{} methods are named {name}: {}{}",
+                methods.len(),
+                methods[..methods.len().min(NAMED)].join("; "),
+                if methods.len() > NAMED { "; ..." } else { "" }
+            ),
+        }
+    }
+}
+
+impl std::error::Error for Unlisted {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Unlisted::Unread(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// `-disassemble` for a managed image: the method named `function` (as the
 /// symbols name it, `Ns.Type::Name(int32)`; or without its parameters, or
 /// as `Type::Name` or `Name`, if just one method is), its IL listed: its
 /// header, its exception clauses, and each instruction with tokens named.
-pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, String> {
+///
+/// # Errors
+///
+/// If the image isn't managed or can't be read, or not just one method has
+/// the name.
+pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Unlisted> {
     use std::fmt::Write as _;
     let cli = CliImage::parse_bytes(data)
-        .map_err(|e| e.to_string())?
-        .ok_or("not a managed image")?;
+        .map_err(Unlisted::Unread)?
+        .ok_or(Unlisted::NotManaged)?;
     let md = cli.metadata();
     let names = names(md);
     let bare = |n: &str| n.split('(').next().unwrap_or(n).to_string();
@@ -907,24 +959,20 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     };
     let m = match found[..] {
         [m] => m,
-        [] => return Err(format!("no method named {function}")),
+        [] => return Err(Unlisted::NoMethod(function.to_string())),
         _ => {
-            let list: Vec<&str> = found
-                .iter()
-                .take(10)
-                .map(|&m| names.methods[m as usize - 1].as_str())
-                .collect();
-            return Err(format!(
-                "{} methods are named {function}: {}{}",
-                found.len(),
-                list.join("; "),
-                if found.len() > 10 { "; ..." } else { "" }
-            ));
+            let methods = found.iter().map(|&m| &names.methods[m as usize - 1]);
+            return Err(Unlisted::Several {
+                name: function.to_string(),
+                methods: methods.cloned().collect(),
+            });
         }
     };
-    let row: MethodDefRow = md.row(m).ok_or("no such method")?;
+    let row: MethodDefRow = md
+        .row(m)
+        .ok_or_else(|| Unlisted::NoMethod(function.to_string()))?;
     let mut out = format!("{}:\n", names.methods[m as usize - 1]);
-    let Some(body) = cli.method_body(m).map_err(|e| e.to_string())? else {
+    let Some(body) = cli.method_body(m).map_err(Unlisted::Unread)? else {
         let _ = writeln!(
             out,
             "  // no body (abstract, extern, or runtime-implemented)"

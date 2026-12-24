@@ -26,8 +26,8 @@ pub fn elf(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
-) -> Result<Xref, String> {
-    let file = image.elf().ok_or("not an ELF image")?;
+) -> Result<Xref, Error> {
+    let file = image.elf().ok_or(Error::Format)?;
     let arch = image.arch();
     if !matches!(
         arch,
@@ -44,7 +44,7 @@ pub fn elf(
             | Arch::Mips
             | Arch::Mips64
     ) {
-        return Err(format!("no cross-references for {}", arch.name()));
+        return Err(Error::Machine(arch.name().to_string()));
     }
     let (mut b, infos, _) = common(
         image,

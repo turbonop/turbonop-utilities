@@ -862,9 +862,12 @@ impl Program<'_> {
         let model = self.model()?;
         let symbols = self.symbols()?;
         let build = || {
-            xref::build(&self.image, &self.debug, model, symbols).map_err(|why| Error::References {
-                path: self.path.to_path_buf(),
-                why,
+            xref::build(&self.image, &self.debug, model, symbols).map_err(|why| match why {
+                xref::Error::Debug(error) => Error::format(self.debug_path)(error),
+                why => Error::References {
+                    path: self.path.to_path_buf(),
+                    why,
+                },
             })
         };
         let x = cache::remember(&self.files(), self.slice, "references", build)?;

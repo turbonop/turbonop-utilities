@@ -55,7 +55,7 @@ pub enum Error {
         /// The image.
         path: PathBuf,
         /// Why.
-        why: String,
+        why: turbonop_references::xref::Error,
     },
     /// No datum (or no one datum) has the name asked for.
     NoDatum {
@@ -79,9 +79,8 @@ impl fmt::Display for Error {
             Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
             Error::Format { path, error } => write!(f, "{}: {error}", path.display()),
             Error::Unsupported { path, why } => write!(f, "{}: {why}", path.display()),
-            Error::References { path, why } | Error::NotAMap { path, why } => {
-                write!(f, "{}: {why}", path.display())
-            }
+            Error::References { path, why } => write!(f, "{}: {why}", path.display()),
+            Error::NotAMap { path, why } => write!(f, "{}: {why}", path.display()),
             Error::NoDebug { path, what, tried } if tried.is_empty() => write!(
                 f,
                 "{}: the image has no debug information and names no {what}; give one with --debug",
@@ -108,6 +107,7 @@ impl std::error::Error for Error {
         match self {
             Error::Io { error, .. } => Some(error),
             Error::Format { error, .. } => Some(error),
+            Error::References { why, .. } => Some(why),
             _ => None,
         }
     }

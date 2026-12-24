@@ -277,9 +277,10 @@ fn arm32_flow() {
     assert_eq!(instructions[1].flow, Flow::Branch);
     let alone = decode(Arch::Arm, &it[2..], 0x2003).unwrap();
     assert_eq!((alone.address, alone.flow), (0x2002, Flow::Return));
-    // A32: bl 0x2008; ldr r0, [pc, #-4]; bx lr.
+    // A32: bl 0x2008; ldr r0, [pc, #0]; bx lr; and the literal, no code.
     let arm = [
-        0x00, 0x00, 0x00, 0xEB, 0x04, 0x00, 0x1F, 0xE5, 0x1E, 0xFF, 0x2F, 0xE1,
+        0x00, 0x00, 0x00, 0xEB, 0x00, 0x00, 0x9F, 0xE5, 0x1E, 0xFF, 0x2F, 0xE1, 0x00, 0x00, 0x00,
+        0xEA,
     ];
     let (instructions, stop) = sweep(Arch::Arm, &arm, 0x2000);
     assert_eq!(stop, None);

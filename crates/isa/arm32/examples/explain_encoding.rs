@@ -64,7 +64,7 @@ fn main() {
             };
             show(&T32, &cx, &bytes);
         } else {
-            show(&A32, &(), &w.to_le_bytes());
+            show(&A32, &turbonop_arm32::Context::new(), &w.to_le_bytes());
         }
     }
 }

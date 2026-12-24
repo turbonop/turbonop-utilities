@@ -16,7 +16,7 @@ pub struct Class {
     pub name: String,
     /// Its name in the file: `java/util/Map$Entry`.
     pub internal: String,
-    /// Its package, or [`DEFAULT_PACKAGE`].
+    /// Its package, or [`DEFAULT_PACKAGE`](super::DEFAULT_PACKAGE).
     pub package: String,
     /// Its source file, if it is recorded.
     pub source: Option<String>,

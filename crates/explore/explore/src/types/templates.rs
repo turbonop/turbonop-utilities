@@ -207,7 +207,7 @@ pub(super) fn templates(
         size,
         saving,
         templates: list,
-        notes: crate::managed::note(program, crate::managed::TEMPLATES)
+        notes: crate::managed::note(program, crate::managed::templates(program))
             .into_iter()
             .collect(),
     })

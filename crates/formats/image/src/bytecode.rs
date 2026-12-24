@@ -221,8 +221,14 @@ impl<'data> ImageView<'data> for BytecodeFile<'data> {
     }
 
     fn sections(&self) -> &[Section<'data>] {
-        self.sections
-            .get_or_init(|| parts::sections(self.data, self.kind))
+        if let Some(known) = self.sections.get() {
+            return known;
+        }
+        // (An archive is read on every core, so not within the lock: a
+        // thread that waits for its part may take up another task, which
+        // may ask for this.)
+        let sections = parts::sections(self.data, self.kind);
+        self.sections.get_or_init(|| sections)
     }
 
     fn section_alignment(&self) -> Option<u64> {

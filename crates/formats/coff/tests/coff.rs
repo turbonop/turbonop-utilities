@@ -82,10 +82,10 @@ fn reads_sections_and_symbols() {
     assert_eq!(coff.section_name(&coff.sections()[1]), b".text$mn");
     let symbols = coff.symbols().unwrap().unwrap();
     assert_eq!(symbols.iter().count(), 3);
-    let comdat = symbols.comdat_symbol(2).unwrap();
+    let comdat = symbols.comdat_symbols(2)[2].unwrap();
     assert_eq!(symbols.name(&comdat), Some(&b"verylongcomdatname"[..]));
     assert_eq!(comdat.storage_class, StorageClass::EXTERNAL);
-    assert!(symbols.comdat_symbol(1).is_none());
+    assert!(symbols.comdat_symbols(2)[1].is_none());
     assert_eq!(symbols.comdat_symbols(2)[2].map(|s| s.index), Some(2));
 }
 
@@ -117,7 +117,7 @@ fn moved_symbol_tables() {
     moved.extend_from_slice(&data[0x100..]);
     let coff = read(&moved).unwrap().with_symbol_table(0x140);
     let symbols = coff.symbols().unwrap().unwrap();
-    let comdat = symbols.comdat_symbol(2).unwrap();
+    let comdat = symbols.comdat_symbols(2)[2].unwrap();
     assert_eq!(symbols.name(&comdat), Some(&b"verylongcomdatname"[..]));
     assert_eq!(coff.section_name(&coff.sections()[0]), b".debug$S");
 }

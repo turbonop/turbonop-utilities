@@ -5,8 +5,10 @@ use turbonop_arm32::{A32, Condition, Context, T32};
 use turbonop_isa::{Attributes, ControlFlow, DecodeError, FlowKind, Isa, Target};
 
 fn a32(word: u32, at: u64) -> ControlFlow {
-    let i = A32.decode(&(), &word.to_le_bytes(), at).unwrap();
-    A32.flow(&(), &i, at)
+    let i = A32
+        .decode(&Context::new(), &word.to_le_bytes(), at)
+        .unwrap();
+    A32.flow(&Context::new(), &i, at)
 }
 
 fn t32(cx: &Context, bytes: &[u8], at: u64) -> ControlFlow {
@@ -17,7 +19,7 @@ fn t32(cx: &Context, bytes: &[u8], at: u64) -> ControlFlow {
 #[test]
 fn lengths_and_errors() {
     assert_eq!(
-        A32.decode(&(), &[0, 0], 0),
+        A32.decode(&Context::new(), &[0, 0], 0),
         Err(DecodeError::Truncated { needed: 4 })
     );
     let cx = Context::new();
@@ -36,7 +38,7 @@ fn lengths_and_errors() {
     assert_eq!(T32::len(&i), 2);
     assert_eq!(T32::bytes(&i), [0x70, 0x47]);
     assert_eq!(
-        A32.decode(&(), &0xFFFF_FFFFu32.to_le_bytes(), 0),
+        A32.decode(&Context::new(), &0xFFFF_FFFFu32.to_le_bytes(), 0),
         Err(DecodeError::Undefined)
     );
 }
@@ -111,11 +113,15 @@ fn t32_flow_and_it_blocks() {
 
 #[test]
 fn attributes() {
-    let nop = A32.decode(&(), &0xE320_F000u32.to_le_bytes(), 0).unwrap();
+    let nop = A32
+        .decode(&Context::new(), &0xE320_F000u32.to_le_bytes(), 0)
+        .unwrap();
     assert!(A32.attributes(&nop).contains(Attributes::NOP));
     let cx = Context::new();
     let nop = T32.decode(&cx, &[0x00, 0xBF], 0).unwrap();
     assert!(T32.attributes(&nop).contains(Attributes::NOP));
-    let add = A32.decode(&(), &0xE080_0000u32.to_le_bytes(), 0).unwrap();
+    let add = A32
+        .decode(&Context::new(), &0xE080_0000u32.to_le_bytes(), 0)
+        .unwrap();
     assert!(A32.attributes(&add).is_empty());
 }

@@ -19,7 +19,8 @@ pub enum Base<R> {
     Stack(u8),
     /// Not known: the instruction may access memory, but nothing it
     /// names says where (a system instruction its description says may
-    /// load or store).
+    /// load or store), or not as this form has it (32-bit ARM's index
+    /// subtracted, or shifted right).
     Unknown,
 }
 
@@ -53,6 +54,9 @@ pub enum Offset<R> {
     Immediate(i64),
     /// A register's value.
     Register(R),
+    /// Something else (32-bit ARM's: a register's value subtracted, or
+    /// shifted).
+    Other,
 }
 
 /// How an access updates its base register (write-back).

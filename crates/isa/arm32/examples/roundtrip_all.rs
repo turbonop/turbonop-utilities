@@ -270,7 +270,14 @@ fn main() {
                         match set {
                             Set::A32 => {
                                 counts.words.fetch_add(1, Ordering::Relaxed);
-                                check(&A32, &(), word, &word.to_le_bytes(), &counts, &mut mine);
+                                check(
+                                    &A32,
+                                    &turbonop_arm32::Context::new(),
+                                    word,
+                                    &word.to_le_bytes(),
+                                    &counts,
+                                    &mut mine,
+                                );
                             }
                             Set::T16 => {
                                 if is_t32_wide(word as u16) {

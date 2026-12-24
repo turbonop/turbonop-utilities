@@ -4,6 +4,9 @@
 //! - [`CliImage`]: a PE image's CLI header (data directory 14,
 //!   `COM_DESCRIPTOR`), its metadata, method bodies, managed resources,
 //!   strong-name signature, v-table fixups, and ReadyToRun header.
+//! - [`r2r`]: a ReadyToRun image's native code: its methods and the
+//!   instantiations of generic ones, their functions, what each needs the
+//!   runtime to resolve, and the IL each piece of it is of.
 //! - [`Metadata`]: the metadata root and its streams: the tables (`#~`, or
 //!   `#-` with its `Ptr` tables), `#Strings`, `#US`, `#GUID`, `#Blob`, and a
 //!   portable PDB's `#Pdb`. Every table of II.22 and of the portable PDB
@@ -19,7 +22,7 @@
 //!   tokens its instructions take are [`Metadata::token_text`]'s.
 //! - [`attributes`]: custom attribute values, permission sets,
 //!   marshalling descriptors; [`resources`]: `.resources` files; [`pdb`]:
-//!   document names and sequence points; [`r2r`]: ReadyToRun headers.
+//!   document names and sequence points.
 //!
 //! Everything is read on demand from the borrowed bytes, and every read is
 //! checked: damaged data gives errors, never a panic.
@@ -28,8 +31,10 @@
 //!
 //! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
 //! and the image-level parts above. Leaves out: decoding MSIL (turbonop-msil's),
-//! ReadyToRun's sections past the header and composite images' headers,
-//! and Windows PDBs (turbonop-pdb's).
+//! ReadyToRun's garbage collection information, exception clauses, inlining
+//! lists, and profile data; and Windows PDBs (turbonop-pdb's). Composite
+//! ReadyToRun images are read as documented, but none was at hand to check
+//! that against.
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -48,6 +53,16 @@
 //! - What the oracle checks only as bytes (resources, marshalling
 //!   descriptors, permission sets) and the image-level readers:
 //!   `tests/image.rs` (CI), against what the fixtures' sources say.
+//! - ReadyToRun: the runtime itself. tools/clr/NativeEntries.cs runs some of
+//!   the framework and prints each entry point the runtime took from an
+//!   image; at each, [`r2r`] names the same type and method, with as many
+//!   parameters (by hand, tools/clr/compare_entries.py: 4,845 of 4,845 on x64,
+//!   and 4,706 of 4,706 on x86, of .NET 8.0.34, 10.0.15, and 11.0.0, whose
+//!   images are of versions 9.1, 16.0, and 26.1). `tests/native.rs` (CI):
+//!   the fixture tools/clr/readytorun.py lays out by the documented format;
+//!   and, where there's a .NET runtime, that its images' tables agree with
+//!   each other (every function is one method's; every signature, fixup list,
+//!   and bound reads, and is within what it is of).
 //! - The machine's framework assemblies read with no errors:
 //!   `tests/framework.rs` (where there's a .NET runtime).
 //! - Each reader's parts: the unit tests in `src/`.
@@ -331,6 +346,15 @@ impl<'d> CliImage<'d> {
         }
         let (all, _) = self.bytes_from_rva(dir.rva)?;
         ReadyToRunHeader::parse(all).map(Some)
+    }
+
+    /// The ReadyToRun image's tables, read, if it is one.
+    pub fn native_image(&self) -> Result<Option<r2r::ReadyToRun<'d>>> {
+        let dir = self.header.managed_native_header;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        r2r::ReadyToRun::read(&self.pe, Some(&self.metadata), Some(dir.rva))
     }
 
     /// A ReadyToRun image's compiler identifier (its CompilerIdentifier

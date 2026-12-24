@@ -26,6 +26,7 @@ fn arm64(words: &[u32]) -> Followed {
         &code,
         0x1000,
         &[],
+        None,
         &Slot,
     )
 }
@@ -133,7 +134,16 @@ fn any_bytes() {
         ] {
             for windows in [false, true] {
                 for at in [0x1000, u64::MAX - 100] {
-                    follow(arch, Mode::default(), windows, &code, at, &[0x1010], &Slot);
+                    follow(
+                        arch,
+                        Mode::default(),
+                        windows,
+                        &code,
+                        at,
+                        &[0x1010],
+                        None,
+                        &Slot,
+                    );
                 }
             }
         }

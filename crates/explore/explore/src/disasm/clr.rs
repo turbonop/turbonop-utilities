@@ -2,7 +2,7 @@
 
 use turbonop_clr::CliImage;
 use turbonop_clr::body::{ClauseKind, MethodBody};
-use turbonop_debuginfo::clr_backend::Names;
+use turbonop_debuginfo::clr_backend::{ClrInfo, Names};
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_isa::{Format as _, Isa as _};
 use turbonop_isa_code::{Flow, InstructionFlow};
@@ -11,10 +11,13 @@ use turbonop_msil::{MetadataNames, Msil, Operand, Syntax};
 use turbonop_program::data::address_of;
 use turbonop_program_model::clr;
 
+use super::clr_native::{self, Listed};
 use super::{Body, Code, Disassembly, Request, of_file, place_sources};
 use crate::{Error, Session};
 
-/// The method `request` names, by its metadata.
+/// The method `request` names, by its metadata: its IL, with the native code
+/// compiled from it, if the image has any; or that native code alone, if it
+/// is what is named (`[native] Ns.Type::Name(int32)`).
 pub(super) fn disassembly(
     session: &Session,
     request: &Request<'_>,
@@ -25,53 +28,56 @@ pub(super) fn disassembly(
     let path = request.image;
     let wrong = |why: String| of_file(path)(why);
     let image = AnyImage::parse_with(data, session.slice()).map_err(|e| wrong(e.to_string()))?;
-    let cli = CliImage::parse_bytes(data)
-        .map_err(|e| wrong(e.to_string()))?
+    let pe = image.pe().ok_or_else(|| wrong("not a PE image".into()))?;
+    let info = ClrInfo::of_image(pe).map_err(|e| wrong(e.to_string()))?;
+    let cli = info
+        .image()
         .ok_or_else(|| wrong("not a .NET image".into()))?;
-    let names = Names::of(cli.metadata());
+    let at = address_of(request.function).and_then(|at| at.checked_sub(image.image_base()));
+    let listed = Listed {
+        session,
+        request,
+        info: &info,
+        labels,
+        sources,
+    };
+    if let Some(index) = clr_native::named(&info, request.function, at).map_err(wrong)? {
+        return listed.native(index);
+    }
+    let names = info.names();
     let (method, name) = match address_of(request.function) {
         // (Where it begins: see `disassembly` of any format.)
-        Some(at) => at
-            .checked_sub(image.image_base())
-            .and_then(|rva| clr::method_at(cli.metadata(), &names, rva))
-            .ok_or_else(|| wrong(format!("no method's IL is at {at:#x}")))?,
-        None => {
-            clr::method_named(&names, request.function).map_err(|why| wrong(why.to_string()))?
-        }
+        Some(address) => at
+            .and_then(|rva| clr::method_at(cli.metadata(), names, rva))
+            .ok_or_else(|| wrong(format!("no method's IL is at {address:#x}")))?,
+        None => clr::method_named(names, request.function).map_err(|why| wrong(why.to_string()))?,
     };
-    let text = clr::listing_of(&cli, method, &name).map_err(|why| wrong(why.to_string()))?;
+    let text = clr::listing_of(cli, method, &name).map_err(|why| wrong(why.to_string()))?;
     let body = cli.method_body(method).map_err(|e| wrong(e.to_string()))?;
     let row: Option<turbonop_clr::tables::MethodDefRow> = cli.metadata().row(method);
-    let (Some(body), Some(row)) = (body, row) else {
-        return Ok(Disassembly {
-            name,
-            isa: "msil",
-            body: Body::Text { text },
-        });
+    let mut found = match body.zip(row) {
+        None => Disassembly::plain(name, "msil", Body::Text { text }),
+        Some((body, row)) => {
+            let address = image.shown_address(u64::from(row.rva));
+            let start = address.saturating_add(u64::from(body.header_size));
+            let listing = listing(cli, &body, name.clone(), start);
+            let mut code = Code {
+                heading: clr::heading(cli, method, &body),
+                // (By block, it is as any other's.)
+                text: (labels != Labels::Blocks).then_some(text),
+                ..Code::of(listing, address, body.size as usize)
+            };
+            if sources {
+                let opened = session.open(path, request.debug)?;
+                let program = opened.program()?;
+                place_sources(&mut code, &program)?;
+                let at = u64::from(row.rva);
+                code.variables = Some(program.variables(None, at, image.arch()));
+            }
+            Disassembly::plain(name, "msil", Body::Code(Box::new(code)))
+        }
     };
-    let address = image.shown_address(u64::from(row.rva));
-    let code = address.saturating_add(u64::from(body.header_size));
-    let mut found = Disassembly {
-        isa: "msil",
-        body: Body::Code(Box::new(Code {
-            listing: listing(&cli, &body, name.clone(), code),
-            address,
-            size: body.size as usize,
-            sources: None,
-            variables: None,
-            heading: clr::heading(&cli, method, &body),
-            // (By block, it is as any other's.)
-            text: (labels != Labels::Blocks).then_some(text),
-        })),
-        name,
-    };
-    if sources && let Body::Code(code) = &mut found.body {
-        let opened = session.open(path, request.debug)?;
-        let program = opened.program()?;
-        place_sources(code, &program)?;
-        let at = u64::from(row.rva);
-        code.variables = Some(program.variables(None, at, image.arch()));
-    }
+    listed.beside(&mut found, method)?;
     Ok(found)
 }
 

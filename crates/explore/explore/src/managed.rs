@@ -87,6 +87,44 @@ pub(crate) const GENERICS: Why = Why {
     bytecode: "a file of bytecode: this answers of Rust's generic functions, and it has none (Java's aren't instantiated)",
 };
 
+/// Whether `program` is a .NET image with native code beside its IL.
+fn is_compiled(program: &Program<'_>) -> bool {
+    program.debug.clr().is_some_and(|c| c.native().is_some())
+}
+
+/// [`FINDINGS`], as it is of `program`.
+pub(crate) fn findings(program: &Program<'_>) -> Why {
+    match is_compiled(program) {
+        true => Why {
+            dotnet: "a .NET image compiled ahead of time: the families are of its native code's instances of generic types and methods; its virtual function tables are made as it runs, and take none of its bytes",
+            ..FINDINGS
+        },
+        false => FINDINGS,
+    }
+}
+
+/// [`TEMPLATES`], as it is of `program`.
+pub(crate) fn templates(program: &Program<'_>) -> Why {
+    match is_compiled(program) {
+        true => Why {
+            dotnet: "generic types are instantiated as a .NET assembly runs, but for the native code it was compiled to ahead of time: findings has that code's families",
+            ..TEMPLATES
+        },
+        false => TEMPLATES,
+    }
+}
+
+/// [`INLINES`], as it is of `program`.
+pub(crate) fn inlines(program: &Program<'_>) -> Why {
+    match is_compiled(program) {
+        true => Why {
+            dotnet: "nothing is inlined in IL, and the list a .NET image compiled ahead of time has of what was inlined in its native code isn't read",
+            ..INLINES
+        },
+        false => INLINES,
+    }
+}
+
 /// `notes`, and `why` if `program` is a virtual machine's.
 pub(crate) fn with(mut notes: Vec<String>, program: &Program<'_>, why: Why) -> Vec<String> {
     notes.extend(note(program, why));

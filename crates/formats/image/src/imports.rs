@@ -129,6 +129,19 @@ pub(crate) fn elf_slots<'data>(
             }
         }
     }
+    // (MIPS's global offset table, whose symbols no relocation names.)
+    if machine == turbonop_elf::Machine::MIPS {
+        let undefined = crate::elf::mips_global_got(image)
+            .into_iter()
+            .filter(|(_, sym)| sym.shndx == section_index::UNDEF && !sym.name.is_empty());
+        out.extend(undefined.map(|(address, sym)| ImportSlot {
+            address,
+            width,
+            library: None,
+            imported: Imported::Name(sym.name),
+            delayed: false,
+        }));
+    }
     out
 }
 

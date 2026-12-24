@@ -116,9 +116,14 @@ pub fn functions(
     // when what nothing refers to was last looked for.)
     let mut looked = None;
     // 32-bit Windows' exception handling has tables of pointers into
-    // functions: which those are shows once the code is read.
+    // functions, and code linked at its address, its jumps' tables: which
+    // those are shows once the code is read.
     let mut pointers: Vec<Reference> = Vec::new();
-    if image.arch() == Arch::X86 && image.pe().is_some() {
+    let into_functions = match image.pe() {
+        Some(_) => image.arch() == Arch::X86,
+        None => image.wasm().is_none() && image.holds_pointers_in_place(&image.pointer_slots()),
+    };
+    if into_functions {
         pointers.extend(references.extract_if(.., |r| r.how == How::Pointer));
     }
     loop {
@@ -203,7 +208,7 @@ fn image_references(image: &AnyImage<'_>) -> Vec<Reference> {
 fn pointers_in_place(image: &AnyImage<'_>, sections: &[Section]) -> Vec<Reference> {
     let width = image.arch().pointer_size().map_or(0, u64::from);
     // (A module's functions are all known.)
-    if image.wasm().is_some() || !image.pointer_slots().is_empty() {
+    if image.wasm().is_some() || !image.holds_pointers_in_place(&image.pointer_slots()) {
         return Vec::new();
     }
     let base = image
@@ -244,10 +249,8 @@ struct Search<'a, 'd> {
     scanned: BTreeMap<u64, u64>,
     /// The jumps read: where each is, and where it goes.
     jumps: Vec<(u64, u64)>,
-    /// Of 32-bit ARM's code, whether it is A32 (which its symbols said, but
-    /// for the entry point's), and whether its instructions and its
-    /// literals are big-endian.
-    a32: Option<(bool, bool)>,
+    /// Which of 32-bit ARM's code is T32.
+    thumb: turbonop_image::ThumbCode,
 }
 
 /// The range of `ranges` (by address, apart) that `at` is in.
@@ -307,7 +310,7 @@ impl<'a, 'd> Search<'a, 'd> {
             recorded: BTreeMap::new(),
             scanned: BTreeMap::new(),
             jumps: Vec::new(),
-            a32: a32(image),
+            thumb: turbonop_image::ThumbCode::of(image),
         }
     }
 
@@ -582,8 +585,13 @@ impl<'a, 'd> Search<'a, 'd> {
                     len -= n;
                 }
             }
-            // (A jump's delay slot is a `nop` like any other.)
-            Arch::Mips | Arch::Mips64 => {}
+            Arch::Arm => {
+                let t32 = self.thumb.at(start);
+                while let Some(n) = arm_padding(&code[..len], t32, self.mode.arm_big_code) {
+                    len -= n;
+                }
+            }
+            Arch::Mips | Arch::Mips64 => len = self.mips_code(code, start),
             arch => {
                 // (The instruction that does nothing; or none at all.)
                 let nop: u32 = match arch {
@@ -609,6 +617,55 @@ impl<'a, 'd> Search<'a, 'd> {
         start + len as u64
     }
 
+    /// Where the function code goes to at `to` starts: on 64-bit PowerPC, it
+    /// may go to its local entry, past the two instructions that make the
+    /// TOC's pointer from the function's address (`addis r2, r12, x`; `addi
+    /// r2, r2, y`).
+    fn global_entry(&self, to: u64) -> u64 {
+        if self.arch != Arch::PowerPc64 {
+            return to;
+        }
+        let word = |b: &[u8]| -> Option<u32> {
+            let b = *b.first_chunk::<4>()?;
+            Some(match self.mode.big {
+                true => u32::from_be_bytes(b),
+                false => u32::from_le_bytes(b),
+            })
+        };
+        let makes_toc = |start: u64| {
+            let code = self.image.bytes_at(start, 8)?;
+            Some(word(code)? >> 16 == 0x3C4C && word(code.get(4..)?)? >> 16 == 0x3842)
+        };
+        match to.checked_sub(8) {
+            Some(start) if makes_toc(start) == Some(true) => start,
+            _ => to,
+        }
+    }
+
+    /// How much of MIPS's code `code`, at `start`, is before the `nop`s it
+    /// is padded with: a jump's delay slot is a `nop` like any other, and
+    /// is the function's.
+    fn mips_code(&self, code: &[u8], start: u64) -> usize {
+        // (microMIPS's are of two sizes.)
+        let whole = code.len() - code.len() % 4;
+        let micromips = self.mode.mips_flags.is_some_and(|f| f & 0x0200_0000 != 0);
+        if micromips {
+            return code.len();
+        }
+        let nops = code[..whole]
+            .rchunks_exact(4)
+            .take_while(|w| *w == [0; 4])
+            .count();
+        let len = whole - 4 * nops;
+        let Some(last) = len.checked_sub(4).filter(|_| nops > 0) else {
+            return code.len();
+        };
+        let at = start.saturating_add(last as u64);
+        let jumps = turbonop_isa_code::decode_in(self.arch, self.mode, &code[last..len], at)
+            .is_some_and(|i| i.flow != turbonop_isa_code::Flow::Next);
+        len + 4 * usize::from(jumps)
+    }
+
     /// What the code in `ranges` refers to in code no symbol covers, but
     /// for what was read before.
     fn scan(&mut self, ranges: &[(u64, u64)]) -> Vec<Reference> {
@@ -626,7 +683,6 @@ impl<'a, 'd> Search<'a, 'd> {
                 continue;
             }
             if let Some(code) = self.image.bytes_at(start, end - start) {
-                self.scanned.insert(start, end);
                 // (A long run of code, by parts: what symbols cover is one.)
                 const PART: usize = 1 << 16;
                 for (i, part) in code.chunks(PART).enumerate() {
@@ -638,20 +694,18 @@ impl<'a, 'd> Search<'a, 'd> {
         let image_base = this.image.pe().map(|_| 0);
         let found = turbonop_par::map_balanced(&pieces, 16, |&(start, code)| {
             let mut refs: Vec<CodeRef> = Vec::new();
-            match this.a32 {
-                Some(big) => turbonop_xref::scan_a32(code, start, this.bias, big, &mut refs),
-                None => turbonop_xref::scan_with(
-                    this.arch,
-                    this.mode,
-                    code,
-                    start,
-                    image_base,
-                    this.bias,
-                    &Memory::NONE,
-                    &mut refs,
-                ),
-            }
-            refs.iter()
+            let read = turbonop_xref::scan_with(
+                this.arch,
+                this.mode,
+                code,
+                this.thumb.entry(start),
+                image_base,
+                this.bias,
+                &Memory::NONE,
+                &mut refs,
+            );
+            let refs = refs
+                .iter()
                 // (A call of what follows it is how code finds where it is.)
                 .filter(|r| r.via != Via::Call || r.to <= r.from || r.to - r.from > 8)
                 .filter_map(|r| {
@@ -661,30 +715,63 @@ impl<'a, 'd> Search<'a, 'd> {
                         Via::AddressOf => How::Address,
                         _ => return None,
                     };
-                    let to = this.uncovered(r.to)?;
+                    let to = this.uncovered(this.global_entry(r.to))?;
                     Some(Reference {
                         to,
                         how,
                         from: r.from,
                     })
                 })
-                .collect::<Vec<Reference>>()
+                .collect::<Vec<Reference>>();
+            (read, refs)
         });
-        let found: Vec<Reference> = found.into_iter().flatten().collect();
+        // (As far as it was read: what is past data among the code is read
+        // when something refers to it.)
+        for (&(start, _), (read, _)) in pieces.iter().zip(&found) {
+            self.scanned.insert(start, *read);
+        }
+        let found: Vec<Reference> = found.into_iter().flat_map(|f| f.1).collect();
         let jumps = found.iter().filter(|r| r.how == How::Jump);
         self.jumps.extend(jumps.map(|r| (r.from, r.to)));
         found
     }
 }
 
-/// How `image`'s code is read, if it is 32-bit ARM's A32: as its entry
-/// point is (see [`Search::a32`]).
-fn a32(image: &AnyImage<'_>) -> Option<(bool, bool)> {
-    const EF_ARM_BE8: u32 = 0x0080_0000;
-    let header = image.elf()?.header();
-    let a32 = image.arch() == Arch::Arm && header.entry != 0 && header.entry & 1 == 0;
-    let big = image.endian() == turbonop_core::Endian::Big;
-    a32.then_some((big && header.flags & EF_ARM_BE8 == 0, big))
+/// How many bytes of padding 32-bit ARM's code `code` ends with, at least: a
+/// `nop`, LLVM's linker's trap, or zeros.
+fn arm_padding(code: &[u8], t32: bool, big: bool) -> Option<usize> {
+    let word = |at: usize| -> Option<u32> {
+        let b = *code.get(at..)?.first_chunk::<4>()?;
+        Some(if big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    };
+    let half = |at: usize| -> Option<u16> {
+        let b = *code.get(at..)?.first_chunk::<2>()?;
+        Some(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
+    };
+    // (Not all there is: a function has an instruction.)
+    let at = |n: usize| code.len().checked_sub(n).filter(|&at| at > 0);
+    if !t32 {
+        // (`nop`, and `mov r0, r0`, as it was before ARMv6K.)
+        return matches!(word(at(4)?)?, 0 | 0xE320_F000 | 0xE1A0_0000 | 0xD4D4_D4D4).then_some(4);
+    }
+    // (Not the second half of an instruction of four bytes.)
+    let whole = |at: usize| at.checked_sub(2).and_then(half).is_none_or(|h| h < 0xE800);
+    let last = at(2)?;
+    match half(last)? {
+        0 | 0xD4D4 => Some(2),
+        0xBF00 if whole(last) => Some(2),
+        // (`nop.w`)
+        0x8000 if half(last.checked_sub(2)?)? == 0xF3AF => at(4).map(|_| 4),
+        _ => None,
+    }
 }
 
 /// How much of x86 code `code` is before the zeros it is padded with at the

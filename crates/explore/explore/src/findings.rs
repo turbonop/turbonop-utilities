@@ -349,7 +349,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 .debug
                 .bytecode()
                 .map(|_| packaging(&new, request.limit)),
-            notes: managed::with(crate::session::notes(&opened), &program, managed::FINDINGS),
+            notes: managed::with(
+                crate::session::notes(&opened),
+                &program,
+                managed::findings(&program),
+            ),
         }));
     };
     let base = session.open_or_infer(base.image, base.debug)?;

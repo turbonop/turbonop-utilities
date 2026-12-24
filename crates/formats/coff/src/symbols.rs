@@ -290,25 +290,9 @@ impl<'data> SymbolTable<'data> {
         }
     }
 
-    /// The COMDAT symbol of the 1-based section `section`: the first symbol
-    /// defined in that section after its section-definition symbol.
-    pub fn comdat_symbol(&self, section: i32) -> Option<CoffSymbol<'data>> {
-        let mut seen_definition = false;
-        for symbol in self.iter() {
-            if symbol.section != section {
-                continue;
-            }
-            if !seen_definition && symbol.section_definition().is_some() {
-                seen_definition = true;
-            } else if seen_definition {
-                return Some(symbol);
-            }
-        }
-        None
-    }
-
-    /// The COMDAT symbols of every section, by 1-based section number, in
-    /// one pass (index 0 unused).
+    /// The COMDAT symbol of every section, by 1-based section number, in
+    /// one pass (index 0 unused): the first symbol defined in the section
+    /// after its section-definition symbol.
     pub fn comdat_symbols(&self, sections: usize) -> alloc::vec::Vec<Option<CoffSymbol<'data>>> {
         let mut out = alloc::vec![None; sections + 1];
         let mut defined = alloc::vec![false; sections + 1];

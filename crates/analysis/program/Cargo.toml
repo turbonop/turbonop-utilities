@@ -37,4 +37,5 @@ rustc-hash.workspace = true
 workspace = true
 
 [dev-dependencies]
+turbonop-elf.workspace = true
 turbonop-global-alloc.workspace = true

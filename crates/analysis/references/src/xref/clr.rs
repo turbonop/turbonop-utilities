@@ -1,7 +1,9 @@
 //! .NET assemblies' references.
 
+use turbonop_clr::r2r::signature::{self, Method, Operand, method_flags};
 use turbonop_clr::tables::{MethodDefRow, TableId, TypeDefRow};
-use turbonop_clr::{EntryPoint, Metadata, Token};
+use turbonop_clr::{CliImage, EntryPoint, Metadata, Token};
+use turbonop_debuginfo::clr_native::{NativeCode, definition};
 
 use super::*;
 use crate::clr::Assembly;
@@ -21,6 +23,12 @@ const METHOD_PUBLIC: u16 = 6;
 /// fields' data whose addresses it takes. Roots: its entry point, and the
 /// public methods of its public types.
 ///
+/// A ReadyToRun image's native code refers to what its instructions do: the
+/// other functions it calls, and the cells the runtime fills in, which refer
+/// to the native code of the methods they are filled with (its IL, of one
+/// with none). A method's IL has its native code: the runtime takes it for
+/// the IL's.
+///
 /// What nothing reaches isn't known to be unused: reflection finds methods
 /// by name, the runtime calls type initializers and overrides, and a friend
 /// assembly can use what isn't public ([`Unknown::Managed`]).
@@ -32,7 +40,7 @@ pub fn clr(
     let assembly = Assembly::of(image).ok_or(Error::Format)?;
     let cli = assembly.image().ok_or(Error::Format)?;
     let md = cli.metadata();
-    let is_code = |s: &Symbol| s.kind == SymbolKind::Function;
+    let is_code = |s: &Symbol| matches!(s.kind, SymbolKind::Function | SymbolKind::NativeCode);
     let code: rustc_hash::FxHashSet<u64> = symbols
         .iter()
         .filter(|s| is_code(s))
@@ -44,16 +52,32 @@ pub fn clr(
     for r in found.into_iter().flatten() {
         b.edge_at(r.from, r.to, r.kind);
     }
+    if let Some(native) = assembly.info().native() {
+        native_edges(&mut b, cli, native);
+    }
     // Each member's metadata is its own.
     let members: rustc_hash::FxHashMap<&str, u64> = symbols
         .iter()
-        .filter(|s| is_code(s) || s.kind == SymbolKind::Data)
+        .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::Data))
         .map(|s| (s.name.as_str(), s.addr))
         .collect();
     for s in symbols.iter().filter(|s| s.kind == SymbolKind::ClrMetadata) {
         let of = s.name.strip_prefix("[metadata] ");
         if let Some(&member) = of.and_then(|name| members.get(name)) {
             b.edge_at(member, s.addr, Edge::Attached);
+        }
+    }
+    // (And each native function's unwind information and table's entry.)
+    let native: rustc_hash::FxHashMap<&str, u64> = symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::NativeCode)
+        .map(|s| (s.name.as_str(), s.addr))
+        .collect();
+    let describes = |s: &&Symbol| matches!(s.kind, SymbolKind::Unwind | SymbolKind::Pdata);
+    for s in symbols.iter().filter(describes) {
+        let of = s.kind.prefix().and_then(|p| s.name.strip_prefix(p));
+        if let Some(&function) = of.and_then(|name| native.get(name.trim_start())) {
+            b.edge_at(function, s.addr, Edge::Attached);
         }
     }
     let mut roots: Vec<(u32, Root)> = Vec::new();
@@ -70,12 +94,95 @@ pub fn clr(
             roots.push((n, Root::Kept(why.into())));
         }
     }
-    // (Its code is IL, whatever machine its header is for: nothing that
-    // reads the graph's code again may take it for that machine's.)
+    // (Its code is IL, whatever machine its header is for, but a ReadyToRun
+    // image's native code: nothing that reads the graph's code again may
+    // take it all for that machine's.)
     let arch = turbonop_core::Arch::Msil;
     let mut x = finish(b, &infos, roots, debug, arch, Linker::Managed, |_| false)?;
     x.unknown = Some(Unknown::Managed);
+    let native = assembly.info().native();
+    x.native = native.map(|n| n.image().target().0.arch());
     Ok(x)
+}
+
+/// The references of a ReadyToRun image's native code.
+fn native_edges(b: &mut Builder, cli: &CliImage<'_>, native: &NativeCode<'_>) {
+    let md = cli.metadata();
+    let image = native.image();
+    // Its code's.
+    let arch = image.target().0.arch();
+    if matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
+        b.image_base(0);
+        b.absolute_bias(cli.pe().optional_header().image_base().get());
+        let mut code: Vec<(u32, &[u8])> = Vec::new();
+        for i in 0..native.functions().len() {
+            let range = native.range(i);
+            let place = (u32::try_from(range.start)).and_then(|at| {
+                let size = u32::try_from(range.end - range.start)?;
+                Ok((at, size))
+            });
+            if let Ok((at, size)) = place
+                && let Some(node) = b.node_starting_at(range.start)
+                && let Ok(bytes) = cli.pe().bytes_at_rva(Rva(at), size)
+            {
+                code.push((node, bytes));
+            }
+        }
+        b.code_all(arch, &code, &|_| None);
+    }
+    // The cells': the method a call through one is of.
+    let mut of: rustc_hash::FxHashMap<Method, u64> = rustc_hash::FxHashMap::default();
+    for m in image.methods() {
+        let start = native.range(m.functions.start as usize).start;
+        of.entry(key(&m.method)).or_insert(start);
+    }
+    for (cell, _) in native.cells(Some(md)) {
+        let Some(fixup) = &cell.fixup else { continue };
+        let kind = match signature::is_call(fixup.kind) {
+            true => Edge::Call,
+            false => Edge::Address,
+        };
+        for operand in &fixup.operands {
+            let Operand::Method(m) = operand else {
+                continue;
+            };
+            let its_il = || {
+                let token = definition(md, m)?;
+                let row = md.row::<MethodDefRow>(token.rid())?;
+                (row.rva != 0).then_some(u64::from(row.rva))
+            };
+            if let Some(to) = of.get(&key(m)).copied().or_else(its_il) {
+                b.edge_at(u64::from(cell.rva), to, kind);
+            }
+        }
+    }
+    // A method's IL has its native code, and that the rest of it.
+    for m in image.methods() {
+        let start = native.range(m.functions.start as usize).start;
+        if let Some(row) = definition(md, &m.method)
+            .and_then(|t| md.row::<MethodDefRow>(t.rid()))
+            .filter(|r| r.rva != 0)
+        {
+            b.edge_at(u64::from(row.rva), start, Edge::Attached);
+        }
+        let rest = m.functions.clone().skip(1).chain(m.cold.clone());
+        for f in rest {
+            b.edge_at(start, native.range(f as usize).start, Edge::Attached);
+        }
+    }
+}
+
+/// What tells the method `m` is from others, however it is given.
+fn key(m: &Method) -> Method {
+    /// The flags that say it is another's code: a stub's, a variant's.
+    const CODE: u32 = method_flags::UNBOXING_STUB
+        | method_flags::INSTANTIATING_STUB
+        | method_flags::ASYNC_VARIANT;
+    Method {
+        flags: m.flags & CODE,
+        constrained: None,
+        ..m.clone()
+    }
 }
 
 /// Whether other assemblies see method `rid`: it is public, as are the

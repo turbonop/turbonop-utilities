@@ -416,6 +416,11 @@ modules, four ways:
   not taken, blue jumps, gray falling through, loops dashed up the right.
   Drag to pan; Ctrl+wheel or the buttons zoom; Fit fits it.
 
+A .NET method compiled ahead of time has its IL and its native code (and
+that of its handlers, which are functions of their own): the buttons beside
+the views choose which. Each piece of native code is under the IL it is of.
+A generic method's IL lists the native code of its instantiations.
+
 **Variables** (from the debug information's records of where each parameter
 and local lives over which code) names what registers and memory hold, as
 windbg does: `; rcx = this`, `; edx = s.count` (a field in a register),

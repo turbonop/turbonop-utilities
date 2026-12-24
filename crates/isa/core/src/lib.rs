@@ -206,6 +206,16 @@ pub trait Isa: Clone + Send + Sync + 'static {
     ) {
     }
 
+    /// Where the data at `address`, inside the code `cx` is of, ends, if
+    /// that is known to be data and not an instruction (a literal pool's
+    /// word, which code before it loads; a jump table): what goes through
+    /// code in order goes on from there. `None` for most instruction sets,
+    /// which keep no data in code.
+    #[inline]
+    fn data_end(&self, _cx: &Self::Context, _address: u64) -> Option<u64> {
+        None
+    }
+
     /// What it does beyond its registers, memory, and control flow.
     fn attributes(&self, i: &Self::EncodedInstruction) -> Attributes;
 }
@@ -288,6 +298,19 @@ pub trait Assignments: Memory {
         i: &Self::EncodedInstruction,
         address: u64,
     ) -> impl Iterator<Item = Assignment<Self::Register>>;
+
+    /// [`assignments`](Assignments::assignments), and those a predicated
+    /// instruction (32-bit ARM's, under a condition) makes when its
+    /// condition holds: the values it may leave, for who looks for what
+    /// code can refer to and not for what is always so.
+    fn possible_assignments(
+        &self,
+        cx: &Self::Context,
+        i: &Self::EncodedInstruction,
+        address: u64,
+    ) -> impl Iterator<Item = Assignment<Self::Register>> {
+        self.assignments(cx, i, address)
+    }
 }
 
 /// Instructions as text.

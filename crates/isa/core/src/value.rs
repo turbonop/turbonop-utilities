@@ -58,6 +58,18 @@ pub enum Value<R> {
     Term(Term<R>),
     /// A binary operator of two terms.
     Binary(BinaryOperator, Term<R>, Term<R>),
+    /// `into`, but its `width` bits from bit `offset` replaced by `value`'s
+    /// low ones (ARM64's `movk`, 32-bit ARM's `movt`).
+    Insert {
+        /// What the other bits are of.
+        into: Term<R>,
+        /// The bits put in.
+        value: Term<R>,
+        /// The first bit replaced.
+        offset: u8,
+        /// How many.
+        width: u8,
+    },
     /// A memory operand's address, not what's there (x86's `lea`).
     AddressOf(MemoryAccess<R>),
     /// What memory holds at a memory operand's address (a load): its

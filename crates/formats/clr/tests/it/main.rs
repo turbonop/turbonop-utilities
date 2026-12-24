@@ -6,5 +6,6 @@ mod dump;
 mod framework;
 mod hostile;
 mod image;
+mod native;
 mod oracle;
 mod walk;

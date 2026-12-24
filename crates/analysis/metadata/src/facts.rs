@@ -73,7 +73,8 @@ pub enum DebugKind {
     /// A .NET assembly's portable PDB: its source lines, and its locals'
     /// names (all else is in the assembly's metadata).
     PortablePdb,
-    /// A .NET assembly's metadata, which names its members, without a PDB.
+    /// What names an image's own classes and members, as a .NET assembly's
+    /// metadata (without a PDB), a class file, or a DEX file does.
     Metadata,
     /// Found, but not to be read.
     Unreadable,
@@ -213,7 +214,7 @@ fn debug_of(
                 kind: match debug {
                     Ok(DebugInfo::Pdb(_)) => DebugKind::Pdb,
                     Ok(DebugInfo::Clr(clr)) if clr.pdb().is_some() => DebugKind::PortablePdb,
-                    Ok(DebugInfo::Clr(_)) => DebugKind::Metadata,
+                    Ok(DebugInfo::Clr(_) | DebugInfo::Bytecode(_)) => DebugKind::Metadata,
                     Ok(_) => DebugKind::Dwarf,
                     Err(_) => DebugKind::Unreadable,
                 },

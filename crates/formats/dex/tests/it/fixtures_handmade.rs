@@ -9,6 +9,7 @@
 
 use crate::dump;
 use crate::handmade;
+use turbonop_dex::dexdump;
 
 use std::path::PathBuf;
 
@@ -37,7 +38,7 @@ fn check(name: &str, data: &[u8]) {
         "{name}: the writer no longer writes it as committed (bless it)"
     );
     let theirs = crlf_to_lf(&std::fs::read(dir.join(format!("{name}.txt"))).unwrap());
-    let ours = dump::dump(name, data);
+    let ours = dexdump::render(name, data, &dexdump::Options::ALL).unwrap();
     if let Some(d) = dump::first_difference(&ours, &theirs) {
         panic!("{name} differs from dexdump at {d}");
     }

@@ -80,7 +80,7 @@ fn inherited_and_pure_slots() {
             "Shape::name() const",
         ]
     );
-    assert_eq!(t[0]["slots"][2]["ownCount"], 0);
+    assert_eq!(t[0]["slots"][2]["ownNames"], serde_json::json!([]));
     let shape = tables("xref-x64.exe", "Shape::");
     assert_eq!(slots(&shape[0])[1], "_purecall");
 }
@@ -198,7 +198,7 @@ fn tables_of_rust_trait_objects() {
     // (Each function's name without its parameters, its impl, and its
     // generic arguments: formats, and symbols, differ in those.)
     let method = |s: &Value| {
-        let name = s["names"][0].as_str().unwrap_or("?");
+        let name = s["name"].as_str().unwrap_or("?");
         let mut out = String::new();
         let mut depth = 0;
         for c in name.replace("->", "").chars() {
@@ -288,4 +288,38 @@ fn tables_of_rust_trait_objects() {
             "{image}"
         );
     }
+}
+
+/// A folded function's names are given once, however many slots hold it.
+#[test]
+fn a_folded_functions_names_are_given_once() {
+    let exe = fixture("xref-x64.exe");
+    let exe = exe.to_str().unwrap();
+    let (code, out, err) = hexcavator(&["--json", "-n", "0", exe]);
+    assert_eq!(code, 0, "{err}");
+    let found: Value = serde_json::from_str(&out).unwrap();
+    let functions = found["functions"].as_array().unwrap();
+    let folded = functions
+        .iter()
+        .find(|f| f["names"].as_array().unwrap().len() == 3)
+        .unwrap();
+    let holding: Vec<&Value> = found["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["slots"].as_array().unwrap())
+        .filter(|s| s["target"] == folded["address"])
+        .collect();
+    assert_eq!(holding.len(), 3);
+    for s in holding {
+        assert_eq!(s["nameCount"], 3);
+        assert_eq!(s["ownNames"].as_array().unwrap().len(), 1);
+        assert_eq!(s["name"], s["ownNames"][0]);
+    }
+    // As text: only where a slot leaves it open, or with `--all`.
+    let list = "Functions of several names";
+    let (_, out, _) = hexcavator(&["-n", "0", exe]);
+    assert!(!out.contains(list), "{out}");
+    let (_, out, _) = hexcavator(&["-n", "0", "--all", exe]);
+    assert!(out.contains(list), "{out}");
 }

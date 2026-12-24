@@ -201,7 +201,7 @@ pub(super) fn tables(
                 let (names, own) = at.names(*target, class);
                 (*target, names, own)
             }
-            Word::Import(name) if i >= 2 => (0, vec![name.clone()], 0),
+            Word::Import(name) if i >= 2 => (0, [name.clone()].into(), [].into()),
             _ => {
                 out.extend(current.take());
                 before = [before[1].take(), Some(word)];
@@ -310,7 +310,7 @@ pub(super) fn unnamed(
         let mut here = start;
         while let Some((target, import)) = function(here) {
             let (names, own) = match import {
-                Some(name) => (vec![name], 0),
+                Some(name) => ([name].into(), [].into()),
                 None => at.names(target, &class),
             };
             slots.push(Slot {

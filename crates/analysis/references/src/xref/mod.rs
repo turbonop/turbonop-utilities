@@ -42,7 +42,6 @@ pub use macho::macho;
 pub use pe::pe;
 pub use wasm::wasm;
 
-use turbonop_coff::Machine;
 use turbonop_core::Rva;
 use turbonop_image::ImageView;
 use turbonop_pe_image::ImageFile;

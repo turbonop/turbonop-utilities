@@ -11,6 +11,7 @@ mod completions;
 mod about;
 mod batch;
 mod bytecode;
+mod bytecode_dump;
 mod data;
 mod debugmap;
 mod deps;

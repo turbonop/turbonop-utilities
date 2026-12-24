@@ -116,7 +116,7 @@ impl Found {
                 });
             }
             Rows::Made(rows) => {
-                turbonop_par::sort_by(rows, |a, b| compare(&|c| a[c].clone(), &|c| b[c].clone()))
+                turbonop_par::sort_by(rows, |a, b| compare(&|c| a[c].clone(), &|c| b[c].clone()));
             }
         }
     }

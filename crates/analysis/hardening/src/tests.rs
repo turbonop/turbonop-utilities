@@ -215,8 +215,9 @@ fn pe_load_configuration_and_sections() {
     let flags = |to: u16| said(&changed(at + 78, &to.to_le_bytes()), LOAD_FLAGS);
     assert_eq!(flags(0x800), Some(State::On));
     assert_eq!(flags(0x200), Some(State::Info));
-    // SecurityCookie.
-    assert_eq!(said(&changed(at + 88, &[0; 8]), COOKIES), Some(State::Off));
+    // SecurityCookie: none, though the linker counted objects with /GS.
+    let none = changed(at + 88, &[0; 8]);
+    assert_eq!(said(&none, COOKIES), Some(State::Partial));
     // .data's Characteristics: initialized data, read, write; and shared.
     let section = memchr::memmem::find(&data, b".data\0\0\0").unwrap();
     let shared = changed(section + 36, &0xD000_0040u32.to_le_bytes());

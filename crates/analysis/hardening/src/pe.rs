@@ -342,6 +342,16 @@ fn cookies(of: &Cookies<'_>) -> Check {
         let detail = counted.unwrap_or_default();
         return c(name, state, format!("a security cookie; {detail}{rust}"));
     }
+    if let (Some((_, 1..)), Some(counted)) = (of.counts, &counted) {
+        return c(
+            name,
+            State::Partial,
+            format!(
+                "{counted}, but its load configuration has no security cookie: Windows doesn't \
+                 give it a random one"
+            ),
+        );
+    }
     if of.managed {
         return c(
             name,
@@ -394,6 +404,10 @@ mod tests {
         assert_eq!(counted((40, 40)), State::On);
         assert_eq!(counted((40, 12)), State::Partial);
         assert_eq!(counted((0, 0)), State::On);
+        // Counted, but with no cookie registered.
+        let counted = |counts| state(&|c| (c.by_microsoft, c.counts) = (true, Some(counts)));
+        assert_eq!(counted((40, 40)), State::Partial);
+        assert_eq!(counted((40, 0)), State::Off);
     }
 
     #[test]

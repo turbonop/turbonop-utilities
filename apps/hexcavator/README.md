@@ -98,6 +98,9 @@ its own:
 cargo install --git https://github.com/turbonop/turbonop-utilities cargo-hexcavator
 ```
 
+(Or, from a release, `cargo-hexcavator-<target>`, put on the PATH as
+`cargo-hexcavator`; `cargo binstall --git` with the same address finds it.)
+
 ### Size analysis
 
 ```

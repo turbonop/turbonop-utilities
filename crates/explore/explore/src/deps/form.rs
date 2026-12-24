@@ -155,7 +155,7 @@ pub(super) struct LoadedForm<'g> {
     pub is_system: bool,
     /// How it came to be loaded: `start`, `linked`, `name`, `unknown`.
     #[serde(borrow)]
-    pub loaded_by: Cow<'g, str>,
+    pub loaded_how: Cow<'g, str>,
     #[serde(borrow)]
     pub asked_by: Option<AskedByForm<'g>>,
     /// What was being loaded by name then.
@@ -498,7 +498,7 @@ fn loaded(l: &Library) -> LoadedForm<'_> {
         module: l.module,
         elsewhere: l.elsewhere,
         is_system: l.system,
-        loaded_by: l.how.name().into(),
+        loaded_how: l.how.name().into(),
         asked_by: l.by.as_ref().map(asked_by),
         loaded_during: l.during.as_deref().map(Cow::from),
         unloaded: l.unloaded,

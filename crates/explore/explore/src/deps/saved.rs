@@ -285,7 +285,7 @@ fn ran(r: RunForm<'_>, index: &impl Fn(usize) -> Result<usize, String>) -> Resul
                     module: l.module.map(index).transpose()?,
                     elsewhere: l.elsewhere,
                     system: l.is_system,
-                    how: word(&l.loaded_by, "way to be loaded", How::named)?,
+                    how: word(&l.loaded_how, "way to be loaded", How::named)?,
                     by: l.asked_by.map(by).transpose()?,
                     during: owned(l.loaded_during),
                     unloaded: l.unloaded,

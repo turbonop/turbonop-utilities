@@ -99,7 +99,7 @@ fn beside_what_its_files_say() {
     // Only running it finds what a name made as it runs is of.
     let computed = loaded("computed").unwrap();
     assert!(computed["module"].is_null(), "{computed}");
-    assert_eq!(computed["loadedBy"], "name");
+    assert_eq!(computed["loadedHow"], "name");
     assert_eq!(module(&computed["askedBy"]["module"]), library("plugin"));
     assert_eq!(computed["askedBy"]["certainty"], "certain");
     // Only its files show what it didn't ask for.
@@ -162,7 +162,7 @@ fn beside_what_its_files_say() {
     refused(&|r| r["ended"] = "x".into(), "way that a program ends");
     refused(&|r| r["exitCode"] = Value::Null, "way that a program ends");
     refused(
-        &|r| r["loaded"][0]["loadedBy"] = "x".into(),
+        &|r| r["loaded"][0]["loadedHow"] = "x".into(),
         "way to be loaded",
     );
     refused(

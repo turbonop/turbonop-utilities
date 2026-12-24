@@ -349,8 +349,8 @@
   function renderComparison(body) {
     const c = state.comparison;
     const rows = [
-      ...c.removed.map((m) => ({ what: "Only before", name: m.name, before: m.place, after: "", more: m.loadedBy.join(", ") })),
-      ...c.added.map((m) => ({ what: "Only after", name: m.name, before: "", after: m.place, more: m.loadedBy.join(", ") })),
+      ...c.removed.map((m) => ({ what: "Only before", name: m.name, before: m.place, after: "", more: m.loadedHow.join(", ") })),
+      ...c.added.map((m) => ({ what: "Only after", name: m.name, before: "", after: m.place, more: m.loadedHow.join(", ") })),
       ...c.changed.flatMap((m) => m.differences.map((d) => ({ what: `Another ${d.what}`, name: m.name, before: d.old, after: d.new, more: "" }))),
       ...c.newlyMissing.map((s) => symbolRow("Import newly missing", s)),
       ...c.noLongerMissing.map((s) => symbolRow("Import no longer missing", s)),
@@ -384,7 +384,7 @@
     const g = state.graph;
     const run = g.run;
     const by = (a) => (a ? `${a.name}${a.rva ? `, just before ${a.rva}` : ""}${a.function ? `, in ${a.function}` : ""}${a.certainty === "likely" ? " (likely)" : ""}` : "");
-    const how = (l) => ({ start: "as it started", linked: "with what is linked with it", name: "by name", unknown: l.loadedDuring ? `while ${l.loadedDuring} was being loaded` : "not known" })[l.loadedBy] || l.loadedBy;
+    const how = (l) => ({ start: "as it started", linked: "with what is linked with it", name: "by name", unknown: l.loadedDuring ? `while ${l.loadedDuring} was being loaded` : "not known" })[l.loadedHow] || l.loadedHow;
     const found = (l) => (l.elsewhere ? "Loaded from another place than was found" : l.module !== null ? "Loaded, as was found" : l.isSystem ? "Found only by running it (the system's)" : "Found only by running it");
     const failed = { load: "Not loaded: it failed", lookup: "No such symbol", initializer: "Its initializer failed" };
     const rows = [

@@ -84,7 +84,7 @@ pub(super) fn text(g: &Graph, run: &Run, out: &mut String) {
         let _ = writeln!(
             out,
             "note: more happened than is kept: these are the first {} of it",
-            turbonop_explore::deps::run::MAX_EVENTS
+            crate::out::num(turbonop_explore::deps::run::MAX_EVENTS)
         );
     }
     for n in &run.notes {

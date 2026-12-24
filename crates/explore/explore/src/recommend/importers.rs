@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use turbonop_advice::exports::{self, Imports};
 use turbonop_image::{AnyImage, ImageView};
-use turbonop_mmap::Mmap;
 
 use super::gather::Gathered;
 use crate::{Error, Session};
@@ -86,7 +85,11 @@ impl Files {
                     scope.spawn(move || {
                         part.iter()
                             .filter_map(|p| {
-                                exports::imports_from(&Mmap::open(p).ok()?, exports, name)
+                                exports::imports_from(
+                                    &turbonop_member::open(p).ok()?,
+                                    exports,
+                                    name,
+                                )
                             })
                             .collect::<Vec<_>>()
                     })

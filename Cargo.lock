@@ -379,6 +379,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-listing",
  "turbonop-macho",
+ "turbonop-member",
  "turbonop-metadata",
  "turbonop-mmap",
  "turbonop-pdb",
@@ -997,6 +998,7 @@ dependencies = [
  "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-member",
  "turbonop-mmap",
  "turbonop-msil",
  "turbonop-par",
@@ -1087,6 +1089,7 @@ dependencies = [
  "lzma-rust2",
  "miniz_oxide",
  "ruzstd",
+ "turbonop-android",
  "turbonop-clr",
  "turbonop-codeview",
  "turbonop-coff",
@@ -1132,6 +1135,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-member",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pe-image",
@@ -1168,6 +1172,7 @@ dependencies = [
  "turbonop-isa",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-member",
  "turbonop-mmap",
  "turbonop-mz",
  "turbonop-par",
@@ -1291,6 +1296,7 @@ dependencies = [
  "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-member",
  "turbonop-metadata",
  "turbonop-mmap",
  "turbonop-msil",
@@ -1486,6 +1492,7 @@ dependencies = [
 name = "turbonop-image"
 version = "0.0.7"
 dependencies = [
+ "turbonop-android",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",
@@ -1500,6 +1507,7 @@ dependencies = [
  "turbonop-macho-object",
  "turbonop-pe-image",
  "turbonop-wasm",
+ "turbonop-zip",
 ]
 
 [[package]]
@@ -1764,10 +1772,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-member"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-mmap",
+ "turbonop-zip",
+]
+
+[[package]]
 name = "turbonop-metadata"
 version = "0.0.7"
 dependencies = [
  "serde",
+ "turbonop-android",
  "turbonop-archive",
  "turbonop-clr",
  "turbonop-coff",
@@ -1992,6 +2011,7 @@ dependencies = [
  "turbonop-linkmap",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-member",
  "turbonop-mmap",
  "turbonop-par",
  "turbonop-pdb",

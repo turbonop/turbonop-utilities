@@ -2,19 +2,21 @@
 //! PE image's object files are its PDB's compilands, an ELF image's its
 //! DWARF's compile units; and which formats have none of one, and why.
 
-use turbonop_image::Format;
+use turbonop_image::{BytecodeKind, Format};
 
 use crate::sources::Source;
 
-/// The formats told apart (a COFF object's sources are a PE image's).
-pub const FORMATS: [Format; 7] = [
+/// The formats told apart (a COFF object's sources are a PE image's; the
+/// other archives of bytecode's, a JAR's or an APK's).
+pub const FORMATS: [Format; 8] = [
     Format::Pe,
     Format::Elf,
     Format::MachO,
     Format::Wasm,
-    Format::Dex,
-    Format::Class,
-    Format::Jar,
+    Format::Bytecode(BytecodeKind::Dex),
+    Format::Bytecode(BytecodeKind::Class),
+    Format::Bytecode(BytecodeKind::Jar),
+    Format::Bytecode(BytecodeKind::Apk),
 ];
 
 /// A format, as [`in_format`]'s text calls it.
@@ -24,9 +26,7 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Elf => "ELF",
         Format::MachO => "Mach-O",
         Format::Wasm => "WebAssembly",
-        Format::Dex => "DEX",
-        Format::Class => "Java class",
-        Format::Jar => "JAR",
+        Format::Bytecode(kind) => kind.name(),
     }
 }
 
@@ -37,9 +37,9 @@ pub fn format_name(format: Format) -> &'static str {
 /// Why such a file has none (its bytes are labeled by section then), if it
 /// can't have any.
 pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'static str> {
-    use Format::{Class, Coff, Dex, Elf, Jar, MachO, Pe, Wasm};
+    use Format::{Bytecode, Coff, Elf, MachO, Pe, Wasm};
     Ok(match (source, format) {
-        (_, Dex | Class | Jar) => return in_bytecode(source, format),
+        (_, Bytecode(kind)) => return in_bytecode(source, kind),
 
         (Source::Sections, Pe | Coff) => "sections (.text, .rdata)",
         (Source::Sections, Elf) => "sections (.text, .rodata), if it has section headers",
@@ -129,26 +129,39 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
     })
 }
 
-/// [`in_format`], of a DEX file, a Java class, or a JAR.
-fn in_bytecode(source: Source, format: Format) -> Result<&'static str, &'static str> {
-    Ok(match (source, format) {
-        (Source::Sections, Format::Dex) => "the items of its map (code_item, string_data_item)",
-        (Source::Sections, Format::Class) => "the class file's parts (constant_pool, methods)",
-        (Source::Sections, _) => "its entries, and the central directory that lists them",
+/// [`in_format`], of a file of bytecode.
+fn in_bytecode(source: Source, kind: BytecodeKind) -> Result<&'static str, &'static str> {
+    use BytecodeKind::{Class, Dex, Jar};
+    Ok(match (source, kind) {
+        (Source::Sections, Dex) => "the items of its map (code_item, string_data_item)",
+        (Source::Sections, Class) => "the class file's parts (constant_pool, methods)",
+        (Source::Sections, Jar) => "its entries, and the central directory that lists them",
+        (Source::Sections, _) => {
+            "its files' directories (res/, lib/arm64-v8a/), and what lists and signs them"
+        }
         (Source::Segments, _) => return Err("no segments: its sections"),
         (Source::Groups, _) => return Err("none: a compiler of bytecode records no such groups"),
-        (Source::Symbols, Format::Jar) => {
-            "methods, fields, and the metadata of each; a compressed class's size shared out over \
-             them by their sizes uncompressed, not measured"
+        (Source::Symbols, Dex | Class) => "methods, fields, and the metadata of each",
+        (Source::Symbols, Jar) => {
+            "methods, fields, and the metadata of each, and other files; a compressed class's size \
+             shared out over them by their sizes uncompressed, not measured"
         }
-        (Source::Symbols, _) => "methods, fields, and the metadata of each",
+        (Source::Symbols, _) => {
+            "methods, fields, and the metadata of each, and other files; a compressed DEX file's, \
+             class's, or archive's size shared out over them by their sizes uncompressed, not \
+             measured"
+        }
         (Source::RawSymbols | Source::FullSymbols, _) => "the same as symbols",
-        (Source::CompileUnits | Source::ArMembers, _) => "classes",
+        (Source::CompileUnits | Source::ArMembers, Dex | Class) => "classes",
+        (Source::CompileUnits | Source::ArMembers, _) => "classes, and other files",
         (Source::Libraries | Source::Crates, _) => "its classes' packages",
         (Source::CrateOrigins, _) => return Err("none: it has no Rust"),
         (Source::InputFiles, _) => "the file's name: which of several it is",
-        (Source::Archs, Format::Dex) => "the virtual machine its code is for: Dalvik's",
-        (Source::Archs, _) => "the virtual machine its code is for: Java's",
+        (Source::Archs, Dex) => "the virtual machine its code is for: Dalvik's",
+        (Source::Archs, Class) => "the virtual machine its code is for: Java's",
+        (Source::Archs, _) => {
+            "each native library's; for the rest, the virtual machine its code is for"
+        }
         (Source::Inlines, _) => "file:line of each span of bytecode, from its line tables",
         (Source::SourceFiles, _) => "the file each method's bytecode is from, as its class says",
     })

@@ -63,7 +63,10 @@ fn the_platform_s_resources() {
         count += 1;
     }
     let more = ours.lines().filter(|l| !is_heading(l)).count() - count;
-    assert!(count > 100_000 && more < count / 100, "{count}, {more} more");
+    assert!(
+        count > 100_000 && more < count / 100,
+        "{count}, {more} more"
+    );
     let files = archive.entries().iter().map(|e| e.name());
     let xml = files.filter(|n| n.starts_with("res/") && n.ends_with(".xml"));
     for name in xml.step_by(1500) {

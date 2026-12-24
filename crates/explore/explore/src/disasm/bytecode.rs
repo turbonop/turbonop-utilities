@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 
 use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::bytecode_backend::{self, BytecodeInfo, Control, Instruction, Method};
-use turbonop_image::BytecodeKind;
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_isa_code::{Flow, InstructionFlow};
 use turbonop_listing::disasm::{Labels, Line, Listing};
@@ -50,7 +49,14 @@ pub(super) fn disassembly(
         });
     };
     let listing = listing(&body, name.clone(), body.start);
-    let is_moved = info.is_apportioned();
+    // (Its class file's or DEX file's, if that is in an archive.)
+    let of = if info.is_of_dex(method) {
+        "DEX file"
+    } else {
+        "class file"
+    };
+    let moved = (body.start != method.code)
+        .then(|| format!("addresses are in its {of}, not in the archive that holds it"));
     let mut variables = None;
     let mut places = None;
     if sources {
@@ -65,11 +71,12 @@ pub(super) fn disassembly(
         }
         variables = Some(all);
     }
-    let text = (labels != Labels::Blocks).then(|| text(info, &body, &name, places.as_ref()));
+    let text = (labels != Labels::Blocks)
+        .then(|| text(info.is_of_dex(method), &body, &name, places.as_ref()));
     Ok(Disassembly {
         isa,
         body: Body::Code(Box::new(Code {
-            heading: heading(&body, &listing, is_moved),
+            heading: heading(&body, &listing, moved),
             address: body.start,
             size: body.bytes.len(),
             sources: places,
@@ -92,7 +99,7 @@ pub(crate) fn unplaced(debug: &DebugInfo<'_>, name: &str) -> Result<String, Stri
     }
     let mut body = info.body(method).ok_or(UNREAD)?;
     for i in &mut body.instructions {
-        i.text = info.unnumbered(&i.text).to_string();
+        i.text = info.unnumbered(method, &i.text).to_string();
     }
     Ok(turbonop_listing::disasm::text(&listing(&body, name, 0)))
 }
@@ -198,11 +205,9 @@ fn listing(body: &bytecode_backend::Body, name: String, address: u64) -> Listing
 }
 
 /// What there is to say of `body` besides its instructions.
-fn heading(body: &bytecode_backend::Body, listing: &Listing, is_moved: bool) -> Vec<String> {
+fn heading(body: &bytecode_backend::Body, listing: &Listing, moved: Option<String>) -> Vec<String> {
     let mut out = vec![body.frame.clone()];
-    if is_moved {
-        out.push("addresses are in its class file, which the JAR holds compressed".into());
-    }
+    out.extend(moved);
     let at = |offset: u32| body.start.saturating_add(u64::from(offset));
     for h in &body.handlers {
         let handler = at(h.handler);
@@ -257,12 +262,11 @@ fn places_of(
 /// `body` as text: each instruction's offset as its format's own tools write
 /// them (Android's in 16-bit units, in hexadecimal; Java's in bytes).
 fn text(
-    info: &BytecodeInfo<'_>,
+    is_dex: bool,
     body: &bytecode_backend::Body,
     name: &str,
     sources: Option<&Sources>,
 ) -> String {
-    let is_dex = info.kind() == BytecodeKind::Dex;
     let label = |offset: u32| match is_dex {
         true => format!("{:04x}", offset / 2),
         false => offset.to_string(),

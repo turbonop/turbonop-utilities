@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
 use turbonop_binary_diff::{Options, Report, compare};
-use turbonop_mmap::Mmap;
 
 use crate::{Error, Session};
 
@@ -134,6 +133,6 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 ///
 /// One that can't be read.
 pub fn same_bytes(old: &Path, new: &Path) -> Result<bool, Error> {
-    let read = |path: &Path| Mmap::open(path).map_err(turbonop_program::Error::io(path));
+    let read = |path: &Path| turbonop_member::open(path).map_err(turbonop_program::Error::io(path));
     Ok(*read(old)? == *read(new)?)
 }

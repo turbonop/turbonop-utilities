@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use turbonop_image::{AnyImage, FileType, Format, ImageView as _};
-use turbonop_mmap::Mmap;
 use turbonop_program::maps::{Files, model_of_map};
 use turbonop_program_model::libraries::{self, Known};
 use turbonop_program_model::{Model, NO_GROUP, Piece, Size};
@@ -158,7 +157,7 @@ fn with_model<T>(
 ) -> Result<T, Error> {
     session.check()?;
     let path = files.image;
-    let data = Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
+    let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
     let linked = (!turbonop_size::objects::is_input(&data))
         .then(|| AnyImage::parse_with(&data, session.slice()).ok())
         .flatten()

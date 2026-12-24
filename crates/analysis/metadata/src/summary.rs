@@ -46,7 +46,7 @@ fn of_its_format(data: &[u8]) -> Vec<String> {
     } else if let Some(o) = turbonop_coff_object::ObjectFile::detect(data) {
         coff_details(&o)
     } else if let Ok(a) = turbonop_zip::Archive::parse(data) {
-        zip_details(a)
+        crate::package::details(data, a)
     } else {
         legacy_details(data)
     }
@@ -462,85 +462,6 @@ fn class_details(data: &[u8]) -> Vec<String> {
     let bad = cf.malformed_attributes().len();
     if bad > 0 {
         out.push(format!("{bad} attributes unreadable"));
-    }
-    out
-}
-
-/// Of a ZIP archive, and for a JAR: its
-/// manifest's main class, classes and packages, versions, signatures.
-fn zip_details(a: turbonop_zip::Archive<'_>) -> Vec<String> {
-    let mut out = Vec::new();
-    let total: u64 = a.entries().iter().map(|e| e.uncompressed_size).sum();
-    out.push(format!(
-        "{}, {} bytes uncompressed{}",
-        count(a.len(), "entry", "entries"),
-        num(total),
-        if a.base() > 0 {
-            format!(", after {} bytes of other data", num(a.base()))
-        } else {
-            String::new()
-        }
-    ));
-    let jar = turbonop_java::Jar::from_archive(a);
-    if let Some(e) = jar.manifest_error() {
-        out.push(format!("manifest unreadable: {e}"));
-    }
-    if let Some(m) = jar.manifest() {
-        if let Some(c) = m.main_class() {
-            out.push(format!("Main-Class: {c}"));
-        }
-        if let Some(c) = m.created_by() {
-            out.push(format!("Created-By: {c}"));
-        }
-    }
-    let classes = jar.read_classes();
-    if !classes.is_empty() {
-        let packages = jar.package_sizes().len();
-        let majors: Vec<u16> = classes
-            .iter()
-            .filter_map(|(_, s)| s.as_ref().ok().map(|s| s.major_version))
-            .collect();
-        let unreadable = classes.len() - majors.len();
-        let range = match (majors.iter().min(), majors.iter().max()) {
-            (Some(lo), Some(hi)) => {
-                let name = |m: u16| {
-                    turbonop_java::java_version_name(m)
-                        .map_or_else(|| format!("version {m}"), |v| format!("Java {v}"))
-                };
-                if lo == hi {
-                    format!(", class version {lo} ({})", name(*lo))
-                } else {
-                    format!(
-                        ", class versions {lo} to {hi} ({} to {})",
-                        name(*lo),
-                        name(*hi)
-                    )
-                }
-            }
-            _ => String::new(),
-        };
-        out.push(format!(
-            "{} classes in {packages} packages{range}",
-            classes.len()
-        ));
-        if unreadable > 0 {
-            out.push(format!("{unreadable} classes unreadable"));
-        }
-        if let Some((_, Ok(_))) = classes
-            .iter()
-            .find(|(c, _)| c.class_name == "module-info" && c.release.is_none())
-        {
-            out.push("modular JAR (module-info.class)".into());
-        }
-    }
-    if jar.is_multi_release() {
-        let r: Vec<String> = jar.releases().iter().map(ToString::to_string).collect();
-        out.push(format!("multi-release: versions {}", r.join(", ")));
-    }
-    let sigs = jar.signature_files();
-    if !sigs.is_empty() {
-        let names: Vec<&str> = sigs.iter().map(|s| s.path.as_str()).collect();
-        out.push(format!("signed: {}", names.join(", ")));
     }
     out
 }

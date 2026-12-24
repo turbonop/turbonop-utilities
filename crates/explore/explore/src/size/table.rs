@@ -1,12 +1,13 @@
 //! The sizes of each distinct set of labels, for a viewer to group.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use regex::Regex;
 use serde::{Serialize, Serializer};
 use turbonop_mmap::Mmap;
 use turbonop_program::maps::Files;
+use turbonop_size::rust_builds;
 use turbonop_size::sources::Source;
 
 use super::{DataSource, Images, Noted, Reader, customized};
@@ -146,7 +147,7 @@ pub fn table(
         (new, old)
     });
     let Build {
-        rows: new,
+        rows: mut new,
         filtered,
         mut notes,
     } = new?;
@@ -178,11 +179,12 @@ pub fn table(
             }
         }
         Some(Build {
-            rows: old,
+            rows: mut old,
             notes: more,
             ..
         }) => {
             notes.extend(more);
+            pair_rust_builds(&mut old, &mut new);
             let mut before = summed(&old);
             let mut now = summed(&new);
             // Every set of labels, once: the new build's, then what only
@@ -207,6 +209,34 @@ pub fn table(
         answer: table,
         notes,
     })
+}
+
+/// Has a Rust program's objects and libraries, whose names carry a build's
+/// hash, compared by crate, as [`super::report`] has them.
+fn pair_rust_builds(old: &mut Rows, new: &mut Rows) {
+    let width = old.first().map_or(0, |(labels, ..)| labels.len());
+    for column in 0..width {
+        let names = |rows: &Rows| -> HashSet<String> {
+            let hashed = |name: &&String| rust_builds::in_any_build(name).is_some();
+            let names = rows.iter().filter_map(|(labels, ..)| labels.get(column));
+            names.filter(hashed).cloned().collect()
+        };
+        let (before, after) = (names(old), names(new));
+        let pairs = rust_builds::paired(
+            before.iter().map(String::as_str),
+            after.iter().map(String::as_str),
+        );
+        if pairs.is_empty() {
+            continue;
+        }
+        for (labels, ..) in old.iter_mut().chain(new.iter_mut()) {
+            if let Some(label) = labels.get_mut(column)
+                && let Some(any) = pairs.get(label.as_str())
+            {
+                label.clone_from(any);
+            }
+        }
+    }
 }
 
 /// The sizes of each set of labels.
@@ -301,5 +331,27 @@ impl Serialize for Table {
             }),
         }
         .serialize(serializer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Rust crate's objects of two builds are one in the table too.
+    #[test]
+    fn a_crates_objects_are_compared_together() {
+        let row = |object: &str| (vec![".text".to_string(), object.to_string()], 1, 1);
+        let mut old = vec![
+            row("shop-a4e97fb23164d66b.shop.36c822adaf339e28-cgu.0.rcgu.o"),
+            row("shop-a4e97fb23164d66b.shop.36c822adaf339e28-cgu.1.rcgu.o"),
+            row("a.obj"),
+        ];
+        let new_name = "shop-b432f2583442b491.20wcsc6tfn85jvzdfanlh6ybu.1hp8xkl.rcgu.o";
+        let mut new = vec![row(new_name), row("b.obj")];
+        pair_rust_builds(&mut old, &mut new);
+        let any = "shop-*.rcgu.o";
+        assert_eq!(old, [row(any), row(any), row("a.obj")]);
+        assert_eq!(new, [row(any), row("b.obj")]);
     }
 }

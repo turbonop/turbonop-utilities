@@ -122,9 +122,13 @@ pub fn report(session: &Session, request: &ReportRequest<'_>) -> Result<Noted<Re
         }
         Ok(rollup)
     };
-    let now = rollup(&images.image, images.more)?;
+    let mut now = rollup(&images.image, images.more)?;
     let base = match &images.base {
-        Some(base) => Some(rollup(base, images.more_bases)?),
+        Some(base) => {
+            let mut old = rollup(base, images.more_bases)?;
+            now.pair_rust_builds(&mut old);
+            Some(old)
+        }
         None => None,
     };
     let names: Vec<&str> = request.sources.iter().map(|s| s.name.as_str()).collect();

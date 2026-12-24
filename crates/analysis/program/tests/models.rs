@@ -174,7 +174,11 @@ fn records(path: &Path, name: &str) -> Vec<Record> {
     };
     let is_pe = image.pe().is_some() && image.kind() != turbonop_image::FileType::Object;
     let mut out = Vec::new();
-    let slice = Default::default();
+    // (Of a universal file, the same image on every host.)
+    let mut slice = turbonop_macho::SliceChoice::named("x86_64").unwrap();
+    if AnyImage::parse_with(&data, slice).is_err() {
+        slice = turbonop_macho::SliceChoice::Host;
+    }
     if is_pe && turbonop_program_model::clr::is_managed(&data) {
         if let Ok((model, symbols)) = turbonop_program_model::clr::model(&image) {
             let mut r = Record::of(name);

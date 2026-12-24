@@ -328,8 +328,6 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 - `symbols` and `diff` don't read static libraries (they say so); `dump` has
   no JSON.
 - An archive found beside an image isn't matched with its objects.
-- In code, a reference to bytes nothing names, less than 16 before a
-  function, counts as that function's.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.

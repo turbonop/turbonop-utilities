@@ -78,7 +78,8 @@ fn index(i: usize) -> u32 {
     u32::try_from(i).unwrap_or(u32::MAX)
 }
 
-/// How far before a node an address in no node may be and still mean it.
+/// How far before a node of data an address in no node may be and still mean
+/// it.
 pub const NEAR: u64 = 16;
 
 /// Builds a [`Graph`] from nodes, then edges given by address.
@@ -342,13 +343,14 @@ impl Builder {
         })
     }
 
-    /// The node starting at most [`NEAR`] bytes after `address`: the one
-    /// code means by an address just before it (compilers fold a constant
-    /// offset into an address, `table - 1` for a table indexed from 1).
+    /// The data starting at most [`NEAR`] bytes after `address`: what code
+    /// means by an address just before it (compilers fold a constant offset
+    /// into an address, `table - 1` for a table indexed from 1). Never a
+    /// function: one is called at its start.
     fn node_just_after(&self, address: u64) -> Option<u32> {
         let i = self.nodes.partition_point(|n| n.start <= address);
         let n = self.nodes.get(i)?;
-        (n.start - address <= NEAR).then_some(index(i))
+        (!n.code && n.start - address <= NEAR).then_some(index(i))
     }
 
     /// Adds an edge from node `from` to node `to`. An edge from a node to
@@ -376,8 +378,8 @@ impl Builder {
     /// as code), or, on 64-bit PowerPC, to a function's local entry point
     /// (ELFv2's: 4, 8, 16, 32, or 64 bytes in, past where its global entry
     /// computes its TOC pointer); an address counts anywhere in a node, or in no node but
-    /// just before one (see [`NEAR`]), and a computed one ([`Via::AddressOf`])
-    /// just before a node counts for it too, even inside another (`table - 1`
+    /// just before data (see [`NEAR`]), and a computed one ([`Via::AddressOf`])
+    /// just before data counts for it too, even inside another (`table - 1`
     /// where tables are packed back to back).
     pub fn code(&mut self, node: u32, arch: Arch, code: &[u8]) {
         self.code_with(node, arch, code, &|_| None);

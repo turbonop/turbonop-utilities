@@ -197,7 +197,10 @@ fn addresses(program: &Program<'_>, x: &Xref, s: &Symbol) -> Vec<(u64, u64)> {
         } else {
             0
         },
-        &turbonop_xref::Memory::NONE,
+        &turbonop_xref::Memory {
+            got: &|slot| x.graph.through(slot),
+            literal: &|_| None,
+        },
         &mut refs,
         &mut parts,
     );

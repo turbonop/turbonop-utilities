@@ -86,6 +86,10 @@ pub(crate) struct Code<'a, N> {
     pub refs: &'a [CodeRef],
     pub parts: &'a [turbonop_xref::Part],
     pub absolute: &'a [(u64, u64)],
+    /// What the words among the code (32-bit ARM's jump tables') are more
+    /// than addresses here, if they are one's; and whether they're
+    /// big-endian.
+    pub words: (u64, bool),
     pub resolve: &'a N,
 }
 
@@ -99,6 +103,7 @@ impl<N: Resolve> Visit for Code<'_, N> {
             refs,
             parts,
             absolute,
+            words: (bias, big),
             resolve,
         } = self;
         let end = start.saturating_add(code.len() as u64);
@@ -139,8 +144,21 @@ impl<N: Resolve> Visit for Code<'_, N> {
                 let size = size.clamp(1, code.len() - at);
                 h.write_u8(0xFE);
                 for (k, w) in code[at..at + size].chunks(4).enumerate() {
+                    // (A jump table's word, a place in the function.)
+                    let within = w.first_chunk::<4>().and_then(|&w| {
+                        let w = if big {
+                            u32::from_be_bytes(w)
+                        } else {
+                            u32::from_le_bytes(w)
+                        };
+                        let offset = u64::from(w).checked_sub(bias)?.checked_sub(start)?;
+                        (offset < code.len() as u64).then_some(offset)
+                    });
                     if words.contains(&(pc + 4 * k as u64)) {
                         h.write_u8(0xFD);
+                    } else if let Some(offset) = within {
+                        h.write_u8(0xFC);
+                        h.write_u64(offset);
                     } else {
                         h.write(w);
                     }

@@ -31,6 +31,9 @@ pub struct AddressNames {
     base: u64,
     /// (rva, size, name), by address.
     symbols: Vec<(u64, u64, String)>,
+    /// The functions among them whose pointers' low bit is set, if any are
+    /// (32-bit ARM's T32 code): their addresses.
+    t32: Vec<u64>,
 }
 
 impl AddressNames {
@@ -45,7 +48,27 @@ impl AddressNames {
         Self {
             base,
             symbols: list,
+            t32: Vec::new(),
         }
+    }
+
+    /// In `image`: 32-bit ARM's pointers to functions of T32 code have their
+    /// low bit set, and are to the functions.
+    #[must_use]
+    pub fn of_image(mut self, image: &turbonop_image::AnyImage<'_>) -> Self {
+        if image.arch() == turbonop_core::Arch::Arm {
+            let t32 = turbonop_image::ThumbCode::of(image);
+            let sections = image.sections();
+            let code = |at: u64| {
+                sections.iter().any(|s| {
+                    s.flags.contains(turbonop_image::SectionFlags::EXECUTE)
+                        && at.checked_sub(s.address).is_some_and(|o| o < s.vm_size)
+                })
+            };
+            let starts = self.symbols.iter().map(|s| s.0);
+            self.t32 = starts.filter(|&at| t32.at(at) && code(at)).collect();
+        }
+        self
     }
 
     /// The symbol a pointer's value `va` (a virtual address) is in, and
@@ -59,7 +82,7 @@ impl AddressNames {
             .checked_sub(1)?;
         let (at, size, name) = &self.symbols[i];
         let off = rva - at;
-        if off == 0 {
+        if off == 0 || off == 1 && self.t32.binary_search(at).is_ok() {
             Some(name.clone())
         } else if off < (*size).max(1) {
             Some(format!("{name}+{off:#x}"))
@@ -207,10 +230,7 @@ impl Program<'_> {
     ///
     /// If the debug information is damaged.
     pub fn address_names(&self) -> Result<AddressNames, crate::Error> {
-        Ok(AddressNames::new(
-            self.image.pointer_base(),
-            self.symbols()?,
-        ))
+        Ok(AddressNames::new(self.image.pointer_base(), self.symbols()?).of_image(&self.image))
     }
 
     /// The datum named `name` (see [`turbonop_program_model::lookup`]), its first
@@ -312,10 +332,11 @@ impl Program<'_> {
             // (A .NET method's has no form a value could be read by.)
             .filter(|_| !(target.is_code() && self.debug.clr().is_some()));
         // The slots the loader writes addresses into.
-        let names = AddressNames::new(base, syms);
+        let names = AddressNames::new(base, syms).of_image(&self.image);
         let imports = self.import_names();
         let mut pointers = Vec::new();
         let slots = self.image.pointer_slots();
+        let big = self.image.endian() == turbonop_core::Endian::Big;
         let first = slots.partition_point(|p| p.address < rva);
         for slot in &slots[first..] {
             let (at, w) = (slot.address, u64::from(slot.width));
@@ -330,10 +351,11 @@ impl Program<'_> {
                 usize::try_from(off).unwrap_or(0),
                 usize::try_from(off + w).unwrap_or(0),
             );
-            let held = bytes[from..to]
-                .iter()
-                .rev()
-                .fold(0u64, |v, &x| (v << 8) | u64::from(x));
+            let fold = |v: u64, x: &u8| (v << 8) | u64::from(*x);
+            let held = match big {
+                true => bytes[from..to].iter().fold(0u64, fold),
+                false => bytes[from..to].iter().rev().fold(0u64, fold),
+            };
             let import = imports.binary_search_by_key(&at, |i| i.0).ok();
             let (target, name) = match (slot.target, import) {
                 (Some(t), _) => {
@@ -356,8 +378,12 @@ impl Program<'_> {
                 likely: false,
             });
         }
-        if slots.is_empty() && !target.is_code() {
-            pointers = self.likely_pointers(rva, &bytes, &names)?;
+        if self.image.holds_pointers_in_place(&slots) && !target.is_code() {
+            let likely = self.likely_pointers(rva, &bytes, &names)?;
+            // (The slots are in order.)
+            let said: Vec<u64> = pointers.iter().map(|p| p.offset).collect();
+            let rest = likely.into_iter();
+            pointers.extend(rest.filter(|p| said.binary_search(&p.offset).is_err()));
         }
         pointers.sort_by_key(|p| p.offset);
         let value = ti.map(|ty| {

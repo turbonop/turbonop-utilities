@@ -591,6 +591,7 @@ impl Builder {
             out,
             inn,
             forwards: self.forwards,
+            through: self.through,
         }
     }
 
@@ -728,9 +729,17 @@ pub struct Graph {
     inn: Csr,
     /// See [`Builder::forward`].
     forwards: Forwards,
+    /// See [`Builder::through`].
+    through: std::collections::BTreeMap<u64, u64>,
 }
 
 impl Graph {
+    /// What the GOT's entry at `slot` points to, if there is one there (see
+    /// [`Builder::through`]).
+    pub fn through(&self, slot: u64) -> Option<u64> {
+        self.through.get(&slot).copied()
+    }
+
     /// The nodes, by index.
     pub fn nodes(&self) -> &[Node] {
         &self.nodes

@@ -106,7 +106,9 @@ pub fn data(bytes: &[u8], size: u64, pointers: &[(u64, u32, Option<u32>)]) -> It
 /// absolute addresses 32-bit ARM's code builds are more than its image's
 /// ([`turbonop_xref::scan_absolute`]'s), and `absolute` the addresses its
 /// instructions hold that relocations name (32-bit x86: each one's slot
-/// and the address there), sorted by slot.
+/// and the address there), sorted by slot. `memory`: what the image's GOT
+/// entries hold (see [`turbonop_xref::scan_with`]): code that loads one uses
+/// what it points to.
 #[allow(clippy::too_many_arguments)]
 pub fn code(
     arch: Arch,
@@ -116,6 +118,7 @@ pub fn code(
     image_base: Option<u64>,
     bias: u64,
     absolute: &[(u64, u64)],
+    memory: &turbonop_xref::Memory<'_>,
     resolve: &impl Resolve,
 ) -> Item {
     // (Every instruction set with every capability: once, over its traits;
@@ -129,7 +132,7 @@ pub fn code(
             start,
             image_base,
             if arch == Arch::Arm { bias } else { 0 },
-            &turbonop_xref::Memory::NONE,
+            memory,
             &mut refs,
             &mut parts,
         );
@@ -139,6 +142,8 @@ pub fn code(
             refs: &refs,
             parts: &parts,
             absolute,
+            // (Read as the instructions are: see `little_endian`.)
+            words: (bias, mode.big && !mode.arm_big_code),
             resolve,
         }) {
             return item;

@@ -151,7 +151,9 @@ impl Memory<'_> {
 /// literals hold (`memory`): code that loads a GOT entry has its value,
 /// an address (as PIC code loads its data's addresses, and MIPS's its
 /// data's 64 KiB pages'); one that loads a literal, its value (32-bit
-/// PowerPC's PIC code its GOT's offset).
+/// PowerPC's PIC code its GOT's offset). How far the code was read: to its
+/// end, or to the first that doesn't decode (`address`, if nothing reads
+/// `arch`'s).
 #[allow(clippy::too_many_arguments)]
 pub fn scan_with(
     arch: Arch,
@@ -162,10 +164,11 @@ pub fn scan_with(
     bias: u64,
     memory: &Memory<'_>,
     out: &mut Vec<CodeRef>,
-) {
+) -> u64 {
     crate::generic::scan(
         arch, mode, code, address, image_base, bias, memory, out, None,
-    );
+    )
+    .unwrap_or(address)
 }
 
 /// One instruction whose bits hold (part of) an address a reference is to
@@ -212,4 +215,5 @@ pub fn scan_parts(
         out,
         Some(parts),
     )
+    .is_some()
 }

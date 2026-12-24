@@ -355,6 +355,10 @@ fn items(
                 image_base,
                 image.pointer_base(),
                 &absolute,
+                &turbonop_xref::Memory {
+                    got: &|slot| graph.through(slot),
+                    literal: &|_| None,
+                },
                 &resolve,
             ))
         } else {

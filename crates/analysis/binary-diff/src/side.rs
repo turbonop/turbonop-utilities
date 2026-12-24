@@ -424,6 +424,13 @@ impl<'p, 'd> Side<'p, 'd> {
         self.slots.get(i..j).unwrap_or(&[])
     }
 
+    /// The address the linker's table of addresses (see [`Span::addresses`])
+    /// has at `slot`, if it is one's.
+    pub fn got_entry(&self, slot: u64) -> Option<u64> {
+        self.section_at(slot).filter(|s| s.addresses)?;
+        self.slots_in(slot, 1).first()?.target
+    }
+
     /// What the loader writes into `slot`: the place it is the address of.
     pub fn slot_place(&self, slot: &PointerSlot) -> Place {
         if let Some(n) = self.imports.get(&slot.address) {

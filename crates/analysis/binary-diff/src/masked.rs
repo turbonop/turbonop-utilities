@@ -90,6 +90,10 @@ fn read(s: &Side<'_, '_>, wasm: Option<&Wasm<'_>>, at: u64, code: &[u8]) -> (Ite
         base,
         s.code_bias(),
         &absolute,
+        &turbonop_xref::Memory {
+            got: &|slot| s.got_entry(slot),
+            literal: &|_| None,
+        },
         &referred,
     );
     (item, referred.0.into_inner())

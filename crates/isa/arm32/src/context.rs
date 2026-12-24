@@ -22,7 +22,9 @@ use crate::{Condition, EncodedInstruction, InstructionSet, effects_of, opcode_of
 /// load, and the jump tables after TBB and TBH, and those of A32's code
 /// that jumps by a table's word (`adr r2, table; ldr r0, [r2, r0, lsl #2];
 /// add pc, r2, r0`), as far as they are told by their targets: a table
-/// ends where the first of the code it leads to begins.
+/// ends where the first of the code it leads to begins. (Tables' numbers are
+/// in the data's byte order, which the code's doesn't say (BE8): the one in
+/// which the first leads into the code.)
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     /// Sorted by address.
@@ -174,6 +176,17 @@ impl Reader<'_> {
         Some(u32::from_le_bytes(*b))
     }
 
+    /// [`halfword`](Self::halfword), of data, big-endian if `big`.
+    fn data_halfword(&self, at: usize, big: bool) -> Option<u16> {
+        self.halfword(at)
+            .map(|h| if big { h.swap_bytes() } else { h })
+    }
+
+    /// [`word`](Self::word), of data, big-endian if `big`.
+    fn data_word(&self, at: usize, big: bool) -> Option<u32> {
+        self.word(at).map(|w| if big { w.swap_bytes() } else { w })
+    }
+
     /// The instruction at `at`, and its length, whether or not it decodes.
     fn instruction(
         &self,
@@ -294,7 +307,18 @@ impl Reader<'_> {
     /// The table of a TBB's or TBH's (at `from`) distances, at `at`:
     /// where it ends.
     fn branch_table(&mut self, from: usize, at: usize, halfwords: bool) -> usize {
-        let size = if halfwords { 2 } else { 1 };
+        if !halfwords {
+            return self.branch_table_in(from, at, 1, false);
+        }
+        match self.branch_table_in(from, at, 2, false) {
+            end if end > at => end,
+            _ => self.branch_table_in(from, at, 2, true),
+        }
+    }
+
+    /// [`branch_table`](Self::branch_table), its distances of `size` bytes,
+    /// big-endian if `big`.
+    fn branch_table_in(&mut self, from: usize, at: usize, size: usize, big: bool) -> usize {
         let jump = self.address.wrapping_add(from as u64);
         let mut first = self.code.len();
         let mut entry = at;
@@ -302,8 +326,8 @@ impl Reader<'_> {
             if entry + size > first {
                 break;
             }
-            let distance = if halfwords {
-                self.halfword(entry).map(usize::from)
+            let distance = if size == 2 {
+                self.data_halfword(entry, big).map(usize::from)
             } else {
                 self.code.get(entry).copied().map(usize::from)
             };
@@ -330,6 +354,14 @@ impl Reader<'_> {
     /// The table of words at `at`, each a distance from its start (or an
     /// address), that A32's jump at `from` goes by: where it ends.
     fn word_table(&mut self, from: usize, at: usize) -> usize {
+        match self.word_table_in(from, at, false) {
+            end if end > at => end,
+            _ => self.word_table_in(from, at, true),
+        }
+    }
+
+    /// [`word_table`](Self::word_table), its words big-endian if `big`.
+    fn word_table_in(&mut self, from: usize, at: usize, big: bool) -> usize {
         let jump = self.address.wrapping_add(from as u64);
         let mut first = self.code.len();
         let mut entry = at;
@@ -337,7 +369,9 @@ impl Reader<'_> {
             if entry + 4 > first {
                 break;
             }
-            let Some(w) = self.word(entry) else { break };
+            let Some(w) = self.data_word(entry, big) else {
+                break;
+            };
             let inside = |to: usize| {
                 (to > entry && to < self.code.len() && to.is_multiple_of(4)).then_some(to)
             };

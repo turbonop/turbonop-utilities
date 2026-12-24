@@ -855,7 +855,8 @@ fn unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref) -> Option<Unknown> {
 /// symbols' nodes (with unlabeled data where pointers are), their code's
 /// references, and the pointers the image's slots hold. The builder, the
 /// nodes' names, and the slots. `in_place`: of an image whose linker
-/// resolved every address in place (one with no slots), what address a word
+/// resolved its own addresses in place (see
+/// [`turbonop_image::AnyImage::holds_pointers_in_place`]), what address a word
 /// of its data is ([`data_words`]).
 fn common(
     image: &turbonop_image::AnyImage<'_>,
@@ -874,7 +875,15 @@ fn common(
     let slots = image.pointer_slots();
     let width = u64::from(arch.pointer_size().unwrap_or(8));
     let words = match in_place {
-        Some(target) if slots.is_empty() => data_words(image, &model.sections, width, target),
+        Some(target) if image.holds_pointers_in_place(&slots) => {
+            let target = |v: u64| {
+                let to = target(v)?;
+                // (T32 code's address, its low bit set.)
+                let thumb = arch == Arch::Arm && to & 1 == 1 && executable(to);
+                Some(to - u64::from(thumb))
+            };
+            data_words(image, &model.sections, width, target)
+        }
         _ => Vec::new(),
     };
     let filled = slots.iter().map(|s| s.address);

@@ -373,7 +373,7 @@ fn random_code() {
 }
 
 /// PowerPC (64-bit, ELFv2): the TOC pointer computed from r12 at the
-/// global entry, then TOC-relative loads and stores (`addis` and a
+/// global entry (the TOC pointer: no reference), then TOC-relative loads and stores (`addis` and a
 /// displacement); calls to a function's local entry, and to another.
 #[test]
 fn powerpc_toc_relative() {
@@ -415,7 +415,6 @@ fn powerpc_toc_relative() {
     assert_eq!(
         got,
         [
-            (0x1001_0344, 0x1002_83a8, Via::AddressOf),
             (0x1001_0358, 0x1003_03b0, Via::Address),
             (0x1001_035c, 0x1001_0278, Via::Call),
             (0x1001_0364, 0x1003_03b8, Via::Address),

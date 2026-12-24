@@ -293,6 +293,17 @@ impl<'data> AnyImage<'data> {
             }
     }
 
+    /// Whether the image's data holds pointers that `slots` (its own:
+    /// [`ImageView::pointer_slots`]) doesn't say: one linked at its address,
+    /// whose linker resolved them in place. (Of an ELF program that is, the
+    /// loader still fills in what other modules define.)
+    pub fn holds_pointers_in_place(&self, slots: &[PointerSlot]) -> bool {
+        slots.is_empty()
+            || self
+                .elf()
+                .is_some_and(|e| e.header().kind == turbonop_elf::FileType::Executable)
+    }
+
     /// Whether 32-bit ARM code that no symbol says the encoding of is taken
     /// to be Thumb's (T32), not A32: Windows's always is; an ELF image's is
     /// if its entry point is, or, with none (a library), if most of the

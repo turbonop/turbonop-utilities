@@ -117,6 +117,7 @@ fn x86_64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     let b = code(
@@ -127,6 +128,7 @@ fn x86_64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_eq!(a, b);
@@ -140,6 +142,7 @@ fn x86_64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_eq!(c.local, a.local);
@@ -148,7 +151,18 @@ fn x86_64_code_is_position_independent() {
     let mut d = make(0x2000, 0x5000, 0x6000);
     d[7] = 0x0D; // lea rcx
     assert_ne!(
-        code(Arch::X64, Mode::default(), &d, 0x2000, None, 0, &[], &nodes).local,
+        code(
+            Arch::X64,
+            Mode::default(),
+            &d,
+            0x2000,
+            None,
+            0,
+            &[],
+            &turbonop_xref::Memory::NONE,
+            &nodes
+        )
+        .local,
         a.local
     );
     // A different immediate (not an address): a different hash.
@@ -161,6 +175,7 @@ fn x86_64_code_is_position_independent() {
             None,
             0,
             &[],
+            &turbonop_xref::Memory::NONE,
             &nodes,
         )
         .local
@@ -175,6 +190,7 @@ fn x86_64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_ne!(e.local, a.local);
@@ -205,6 +221,7 @@ fn x86_absolute_addresses() {
         None,
         0,
         &[(0x40_1001, 0x40_3000)],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     let b = code(
@@ -215,6 +232,7 @@ fn x86_absolute_addresses() {
         None,
         0,
         &[(0x40_1001, 0x40_4000)],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_eq!(a.local, b.local);
@@ -228,6 +246,7 @@ fn x86_absolute_addresses() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_ne!(c.local, b.local);
@@ -262,6 +281,7 @@ fn arm64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     let b = code(
@@ -272,6 +292,7 @@ fn arm64_code_is_position_independent() {
         None,
         0,
         &[],
+        &turbonop_xref::Memory::NONE,
         &nodes,
     );
     assert_eq!(a, b);

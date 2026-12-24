@@ -71,8 +71,11 @@ def main(work):
 
     # ELF.
     for arch, target in [("x64", "x86_64"), ("x86", "i686"), ("arm64", "aarch64"), ("riscv64", "riscv64"),
-                         ("arm", "armv7a"), ("thumb", "armv7a")]:
-        target += "-linux-gnueabihf" if target == "armv7a" else "-linux-gnu"
+                         ("arm", "armv7a"), ("thumb", "armv7a"), ("mips", "mips"), ("mips64el", "mips64el"),
+                         ("ppc", "powerpc"), ("ppc64", "powerpc64"), ("ppc64le", "powerpc64le"),
+                         ("riscv32", "riscv32"), ("loongarch64", "loongarch64")]:
+        # (Of 64-bit big-endian PowerPC, musl's: as ELFv2 has it.)
+        target += {"armv7a": "-linux-gnueabihf", "powerpc64": "-linux-musl"}.get(target, "-linux-gnu")
         libc = compile(target, "libc.c", f"libc-{arch}", "-O1", "-fPIC")
         tool("ld.lld", "--build-id=none", "-shared", "-soname", "libc.so.6", libc, "-o", f"libc-{arch}.so")
         # (T32's is linked for one address, which its code has as constants.)

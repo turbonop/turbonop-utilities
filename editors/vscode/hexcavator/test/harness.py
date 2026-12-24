@@ -2028,8 +2028,8 @@ def disasm_checks(exe, shot):
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"name":"add"' in html.unescape(posted.group(1)), "a WebAssembly callee's code"
     # .NET's code is text only.
-    cil = {"name": "Main", "isa": "cil", "text": "Main:\n  ldc.i4.0\n  ret\n"}
-    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "app.dll", "listing": cil, "sources": []}, vscode=True, state={"mode": "graph"}))
+    msil = {"name": "Main", "isa": "msil", "text": "Main:\n  ldc.i4.0\n  ret\n"}
+    dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "app.dll", "listing": msil, "sources": []}, vscode=True, state={"mode": "graph"}))
     assert 'class="code text"' in dom and "ldc.i4.0" in dom, "text-only listing"
     # A long function (120,000 instructions, 20,000 blocks), in each listing:
     # the lines in view drawn; its last label gone to, its last line found

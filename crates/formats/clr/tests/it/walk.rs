@@ -173,14 +173,14 @@ pub fn image_with(cli: &CliImage<'_>, enums: EnumTypes, e: &mut Errors) {
         let Some(b) = e.note("method body", b) else {
             continue;
         };
-        let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
-        let cx = cil.context(b.code, 0);
-        for i in turbonop_cil::instructions(b.code) {
+        let (msil, names) = (turbonop_msil::Msil, turbonop_msil::MetadataNames(md));
+        let cx = msil.context(b.code, 0);
+        for i in turbonop_msil::instructions(b.code) {
             match i {
                 Ok((offset, i)) => {
                     let mut text = String::new();
-                    let syntax = turbonop_cil::Syntax::Il;
-                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                    let syntax = turbonop_msil::Syntax::Il;
+                    msil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
                 }
                 Err(err) => {
                     if e.0.len() < 50 {

@@ -100,7 +100,7 @@ fn il_is_listed_in_blocks() {
         "disasm",
         &["--blocks", SAMPLE, "Sample.Code::Switch(int32)"],
     );
-    assert_eq!(l["isa"], "cil");
+    assert_eq!(l["isa"], "msil");
     let lines = l["lines"].as_array().unwrap();
     let switch = lines
         .iter()

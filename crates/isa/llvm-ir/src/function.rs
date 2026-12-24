@@ -15,8 +15,8 @@ use crate::ir::{
 };
 use crate::metadata::{Metadata, MetadataNode, MetadataView, Subprogram};
 use crate::types::{Type, TypeTable};
-use turbonop_bitcode::bitstream::{BlockInfo, Cursor, Entry, chars, low32, to_usize};
-use turbonop_bitcode::tables::*;
+use turbonop_llvm_bitcode::bitstream::{BlockInfo, Cursor, Entry, chars, low32, to_usize};
+use turbonop_llvm_bitcode::tables::*;
 
 /// An instruction's opcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

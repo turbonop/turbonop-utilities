@@ -20,7 +20,7 @@ checked in, no panics, an oracle for everything).
    bytes.
 2. **No addresses, references.** An operand that names something (a
    branch's target, a RIP-relative datum, an import's slot, an absolute
-   address a relocation covers, a WebAssembly function index, a CIL
+   address a relocation covers, a WebAssembly function index, an MSIL
    token) holds a [`Reference`](#references) to it: what it refers to,
    strongly typed, and which value of it. Code and data use the same
    type, so a jump table's entries and the code that indexes it agree.
@@ -149,7 +149,7 @@ pub enum Referent {
     Section(SectionId),
     Symbol(SymbolId),
     Import(ImportId),
-    // Index spaces (WebAssembly, CIL), each typed:
+    // Index spaces (WebAssembly, MSIL), each typed:
     Function(FunctionIndex),
     Type(TypeIndex),
     Global(GlobalIndex),
@@ -181,7 +181,7 @@ pub enum Relation {
     BaseRelative(Base),    // from a base a register holds: PowerPC's TOC, MIPS's $gp
     Tls(TlsAccess),        // local exec, initial exec, general and local dynamic, descriptors
     Size,                  // its size (SIZE32)
-    Index,                 // its index in its space (WebAssembly, CIL)
+    Index,                 // its index in its space (WebAssembly, MSIL)
 }
 
 #[non_exhaustive]
@@ -333,7 +333,7 @@ pub struct MachineInstruction {
   `Result`, checking kinds against the opcode's template; `encode` checks
   everything again. No input panics an encoder: fuzzed.
 - **Size.** `Copy` and small where the set allows (asserted with
-  `size_of`). CIL's `switch` and WebAssembly's `br_table` hold their
+  `size_of`). MSIL's `switch` and WebAssembly's `br_table` hold their
   tables boxed: the documented exception to no allocation.
 - **Opcode means the same as in decoding.** ARM64's is an encoding (an
   alias its own: `mov` encodes as `orr`'s bits), TableGen's an LLVM
@@ -375,7 +375,7 @@ let section = asm.finish(&resolve)?;
 ```
 
 - **Relaxation**: lengths from `Encode::lengths`, grown until stable
-  (x86 `jmp` rel8 or rel32, CIL `br.s` or `br`, Thumb narrow or wide).
+  (x86 `jmp` rel8 or rel32, MSIL `br.s` or `br`, Thumb narrow or wide).
   Out-of-range branches with no longer form (ARM64's) are an error the
   caller handles: a veneer, or the linker's.
 - Labels within the section resolve there; everything else is a
@@ -966,13 +966,13 @@ the `Isa` interface first.
   partners (LDM's writeback is implied by Rn not listed), and the
   `index_align` bits are UNDEFINED, not choices.
 
-### WebAssembly and CIL
+### WebAssembly and MSIL
 
 - WebAssembly: `Encoding` holds each LEB128's width (relocatable objects
   pad to 5 bytes); indices are references (`Referent::Function`, ...);
   `br_table`'s targets boxed. Needs its decoder on the `Isa` interface
   first.
-- CIL: `br.s` and `br` are distinct opcodes; the assembler's relaxation
+- MSIL: `br.s` and `br` are distinct opcodes; the assembler's relaxation
   picks. Tokens are references (`Referent::Token`). `switch` holds its
   targets.
 
@@ -1023,7 +1023,7 @@ the `Isa` interface first.
   `nop`s; `lengths` exact. A long instruction decoded without its
   function's context holds only its head and doesn't encode
   (`InvalidOperands`).
-- **CIL `MachineInstruction`** (72 bytes: the 16-byte `EncodedInstruction`
+- **MSIL `MachineInstruction`** (72 bytes: the 16-byte `EncodedInstruction`
   with the operand's bytes as it encodes, `Option<Reference>`, and a
   `switch`'s boxed targets). Tokens, arguments and locals are references
   (`Referent::Token`, `Argument`, `Local`, by opcode: an argument's opcode
@@ -1050,7 +1050,7 @@ the `Isa` interface first.
   again giving its bytes. Every LEB128 width of an index, `i32.const`,
   `i64.const` and memory offset. testdata/wasm's 11 modules and objects:
   2,406 instructions exact, sample.o's and data.o's 26 code relocations
-  held as symbols and resolved back. CIL (`tests/it/encode.rs`): 219
+  held as symbols and resolved back. MSIL (`tests/it/encode.rs`): 219
   opcodes, 455 instructions with representative operands (exact,
   canonical, moved, fixups); widening for every short branch; every
   method body of testdata/clr and System.Private.CoreLib (10.0.15):
@@ -1072,15 +1072,15 @@ the `Isa` interface first.
   per instruction): WebAssembly (testdata/wasm, 2,406
   instructions) 43.9–44.3 → 17.8–20.0, 27.6–33.5 with every immediate
   read (the old decoder parsed them eagerly and allocated for vectors);
-  an earlier quiet pair 30.5–31.6 → 12.7–13.5. CIL (testdata/clr and
+  an earlier quiet pair 30.5–31.6 → 12.7–13.5. MSIL (testdata/clr and
   CoreLib, 649,070 instructions; its decoder unchanged) 20.0–25.9 before,
   21.6–24.6 after, 6 runs each: within the machine's noise.
-- **Fuzz targets** `wasm-encode` and `cil-encode` (the input as code:
+- **Fuzz targets** `wasm-encode` and `msil-encode` (the input as code:
   every instruction exact, encoded elsewhere and unresolved, built again)
   exist; seeds replayed, not run on the laptop.
 - **Not done**: a block type's type index stays a number
   (`BlockType::Index`), not a reference (no relocation names one);
-  WebAssembly and CIL in turbonop-isa-any (step 7).
+  WebAssembly and MSIL in turbonop-isa-any (step 7).
 
 ### LLVM IR
 
@@ -1095,7 +1095,7 @@ of any.
 
 - **Two levels of dispatch, one enum.** `AnyIsa` has every instruction
   set that encodes: x86 (every mode), ARM64, `A32` and `T32`, RISC-V,
-  LoongArch, PowerPC, MIPS, WebAssembly and CIL (LLVM IR has no bytes).
+  LoongArch, PowerPC, MIPS, WebAssembly and MSIL (LLVM IR has no bytes).
   `Capabilities` is every trait, `Encode` now among them: `Encode +
   Assignments + Operands + Format`. Only x86, ARM64 and the TableGen
   family have them all, so a `Visit` (generic over `I: Capabilities`)
@@ -1105,8 +1105,8 @@ of any.
   `AnyField` is any instruction set's `Encode::Field` (A32's and T32's
   are one), for relocations out of code of any.
 - **Configuration.** `Config::thumb` picks T32 for `Arch::Arm` (else
-  A32); `Arch::Wasm32` and `Arch::Wasm64` are WebAssembly; `Arch::Cil` is
-  new in turbonop-core (an image's machine doesn't say CIL: its CLI
+  A32); `Arch::Wasm32` and `Arch::Wasm64` are WebAssembly; `Arch::Msil` is
+  new in turbonop-core (an image's machine doesn't say MSIL: its CLI
   header does).
 - **Sweeps moved.** turbonop-flow's `Flow`, `Insn` (now
   `InstructionFlow`), `Mode`, `decodes`, `decode`, `decode_in`, `isa`,
@@ -1118,7 +1118,7 @@ of any.
   generic code as every other's. What stays in turbonop-flow is control
   flow: `Edge`, `Block`, `blocks`, `branch_targets`. A sweep reads the
   code's context once (T32's IT blocks: an instruction in one is now
-  conditional; WebAssembly's blocks; CIL's `switch` tables); one
+  conditional; WebAssembly's blocks; MSIL's `switch` tables); one
   instruction alone (`decode`) has an empty context, as flow's had for
   T32. A delayed branch's flow moves to its slot as the sweep goes (no
   second array). The flow tests moved with their expectations
@@ -1127,7 +1127,7 @@ of any.
 - **Callers.** fingerprint, xref, size, the debugger's frames and paths,
   stackrabbit and the fuzzer take `Mode`, `Flow`, `InstructionFlow`,
   `decode` and `sweep` from turbonop-isa-code; fingerprint's and xref's
-  generic paths now see A32/T32/WebAssembly/CIL (`visit` is `None`, the
+  generic paths now see A32/T32/WebAssembly/MSIL (`visit` is `None`, the
   match arm returns `false`) and keep their own Thumb scanners. size's
   listing asks each instruction set's own flow where it already holds
   the decoded instruction (x86, ARM64, A32/T32), instead of a second
@@ -1163,7 +1163,7 @@ of any.
   body of testdata/clr: assembled where it was, exactly; relocated in
   place, exactly; moved (by a page; 32-bit ARM's by 64 bytes, as a
   literal load's pool in another section stays in reach; WebAssembly's
-  and CIL's by 64 KiB), the same length, the same instructions and flow,
+  and MSIL's by 64 KiB), the same length, the same instructions and flow,
   branches into the code moved with it and others where they were. T32
   code with an IT block moved to three places gives its bytes.
 - **Throughput** (`examples/sweep_throughput.rs`: every code section
@@ -1237,7 +1237,7 @@ agent time.
 | 3b | x86: canonical selection, VEX/EVEX/APX choices, checked against llvm-mc and XED (built, as 3a) | 2–3 days | oracle disagreements, one by one |
 | 4 | TableGen family: `EncodedInstruction` to the common shape; one encoder for RISC-V, LoongArch, PowerPC, MIPS; RVC `compress` (built: see [As built](#as-built-step-4-2026-12-08); the full 2³² runs are the ThreadRipper's) | 1–2 days | exhaustive runs |
 | 5 | 32-bit ARM: `EncodedInstruction` to the common shape, on `Isa`, then `Encode` (built: see [As built](#as-built-step-5-2026-12-09); the full 2³² A32 run is the ThreadRipper's) | 1–2 days | IT-block context |
-| 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; CIL `Encode` (built: see [As built](#as-built-step-6-2026-12-09)) | 1 day | |
+| 6 | WebAssembly: `EncodedInstruction` to the common shape, on `Isa`, then `Encode`; MSIL `Encode` (built: see [As built](#as-built-step-6-2026-12-09)) | 1 day | |
 | 7 | `turbonop-isa-any`: `Encode` in `Capabilities`; the sweeps into `turbonop-isa-code` (built: see [As built](#as-built-step-7-2026-12-10)) | hours | all of the above |
 | 8 | Raising and the program model: see [raising.md](raising.md) | its own design doc | 0–2, 7 |
 

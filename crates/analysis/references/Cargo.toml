@@ -16,7 +16,7 @@ turbonop-image.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-coff.workspace = true
 turbonop-clr.workspace = true
-turbonop-cil = { workspace = true, features = ["metadata"] }
+turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-pe-image.workspace = true
 turbonop-elf.workspace = true
 turbonop-macho.workspace = true

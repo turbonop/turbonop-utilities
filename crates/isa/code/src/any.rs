@@ -30,8 +30,8 @@ pub enum AnyCode {
     Mips(Code<turbonop_mips::Mips>),
     /// WebAssembly's.
     Wasm(Code<turbonop_wasm_isa::Wasm>),
-    /// CIL's.
-    Cil(Code<turbonop_cil::Cil>),
+    /// MSIL's.
+    Msil(Code<turbonop_msil::Msil>),
 }
 
 /// Runs `$body` with `$isa` the instruction set `$any` (an [`AnyIsa`]) is
@@ -48,7 +48,7 @@ macro_rules! each_isa {
             AnyIsa::PowerPc($isa) => $body,
             AnyIsa::Mips($isa) => $body,
             AnyIsa::Wasm($isa) => $body,
-            AnyIsa::Cil($isa) => $body,
+            AnyIsa::Msil($isa) => $body,
         }
     };
     ($any:expr, |$isa:ident, $variant:ident| $body:expr) => {
@@ -89,8 +89,8 @@ macro_rules! each_isa {
                 use AnyCode::Wasm as $variant;
                 $body
             }
-            AnyIsa::Cil($isa) => {
-                use AnyCode::Cil as $variant;
+            AnyIsa::Msil($isa) => {
+                use AnyCode::Msil as $variant;
                 $body
             }
         }
@@ -131,7 +131,7 @@ fn any_fields<F: Copy>(section: Section<F>, field: fn(F) -> AnyField) -> Section
 impl AnyCode {
     /// `bytes`, at `place`, as `isa`'s code: [`disassemble`](crate::disassemble)'s,
     /// in the context `bytes` give (T32's IT blocks, WebAssembly's
-    /// blocks, CIL's `switch` tables).
+    /// blocks, MSIL's `switch` tables).
     // (Most instruction sets' context is `()`.)
     #[allow(clippy::let_unit_value)]
     pub fn disassemble<S: Symbolizer + ?Sized>(
@@ -203,7 +203,7 @@ pub trait AnyEncode: Encode {
     /// `jal zero`), as a machine instruction: what code adds where control
     /// no longer falls through. `None` for an instruction set none can be
     /// added to so: MIPS's (its jumps have a delay slot), WebAssembly's
-    /// and CIL's (structured, or methods' bodies).
+    /// and MSIL's (structured, or methods' bodies).
     fn jump(&self, target: Reference) -> Option<Self::MachineInstruction>;
 }
 
@@ -291,7 +291,7 @@ fn jump_powerpc(
     from_template(isa, &bytes, target)
 }
 
-/// None: MIPS's jumps have a delay slot; WebAssembly's and CIL's code
+/// None: MIPS's jumps have a delay slot; WebAssembly's and MSIL's code
 /// isn't laid out in blocks so.
 #[allow(clippy::unnecessary_wraps)] // (One signature for every instruction set.)
 fn no_jump<I: Encode>(_: &I, _: Reference) -> Option<I::MachineInstruction> {
@@ -408,7 +408,7 @@ any_encode! {
     turbonop_powerpc::PowerPc => PowerPc, PowerPc, jump_powerpc,
     turbonop_mips::Mips => Mips, Mips, no_jump,
     turbonop_wasm_isa::Wasm => Wasm, Wasm, no_jump,
-    turbonop_cil::Cil => Cil, Cil, no_jump,
+    turbonop_msil::Msil => Msil, Msil, no_jump,
 }
 
 /// `bytes`, `isa`'s code at `from`, at `to` instead: [`relocate`](crate::relocate)'s,

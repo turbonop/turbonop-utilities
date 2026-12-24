@@ -292,7 +292,7 @@ impl Reader<'_, '_> {
     /// Adds a member that must be a Mach-O object (`verifyAndAddMachOObject`).
     fn add_object(&mut self, item: Item, file: &str) -> Result<(), Fatal> {
         let data = item.data();
-        if turbonop_bitcode::is_bitcode(data) {
+        if turbonop_llvm_bitcode::is_bitcode(data) {
             return Err(self.error(format!(
                 "'{}': LLVM bitcode members aren't read by turbonop-lib",
                 item.name

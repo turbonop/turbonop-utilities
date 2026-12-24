@@ -3,7 +3,7 @@
 //!
 //! An operation (see [`Encode`](crate::Encode)) holds no addresses: a
 //! branch's target, a RIP-relative datum, an import's slot, an absolute
-//! address a relocation covers, a WebAssembly function's index, a CIL
+//! address a relocation covers, a WebAssembly function's index, an MSIL
 //! token are each a [`Reference`]: its [`Referent`] (what it names,
 //! strongly typed), an addend, its [`Relation`] (which value of the
 //! referent: its address, its RVA, its GOT slot, ...), and its [`Part`]
@@ -268,7 +268,7 @@ pub enum Relation {
     Tls(TlsAccess),
     /// Its size (`SIZE32`).
     Size,
-    /// Its index in its space (a WebAssembly index, a CIL token): the
+    /// Its index in its space (a WebAssembly index, an MSIL token): the
     /// referent's own number.
     Index,
     /// Where it is in the file: an image's file offset of the bytes it

@@ -7,7 +7,7 @@
 // the providers below; .resources entries by System.Resources.ResourceReader.
 //
 //   ClrDump <assembly.dll | file.pdb>     the dump
-//   ClrDump -opcodes                      the CIL opcode table
+//   ClrDump -opcodes                      the MSIL opcode table
 //
 // See build.cmd (it builds this against the .NET 8 reference assemblies).
 

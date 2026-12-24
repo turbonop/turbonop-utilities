@@ -36,7 +36,7 @@
   /** Whether `word` is a register of the listing's instruction set. */
   function isRegister(word) {
     switch (listing().isa) {
-      case "cil":
+      case "msil":
       case "jvm":
         return false;
       case "dalvik":

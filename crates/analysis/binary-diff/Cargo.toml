@@ -40,5 +40,5 @@ workspace = true
 
 [dev-dependencies]
 turbonop-global-alloc.workspace = true
-turbonop-cil.workspace = true
+turbonop-msil.workspace = true
 turbonop-clr.workspace = true

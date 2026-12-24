@@ -113,17 +113,17 @@ fn each_architecture_s_decoder() {
         ),
         (Arch::Arm, &thumb, &[0x70, 0x47], (2, FlowKind::Return)),
         (Arch::Wasm32, &le, &[0x0f], (1, FlowKind::Return)),
-        (Arch::Cil, &le, &[0x2a], (1, FlowKind::Return)),
+        (Arch::Msil, &le, &[0x2a], (1, FlowKind::Return)),
     ];
     for (arch, config, bytes, want) in cases {
         let isa = AnyIsa::new(arch, config).unwrap();
         assert_eq!(isa.visit_encode(First(bytes)), Some(want), "{arch:?}");
         // Every one encodes: the bytes again.
         assert_eq!(isa.visit_encode(Again(bytes)), bytes, "{arch:?}");
-        // Every capability: all but A32, T32, WebAssembly and CIL.
+        // Every capability: all but A32, T32, WebAssembly and MSIL.
         let all = !matches!(
             isa,
-            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Cil(_)
+            AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_)
         );
         assert_eq!(isa.visit(Operands(bytes)).is_some(), all, "{arch:?}");
     }

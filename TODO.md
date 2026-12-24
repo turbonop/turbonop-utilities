@@ -412,7 +412,7 @@ of 2026-11-28):
 6. **Provenance and evidence**: every instruction set's documentation
    names what it borrows from (LLVM, Arm's AARCHMRS, Intel's XED or
    its tables, objdump), its license, and its oracle, in an Evidence
-   section as the formats' crates have (only CIL's and WebAssembly's do).
+   section as the formats' crates have (only MSIL's and WebAssembly's do).
 
 Then, and in parallel where they don't touch the same files:
 
@@ -435,7 +435,7 @@ Then, and in parallel where they don't touch the same files:
   (`Operand::Reg`/`Imm`) want their full names.
 - **32-bit ARM**: the formatter's `field("Rn")` and its encodings' names as
   numbers.
-- **WebAssembly and CIL**: stack effects as a capability.
+- **WebAssembly and MSIL**: stack effects as a capability.
 - **The tools, once**: `turbonop-size`'s listings and `hexcavator diff`
   each one generic path over the traits (their `match arch` gone), with
   one dispatch per buffer (`turbonop-isa-any`). Fingerprints' ARM64 shape
@@ -551,7 +551,7 @@ numbers:
      turbonop-archive (dev-dependencies), which depends on them through
      object-any: a cycle cargo allows for tests, which the container as a
      crate of its own (below the object crates) would break.
-8. **CIL and LLVM IR under isa.**
+8. **MSIL and LLVM IR under isa.**
    - **The instructions trait without bytes.** The smallest extension of
      turbonop-isa that would put the IR on the interface: the queries
      that need no bytes (`Instruction`, `Opcode`, `opcode`, `flow`,
@@ -560,12 +560,12 @@ numbers:
      body), and a successor list in `ControlFlow`'s stead for an IR's
      terminators; every instruction set's impl splits in two. Then CFGs,
      call graphs, and fingerprints run on IR too.
-   - CIL's `Registers`, `Memory`, `Operands`, and `Assignments`: a stack
+   - MSIL's `Registers`, `Memory`, `Operands`, and `Assignments`: a stack
      machine's arguments and locals (up to 65,535 of each) as registers
      need a register set other than a `BitSet`; the evaluation stack has
-     no names. (CIL is in `turbonop-isa-any` as `Arch::Cil`, with
+     no names. (MSIL is in `turbonop-isa-any` as `Arch::Msil`, with
      WebAssembly, A32 and T32: decoding and encoding, not the other
-     capabilities. An image's `Arch` doesn't say CIL: a managed image's
+     capabilities. An image's `Arch` doesn't say MSIL: a managed image's
      CLI header does.)
    - hexcavator prints no LLVM IR as text (llvm-dis's).
 9. **Names.**
@@ -591,7 +591,7 @@ numbers:
       alone where llvm-readobj names all three (`R_MIPS_32/R_MIPS_NONE/...`).
     - Rustdoc's broken links (pre-existing): moduledef's
       `ModuleDefinition::directives`, pe-image's `ScopeTable`, clr's
-      `<int32>`, cil's `MetadataNames` without its feature.
+      `<int32>`, msil's `MetadataNames` without its feature.
 11. **Test layout.**
     - The linker's `config/tests.rs` (alone in `config/`) and its
       `tests/rules.rs` (a binary of its own): a sibling or `tests/it`, by
@@ -668,8 +668,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     against the entries, the `.SF`'s against the manifest) and its PKCS #7
     block (turbonop-signature has the cryptography).
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
-    its own under crates/isa, on turbonop-isa's interface, as CIL's is
-    (turbonop-cil).
+    its own under crates/isa, on turbonop-isa's interface, as MSIL's is
+    (turbonop-msil).
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
@@ -756,7 +756,7 @@ disassembly, `size` with its findings, and the extension's pages.
 
 ## LLVM bitcode
 
-`turbonop-bitcode` reads the bitstream (any: IR, serialized diagnostics,
+`turbonop-llvm-bitcode` reads the bitstream (any: IR, serialized diagnostics,
 remarks; its dump is llvm-bcanalyzer's, byte for byte) and LLVM IR
 modules, every instruction of every body, debug information's compile
 units, files, and subprograms, and the `irsymtab`, in bitcode files and
@@ -774,7 +774,7 @@ file and an object's embedded bitcode. What's left:
   the data layout, and module-level inline assembly's symbols, which
   need an assembler's view of the asm).
 - **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
-  (`turbonop_bitcode::dump`): a command for it, and IR as text
+  (`turbonop_llvm_bitcode::dump`): a command for it, and IR as text
   (instructions with their operands, constants, types), llvm-dis's way.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are

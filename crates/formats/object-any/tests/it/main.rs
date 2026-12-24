@@ -149,7 +149,7 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
             }
         }
         AnyObject::Bitcode(o) => {
-            use turbonop_bitcode::symtab::flags;
+            use turbonop_llvm_bitcode::symtab::flags;
             let all = o.symtab().symbols();
             assert_eq!(symbols.len(), all.len(), "{name}");
             for (v, s) in symbols.iter().zip(&all) {

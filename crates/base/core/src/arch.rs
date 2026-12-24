@@ -56,8 +56,8 @@ pub enum Arch {
     M68k,
     /// EFI byte code.
     Ebc,
-    /// CIL: .NET's bytecode (Common Intermediate Language).
-    Cil,
+    /// MSIL: .NET's bytecode (Common Intermediate Language).
+    Msil,
     /// Dalvik: Android's bytecode, in DEX files.
     Dalvik,
     /// The Java virtual machine's bytecode, in class files.
@@ -92,7 +92,7 @@ impl Arch {
         Arch::SuperH,
         Arch::M68k,
         Arch::Ebc,
-        Arch::Cil,
+        Arch::Msil,
         Arch::Dalvik,
         Arch::Jvm,
         Arch::Unknown,
@@ -124,7 +124,7 @@ impl Arch {
             Arch::SuperH => "sh",
             Arch::M68k => "m68k",
             Arch::Ebc => "ebc",
-            Arch::Cil => "cil",
+            Arch::Msil => "msil",
             Arch::Dalvik => "dalvik",
             Arch::Jvm => "jvm",
             Arch::Unknown => "unknown",
@@ -157,7 +157,7 @@ impl Arch {
             | Arch::Sparc64
             | Arch::Ia64
             | Arch::Alpha64 => 64,
-            Arch::Ebc | Arch::Cil | Arch::Dalvik | Arch::Jvm | Arch::Unknown => return None,
+            Arch::Ebc | Arch::Msil | Arch::Dalvik | Arch::Jvm | Arch::Unknown => return None,
         })
     }
 

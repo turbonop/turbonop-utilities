@@ -2,7 +2,6 @@
 //! fingerprints of IL, with what it refers to by name, not by the row
 //! numbers a build gives them.
 
-use turbonop_cil::{Operand, instructions};
 use turbonop_clr::body::{ClauseKind, MethodBody};
 use turbonop_clr::signature::{self, TypeSig};
 use turbonop_clr::tables::{
@@ -13,6 +12,7 @@ use turbonop_clr::{CliImage, Metadata, Token};
 use turbonop_debuginfo::clr_backend::{ClrInfo, Method};
 use turbonop_fingerprint::Item;
 use turbonop_hash::Map as HashMap;
+use turbonop_msil::{Operand, instructions};
 use turbonop_xref::Edge;
 
 use crate::wasm_fingerprint::Places;
@@ -305,10 +305,10 @@ impl Assembly<'_> {
                     }
                 }
                 // (What isn't code: as it is.)
-                Err(turbonop_cil::Error::Unknown { offset, value }) => {
+                Err(turbonop_msil::Error::Unknown { offset, value }) => {
                     (offset as usize, value.to_le_bytes().to_vec(), None)
                 }
-                Err(turbonop_cil::Error::Truncated { offset, .. }) => {
+                Err(turbonop_msil::Error::Truncated { offset, .. }) => {
                     let at = offset as usize;
                     let rest = body.code.get(at..).unwrap_or_default();
                     (at, rest.to_vec(), None)

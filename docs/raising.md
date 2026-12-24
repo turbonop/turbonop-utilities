@@ -583,7 +583,7 @@ In order. Each step is a PR, merged after green CI.
   function holds bytes with no references: a table of distances only
   the code knows), `FallsIntoData`, `StartsWithData`,
   `BranchIntoInstruction`, `DelaySlot`, `NoJump` (the instruction set
-  has no jump to add: MIPS, Wasm, CIL), and `Distance`: the section's
+  has no jump to add: MIPS, Wasm, MSIL), and `Distance`: the section's
   layout must stay as it is, because data holds a distance to it through
   a field relative to itself with an addend (clang's REL32 jump tables in
   `.rdata`), an instruction computes an address past the section or

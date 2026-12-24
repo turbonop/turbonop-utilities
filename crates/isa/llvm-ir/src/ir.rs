@@ -11,12 +11,12 @@ use turbonop_core::{Error, ErrorKind, Result};
 use crate::function::{self, FunctionBody};
 use crate::metadata::Metadata;
 use crate::types::{Name, Type, TypeTable};
-use turbonop_bitcode::bitstream::{
+use turbonop_llvm_bitcode::bitstream::{
     BlockInfo, Cursor, Entry, Stream, StreamKind, TopBlock, Wrapper, chars, low32, to_usize,
 };
-use turbonop_bitcode::symtab::Symtab;
-use turbonop_bitcode::tables::*;
-use turbonop_bitcode::{Identification, top_level_blob};
+use turbonop_llvm_bitcode::symtab::Symtab;
+use turbonop_llvm_bitcode::tables::*;
+use turbonop_llvm_bitcode::{Identification, top_level_blob};
 
 /// How a global is linked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

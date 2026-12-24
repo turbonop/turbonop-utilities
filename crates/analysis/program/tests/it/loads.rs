@@ -229,7 +229,7 @@ fn an_assemblys_code_is_il() {
         Opened::open_or_infer(&path, None, turbonop_macho::SliceChoice::default()).unwrap();
     let program = opened.program().unwrap();
     let x = program.references().unwrap();
-    assert_eq!(x.arch, turbonop_core::Arch::Cil);
+    assert_eq!(x.arch, turbonop_core::Arch::Msil);
     let node = |name: &str| x.ids().find(|&n| x.names[n as usize].starts_with(name));
     let from = node("Sample.Point::ToString(").unwrap();
     let to = node("Sample.Point::PrintMembers(").unwrap();

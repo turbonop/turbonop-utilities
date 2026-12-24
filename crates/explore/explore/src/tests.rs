@@ -680,7 +680,7 @@ fn sizes_add_up() {
         assert!(all.is_sorted_by(|a, b| a.size.file >= b.size.file));
     }
     // An object has none: only its data sources.
-    let object = testdata("bitcode/embed-coff.obj");
+    let object = testdata("llvm-bitcode/embed-coff.obj");
     assert!(
         size::overview(&session, &Files::of(&object))
             .unwrap()

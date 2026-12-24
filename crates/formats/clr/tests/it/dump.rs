@@ -179,20 +179,20 @@ fn body(cli: &CliImage<'_>, rva: u32, out: &mut String) {
             c.try_offset, c.try_length, c.handler_offset, c.handler_length
         );
     }
-    let (cil, names) = (turbonop_cil::Cil, turbonop_cil::MetadataNames(md));
-    let cx = cil.context(b.code, 0);
-    for i in turbonop_cil::instructions(b.code) {
+    let (msil, names) = (turbonop_msil::Msil, turbonop_msil::MetadataNames(md));
+    let cx = msil.context(b.code, 0);
+    for i in turbonop_msil::instructions(b.code) {
         match i {
             Ok((offset, i)) => {
                 let mut text = String::new();
-                let syntax = turbonop_cil::Syntax::Il;
-                cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                let syntax = turbonop_msil::Syntax::Il;
+                msil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
                 let _ = writeln!(out, "  IL_{offset:04x}: {text}");
             }
-            Err(turbonop_cil::Error::Unknown { offset, value }) => {
+            Err(turbonop_msil::Error::Unknown { offset, value }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: unknown 0x{value:x}");
             }
-            Err(turbonop_cil::Error::Truncated { offset, opcode }) => {
+            Err(turbonop_msil::Error::Truncated { offset, opcode }) => {
                 match opcode {
                     Some(op) => {
                         let _ = writeln!(out, "  IL_{offset:04x}: {} truncated", op.mnemonic());

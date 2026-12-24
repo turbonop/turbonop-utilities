@@ -101,15 +101,15 @@ fn describe_zip(data: &[u8]) -> String {
 /// LLVM bitcode (bare or in Darwin's wrapper), or another LLVM
 /// bitstream with a magic of its own, if `data` is.
 fn describe_bitstream(data: &[u8]) -> Option<String> {
-    use turbonop_bitcode::StreamKind;
-    if !turbonop_bitcode::is_bitcode(data)
+    use turbonop_llvm_bitcode::StreamKind;
+    if !turbonop_llvm_bitcode::is_bitcode(data)
         && ![b"DIAG", b"RMRK", b"CPCH"]
             .iter()
             .any(|m| data.starts_with(*m))
     {
         return None;
     }
-    let s = turbonop_bitcode::Stream::new(data).ok()?;
+    let s = turbonop_llvm_bitcode::Stream::new(data).ok()?;
     Some(match s.kind {
         StreamKind::LlvmIr if s.wrapper.is_some() => "LLVM bitcode (wrapped)".to_string(),
         StreamKind::LlvmIr => "LLVM bitcode".to_string(),

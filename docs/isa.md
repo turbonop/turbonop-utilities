@@ -55,7 +55,7 @@ to, by a [`Symbolizer`], and what a reference's value is, by a
   built, changed and encoded (see [isa-encoding.md](isa-encoding.md)).
   Each number that names something is a [`Reference`]: what it names
   (a typed `Referent`) and which value of it, never an address.
-- Later: stack effects (WebAssembly, CIL, JVM), parsing.
+- Later: stack effects (WebAssembly, MSIL, JVM), parsing.
 
 ## Rules
 

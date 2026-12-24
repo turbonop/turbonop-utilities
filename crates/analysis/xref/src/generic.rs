@@ -161,7 +161,7 @@ pub(crate) fn scan(
             sweep(&isa, code, address, &o, out, parts);
         }
         // (Without assignments: not the generic sweep's.)
-        AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Cil(_) => return false,
+        AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return false,
     }
     true
 }

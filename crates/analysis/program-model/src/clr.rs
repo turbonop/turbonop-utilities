@@ -29,7 +29,6 @@
 
 use turbonop_hash::Map as HashMap;
 
-use turbonop_cil::{Cil, MetadataNames, Syntax};
 use turbonop_clr::tables::{ColumnKind, FieldRVARow, MethodDefRow, TableId};
 use turbonop_clr::{CliImage, CodedIndex, Metadata, Token, signature};
 use turbonop_core::{Error, ErrorKind, Result};
@@ -37,6 +36,7 @@ use turbonop_debuginfo::clr_backend::{Names, field_data_size};
 use turbonop_debuginfo::{Compiland, Contribution, Group as DebugGroup};
 use turbonop_image::AnyImage;
 use turbonop_isa::{Format as _, Isa as _};
+use turbonop_msil::{MetadataNames, Msil, Syntax};
 
 use crate::builder::{Identity, Origins};
 use crate::pe::PeImage;
@@ -475,10 +475,10 @@ fn origins(
         let Ok(body) = body else {
             return (*rid, 0, Vec::new());
         };
-        let strings: Vec<u32> = turbonop_cil::instructions(body.code)
+        let strings: Vec<u32> = turbonop_msil::instructions(body.code)
             .flatten()
             .filter_map(|(_, i)| match i.operand() {
-                turbonop_cil::Operand::Token(t) => Some(Token(t))
+                turbonop_msil::Operand::Token(t) => Some(Token(t))
                     .filter(|t| t.is_user_string())
                     .map(Token::rid),
                 _ => None,
@@ -871,19 +871,19 @@ pub fn listing_of(cli: &CliImage<'_>, m: u32, name: &str) -> std::result::Result
         let _ = writeln!(out, "  {l}");
     }
     let token_names = MetadataNames(md);
-    let context = Cil.context(body.code, 0);
-    for i in turbonop_cil::instructions(body.code) {
+    let context = Msil.context(body.code, 0);
+    for i in turbonop_msil::instructions(body.code) {
         match i {
             Ok((offset, i)) => {
                 let _ = write!(out, "  IL_{offset:04x}: ");
                 let at = u64::from(offset);
-                Cil.format(&context, &i, at, Syntax::Il, &token_names, &mut out);
+                Msil.format(&context, &i, at, Syntax::Il, &token_names, &mut out);
                 out.push('\n');
             }
-            Err(turbonop_cil::Error::Unknown { offset, value }) => {
+            Err(turbonop_msil::Error::Unknown { offset, value }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: (unknown opcode {value:#x})");
             }
-            Err(turbonop_cil::Error::Truncated { offset, .. }) => {
+            Err(turbonop_msil::Error::Truncated { offset, .. }) => {
                 let _ = writeln!(out, "  IL_{offset:04x}: (truncated)");
             }
         }

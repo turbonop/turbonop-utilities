@@ -117,11 +117,11 @@ fn is_wasm(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\0asm")
 }
 fn is_bitcode(p: &Path, d: &[u8]) -> bool {
-    turbonop_bitcode::is_bitcode(d)
+    turbonop_llvm_bitcode::is_bitcode(d)
         || starts(d, b"DIAG")
         || starts(d, b"RMRK")
         // Objects and archives with bitcode in them.
-        || (p.components().any(|c| c.as_os_str() == "bitcode") && !turbonop_bitcode_embedded::find(d).is_empty())
+        || (p.components().any(|c| c.as_os_str() == "llvm-bitcode") && !turbonop_llvm_bitcode_embedded::find(d).is_empty())
 }
 fn is_legacy(_: &Path, d: &[u8]) -> bool {
     turbonop_mz::MzFile::parse(d)
@@ -595,7 +595,7 @@ fn zip(data: &[u8], s: &Scratch) {
 }
 
 fn bitcode(data: &[u8], s: &Scratch) {
-    use turbonop_bitcode::dump::{DumpOptions, analyze};
+    use turbonop_llvm_bitcode::dump::{DumpOptions, analyze};
     let mut out = Vec::new();
     let _ = analyze(data, &DumpOptions::default(), Some("input"), &mut out);
     let opts = DumpOptions {
@@ -630,7 +630,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
-    for e in turbonop_bitcode_embedded::find(data) {
+    for e in turbonop_llvm_bitcode_embedded::find(data) {
         module(e.data);
     }
     let _ = s;
@@ -709,18 +709,18 @@ fn clr(data: &[u8], s: &Scratch) {
         metadata(cli.metadata());
         for (_, b) in cli.method_bodies() {
             if let Ok(b) = b {
-                let (cil, names) = (
-                    turbonop_cil::Cil,
-                    turbonop_cil::MetadataNames(cli.metadata()),
+                let (msil, names) = (
+                    turbonop_msil::Msil,
+                    turbonop_msil::MetadataNames(cli.metadata()),
                 );
-                let cx = cil.context(b.code, 0);
-                for (offset, i) in turbonop_cil::instructions(b.code).flatten() {
+                let cx = msil.context(b.code, 0);
+                for (offset, i) in turbonop_msil::instructions(b.code).flatten() {
                     let mut text = String::new();
-                    let syntax = turbonop_cil::Syntax::Il;
-                    cil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
+                    let syntax = turbonop_msil::Syntax::Il;
+                    msil.format(&cx, &i, u64::from(offset), syntax, &names, &mut text);
                     let mut targets = 0;
-                    cil.table_targets(&cx, &i, u64::from(offset), &mut |_| targets += 1);
-                    let _ = (cil.flow(&cx, &i, u64::from(offset)), targets);
+                    msil.table_targets(&cx, &i, u64::from(offset), &mut |_| targets += 1);
+                    let _ = (msil.flow(&cx, &i, u64::from(offset)), targets);
                 }
             }
         }
@@ -1645,25 +1645,25 @@ fn unwind_encode(data: &[u8], _: &Scratch) {
     }
 }
 
-/// CIL's encoder: every instruction of the bytes as a method's code
+/// MSIL's encoder: every instruction of the bytes as a method's code
 /// encodes back to its bytes (a `switch` its targets too), elsewhere and
 /// unresolved too; built again from its operand, it is the same.
-fn cil_encode(data: &[u8], _: &Scratch) {
-    use turbonop_cil::{Cil, MachineInstruction, OperandKind};
+fn msil_encode(data: &[u8], _: &Scratch) {
     use turbonop_isa::{Encode, Isa, Numeric, Unresolved};
+    use turbonop_msil::{MachineInstruction, Msil, OperandKind};
     let base = 0x1000;
-    let cx = Cil.context(&data[..data.len().min(64 << 10)], base);
+    let cx = Msil.context(&data[..data.len().min(64 << 10)], base);
     let mut out = Vec::new();
-    walk(&Cil, &cx, data, base, |i, bytes, place| {
+    walk(&Msil, &cx, data, base, |i, bytes, place| {
         if i.opcode().operand() == OperandKind::Switch && cx.switch_targets(place).is_none() {
             // A switch the scan didn't find (out of its step): its targets
             // unknown, it doesn't encode.
             return;
         }
-        let m = Cil.machine_instruction(&cx, i, place, &Numeric);
+        let m = Msil.machine_instruction(&cx, i, place, &Numeric);
         out.clear();
-        out.resize(bytes.len().max(Cil::MAX_LENGTH), 0);
-        let e = Cil
+        out.resize(bytes.len().max(Msil::MAX_LENGTH), 0);
+        let e = Msil
             .encode(&cx, &m, place, &Numeric, &mut out, |_| {})
             .unwrap_or_else(|e| panic!("{bytes:02x?} doesn't encode back: {e}"));
         assert_eq!(
@@ -1671,7 +1671,7 @@ fn cil_encode(data: &[u8], _: &Scratch) {
             bytes,
             "{m:?} encodes to other bytes"
         );
-        let _ = Cil.encode(
+        let _ = Msil.encode(
             &cx,
             &m,
             place.wrapping_add(0x10_0000),
@@ -1679,7 +1679,7 @@ fn cil_encode(data: &[u8], _: &Scratch) {
             &mut out,
             |_| {},
         );
-        let _ = Cil.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
+        let _ = Msil.encode(&cx, &m, place, &Unresolved, &mut out, |_| {});
         let c = if m.opcode().operand() == OperandKind::Switch {
             MachineInstruction::switch(m.targets())
         } else {
@@ -2399,7 +2399,7 @@ pub const TARGETS: &[Target] = &[
         run: requests::mcp,
     },
     Target {
-        name: "bitcode",
+        name: "llvm-bitcode",
         about: "LLVM bitcode and other bitstreams: the dump, every module and body, embedded bitcode",
         seeds: is_bitcode,
         run: bitcode,
@@ -2537,10 +2537,10 @@ pub const TARGETS: &[Target] = &[
         run: wasm_encode,
     },
     Target {
-        name: "cil-encode",
-        about: "the CIL encoder: exact round trips (switch tables too), machine instructions built again",
+        name: "msil-encode",
+        about: "the MSIL encoder: exact round trips (switch tables too), machine instructions built again",
         seeds: is_code,
-        run: cil_encode,
+        run: msil_encode,
     },
     Target {
         name: "unwind-encode",

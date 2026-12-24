@@ -19,7 +19,7 @@ turbonop-loongarch.workspace = true
 turbonop-powerpc.workspace = true
 turbonop-mips.workspace = true
 turbonop-wasm-isa.workspace = true
-turbonop-cil.workspace = true
+turbonop-msil.workspace = true
 
 # (No unit tests: their build of the crate would be wasted. The workspace's
 # tests check that a target marked so has none.)

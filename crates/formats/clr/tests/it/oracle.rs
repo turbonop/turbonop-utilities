@@ -1,9 +1,9 @@
 //! turbonop-clr against System.Reflection.Metadata: the fixtures
 //! (testdata/clr, built by tools/clr/build.cmd) dumped as tools/clr/ClrDump.cs
 //! dumps them, line for line against its committed output (their IL as
-//! turbonop-cil writes it); and, where there's a `dotnet` to run the
-//! oracle, the machine's framework assemblies against it live. (The CIL
-//! opcode table against System.Reflection.Emit's is turbonop-cil's test.)
+//! turbonop-msil writes it); and, where there's a `dotnet` to run the
+//! oracle, the machine's framework assemblies against it live. (The MSIL
+//! opcode table against System.Reflection.Emit's is turbonop-msil's test.)
 
 #![allow(clippy::cast_possible_truncation)]
 

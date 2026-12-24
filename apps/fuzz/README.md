@@ -92,7 +92,7 @@ Without it, mutation is blind (but much faster per input).
 | `link-def` | turbonop-link: a small DLL linked with the module-definition file, its import library and export object written |
 | `link-directives` | turbonop-link: an object with the directives (`.drectve`) linked beside a small program's |
 | `link-relink` | turbonop-link: a small program relinked, one object changed, from an `.ilk` and a PDB with a few words of each changed. Where a patch relink patches from damaged state, it must end in an image or an error (that the image is right isn't checked). Not on Linux: the state isn't taken for an image whose times aren't its own |
-| `bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
+| `llvm-bitcode` | LLVM bitcode and other bitstreams (diagnostics, remarks): the dump, every module, function body, and symbol table, and bitcode embedded in objects and archives |
 | `java` | Java class files: the constant pool and its lookups, every attribute, descriptors and signatures, bytecode, javap's text; `info` |
 | `zip` | ZIP archives and JARs: entries, extra fields, data descriptors, inflated data, manifests, multi-release layout, every class; `info` |
 | `clr` | .NET assemblies and portable PDBs: every table, heap, name, signature, method body and its IL, custom attribute, resource, and PDB record; `info` |
@@ -113,7 +113,7 @@ Without it, mutation is blind (but much faster per input).
 | `eh-encode` | C++ EH and SEH tables (an FH3 `FuncInfo` and records, an FH4 `FuncInfo4` and each FH4 table, a scope table at every byte of the first 16 KB, and every function's tables a PE image's `.pdata` reaches, read whole): each that decodes encodes back to its bytes; the bytes as code ranges, a rebuilt IP-to-state map gives each its state, and as scopes' pieces, a rebuilt scope table puts each in its scope |
 | `tablegen-encode` | the RISC-V, LoongArch, PowerPC, MIPS, and microMIPS encoders: every instruction that decodes encodes back to its bytes; machine instructions built from the bytes don't panic, and decode back where they encode |
 | `wasm-encode` | the WebAssembly encoder: the bytes as a function's code, every instruction that decodes encodes back to its bytes (each LEB128 at its width), elsewhere and unresolved without panicking; built again from its operands, canonical (no longer), the same operands, and its encoding choices give its bytes again |
-| `cil-encode` | the CIL encoder: the bytes as a method's code, every instruction that decodes encodes back to its bytes (a `switch`'s table too), elsewhere and unresolved without panicking; built again from its operand, the same machine instruction |
+| `msil-encode` | the MSIL encoder: the bytes as a method's code, every instruction that decodes encodes back to its bytes (a `switch`'s table too), elsewhere and unresolved without panicking; built again from its operand, the same machine instruction |
 | `unwind-encode` | x64 `UNWIND_INFO` and ARM64 `.xdata` (at every word of the first 64 KB, and every record a PE image's `.pdata` names) and ARM64 packed unwind data (every word): each that decodes encodes back to its bytes; with its epilogs moved, or packed data as `.xdata`, it encodes and decodes to itself, or is refused |
 | `query` | the query language's parser |
 | `sourcemap` | source maps (JSON) |

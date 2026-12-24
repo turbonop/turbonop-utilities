@@ -72,7 +72,7 @@ pub fn clr(
     }
     // (Its code is IL, whatever machine its header is for: nothing that
     // reads the graph's code again may take it for that machine's.)
-    let arch = turbonop_core::Arch::Cil;
+    let arch = turbonop_core::Arch::Msil;
     let mut x = finish(b, &infos, roots, debug, arch, Linker::Managed, |_| false)?;
     x.unknown = Some(Unknown::Managed);
     Ok(x)

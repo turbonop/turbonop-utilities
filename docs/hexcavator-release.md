@@ -343,19 +343,6 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   programs: say they are off, and that an x64 program's marks do nothing
   under emulation.
 
-## Names
-
-- **Bitcode becomes LLVM bitcode**: `turbonop-bitcode` and
-  `turbonop-bitcode-embedded` become `turbonop-llvm-bitcode` and
-  `turbonop-llvm-bitcode-embedded`, with their directories, test data, tools,
-  and fuzz target, and what the command line, the JSON, and the pages call
-  it.
-- **CIL becomes MSIL**: `turbonop-cil` becomes `turbonop-msil`, with its
-  directory, fuzz target, and what is shown (`disasm --json`'s `isa`). CIL is
-  ECMA-335's name, but too general a one, and MSIL is the one people know.
-  (The C++ compiler's own `.cil$` sections are something else, and keep
-  their name.)
-
 ## Code and tests
 
 - [x] `Result<_, String>` replaced by typed errors, each with the file or the

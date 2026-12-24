@@ -80,7 +80,7 @@ pub enum AnyObject<'data> {
     /// A (thin) relocatable Mach-O object.
     MachO(turbonop_macho_object::ObjectFile<'data>),
     /// LLVM bitcode (bare or wrapped): its symbol table.
-    Bitcode(turbonop_bitcode::ObjectFile<'data>),
+    Bitcode(turbonop_llvm_bitcode::ObjectFile<'data>),
 }
 
 /// What a file is, by its signature alone (nothing past it read): which
@@ -115,7 +115,7 @@ pub fn file_kind(data: &[u8]) -> Option<FileKind> {
     if turbonop_macho::is_macho(data) {
         return Some(FileKind::MachO);
     }
-    if turbonop_bitcode::is_bitcode(data) {
+    if turbonop_llvm_bitcode::is_bitcode(data) {
         return Some(FileKind::Bitcode);
     }
     if turbonop_wasm::is_wasm(data) {
@@ -190,8 +190,8 @@ impl<'data> AnyObject<'data> {
     }
 
     fn parse_coff_or_bitcode(data: &'data [u8]) -> Result<Self> {
-        if turbonop_bitcode::is_bitcode(data) {
-            return turbonop_bitcode::ObjectFile::parse(data).map(AnyObject::Bitcode);
+        if turbonop_llvm_bitcode::is_bitcode(data) {
+            return turbonop_llvm_bitcode::ObjectFile::parse(data).map(AnyObject::Bitcode);
         }
         match turbonop_coff::file_kind(data) {
             Some(turbonop_coff::FileKind::Object | turbonop_coff::FileKind::BigObj) => {

@@ -30,7 +30,7 @@ which `hexcavator licenses` prints; a test keeps it current.
   [`crates/formats/macho`](crates/formats/macho/LICENSE-LLVM),
   [`crates/formats/macho-image`](crates/formats/macho-image/LICENSE-LLVM),
   [`crates/formats/macho-object`](crates/formats/macho-object/LICENSE-LLVM),
-  [`crates/formats/bitcode`](crates/formats/bitcode/LICENSE-LLVM),
+  [`crates/formats/llvm-bitcode`](crates/formats/llvm-bitcode/LICENSE-LLVM),
   [`crates/isa/llvm-ir`](crates/isa/llvm-ir/LICENSE-LLVM),
   [`crates/link/moduledef`](crates/link/moduledef/LICENSE-LLVM),
   [`crates/formats/archive`](crates/formats/archive/LICENSE-LLVM),
@@ -88,8 +88,8 @@ which `hexcavator licenses` prints; a test keeps it current.
   `guessLibraryShortName` (`crates/formats/macho-image`); the bitcode
   container's reader and writer follow `BitstreamReader.cpp` and
   `BitstreamWriter.h`, its symbol table `IRSymtab.cpp`, and its record
-  tables are generated from LLVM's headers by `tools/bitcode/tables.py`
-  (`crates/formats/bitcode`), and the IR's reader follows
+  tables are generated from LLVM's headers by `tools/llvm-bitcode/tables.py`
+  (`crates/formats/llvm-bitcode`), and the IR's reader follows
   `BitcodeReader.cpp`, `MetadataLoader.cpp`, and `AsmWriter.cpp`'s names
   (`crates/isa/llvm-ir`); `.def` files and
   import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`

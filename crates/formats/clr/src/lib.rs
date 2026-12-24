@@ -15,7 +15,7 @@
 //!   signatures; [`names`]: types, signatures, and members as IL spells
 //!   them.
 //! - [`body`]: method bodies (tiny and fat headers, exception clauses);
-//!   their code is CIL, which turbonop-cil decodes, and the names of the
+//!   their code is MSIL, which turbonop-msil decodes, and the names of the
 //!   tokens its instructions take are [`Metadata::token_text`]'s.
 //! - [`attributes`]: custom attribute values, permission sets,
 //!   marshalling descriptors; [`resources`]: `.resources` files; [`pdb`]:
@@ -27,7 +27,7 @@
 //! # Evidence
 //!
 //! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
-//! and the image-level parts above. Leaves out: decoding CIL (turbonop-cil's),
+//! and the image-level parts above. Leaves out: decoding MSIL (turbonop-msil's),
 //! ReadyToRun's sections past the header and composite images' headers,
 //! and Windows PDBs (turbonop-pdb's).
 //!
@@ -43,7 +43,7 @@
 //!   `dotnet` runs (`framework_assemblies_match_the_oracle`, a sample; and
 //!   by hand, `every_framework_assembly_matches_the_oracle`, ignored).
 //!   (private: 4,420 managed files of the .NET SDK, the shared framework,
-//!   and .NET Framework 4, dumped the same before and after the CIL split;
+//!   and .NET Framework 4, dumped the same before and after the MSIL split;
 //!   see #141.)
 //! - What the oracle checks only as bytes (resources, marshalling
 //!   descriptors, permission sets) and the image-level readers:

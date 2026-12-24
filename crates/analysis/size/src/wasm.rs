@@ -347,7 +347,11 @@ impl<'d> Image<'d> for WasmFile<'d> {
 
     /// Its source map's: each segment's bytes, to its next segment's.
     fn stated(&self, source: Source, labels: &mut Labels) -> Option<Vec<(Place, Label)>> {
-        let map = self.source_map?;
+        let of_lines = matches!(
+            source,
+            Source::CompileUnits | Source::Inlines | Source::SourceFiles
+        );
+        let map = self.source_map.filter(|_| of_lines)?;
         let mut bodies: Vec<(u64, u64)> = self
             .m
             .functions()
@@ -842,6 +846,13 @@ mod tests {
         ];
         for (name, size) in want {
             assert_eq!(lines.get(name).copied(), Some(size), "{name}: {lines:?}");
+        }
+        // What a source map says nothing of is as it is without one.
+        let others = [Source::Groups, Source::Libraries, Source::ArMembers];
+        let with = maps_with_source_map(&data, "m", &others, Some(&sm), &Crates::default());
+        let (with, without) = (with.unwrap(), super::maps(&data, "m", &others).unwrap());
+        for i in 0..others.len() {
+            assert_eq!(file_totals(&with, i), file_totals(&without, i), "{i}");
         }
         // Without a map, both sources are the fallbacks alone.
         let maps = super::maps(&data, "m", &sources).unwrap();

@@ -26,6 +26,7 @@ mod naming;
 pub mod objects;
 #[cfg(test)]
 mod oracle;
+mod pe;
 pub mod rangemap;
 pub mod relocations;
 pub mod report;

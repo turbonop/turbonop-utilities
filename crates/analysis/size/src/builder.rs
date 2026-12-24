@@ -216,6 +216,19 @@ pub(crate) trait Image<'d> {
     /// byte's.
     fn symbols(&self) -> Vec<Symbol<'d>>;
 
+    /// `source`, one that names symbols, written by the image itself, for one
+    /// that names more than [`Image::symbols`] does; whether it is.
+    fn symbols_into(
+        &self,
+        _source: Source,
+        _crates: &Crates,
+        _labels: &mut Labels,
+        _map: &mut DualMap,
+        _base: &DualMap,
+    ) -> bool {
+        false
+    }
+
     /// Whether it is linked, and its symbol table has been removed (what is
     /// left names only what it exports).
     fn is_stripped(&self) -> bool {
@@ -439,6 +452,7 @@ impl<'d> Builder<'_, 'd> {
                 return map;
             }
             Source::Sections => self.part_into(Part::Sections, &mut map),
+            Source::ArMembers if self.stated_into(source, &mut map) => {}
             Source::ArMembers => {
                 for i in &self.inputs {
                     let Some(member) = &i.input.member else {
@@ -561,6 +575,9 @@ impl<'d> Builder<'_, 'd> {
         let alone = self.inputs.len() == 1;
         for i in &self.inputs {
             let image = &i.input.image;
+            if image.symbols_into(source, self.crates, &mut self.labels, map, &self.base) {
+                continue;
+            }
             // Stripped, with no debug file: what the image still shows.
             if image.is_stripped() && image.debug_symbols().is_none() {
                 for (start, end, name) in crate::stripped::labels(image.data(), source, self.crates)

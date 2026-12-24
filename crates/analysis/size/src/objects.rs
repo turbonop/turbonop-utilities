@@ -7,16 +7,16 @@
 //! alignments, member after member: memory sizes are what the object adds
 //! to an image before the linker merges or discards anything.
 //!
-//! The base map labels each section by its full name (`.text$mn`); the
-//! `sections` source by the image section it becomes (`.text`), and the
-//! `groups` source by the full name (the COFF group). The `symbols` source
+//! The `sections` source (and the base map) labels each section by the image
+//! section it becomes (`.text`), and the `groups` source by its full name
+//! (`.text$mn`, the COFF group). The `symbols` source
 //! charges each section to the symbol it defines: a COMDAT's whole section
 //! (its relocations, and its associative sections such as `.pdata` and
 //! `.xdata`, too) to its COMDAT symbol, and other sections' bytes to the
 //! symbol at or before them.
 //!
 //! A `/GL` object holds its functions' intermediate language, not code, so
-//! it has file sizes only: the base map labels each IL section by name, and
+//! it has file sizes only: the `sections` source labels each IL section by name, and
 //! the `symbols` source charges each function's IL, locals, and record, and
 //! each variable's record and initializer, to it.
 

@@ -353,7 +353,7 @@ impl Places for Layout<'_> {
         let k = self
             .outputs
             .iter()
-            .position(|o| o.rva <= rva && rva < o.rva + o.extent.max(1))?;
+            .position(|o| o.rva <= rva && rva < o.rva.saturating_add(o.extent.max(1)))?;
         Some((u16::try_from(k + 1).ok()?, self.outputs[k].rva))
     }
 
@@ -671,7 +671,7 @@ impl<'data> Layout<'data> {
         let read = |rva: u32, len: u32| -> Option<&[u8]> {
             let o = outputs
                 .iter()
-                .find(|o| o.rva <= rva && rva < o.rva + o.extent)?;
+                .find(|o| o.rva <= rva && rva < o.rva.saturating_add(o.extent))?;
             let at = (rva - o.rva) as usize;
             o.bytes.get(at..at.checked_add(len as usize)?)
         };
@@ -761,7 +761,7 @@ impl<'data> Layout<'data> {
         let section = &self.outputs[o];
         // (Or past what its header says it holds, in its pages: a POGO
         // group's end some images put there.)
-        let end = (section.rva + section.extent).max(
+        let end = section.rva.saturating_add(section.extent).max(
             self.outputs
                 .get(o + 1)
                 .map_or(self.size_of_image, |next| next.rva),

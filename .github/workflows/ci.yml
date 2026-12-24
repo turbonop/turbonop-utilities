@@ -203,6 +203,13 @@ jobs:
           for p in extension pages; do
             node "$tsc/node_modules/typescript/lib/tsc.js" -p test/types/$p.json --typeRoots "$tsc/node_modules/@types"
           done
+      # Every page, in VS Code itself.
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          curl -sSfL https://update.code.visualstudio.com/1.151.1/linux-x64/stable | tar xz -C "$RUNNER_TEMP"
+          xvfb-run -a node editors/vscode/hexcavator/test/integration/run.js \
+            "$RUNNER_TEMP/VSCode-linux-x64/code" target/release/hexcavator
       - if: runner.os == 'Windows'
         run: python editors/vscode/hexcavator/test/harness.py target/release/hexcavator.exe testdata/xref/xref-x64.exe testdata/xref/xref-x64-renamed.exe
       # Dump Analyzer's debug adapter session: with canned answers, and with

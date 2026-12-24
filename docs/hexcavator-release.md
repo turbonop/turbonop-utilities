@@ -279,7 +279,9 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   commands nothing, for 14 MB written for each program.
 - [x] DWARF's units read on every core; only the sections asked for inflated.
 - The UI sent the rows it draws, and searched by the server.
-- A nightly benchmark on a fixed PDB, ELF, Mach-O, and WebAssembly image.
+- [x] A nightly benchmark (tools/benchmark): against the build of a week
+  before, in turn, on Hexcavator's own PE, ELF, and WebAssembly builds. Left:
+  a large Mach-O image.
 
 ## Code and tests
 
@@ -295,6 +297,6 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   `serve` stays binary, and shares only MCP's part.
 - Files over 1,000 lines and functions over 150 split as they are touched.
 - Negative tests for signatures (done); the extension tested in VS Code
-  itself.
+  itself (done: `test/integration`, every page of a program in each format).
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support
   (done).

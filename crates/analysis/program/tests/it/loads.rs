@@ -172,3 +172,50 @@ fn none() {
     assert_eq!(lines("libplugin.so"), Vec::<String>::new());
     assert_eq!(lines("plugin.dll"), Vec::<String>::new());
 }
+
+/// Damaged programs: whatever is found, it comes to an end.
+#[test]
+fn damaged() {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/deps/dynamic");
+    let copy = std::env::temp_dir().join(format!("turbonop-loads-{}", std::process::id()));
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % u64::try_from(below).unwrap()).unwrap()
+    };
+    let mut read = 0;
+    for file in [
+        "x64.exe",
+        "x86.exe",
+        "arm64.elf",
+        "riscv64.elf",
+        "x86.elf",
+        "arm64.macho",
+        "wasm32.wasm",
+    ] {
+        let whole = std::fs::read(directory.join(file)).unwrap();
+        for _ in 0..40 {
+            let mut data = whole.clone();
+            for _ in 0..=next(8) {
+                let at = next(data.len());
+                data[at] = next(256).to_le_bytes()[0];
+            }
+            std::fs::write(&copy, &data).unwrap();
+            let slice = turbonop_macho::SliceChoice::default();
+            let Ok(opened) = Opened::open_or_infer(&copy, None, slice) else {
+                continue;
+            };
+            let Ok(program) = opened.program() else {
+                continue;
+            };
+            if let Ok(x) = program.references() {
+                loads::find(&program.image, x);
+                read += 1;
+            }
+        }
+    }
+    std::fs::remove_file(&copy).ok();
+    assert!(read > 100, "{read}");
+}

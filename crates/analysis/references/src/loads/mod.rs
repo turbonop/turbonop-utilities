@@ -722,8 +722,10 @@ impl<'a, 'data> Reader<'a, 'data> {
         let most = length.unwrap_or(MAX_NAME).min(MAX_NAME);
         let bytes = self.bytes(at, most * 2);
         let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
             .collect();
         let end = match length {
             Some(n) if n > MAX_NAME || units.len() as u64 != n => return None,
@@ -839,7 +841,9 @@ impl<'a, 'data> Reader<'a, 'data> {
             return narrow;
         }
         let units: Vec<u8> = bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map_while(|b| (b[1] == 0 && b[0] != 0).then_some(b[0]))
             .collect();
         library_name(format, &units)

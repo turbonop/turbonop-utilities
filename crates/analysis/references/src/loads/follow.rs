@@ -351,8 +351,10 @@ fn run<I: Assignments>(
 ) -> Followed {
     let count = usize::from(I::Register::STORAGE_COUNT);
     let blocks = &input.blocks;
-    let mut out = Followed::default();
-    out.whole = input.whole;
+    let mut out = Followed {
+        whole: input.whole,
+        ..Followed::default()
+    };
     if blocks.is_empty() || blocks.len() > MAX_BLOCKS {
         out.whole = false;
         return out;
@@ -821,10 +823,9 @@ impl<I: Assignments> Machine<'_, I> {
                 }
             }
         }
-        for s in 0..self.count {
-            let r = u16::try_from(s).ok().and_then(I::Register::from_storage);
-            if r.is_some_and(|r| written.contains(r)) {
-                state.registers[s] = None;
+        for (s, held) in (0..).zip(&mut state.registers) {
+            if I::Register::from_storage(s).is_some_and(|r| written.contains(r)) {
+                *held = None;
             }
         }
         for (place, size) in writes {
@@ -936,10 +937,9 @@ impl<I: Assignments> Machine<'_, I> {
             self.set(state, c.stack, Some(held(Value::Stack(base, at))));
             return;
         }
-        for s in 0..self.count {
-            let r = u16::try_from(s).ok().and_then(I::Register::from_storage);
-            if r.is_none_or(|r| (c.clobbered)(r)) {
-                state.registers[s] = None;
+        for (s, held) in (0..).zip(&mut state.registers) {
+            if I::Register::from_storage(s).is_none_or(|r| (c.clobbered)(r)) {
+                *held = None;
             }
         }
         state.slots.clear();

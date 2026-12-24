@@ -619,6 +619,7 @@ def main():
     relocations_checks(exe, shot)
     managed_checks(exe, shot)
     bytecode_checks(exe, shot)
+    bitcode_checks(exe, shot)
     long_table_checks(shot)
     long_symbols_checks(shot)
     diff_checks(exe, shot)
@@ -1318,6 +1319,28 @@ def bytecode_checks(exe, shot):
                 assert variable in text(dom), f"{name}: a variable named"
             if image == dex and mode != "graph":
                 assert "catch java.lang.NumberFormatException" in text(dom), "its handlers"
+
+
+def bitcode_checks(exe, shot):
+    """The pages of LLVM bitcode: every byte drawn, a function's IR in each
+    mode, its values and callees marked, and what a page can't answer said."""
+    text = lambda dom: html.unescape(re.sub("<[^>]+>", " ", without_scripts(dom)))
+    image = os.path.join(REPO, "testdata", "llvm-bitcode", "kinds.bc")
+    report = hexcavator(exe, "size", "-d", "sections,symbols", "--json", image)
+    dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
+    assert "FUNCTION_BLOCK" in text(dom), "the Symbols page"
+    relocations = hexcavator(exe, "relocations", "--json", image)
+    dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
+    assert "bitcode has no relocations" in text(dom), "the Relocations page"
+    listing = hexcavator(exe, "disasm", "--json", image, "kinds_main")
+    for mode in ("raw", "blocks", "source", "graph"):
+        message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
+        dom = render(None, shot=shot(f"bitcode-{mode}"), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+        assert "getelementptr" in text(dom), mode
+        assert 'data-reg="%0"' in dom, f"{mode}: values light"
+        assert "@dispatch</a>" in dom, f"{mode}: a callee's link"
+        if mode == "graph":
+            assert dom.count('class="gnode') == len(listing["blocks"]), "a node per block"
 
 
 def init_checks(exe, shot):

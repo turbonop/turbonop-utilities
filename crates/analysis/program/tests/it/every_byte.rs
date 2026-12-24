@@ -67,6 +67,7 @@ fn every_byte_is_charged_once() {
         "dex",
         "java",
         "java/main/fixture",
+        "llvm-bitcode",
     ] {
         let mut paths: Vec<PathBuf> = std::fs::read_dir(testdata(folder))
             .unwrap()

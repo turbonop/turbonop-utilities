@@ -10,6 +10,7 @@ mod completions;
 
 mod about;
 mod batch;
+mod bitcode;
 mod bytecode;
 mod data;
 mod debugmap;

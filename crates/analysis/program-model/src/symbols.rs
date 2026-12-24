@@ -106,7 +106,7 @@ pub enum SymbolKind {
     /// ifuncs).
     Alias,
     /// A function or variable that a bitcode module uses and doesn't define
-    /// (named `[declaration] <its name>`).
+    /// (named `[declaration] <its name>` if another module of the file does).
     Declaration,
     /// What LLVM bitcode has of a function or variable besides its
     /// instructions or initial value (named `[metadata] <its name>`,

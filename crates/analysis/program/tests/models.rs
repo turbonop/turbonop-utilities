@@ -226,6 +226,7 @@ fn models_symbols_and_sources_are_as_recorded() {
         "four-formats",
         "java",
         "java/main/fixture",
+        "llvm-bitcode",
         "lines",
         "macho",
         "mingw",

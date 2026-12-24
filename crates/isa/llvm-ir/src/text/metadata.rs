@@ -179,13 +179,16 @@ impl<'t, 'd> Writer<'t, '_, 'd> {
     }
 
     /// Writes `!kind !N` for each attachment, by kind, `separator` before
-    /// each.
+    /// each. (A listing leaves debug information's out: it has lines.)
     pub(super) fn attachments(&mut self, attachments: &[(u32, u32)], separator: &str) {
         if self.text.by_name() {
             self.named_attachments(attachments);
             return;
         }
         let mut sorted = attachments.to_vec();
+        if self.is_listing {
+            sorted.retain(|(kind, _)| self.kind_name(*kind) != Some(b"dbg"));
+        }
         sorted.sort_by_key(|(kind, _)| *kind);
         for (kind, node) in sorted {
             self.out.push(separator);
@@ -195,17 +198,25 @@ impl<'t, 'd> Writer<'t, '_, 'd> {
         }
     }
 
-    /// Attachments by what they are, but for debug information.
-    pub(super) fn named_attachments(&mut self, attachments: &[(u32, u32)]) {
-        let module = self.module();
-        let mut sorted: Vec<(u32, u32)> = attachments
+    /// The name of a kind of metadata.
+    fn kind_name(&self, kind: u32) -> Option<&'t [u8]> {
+        let kinds = &self.module().metadata.kinds;
+        kinds
             .iter()
-            .filter(|(kind, _)| {
-                let name = module.metadata.kinds.iter().find(|(k, _)| k == kind);
-                !name.is_some_and(|(_, n)| n == b"dbg" || n == b"DIAssignID")
-            })
-            .copied()
-            .collect();
+            .find(|(k, _)| *k == kind)
+            .map(|(_, n)| n.as_slice())
+    }
+
+    /// Attachments by what they are, but for debug information and the
+    /// identifiers that ThinLTO gives functions.
+    pub(super) fn named_attachments(&mut self, attachments: &[(u32, u32)]) {
+        let mut sorted = attachments.to_vec();
+        sorted.retain(|(kind, _)| {
+            !matches!(
+                self.kind_name(*kind),
+                Some(b"dbg" | b"DIAssignID" | b"guid")
+            )
+        });
         sorted.sort_by_key(|(kind, _)| *kind);
         for (kind, node) in sorted {
             self.out.push(", ");
@@ -216,9 +227,8 @@ impl<'t, 'd> Writer<'t, '_, 'd> {
     }
 
     fn kind(&mut self, kind: u32) {
-        let kinds = &self.module().metadata.kinds;
-        match kinds.iter().find(|(k, _)| *k == kind) {
-            Some((_, name)) => {
+        match self.kind_name(kind) {
+            Some(name) => {
                 self.out.push("!");
                 self.metadata_name(name);
             }

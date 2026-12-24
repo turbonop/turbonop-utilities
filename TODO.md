@@ -567,7 +567,6 @@ numbers:
      WebAssembly, A32 and T32: decoding and encoding, not the other
      capabilities. An image's `Arch` doesn't say MSIL: a managed image's
      CLI header does.)
-   - hexcavator prints no LLVM IR as text (llvm-dis's).
 9. **Names.**
    - turbonop-image's `SymbolKind` (function, data, other) beside
      turbonop-object's (with sections, files, TLS, debug entries): one
@@ -761,18 +760,16 @@ remarks; its dump is llvm-bcanalyzer's, byte for byte) and LLVM IR
 modules, every instruction of every body, debug information's compile
 units, files, and subprograms, and the `irsymtab`, in bitcode files and
 embedded in objects and archives. `hexcavator info` describes a bitcode
-file and an object's embedded bitcode. What's left:
+file and an object's embedded bitcode, and every other command but `dump`
+answers of a bitcode file. What's left:
 
-- **`hexcavator size` weighing LTO objects.** Each function's block
-  size in bits (`FunctionBody::bits`) is there, with its subprogram's
-  source file and line: a bitcode file, an archive of LTO objects, or an
-  object's `.llvmbc`, weighed by function, source file, and archive
-  member, as `size` weighs machine code.
-- **`hexcavator symbols` of bitcode.** The `irsymtab`'s symbols (as
-  llvm-nm lists an LTO object's), and for bitcode without one, symbols
-  made from the module as `irsymtab::build` makes them (name mangling by
-  the data layout, and module-level inline assembly's symbols, which
-  need an assembler's view of the asm).
+- **Bitcode in archives and objects.** Every command reads a bitcode file.
+  An archive of LTO objects, or an object's `.llvmbc`, is only described
+  (`info`): `size` could weigh its members' IR as it does a file's.
+- **Symbols of inline assembly.** `irsymtab` has those that module-level
+  assembly defines; without an assembler's view of it, `symbols` doesn't.
+- **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
+  is only pointed at.
 - **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
   (`turbonop_llvm_bitcode::dump`), and IR as llvm-dis writes it
   (`turbonop_llvm_ir::text`): commands for them.
@@ -782,10 +779,9 @@ file and an object's embedded bitcode. What's left:
   with hotness, references, and type tests; and combined index files
   (`MODULE_STRTAB_BLOCK`).
 - **The rest of the debug information.** Every metadata record is kept
-  with its operands; only compile units, files, and subprograms are
-  interpreted. Types, variables, scopes, and locations' inlining chains
-  as `DebugInfo` gives them for DWARF and PDBs would let `query`,
-  `types`, and `layout` read an LTO object.
+  with its operands; compile units, files, functions, lines, and inlining
+  are interpreted. Types and variables as `DebugInfo` gives them for DWARF
+  and PDBs would let `types`, `layout`, and `query` read an LTO object.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer

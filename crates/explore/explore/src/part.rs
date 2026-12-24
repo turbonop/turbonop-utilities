@@ -547,7 +547,7 @@ fn examine(
     objects.truncate(limit);
     shown.truncate(limit);
     builds.truncate(limit);
-    let mut notes = crate::session::notes(&opened);
+    let mut notes = crate::session::notes_of_sizes(&opened);
     if is_file {
         // (How its libraries are known, if not by the linker's own word.)
         notes.extend(part.libraries_note(format));

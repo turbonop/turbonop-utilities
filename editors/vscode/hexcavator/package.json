@@ -854,6 +854,9 @@
             "filenamePattern": "*.dex"
           },
           {
+            "filenamePattern": "*.bc"
+          },
+          {
             "filenamePattern": "*.so.*"
           },
           {

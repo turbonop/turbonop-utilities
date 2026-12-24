@@ -8,7 +8,8 @@
 //! - a function's block, as the function;
 //! - a variable's initial value, as the variable (or the string literal);
 //! - an alias's record, as the alias, and that of what the module only
-//!   declares, as `[declaration] <its name>`;
+//!   declares, as that (or `[declaration] <its name>`, if another module of
+//!   the file defines it);
 //! - what else is only one function's, variable's, or alias's (its record,
 //!   its name, its attachments), as `[metadata] <its name>`;
 //! - and what is no one's by what it is: `[types]`.
@@ -22,14 +23,23 @@ use crate::symbols::{Symbol, SymbolKind};
 pub fn symbols(info: &BitcodeInfo<'_>) -> Vec<Symbol> {
     let contents = info.contents();
     let mut out: Vec<Symbol> = Vec::with_capacity(contents.parts.len());
+    let open = contents
+        .objects
+        .iter()
+        .filter(|o| o.is_defined && !o.is_local);
+    let defined: std::collections::HashSet<&str> = open.map(|o| o.linkage_name.as_str()).collect();
     for p in &contents.parts {
         let object = |o: u32| &contents.objects[o as usize];
         let (kind, name) = match p.owner {
             Owner::Object(o) if object(o).is_defined => of(object(o)),
-            Owner::Object(o) => (
-                SymbolKind::Declaration,
-                format!("[declaration] {}", object(o).name),
-            ),
+            Owner::Object(o) => {
+                let o = object(o);
+                let name = match defined.contains(o.linkage_name.as_str()) {
+                    true => format!("[declaration] {}", o.name),
+                    false => o.name.clone(),
+                };
+                (SymbolKind::Declaration, name)
+            }
             Owner::Rest(o) => (
                 SymbolKind::BitcodeMetadata,
                 format!("[metadata] {}", of(object(o)).1),

@@ -77,6 +77,13 @@ the command line; 3, it couldn't be done).
   comparison by what methods do, not by their numbers. In a JAR, what the archive
   spends on each entry is apart, and the sizes of a compressed class's methods
   are said to be shares of its size, not measurements.
+- LLVM bitcode (`.bc`: clang's `-emit-llvm` and `-flto` objects, wrapped or of
+  several modules) in every command and page but `dump`: functions, variables,
+  and aliases, with every byte of the file charged once (the size of the IR,
+  which is not that of the machine code it becomes); source lines and inlined
+  functions from `-g`'s metadata; references, those to functions only declared
+  included; IR as `llvm-dis` writes it, by block, by source line, and as a
+  graph; and comparison by what instructions name, not by their numbers.
 - `hexcavator size --list-sources` says what each data source is in each format,
   and which have it; after a file, in its own. `-d inlines` reads a PE image's
   source lines from its PDB.

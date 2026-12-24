@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use turbonop_llvm_ir::text::{ModuleText, Style, join};
 use turbonop_llvm_module::Bitcode;
@@ -140,43 +141,65 @@ fn llvm_test_inputs() {
         let out = command.arg(input).args(["-o", "-"]).output().unwrap();
         out.status.success().then_some(out.stdout)
     };
-    let temporary = PathBuf::from(concat!(env!("CARGO_TARGET_TMPDIR"), "/input.bc"));
-    let (mut compared, mut alike) = (0, 0);
-    for p in &files {
-        let data = if p.extension().is_some_and(|x| x == "ll") {
-            run("llvm-as", p)
-        } else {
-            std::fs::read(p).ok()
-        };
-        let Some(data) = data else { continue };
-        std::fs::write(&temporary, &data).unwrap();
-        let Some(theirs) = run("llvm-dis", &temporary) else {
-            continue;
-        };
-        let theirs = String::from_utf8_lossy(&theirs).replace("\r\n", "\n");
-        let end = theirs.find("\n^0 = ").unwrap_or(theirs.len());
-        let theirs = with_attributes_in_place(theirs[..end].trim_end());
-        // (Its name is the path's, whatever that is.)
-        let theirs = theirs.split_once('\n').map_or("", |(_, rest)| rest);
-        compared += 1;
-        let ours = match Bitcode::parse(&data) {
-            Ok(_) => text(&data, "input.bc", Style::Assembly),
-            Err(e) => e.to_string(),
-        };
-        let ours = with_attributes_in_place(&ours);
-        let ours = ours.split_once('\n').map_or("", |(_, rest)| rest);
-        let (count, _) = differences(ours, theirs);
-        if count == 0 {
-            alike += 1;
-            continue;
+    // (Every file's a process or two: as many at once as there are cores.)
+    let next = AtomicUsize::new(0);
+    let (compared, alike) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let compare = |thread: usize| {
+        let name = format!("{}/input{thread}.bc", env!("CARGO_TARGET_TMPDIR"));
+        let temporary = PathBuf::from(name);
+        while let Some(p) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let data = if p.extension().is_some_and(|x| x == "ll") {
+                run("llvm-as", p)
+            } else {
+                std::fs::read(p).ok()
+            };
+            let Some(data) = data else { continue };
+            std::fs::write(&temporary, &data).unwrap();
+            let Some(theirs) = run("llvm-dis", &temporary) else {
+                continue;
+            };
+            compared.fetch_add(1, Ordering::Relaxed);
+            match first_difference(&data, &theirs) {
+                None => _ = alike.fetch_add(1, Ordering::Relaxed),
+                Some(said) => println!("{}: {said}", p.display()),
+            }
         }
-        println!("{}: {count} lines differ", p.display());
-        let pairs = ours.lines().zip(theirs.lines());
-        if let Some((x, y)) = pairs.into_iter().find(|(x, y)| x != y) {
-            println!("  ours   {x}\n  theirs {y}");
+        let _ = std::fs::remove_file(&temporary);
+    };
+    std::thread::scope(|s| {
+        let compare = &compare;
+        for thread in 0..threads {
+            s.spawn(move || compare(thread));
         }
-    }
+    });
+    let (alike, compared) = (alike.into_inner(), compared.into_inner());
     println!("{alike} of {compared} the same");
+}
+
+/// How the text of bitcode `data` differs from llvm-dis's, `theirs`.
+fn first_difference(data: &[u8], theirs: &[u8]) -> Option<String> {
+    let theirs = String::from_utf8_lossy(theirs).replace("\r\n", "\n");
+    let end = theirs.find("\n^0 = ").unwrap_or(theirs.len());
+    let theirs = with_attributes_in_place(theirs[..end].trim_end());
+    // (Its name is the path's, whatever that is.)
+    let theirs = theirs.split_once('\n').map_or("", |(_, rest)| rest);
+    let ours = match Bitcode::parse(data) {
+        Ok(_) => text(data, "input.bc", Style::Assembly),
+        Err(e) => e.to_string(),
+    };
+    let ours = with_attributes_in_place(&ours);
+    let ours = ours.split_once('\n').map_or("", |(_, rest)| rest);
+    let (count, _) = differences(ours, theirs);
+    if count == 0 {
+        return None;
+    }
+    let mut said = format!("{count} lines differ");
+    let mut pairs = ours.lines().zip(theirs.lines());
+    if let Some((x, y)) = pairs.find(|(x, y)| x != y) {
+        said += &format!("\n  ours   {x}\n  theirs {y}");
+    }
+    Some(said)
 }
 
 /// A function's text by what it names doesn't depend on what else its module
@@ -189,17 +212,18 @@ fn a_functions_text_by_name() {
         let text = ModuleText::new(&bitcode, 0, style).unwrap();
         let functions = &bitcode.modules[0].functions;
         let f = functions.iter().position(|f| f.name == name.as_bytes());
-        join(&text.function(f.unwrap())).replacen(", !guid !{i64 -7762558725055652451} {", " {", 1)
+        join(&text.function(f.unwrap()))
     };
     for style in [Style::Names, Style::Shapes] {
         let linux = function("kinds.bc", "dispatch", style);
         assert!(!linux.contains(['!', '#']), "{linux}");
         assert_eq!(linux, function("kinds-thin.bc", "dispatch", style));
     }
-    let names = function("kinds.bc", "dispatch", Style::Names);
+    let names = function("kinds.bc", "kinds_main", Style::Names);
     assert!(names.contains("@operations"), "{names}");
-    let shapes = function("kinds.bc", "dispatch", Style::Shapes);
-    assert!(!shapes.contains("@operations"), "{shapes}");
+    let shapes = function("kinds.bc", "kinds_main", Style::Shapes);
+    assert!(shapes.contains("%_ = getelementptr"), "{shapes}");
+    assert!(shapes.contains("@operations"), "{shapes}");
 }
 
 /// Damaged files' texts are written, or not, but always end.

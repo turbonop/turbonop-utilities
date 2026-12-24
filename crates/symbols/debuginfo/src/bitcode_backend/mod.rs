@@ -28,7 +28,9 @@ use std::sync::OnceLock;
 use turbonop_core::Result;
 use turbonop_hash::Map as HashMap;
 use turbonop_llvm_module::layout::{self, Table, What};
-use turbonop_llvm_module::{AliasKind, Bitcode, ConstantKind, FunctionBody, Module, ValueRef};
+use turbonop_llvm_module::{
+    AliasKind, Bitcode, ConstantKind, FunctionBody, Linkage, Module, ValueRef,
+};
 
 use crate::{
     Compiland, Contribution, Frame, InlineSites, Recorded, SourceLines, Symbol, SymbolKind,
@@ -376,6 +378,10 @@ impl Units {
 
 fn contents(bitcode: &Bitcode<'_>) -> Contents {
     let parts = layout::layout(bitcode);
+    let regions = layout::regions(bitcode);
+    let all_starts: Vec<u64> = regions.iter().map(|r| r.start).collect();
+    let is_start = |at: u64| all_starts.binary_search(&at).is_ok();
+    let mut starts = &all_starts[..];
     let mut out = Contents::default();
     let units: Vec<Units> = (1..)
         .zip(&bitcode.modules)
@@ -432,14 +438,23 @@ fn contents(bitcode: &Bitcode<'_>) -> Contents {
         {
             out.tables.push(t);
         }
-        let size = p.end - p.start;
-        match out.parts.last_mut() {
-            Some(last) if last.owner == owner => last.size += size,
-            _ => out.parts.push(Part {
-                addr: p.start,
-                size,
-                owner,
-            }),
+        // (What one owns side by side is one part, but not across blocks,
+        // the file's sections.)
+        let mut start = p.start;
+        while start < p.end {
+            while starts.first().is_some_and(|&s| s <= start) {
+                starts = &starts[1..];
+            }
+            let end = starts.first().map_or(p.end, |&s| s.min(p.end));
+            match out.parts.last_mut() {
+                Some(last) if last.owner == owner && !is_start(start) => last.size += end - start,
+                _ => out.parts.push(Part {
+                    addr: start,
+                    size: end - start,
+                    owner,
+                }),
+            }
+            start = end;
         }
     }
     out.tables.sort_unstable();
@@ -480,7 +495,9 @@ fn object(m: &Module<'_>, value: u32, namer: &mut Namer) -> Option<Object> {
                         ConstantKind::CString(text) => Some(text.clone()),
                         _ => None,
                     });
-            let is_literal = g.linkage.is_local() || g.name.starts_with(b"??_C@_");
+            // (A constant with a name of its own in the source is internal,
+            // not private.)
+            let is_literal = g.linkage == Linkage::Private || g.name.starts_with(b"??_C@_");
             (
                 ObjectKind::Variable,
                 &g.name,

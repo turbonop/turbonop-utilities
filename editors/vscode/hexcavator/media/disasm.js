@@ -66,6 +66,10 @@ if (typeof module !== "undefined") {
  * al are rax; w0 is x0; ymm1 and zmm1 are xmm1; s2, d2, and q2 are v2.
  */
 function registerFamily(name) {
+  // (LLVM IR's values are named as they are written.)
+  if (String(name).startsWith("%")) {
+    return String(name);
+  }
   const r = String(name).toLowerCase();
   let m;
   if ((m = /^[re]?([abcd])[xlh]$/.exec(r)) || (m = /^([abcd])x$/.exec(r))) {
@@ -132,6 +136,29 @@ function fieldAt(fields, offset) {
  * "ecx = s.count" (a field in a register), "[rsp+40h] = buf.len" (a
  * variable in memory), "[rbp+4] = p->b" (through a pointer variable).
  */
+/** LLVM IR in parts: `{ kind, text }`, whose texts are `text` together. A
+ *  value (`%5`), a function or variable (`@f`), a label (`L2`), a number, the
+ *  operation (`load`), or neither (kind ""). */
+function irParts(text) {
+  const parts = [];
+  const push = (kind, t) => t && parts.push({ kind, text: t });
+  const [, result, operation, rest] = /^(\s*%(?:"[^"]*"|[\w.$-]+) = )?((?:(?:tail|musttail|notail) )?\S*)([^]*)$/.exec(String(text));
+  if (result) {
+    push("value", result.slice(0, -3));
+    push("", " = ");
+  }
+  push("operation", operation);
+  const token = /(c?"[^"]*")|(%(?:"[^"]*"|[\w.$-]+))|(@(?:"[^"]*"|[\w.$-]+))|(\bL\d+\b)|((?<![\w.%!#])-?(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+(?:e[+-]\d+)?)?)(?![\w.]))/g;
+  let at = 0;
+  for (const m of rest.matchAll(token)) {
+    push("", rest.slice(at, m.index));
+    push(m[1] ? "" : m[2] ? "value" : m[3] ? "symbol" : m[4] ? "label" : "number", m[0]);
+    at = m.index + m[0].length;
+  }
+  push("", rest.slice(at));
+  return parts;
+}
+
 function annotate(text, address, variables, isa) {
   const notes = [];
   const add = (n) => !notes.includes(n) && notes.push(n);
@@ -164,6 +191,10 @@ function annotate(text, address, variables, isa) {
     for (const place of places) {
       variables.filter((v) => live(v).some((r) => r.register === place)).forEach((v) => add(`${place} = ${v.name}`));
     }
+    return notes;
+  }
+  // (LLVM IR's values are its own: variables are what debug records say.)
+  if (isa === "llvm-ir") {
     return notes;
   }
   if (isa === "dalvik") {
@@ -224,5 +255,6 @@ function annotate(text, address, variables, isa) {
 if (typeof module !== "undefined") {
   module.exports.registerFamily = registerFamily;
   module.exports.annotate = annotate;
+  module.exports.irParts = irParts;
   module.exports.displacement = displacement;
 }

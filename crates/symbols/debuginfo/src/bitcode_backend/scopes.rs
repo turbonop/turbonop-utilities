@@ -44,6 +44,9 @@ struct Level {
     inlined_at: Option<u32>,
 }
 
+/// Runs of the file: each's address and size.
+type Ranges = Vec<(u64, u64)>;
+
 /// An operand that refers to metadata: its ID plus one, or 0.
 fn reference(ops: &[u64], i: usize) -> Option<u32> {
     u32::try_from(ops.get(i)?.checked_sub(1)?).ok()
@@ -314,7 +317,7 @@ pub(super) fn inline_sites(info: &BitcodeInfo<'_>, function: Option<u64>) -> Inl
         }
         let mut scopes = Scopes::new(m, body);
         // Each site is one location something was inlined at (and what was).
-        let mut sites: Vec<(Level, Vec<(u64, u64)>, u32)> = Vec::new();
+        let mut sites: Vec<(Level, Ranges, u32)> = Vec::new();
         let mut by_place: HashMap<(u32, u32), usize> = HashMap::default();
         for (i, r) in body.instructions.iter().zip(info.instruction_ranges(body)) {
             let Some(l) = i
@@ -338,7 +341,7 @@ pub(super) fn inline_sites(info: &BitcodeInfo<'_>, function: Option<u64>) -> Inl
                 }
             }
         }
-        let sites: Vec<(String, Vec<(u64, u64)>, u32)> = sites
+        let sites: Vec<(String, Ranges, u32)> = sites
             .into_iter()
             .map(|(level, ranges, depth)| (scopes.name(level.subprogram), ranges, depth))
             .collect();

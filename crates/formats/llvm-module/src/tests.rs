@@ -38,7 +38,7 @@ fn names_as_llvm_writes_them() {
     assert_eq!(llvm_name('@', b"a.bc-d_e"), "@a.bc-d_e");
     assert_eq!(llvm_name('@', b"0x"), "@\"0x\"");
     assert_eq!(llvm_name('%', b"has space"), "%\"has space\"");
-    assert_eq!(llvm_name('@', b"q\"\\\x01"), "@\"q\\22\\5C\\01\"");
+    assert_eq!(llvm_name('@', b"q\"\\\x01"), "@\"q\\22\\\\\\01\"");
 }
 
 // The IR, on modules written here.

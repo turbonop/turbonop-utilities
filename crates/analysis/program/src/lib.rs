@@ -614,17 +614,23 @@ impl Opened {
         (!out.is_empty()).then(|| format!("{path}: {}", out.join("; ")))
     }
 
-    /// What is to be known of a bitcode file's sizes: that they are its IR's,
-    /// and what of it couldn't be read.
+    /// What of a bitcode file couldn't be read.
     fn unread_bitcode(&self) -> Option<String> {
         let debug = self.debug.parse(self.slice).ok()?;
-        let unread = first_unread(&debug.bitcode()?.contents().unread);
-        let unread = unread.map_or_else(String::new, |u| format!("; {u}"));
-        let path = self.path.display();
-        Some(format!(
-            "{path}: LLVM bitcode: sizes are what its IR takes in the file, not what its machine \
-             code will{unread}"
-        ))
+        let unread = first_unread(&debug.bitcode()?.contents().unread)?;
+        Some(format!("{}: {unread}", self.path.display()))
+    }
+
+    /// What is to be known of the sizes of what is in the image, if they
+    /// aren't what they seem: that LLVM bitcode's are its IR's.
+    pub fn sizes_note(&self) -> Option<String> {
+        turbonop_image::is_bitcode(&self.data).then(|| {
+            format!(
+                "{}: LLVM bitcode: sizes are what its IR takes in the file, not what its machine \
+                 code will",
+                self.path.display()
+            )
+        })
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a

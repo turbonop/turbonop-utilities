@@ -79,6 +79,14 @@ fn text_of<'i, 'd>(
     Some((ModuleText::new(bitcode, module, style)?, f))
 }
 
+/// The definition of the variable, alias, or ifunc at `address`, a line of
+/// IR.
+pub(crate) fn definition(info: &BitcodeInfo<'_>, address: u64) -> Option<String> {
+    let object = info.object_at(address)?;
+    let text = ModuleText::new(info.bitcode(), object.module as usize, Style::Assembly)?;
+    text.global(object.value)
+}
+
 /// The function `name`'s IR by what it names, without the numbers of its
 /// values and blocks: what two builds' are compared by.
 pub(crate) fn unplaced(debug: &DebugInfo<'_>, name: &str) -> Result<String, String> {

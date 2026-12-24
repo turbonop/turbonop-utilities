@@ -1,0 +1,203 @@
+//! LLVM bitcode, asked what native images are: its functions and variables,
+//! and what their IR takes and refers to, answer, or the answer says why it
+//! can't.
+
+use std::process::Command;
+
+use serde_json::Value;
+
+macro_rules! testdata {
+    ($name:literal) => {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../testdata/llvm-bitcode/",
+            $name
+        )
+    };
+}
+
+const KINDS: &str = testdata!("kinds.bc");
+const THIN: &str = testdata!("kinds-thin.bc");
+const EVERY: &str = testdata!("every.bc");
+const LINUX: &str = testdata!("shapes-linux.bc");
+const WINDOWS: &str = testdata!("shapes-windows.bc");
+const WRAPPED: &str = testdata!("embed-darwin.bc");
+const SEVERAL: &str = testdata!("multi.bc");
+
+const ALL: [&str; 7] = [KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL];
+
+fn run(args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+    (out.status.success(), text(&out.stdout), text(&out.stderr))
+}
+
+fn json(command: &str, args: &[&str]) -> Value {
+    let (ok, out, err) = run(&[&[command, "--json"], args].concat());
+    assert!(ok, "{command} {args:?}: {err}");
+    serde_json::from_str(&out).unwrap()
+}
+
+/// The answer's notes, as one text.
+fn notes(v: &Value) -> String {
+    let all = v["notes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let all: Vec<&str> = all.iter().filter_map(Value::as_str).collect();
+    all.join("\n")
+}
+
+#[test]
+fn every_command_answers_of_every_file_of_bitcode() {
+    for image in ALL {
+        for command in [
+            "info",
+            "size",
+            "symbols",
+            "findings",
+            "recommend",
+            "types",
+            "vtables",
+            "refs",
+            "annotations",
+            "init",
+            "relocations",
+            "inlines",
+            "sourcefiles",
+            "generics",
+            "panics",
+            "futures",
+            "batch",
+            "security",
+        ] {
+            let (ok, _, err) = run(&[command, image]);
+            assert!(ok, "{command} {image}: {err}");
+        }
+        let (ok, out, _) = run(&["diff", image, image]);
+        assert!(ok && out.contains("Bytes: the same"), "{image}: {out}");
+    }
+    let (ok, out, _) = run(&["diff", LINUX, WINDOWS]);
+    assert!(!ok && out.contains("Functions, by name: "), "{out}");
+}
+
+/// What a question of machine code comes to is said, and why.
+#[test]
+fn what_does_not_apply_says_why() {
+    for (command, why) in [
+        ("vtables", "they are constants like any others"),
+        ("init", "@llvm.global_ctors"),
+        ("relocations", "bitcode has no relocations"),
+        ("types", "debug metadata describes aren't read"),
+        ("recommend", "nothing is recommended for LLVM bitcode"),
+    ] {
+        let said = notes(&json(command, &[KINDS]));
+        assert!(said.contains(why), "{command}: {said}");
+    }
+    for command in ["deps", "resources", "signature"] {
+        let (ok, _, err) = run(&[command, KINDS]);
+        assert!(!ok && !err.is_empty(), "{command}");
+    }
+}
+
+/// The sizes of a file's parts are the file's, whichever source has them, and
+/// are said to be the IR's.
+#[test]
+fn every_byte_is_an_object_s_or_a_table_s() {
+    for image in ALL {
+        let size = std::fs::metadata(image).unwrap().len();
+        // (All of it is something's, by name.)
+        for source in ["symbols", "compileunits", "libraries", "sections"] {
+            let (ok, out, err) = run(&["size", image, "-d", source, "-n", "0", "--csv"]);
+            assert!(ok, "{image} {source}: {err}");
+            let sizes = out.lines().skip(1).filter_map(|l| {
+                let mut from_end = l.rsplit(',');
+                from_end.next()?;
+                from_end.next()?.parse::<u64>().ok()
+            });
+            let total: u64 = sizes.sum();
+            assert_eq!(total, size, "{image} {source}:\n{out}");
+            if source != "sections" {
+                assert!(!out.contains("[section "), "{image} {source}:\n{out}");
+            }
+            if source == "symbols" {
+                assert!(err.contains("not what its machine code will"), "{err}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_function_is_named_as_its_source_has_it() {
+    for (image, linkage, name) in [
+        (LINUX, "_ZNK6Circle4areaEv", "Circle::area() const"),
+        (WINDOWS, "?area@Circle@@UEBANXZ", "Circle::area(void)"),
+    ] {
+        let about = json("about", &[image, name]);
+        assert_eq!(about["name"], name);
+        // (By any of its names.)
+        for given in [linkage, "Circle::area", name] {
+            let listing = json("disasm", &[image, given]);
+            assert_eq!(listing["name"], name, "{given}");
+        }
+        let at = json("at", &[image, about["address"].as_str().unwrap()]);
+        assert!(at.to_string().contains(name), "{at}");
+    }
+}
+
+/// What a module only declares is referred to too.
+#[test]
+fn references_are_what_instructions_name() {
+    let refs = json("refs", &[KINDS, "kinds_main"]).to_string();
+    for callee in ["dispatch", "sum_va", "global_array"] {
+        assert!(refs.contains(&format!("\"{callee}\"")), "{callee}: {refs}");
+    }
+    let refs = json("refs", &[KINDS, "operations"]).to_string();
+    assert!(refs.contains("\"helper\""), "{refs}");
+    let declared = json("refs", &[KINDS, "external_value"]).to_string();
+    assert!(declared.contains("\"name\":\"kinds_main\""), "{declared}");
+}
+
+/// A variable's is what it is defined to be, not its bytes.
+#[test]
+fn a_variable_is_its_definition() {
+    let data = json("data", &[KINDS, "operations"]);
+    assert_eq!(data["kind"], "data");
+    let ir = data["ir"].as_str().unwrap();
+    assert!(
+        ir.contains("[2 x ptr] [ptr @helper, ptr @asm_increment]"),
+        "{ir}"
+    );
+    let (ok, out, _) = run(&["data", KINDS, "message"]);
+    assert!(
+        ok && out.contains("c\"kinds of instructions\\00\""),
+        "{out}"
+    );
+}
+
+/// The text is llvm-dis's; the listing's is that with labels.
+#[test]
+fn a_listing_has_blocks_and_lines() {
+    let listing = json("disasm", &["--blocks", KINDS, "dispatch"]);
+    assert_eq!(listing["isa"], "llvm-ir");
+    let text = listing.to_string();
+    assert!(text.contains("br i1 %11, label L7, label L5"), "{text}");
+    assert!(!text.contains("!dbg"), "{text}");
+    assert!(text.contains("kinds.c"), "{text}");
+    let (ok, ours, _) = run(&["disasm", KINDS, "dispatch"]);
+    let theirs = std::fs::read_to_string(testdata!("kinds.bc.ll")).unwrap();
+    assert!(ok);
+    let define = |text: &str| {
+        let at = text.find("define dso_local i32 @dispatch").unwrap();
+        text[at..text[at..].find("\n}").unwrap() + at].to_string()
+    };
+    assert_eq!(define(&ours), define(&theirs));
+}
+
+/// Two builds have the same functions where they do the same, whatever
+/// their values' and metadata's numbers.
+#[test]
+fn functions_are_compared_by_what_they_name() {
+    let (_, out, _) = run(&["diff", KINDS, THIN, "--functions"]);
+    assert!(out.contains("Functions: "), "{out}");
+}

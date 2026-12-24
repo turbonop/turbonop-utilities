@@ -144,7 +144,13 @@ pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) ->
     if turbonop_image::BytecodeKind::of(&data).is_none() && !turbonop_image::is_bitcode(&data) {
         return None;
     }
-    Opened::open_with(files.image, None, slice).ok()?.unread()
+    let opened = Opened::open_with(files.image, None, slice).ok()?;
+    let notes: Vec<String> = opened
+        .sizes_note()
+        .into_iter()
+        .chain(opened.unread())
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
 /// Labels `maps`' `libraries` of an ELF, Mach-O, or WebAssembly file without

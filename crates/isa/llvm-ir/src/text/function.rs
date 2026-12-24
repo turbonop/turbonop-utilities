@@ -351,7 +351,9 @@ impl<'d> Writer<'_, '_, 'd> {
         let name = self.locals.blocks.get(block as usize).cloned();
         let name = name.as_deref().map(|n| n.strip_prefix('%').unwrap_or(n));
         let mut text = format!("{}:", name.unwrap_or("<badref>"));
-        if block != 0 {
+        // (By name, no predecessors: their order is that of uses, which
+        // differs between modules.)
+        if block != 0 && !self.text.by_name() {
             let width = text.chars().count();
             text.extend(core::iter::repeat_n(
                 ' ',

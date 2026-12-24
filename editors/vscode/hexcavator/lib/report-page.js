@@ -46,7 +46,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
    * with those (`problem`) leaves them out, a file's first.
    */
   async function sourcesOf(from) {
-    const list = async (s) => lib.parsed(await deps.runHexc(reports.listArgs(s)));
+    const list = async (s, file = what.file) => lib.parsed(await deps.runHexc(reports.listArgs(s, file)));
     const marked = (l, problem) => ({
       ...l,
       custom: l.custom.map((c) => (from.own.some((o) => o.name === c.name) ? { ...c, own: true } : c)),
@@ -55,7 +55,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
     try {
       return marked(await list(from));
     } catch (e) {
-      const without = await list({ config: null, own: from.own }).catch(() => list({ config: null, own: [] }));
+      const without = await list({ config: null, own: from.own }).catch(() => list({ config: null, own: [] }, ""));
       return marked(without, said(e.message));
     }
   }

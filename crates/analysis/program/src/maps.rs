@@ -293,7 +293,8 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &[]
         };
         // The line tables, for the source files (absent: none labeled).
-        let lines = if sources.contains(&Source::SourceFiles) {
+        let of_lines = |s: &Source| matches!(s, Source::SourceFiles | Source::Inlines);
+        let lines = if sources.iter().any(of_lines) {
             program.debug.source_lines().ok()
         } else {
             None

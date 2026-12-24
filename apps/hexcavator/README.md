@@ -115,7 +115,7 @@ hexcavator size -d compileunits,symbols app.elf                 # ELF compile un
 hexcavator size -d symbols --source-filter '^std::' app         # only labels a regular expression matches
 hexcavator size --stripped -d symbols app.elf                   # as if stripped: DWARF and .symtab name things but aren't counted
 hexcavator size -c project.bloaty app                           # bloaty config files: custom sources rewriting labels
-hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... (--json; with --config, its own too)
+hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... and what each is in each format (after a file: in its; --json; with --config, its own too)
 hexcavator size --addresses app.exe                             # as JSON, where each symbol a report names is
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there

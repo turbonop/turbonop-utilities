@@ -9,7 +9,7 @@ mod overview;
 mod table;
 
 pub use addresses::{Addresses, NameAddresses, addresses};
-pub use config::{BuiltIn, Custom, Rewrite, Sources, configuration, sources};
+pub use config::{BuiltIn, Custom, InFormat, Rewrite, Sources, configuration, sources};
 pub use names::{MangledName, MangledNames, mangled_names};
 pub use overview::{Attributed, DebugSource, Named, Overview, SectionSize, overview, sizebench};
 pub(crate) use overview::{libraries, named};
@@ -217,7 +217,7 @@ fn customized(maps: Arc<Maps>, sources: &[DataSource]) -> Arc<Maps> {
 
 /// The format of the image at `path` (none for an archive, a universal
 /// Mach-O file, or what isn't an image).
-fn format_of(path: &Path, session: &Session) -> Option<Format> {
+pub fn format_of(path: &Path, session: &Session) -> Option<Format> {
     let data = Mmap::open(path).ok()?;
     let image = AnyImage::parse_with(&data, session.slice()).ok()?;
     Some(image.format())

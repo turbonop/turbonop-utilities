@@ -4,8 +4,10 @@
 use std::path::Path;
 
 use serde::Serialize;
+use turbonop_image::Format;
 use turbonop_size::custom::{Config, CustomSource, parse_config};
 use turbonop_size::sources::Source;
+use turbonop_size::terms;
 
 use crate::Error;
 
@@ -80,11 +82,29 @@ pub struct Sources {
 }
 
 /// A data source every report has.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct BuiltIn {
     /// Its name.
     pub name: &'static str,
-    /// What its labels are.
+    /// What its labels are: in the format asked about, if one is.
+    pub description: &'static str,
+    /// Whether that format has it: without it, bytes are labeled by section,
+    /// and the description says why.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available: Option<bool>,
+    /// What they are in each format, if none is asked about.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formats: Vec<InFormat>,
+}
+
+/// What a data source is in a format.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct InFormat {
+    /// The format: `PE`, `ELF`, `Mach-O`, or `WebAssembly`.
+    pub format: &'static str,
+    /// Whether it has it.
+    pub available: bool,
+    /// What its labels are, or why there are none.
     pub description: &'static str,
 }
 
@@ -124,16 +144,32 @@ impl From<&CustomSource> for Custom {
     }
 }
 
-/// The data sources there are, with `config`.
-pub fn sources(config: &Config) -> Sources {
+/// The data sources there are, with `config`: as they are in every format,
+/// or, if one is given, in `format`'s terms.
+pub fn sources(config: &Config, format: Option<Format>) -> Sources {
+    let built_in = |s: Source| match format.map(|f| terms::in_format(s, f)) {
+        Some(found) => BuiltIn {
+            name: s.name(),
+            description: found.unwrap_or_else(|why| why),
+            available: Some(found.is_ok()),
+            formats: Vec::new(),
+        },
+        None => BuiltIn {
+            name: s.name(),
+            description: s.description(),
+            available: None,
+            formats: (terms::FORMATS.iter())
+                .map(|&f| (f, terms::in_format(s, f)))
+                .map(|(f, found)| InFormat {
+                    format: terms::format_name(f),
+                    available: found.is_ok(),
+                    description: found.unwrap_or_else(|why| why),
+                })
+                .collect(),
+        },
+    };
     Sources {
-        sources: Source::ALL
-            .iter()
-            .map(|s| BuiltIn {
-                name: s.name(),
-                description: s.description(),
-            })
-            .collect(),
+        sources: Source::ALL.iter().map(|&s| built_in(s)).collect(),
         custom: config.custom_sources.iter().map(Custom::from).collect(),
         // (By the names they have here: a file may use an older one.)
         data_sources: config

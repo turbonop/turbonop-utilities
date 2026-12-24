@@ -25,10 +25,11 @@ use turbonop_program_model::symbols::Symbol;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Source {
-    /// The image's sections (PE has no segments, so `segments` is the same).
+    /// The file's sections.
     Sections,
+    /// Its segments (PE and WebAssembly have none, so these are the same).
     Segments,
-    /// COFF groups (`.text$mn`, `.rdata$r`, ...).
+    /// COFF groups (`.text$mn`, `.rdata$r`, ...), which only PE has.
     Groups,
     /// Symbols: functions, data, and the image's own structures, each
     /// function charged its unwind and exception data too. For ELF,
@@ -38,7 +39,8 @@ pub enum Source {
     RawSymbols,
     /// Symbols with names demangled in full (bloaty's `fullsymbols`).
     FullSymbols,
-    /// Compilands (bloaty's `compileunits`): object files.
+    /// Object files (a PDB's compilands, a linker map's inputs), or DWARF's
+    /// compile units (bloaty's `compileunits`).
     CompileUnits,
     /// Archive members (bloaty's `armembers`): for an image, its
     /// compilands; for a library, its members.
@@ -49,7 +51,7 @@ pub enum Source {
     /// The input file's name.
     InputFiles,
     /// Source lines (bloaty's `inlines`): `file:line` for each span of code,
-    /// from the DWARF line tables.
+    /// from the line tables; PDB or DWARF.
     Inlines,
     /// Source files: each span of code labeled by the file its line table
     /// names (a header's inlined code, the header's); PDB or DWARF.
@@ -104,28 +106,26 @@ impl Source {
         }
     }
 
+    /// What its labels are, in any format (see [`crate::terms`] for what
+    /// they are in each).
     pub fn description(self) -> &'static str {
         match self {
-            Source::Sections => "the image's sections",
-            Source::Segments => "the same as sections (PE has no segments)",
-            Source::Groups => "COFF groups (.text$mn, ...), from the PDB",
-            Source::Symbols => {
-                "symbols: functions, data, and the image's structures (ELF: names short)"
-            }
-            Source::RawSymbols => "symbols, names as mangled (ELF; PE: as symbols)",
-            Source::FullSymbols => "symbols, names demangled in full (ELF; PE: as symbols)",
-            Source::CompileUnits => "compilands (object files), from the PDB",
-            Source::ArMembers => "archive members (for an image, its compilands)",
-            Source::Libraries => "libraries (archives), from the PDB",
-            Source::InputFiles => "the input file",
-            Source::Archs => "architectures (a universal file's slices)",
-            Source::Inlines => "source lines (file:line), from DWARF line tables",
+            Source::Sections => "the file's sections",
+            Source::Segments => "the segments a loader maps",
+            Source::Groups => "the parts of sections, as compilers named them (.text$mn)",
+            Source::Symbols => "functions, data, and the file's own structures, by name",
+            Source::RawSymbols => "symbols, their names as mangled",
+            Source::FullSymbols => "symbols, their names demangled in full",
+            Source::CompileUnits => "what was compiled at once: object files, or compile units",
+            Source::ArMembers => "a static library's members",
+            Source::Libraries => "the libraries object files are from (a Rust unit's: its crate)",
+            Source::InputFiles => "the files the report is of",
+            Source::Archs => "architectures",
+            Source::Inlines => "source lines (file:line), code by its line tables",
             Source::SourceFiles => {
-                "source files: code by the file its line tables name (PDB or DWARF)"
+                "source files: code by the file its line tables name (a header's, the header)"
             }
-            Source::Crates => {
-                "Rust crates, with their versions: symbols by crate (C++: by top-level namespace)"
-            }
+            Source::Crates => "Rust crates, with their versions; C++ top-level namespaces",
             Source::CrateOrigins => {
                 "Rust crates by origin: std, dependencies, or the program's own"
             }
@@ -180,6 +180,7 @@ impl Source {
                 | Source::CompileUnits
                 | Source::ArMembers
                 | Source::Libraries
+                | Source::Inlines
                 | Source::SourceFiles
         )
     }
@@ -382,7 +383,7 @@ pub struct Inputs<'a> {
     pub symbols: Option<&'a [Symbol]>,
     /// The input file's name.
     pub file_name: &'a str,
-    /// The line tables (for `sourcefiles`).
+    /// The line tables (for `sourcefiles` and `inlines`).
     pub lines: Option<&'a turbonop_debuginfo::SourceLines>,
     /// The program's crates (for `crates` and `crateorigins`; without them,
     /// symbols are told by their names alone).
@@ -814,18 +815,26 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
         let mut map = DualMap::default();
         match source {
             Source::Sections | Source::Segments => map = base.clone(),
-            // From PDB line information: not yet.
-            Source::Inlines => fill(&mut labels, &mut map, &base),
-            Source::SourceFiles => {
+            Source::Inlines | Source::SourceFiles => {
                 if let Some(lines) = inputs.lines {
                     // (Spans may overlap: the first to cover a byte has it.)
                     let mut end = 0u64;
-                    let ids: Vec<_> = lines.files.iter().map(|f| labels.intern(f)).collect();
+                    let ids: Vec<_> = match source {
+                        Source::SourceFiles => {
+                            lines.files.iter().map(|f| labels.intern(f)).collect()
+                        }
+                        _ => Vec::new(),
+                    };
                     for s in &lines.spans {
                         let start = s.addr.max(end);
                         let stop = s.addr.saturating_add(s.size);
                         if stop > start {
-                            if let Some(&l) = ids.get(s.file as usize) {
+                            let l = match source {
+                                Source::SourceFiles => ids.get(s.file as usize).copied(),
+                                _ => (lines.files.get(s.file as usize))
+                                    .map(|f| labels.intern(&format!("{f}:{}", s.line))),
+                            };
+                            if let Some(l) = l {
                                 map.add_vm(start, stop, l, &base);
                             }
                             end = stop;

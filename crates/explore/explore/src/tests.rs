@@ -810,7 +810,7 @@ fn configurations_add_up() {
         "data_source: \"two\" data_source: \"compilands\"",
     ])
     .unwrap();
-    let v = serde_json::to_value(size::sources(&both)).unwrap();
+    let v = serde_json::to_value(size::sources(&both, None)).unwrap();
     assert_eq!(v["sources"][0]["name"], "sections");
     assert_eq!(v["custom"][0]["name"], "one");
     assert_eq!(v["custom"][1]["base"], "symbols");

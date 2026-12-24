@@ -542,6 +542,27 @@ fn option_name(a: &str) -> Option<&str> {
         .then_some(name)
 }
 
+/// `text` as lines no wider than `width`, all of them indented by `indent`.
+pub(crate) fn wrapped(text: &str, indent: usize, width: usize) -> String {
+    let mut out = String::new();
+    let mut line = " ".repeat(indent);
+    for word in text.split_whitespace() {
+        let empty = line.len() == indent;
+        if !empty && line.chars().count() + 1 + word.chars().count() > width {
+            out.push_str(&line);
+            out.push('\n');
+            line = " ".repeat(indent);
+        }
+        if line.len() > indent {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    out.push_str(&line);
+    out.push('\n');
+    out
+}
+
 /// `options`, as help lists them.
 pub(crate) fn describe(options: &[OptionSpec]) -> String {
     /// Where their descriptions begin, and where lines end.

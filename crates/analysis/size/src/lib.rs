@@ -33,6 +33,7 @@ pub mod sourcemap;
 pub mod sources;
 pub mod strip;
 mod stripped;
+pub mod terms;
 #[cfg(test)]
 #[path = "../../program-model/src/testimage.rs"]
 mod testimage;

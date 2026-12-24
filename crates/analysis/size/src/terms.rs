@@ -1,0 +1,146 @@
+//! What each data source is in each format, in that format's own terms: a
+//! PE image's object files are its PDB's compilands, an ELF image's its
+//! DWARF's compile units; and which formats have none of one, and why.
+
+use turbonop_image::Format;
+
+use crate::sources::Source;
+
+/// The formats told apart (a COFF object's sources are a PE image's).
+pub const FORMATS: [Format; 4] = [Format::Pe, Format::Elf, Format::MachO, Format::Wasm];
+
+/// A format, as [`in_format`]'s text calls it.
+pub fn format_name(format: Format) -> &'static str {
+    match format {
+        Format::Pe | Format::Coff => "PE",
+        Format::Elf => "ELF",
+        Format::MachO => "Mach-O",
+        Format::Wasm => "WebAssembly",
+    }
+}
+
+/// What the labels of `source` are in a file of `format`, and what says so.
+///
+/// # Errors
+///
+/// Why such a file has none (its bytes are labeled by section then), if it
+/// can't have any.
+pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'static str> {
+    use Format::{Coff, Elf, MachO, Pe, Wasm};
+    Ok(match (source, format) {
+        (Source::Sections, Pe | Coff) => "sections (.text, .rdata)",
+        (Source::Sections, Elf) => "sections (.text, .rodata), if it has section headers",
+        (Source::Sections, MachO) => "sections, with their segments (__TEXT,__text)",
+        (Source::Sections, Wasm) => "sections (Code, Data), the custom ones by name",
+
+        (Source::Segments, Pe | Coff) => return Err("no segments: its sections"),
+        (Source::Segments, Elf) => "program headers (LOAD #1 [RX])",
+        (Source::Segments, MachO) => "segments (__TEXT, __LINKEDIT)",
+        (Source::Segments, Wasm) => return Err("no segments of its file: its sections"),
+
+        (Source::Groups, Pe | Coff) => {
+            "COFF groups (.text$mn, .rdata$r), from the PDB or the linker's map"
+        }
+        (Source::Groups, Elf | MachO | Wasm) => {
+            return Err("none: linkers don't record what sections they merged");
+        }
+
+        (Source::Symbols, Pe | Coff) => {
+            "functions and data, from the PDB; else what the image shows"
+        }
+        (Source::Symbols, Elf) => {
+            "its symbol table's (or its debug file's), C++ names without parameters"
+        }
+        (Source::Symbols, MachO) => {
+            "its symbol table's (or its dSYM's), C++ names without parameters"
+        }
+        (Source::Symbols, Wasm) => {
+            "functions, from the name section; data, from DWARF; C++ names without parameters"
+        }
+        (Source::RawSymbols, Pe | Coff) => "the same as symbols: a PDB has names undecorated",
+        (Source::RawSymbols, Elf | MachO | Wasm) => "the same, names as mangled (_ZN3app3runEv)",
+        (Source::FullSymbols, Pe | Coff) => "the same as symbols",
+        (Source::FullSymbols, Elf | MachO | Wasm) => "the same, C++ names with their parameters",
+
+        (Source::CompileUnits, Pe | Coff) => {
+            "object files (compilands), from the PDB or the linker's map"
+        }
+        (Source::CompileUnits, Elf) => {
+            "compile units, by source file (a Rust crate's codegen units), from DWARF; object \
+             files, from the linker's map"
+        }
+        (Source::CompileUnits, MachO) => {
+            "compile units, by source file (a Rust crate's codegen units), from DWARF (a dSYM's); \
+             object files, from the linker's map"
+        }
+        (Source::CompileUnits, Wasm) => {
+            "compile units, by source file (a Rust crate's codegen units), from DWARF or a source \
+             map; object files, from the linker's map"
+        }
+        (Source::ArMembers, Pe | Coff) => "a library's members; an image's object files",
+        (Source::ArMembers, Elf | MachO) => "a static library's members; an image is one, itself",
+        (Source::ArMembers, Wasm) => return Err("none: a module is one, itself"),
+
+        (Source::Libraries, Pe | Coff) => {
+            "the libraries (.lib) its object files are from, from the PDB or the linker's map"
+        }
+        (Source::Libraries, Elf | Wasm) => {
+            "the archives (.a) its object files are from, from the linker's map; without one, a \
+             Rust program's crates, from DWARF"
+        }
+        (Source::Libraries, MachO) => {
+            "the archives (.a) its object files are from, from its debug map or the linker's map; \
+             without them, a Rust program's crates, from DWARF"
+        }
+
+        (Source::InputFiles, _) => "the file's name: which of several it is",
+        (Source::Archs, Pe | Coff | Elf | Wasm) => "its architecture: one for the whole file",
+        (Source::Archs, MachO) => "a universal file's images, by architecture",
+
+        (Source::Inlines, Pe | Coff) => "file:line of each span of code, from the PDB",
+        (Source::Inlines, Elf | MachO) => "file:line of each span of code, from DWARF",
+        (Source::Inlines, Wasm) => "file:line of each span of code, from DWARF or a source map",
+        (Source::SourceFiles, Pe | Coff) => "the file each span of code is from, from the PDB",
+        (Source::SourceFiles, Elf | MachO) => "the file each span of code is from, from DWARF",
+        (Source::SourceFiles, Wasm) => {
+            "the file each span of code is from, from DWARF or a source map"
+        }
+
+        (Source::Crates, _) => {
+            "a Rust symbol's crate, from its name and debug information; a C++ symbol's top-level \
+             namespace"
+        }
+        (Source::CrateOrigins, _) => "where a Rust symbol's crate is from, by its sources' path",
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every source is something in some format, and no format's terms are
+    /// another's.
+    #[test]
+    fn in_every_format_s_terms() {
+        for &source in Source::ALL {
+            let all = FORMATS.map(|f| in_format(source, f));
+            assert!(all.iter().any(Result::is_ok), "{source:?}");
+            for (format, said) in FORMATS.into_iter().zip(all) {
+                let said = said.unwrap_or_else(|why| why);
+                assert!(!said.is_empty() && !said.ends_with('.'));
+                if format != Format::Pe {
+                    for theirs in ["PDB", "COFF", "compiland", ".lib"] {
+                        let of_another = said.contains(theirs);
+                        assert!(!of_another, "{source:?} in {format:?}: {said}");
+                    }
+                } else {
+                    assert!(!said.contains("DWARF"), "{source:?}: {said}");
+                }
+            }
+            // (Its description is of them all.)
+            for theirs in ["PDB", "PE:", "ELF"] {
+                assert!(!source.description().contains(theirs), "{source:?}");
+            }
+        }
+    }
+}

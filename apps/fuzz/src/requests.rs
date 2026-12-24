@@ -419,6 +419,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "name=value" => "DYLD_FALLBACK_LIBRARY_PATH=lib",
         "name" | "function" | "symbol" | "name|0xaddress" => "run",
         "function|0xaddress" => "0x140001000",
+        "table" => "TypeDef",
         "query" => "kind=function sort by file desc limit 5",
         "address" | "addr" if of == "dump pdb" => "0x1000",
         "address" | "addr" => "0x140001000",

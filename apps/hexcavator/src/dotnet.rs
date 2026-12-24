@@ -23,7 +23,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["tables"], "every row of every table"),
     options::value(
         &["table"],
-        "<name>",
+        "<table>",
         "the rows of one: TypeDef, MethodDef, AssemblyRef, Document, ... (or its number: 0x02)",
     )
     .repeated(),

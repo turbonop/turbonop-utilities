@@ -473,7 +473,10 @@ fn a_graph_kept_is_read() {
         "{out}"
     );
     let kept: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-    let read = json(&[&saved]);
+    let mut read = json(&[&saved]);
+    // (It was saved before there was this one: a process's.)
+    let place = read["process"].as_object_mut().unwrap().remove("place");
+    assert_eq!(place, Some("process".into()));
     for member in ["graphVersion", "modules", "problems", "process", "searched"] {
         assert_eq!(kept[member], read[member], "{member}");
     }

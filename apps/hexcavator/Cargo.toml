@@ -37,6 +37,7 @@ turbonop-global-alloc.workspace = true
 regex.workspace = true
 turbonop-mmap.workspace = true
 turbonop-coff-object.workspace = true
+turbonop-core.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-signature.workspace = true
 turbonop-pdb.workspace = true

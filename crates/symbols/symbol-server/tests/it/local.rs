@@ -2,7 +2,7 @@
 //! turbonop-program's too): nothing is asked of the network.
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -43,6 +43,10 @@ pub fn server(files: Vec<(String, Vec<u8>)>) -> (String, Arc<AtomicUsize>) {
                     body.len()
                 );
                 let _ = stream.write_all(body);
+                // (Closed once the client has: else what it hasn't read yet may
+                // be lost to it, as a connection reset.)
+                let _ = stream.shutdown(Shutdown::Write);
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
             });
         }
     });

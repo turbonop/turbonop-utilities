@@ -55,7 +55,7 @@ subject, not into one large core crate, which would only move the lump.
 
 | Crate | Where | What |
 | --- | --- | --- |
-| `turbonop-hardening` | `crates/analysis` | `security`, and the audit of compilers' options (done) |
+| `turbonop-hardening` | `crates/analysis` | `security` (each mitigation on, off, or not known, by what the image shows), and the audit of compilers' options (done) |
 | `turbonop-metadata` | `crates/analysis` | what `info` says of a file, and `resources` (done) |
 | `turbonop-advice` | `crates/analysis` | findings, recommendations, budgets, inlining's cost (done) |
 | `turbonop-program-model` | `crates/analysis` | sections, groups, compilands, symbols (from `turbonop-size`) (done) |
@@ -266,12 +266,21 @@ follows; each rule has a test. What's left is under each:
      whose own isn't known), or not known. Found by the same rules, apart
      from the dependencies: never a problem of the program's; what they load
      in turn only with `--follow-dynamic`. Left: ARM32, MIPS, and PowerPC
-     code (said not to be read); classes by `CoCreateInstance`; directories
+     code (said not to be read; ARM32's instruction set has none of the
+     traits analyses are written over, `turbonop_isa::Memory` and after); classes by `CoCreateInstance`; directories
      that `AddDllDirectory` and `SetDllDirectory` add; a handle kept in
      memory between its load and its lookups (said not to be known).
-   - By running the program, only when asked to: what it loads, who asked,
-     failed loads and lookups, and initializers that fail, with the crates
-     Procupine, the debugger, and Stackrabbit have.
+   - [x] By running the program, only when asked to on the command line
+     (`deps --run`, `turbonop-watch`; no server runs one): what it loads, who
+     asked, failed loads and lookups, and initializers that fail, matched with
+     the graph (found only by running, predicted and not seen, from another
+     place). Windows by debug events and the loader's messages, asked for in
+     the process's own memory; Linux by glibc's `LD_DEBUG`. The page shows a
+     saved graph's run. Left: macOS's (`DYLD_PRINT_LIBRARIES`), written from
+     its documentation and not run; who asked and what failed there; musl,
+     whose loader keeps no log; symbols looked up and found (not listed);
+     libraries unloaded and loaded again (listed once); a button on the page
+     to run the program, which would have to ask first.
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it
@@ -314,6 +323,17 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 - [x] A nightly benchmark (tools/benchmark): against the build of a week
   before, in turn, on Hexcavator's own PE, ELF, and WebAssembly builds. Left:
   a large Mach-O image.
+
+## Noticed, not done
+
+- `symbols` and `diff` don't read static libraries (they say so); `dump` has
+  no JSON.
+- An archive found beside an image isn't matched with its objects.
+- ELF: a `pub static` table of a unit built with line tables only isn't
+  charged to its unit, whose debug information doesn't name it.
+- `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
+- The Symbols page has a sunburst (since 2026-11-12), though it was decided
+  that it wouldn't: keep it, or not.
 
 ## Code and tests
 

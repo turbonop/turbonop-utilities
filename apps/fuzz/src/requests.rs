@@ -79,6 +79,10 @@ const FILES: &[(&str, &[u8])] = &[
         "graph.json",
         include_bytes!("../../../testdata/deps/saved-graph.json"),
     ),
+    (
+        "run.json",
+        include_bytes!("../../../testdata/deps/saved-run.json"),
+    ),
 ];
 
 /// A linker's log (`/VERBOSE`), of a few lines.
@@ -549,6 +553,7 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
     // A saved graph, alone and compared.
     let graph = ["deps", "--sysroot", "@files", "--json", "@graph.json"];
     out.push(command(&graph));
+    out.push(command(&["deps", "--json", "@run.json"]));
     out.push(command(&[&graph[..], &["--csv"]].concat()));
     out.push(command(&[&graph[..], &["--", "@shop.exe"]].concat()));
     // The other formats, by what reads each.

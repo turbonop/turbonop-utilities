@@ -126,7 +126,7 @@ fn bitcode() {
     // An object's embedded bitcode.
     let elf = info("bitcode/embed-elf.o");
     assert!(
-        elf.contains("\n  embedded bitcode: .llvmbc, 3716 bytes (x86_64-unknown-linux-gnu)\n"),
+        elf.contains("\n  embedded bitcode: .llvmbc, 3,716 bytes (x86_64-unknown-linux-gnu)\n"),
         "{elf}"
     );
     let macho = info("bitcode/embed-macho.o");
@@ -166,9 +166,9 @@ fn dex() {
     assert_eq!(
         info("dex/Sample-039.dex"),
         "Android DEX file (version 039), 21,736 bytes\n  \
-         DEX 039, 21736 bytes: checksum 2e7f522b valid, signature d6a1a69d99f37dede50c9c57aeeaccf4ed10f4cc valid\n  \
+         DEX 039, 21,736 bytes: checksum 2e7f522b valid, signature d6a1a69d99f37dede50c9c57aeeaccf4ed10f4cc valid\n  \
          413 strings, 101 types, 75 prototypes, 65 fields, 153 methods, 20 classes\n  \
-         76 methods with code, 5557 bytes of code items\n  \
+         76 methods with code, 5,557 bytes of code items\n  \
          2 call sites, 11 method handles\n"
     );
     let c = info("dex/Handmade-container.dex");
@@ -211,7 +211,7 @@ fn java() {
     assert!(mr.contains("multi-release: versions 17"), "{mr}");
     assert_eq!(
         info("zip/prefixed.zip"),
-        "ZIP archive, 1 entry, 676 bytes\n  1 entry, 7490 bytes uncompressed, after 46 bytes of other data\n"
+        "ZIP archive, 1 entry, 676 bytes\n  1 entry, 7,490 bytes uncompressed, after 46 bytes of other data\n"
     );
 }
 

@@ -13,16 +13,12 @@ use turbonop_deps::{
 };
 
 use super::Response;
+use super::run::{self, By, Failure, Library, Run};
 use crate::Address;
 
 /// The version of the form a saved graph has: one more when a reader of the
 /// last couldn't read it, or would misread it.
-pub(super) const GRAPH_VERSION: u32 = 2;
-
-/// The first version of the form still read: its members' other names are
-/// the `alias`es here, and its words are written without hyphens
-/// (`apiSet`).
-pub(super) const FIRST_VERSION: u32 = 1;
+pub(super) const GRAPH_VERSION: u32 = 1;
 
 impl Serialize for Response {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -61,6 +57,7 @@ impl Serialize for Response {
                 .collect(),
             notes: g.notes.iter().map(Cow::from).collect(),
             process: process(g, &ways),
+            run: self.run.as_ref().map(ran),
         }
         .serialize(serializer)
     }
@@ -110,6 +107,95 @@ pub(super) struct GraphForm<'g> {
     pub notes: Vec<Cow<'g, str>>,
     #[serde(borrow)]
     pub process: ProcessForm<'g>,
+    /// What the program loaded when it was run, if it was.
+    #[serde(borrow, default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunForm<'g>>,
+}
+
+/// What a program loaded when it was run.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "'de: 'g"))]
+pub(super) struct RunForm<'g> {
+    #[serde(borrow)]
+    pub arguments: Vec<Cow<'g, str>>,
+    /// In seconds.
+    pub time_limit: u64,
+    /// `exited`, `crashed`, `not-started`, `time-up`.
+    #[serde(borrow)]
+    pub ended: Cow<'g, str>,
+    /// Its status; or, if it crashed, the exception's code, or the signal's
+    /// number.
+    pub exit_code: Option<u32>,
+    /// How it ended, in a sentence.
+    #[serde(skip_deserializing)]
+    pub conclusion: String,
+    #[serde(borrow)]
+    pub loaded: Vec<LoadedForm<'g>>,
+    #[serde(borrow)]
+    pub failures: Vec<FailureForm<'g>>,
+    /// The modules, found or missing, that weren't loaded, nor failed to be.
+    pub not_seen: Vec<usize>,
+    /// Whether this is all that happened.
+    pub complete: bool,
+    #[serde(borrow, default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Cow<'g, str>>,
+}
+
+/// A library that a program loaded when it was run.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "'de: 'g"))]
+pub(super) struct LoadedForm<'g> {
+    #[serde(borrow)]
+    pub name: Cow<'g, str>,
+    pub path: String,
+    /// Which of the modules it is (none: found only by running).
+    pub module: Option<usize>,
+    /// Whether that was found at another place.
+    pub elsewhere: bool,
+    pub is_system: bool,
+    /// How it came to be loaded: `start`, `linked`, `name`, `unknown`.
+    #[serde(borrow)]
+    pub loaded_how: Cow<'g, str>,
+    #[serde(borrow)]
+    pub asked_by: Option<AskedByForm<'g>>,
+    /// What was being loaded by name then.
+    #[serde(borrow)]
+    pub loaded_during: Option<Cow<'g, str>>,
+    pub unloaded: bool,
+}
+
+/// Something that failed as a program ran.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", bound(deserialize = "'de: 'g"))]
+pub(super) struct FailureForm<'g> {
+    /// `load`, `lookup`, `initializer`.
+    #[serde(borrow)]
+    pub kind: Cow<'g, str>,
+    #[serde(borrow)]
+    pub name: Cow<'g, str>,
+    #[serde(borrow)]
+    pub library: Option<Cow<'g, str>>,
+    pub module: Option<usize>,
+    #[serde(borrow)]
+    pub asked_by: Option<AskedByForm<'g>>,
+    #[serde(borrow)]
+    pub why: Option<Cow<'g, str>>,
+}
+
+/// Who asked for a library, or a symbol.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AskedByForm<'g> {
+    #[serde(borrow)]
+    pub name: Cow<'g, str>,
+    pub module: Option<usize>,
+    /// Where the call returns to.
+    pub rva: Option<Address>,
+    #[serde(borrow)]
+    pub function: Option<Cow<'g, str>>,
+    /// `certain`, `likely`.
+    #[serde(borrow)]
+    pub certainty: Cow<'g, str>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -220,7 +306,7 @@ pub(super) struct ModuleForm<'g> {
     #[serde(borrow)]
     pub how: Option<Cow<'g, str>>,
     /// More of its status.
-    #[serde(borrow, alias = "detail")]
+    #[serde(borrow)]
     pub status_detail: Option<Detail<'g>>,
     #[serde(borrow)]
     pub format: Option<Cow<'g, str>>,
@@ -231,10 +317,8 @@ pub(super) struct ModuleForm<'g> {
     #[serde(skip_deserializing)]
     pub need: Cow<'g, str>,
     /// Whether it is a system library.
-    #[serde(alias = "system")]
     pub is_system: bool,
     pub followed: bool,
-    #[serde(alias = "exports")]
     pub export_count: usize,
     #[serde(borrow)]
     pub by_processor: Vec<ByProcessorForm<'g>>,
@@ -258,7 +342,7 @@ pub(super) struct RunTimeForm<'g> {
     #[serde(borrow)]
     pub uncalled: Vec<Cow<'g, str>>,
     /// Why it couldn't be looked for.
-    #[serde(borrow, alias = "unread")]
+    #[serde(borrow)]
     pub why_unread: Option<Cow<'g, str>>,
 }
 
@@ -281,15 +365,14 @@ pub(super) struct CallForm<'g> {
     pub name: Option<Cow<'g, str>>,
     pub ordinal: Option<u16>,
     /// `certain`, `likely`, `possible`, `unknown`.
-    #[serde(borrow, alias = "known")]
+    #[serde(borrow)]
     pub certainty: Cow<'g, str>,
     pub flags: Option<Address>,
     pub unknown_flags: bool,
     /// What a symbol is looked up in: `call` (what the one at `lookedUpInCall`
     /// gave), `program`, `all`, `unknown`.
-    #[serde(borrow, alias = "of")]
+    #[serde(borrow)]
     pub looked_up_in: Option<Cow<'g, str>>,
-    #[serde(alias = "ofCall")]
     pub looked_up_in_call: Option<Address>,
     /// The dependency it comes to, by its place in `deps`.
     pub dep: Option<usize>,
@@ -299,9 +382,7 @@ pub(super) struct CallForm<'g> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct FactsForm<'g> {
-    #[serde(alias = "fileSize")]
     pub file: u64,
-    #[serde(alias = "imageSize")]
     pub vm: Option<u64>,
     pub preferred_base: Option<Address>,
     #[serde(borrow)]
@@ -309,7 +390,6 @@ pub(super) struct FactsForm<'g> {
     #[serde(borrow)]
     pub version: Option<Cow<'g, str>>,
     /// Seconds since 1970, UTC.
-    #[serde(alias = "linked")]
     pub link_time: Option<u32>,
     /// Whether the link was reproducible: its time isn't recorded.
     pub reproducible: bool,
@@ -320,7 +400,7 @@ pub(super) struct FactsForm<'g> {
     #[serde(borrow, default)]
     pub sha256: Option<Cow<'g, str>>,
     /// Where its symbols are, if it has or names any.
-    #[serde(borrow, alias = "symbols")]
+    #[serde(borrow)]
     pub symbol_files: Vec<Cow<'g, str>>,
 }
 
@@ -349,7 +429,7 @@ pub(super) struct Detail<'g> {
     #[serde(borrow, skip_serializing_if = "Option::is_none")]
     pub host: Option<Cow<'g, str>>,
     /// Whether there was a schema to say what an API set's is.
-    #[serde(alias = "known", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub schema_found: Option<bool>,
     /// The paths looked for.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -393,6 +473,57 @@ pub(super) struct ImportForm<'g> {
     pub status: Cow<'g, str>,
     #[serde(borrow)]
     pub forwarded_to: Option<Cow<'g, str>>,
+}
+
+fn ran(r: &Run) -> RunForm<'_> {
+    let (ended, exit_code) = run::ended_word(r.ended);
+    RunForm {
+        arguments: r.arguments.iter().map(Cow::from).collect(),
+        time_limit: r.time_limit,
+        ended: ended.into(),
+        exit_code,
+        conclusion: r.conclusion(),
+        loaded: r.libraries.iter().map(loaded).collect(),
+        failures: r.failures.iter().map(failure).collect(),
+        not_seen: r.not_seen.clone(),
+        complete: !r.more,
+        notes: r.notes.iter().map(Cow::from).collect(),
+    }
+}
+
+fn loaded(l: &Library) -> LoadedForm<'_> {
+    LoadedForm {
+        name: (&l.name).into(),
+        path: text(&l.path),
+        module: l.module,
+        elsewhere: l.elsewhere,
+        is_system: l.system,
+        loaded_how: l.how.name().into(),
+        asked_by: l.by.as_ref().map(asked_by),
+        loaded_during: l.during.as_deref().map(Cow::from),
+        unloaded: l.unloaded,
+    }
+}
+
+fn failure(f: &Failure) -> FailureForm<'_> {
+    FailureForm {
+        kind: f.what.name().into(),
+        name: (&f.name).into(),
+        library: f.library.as_deref().map(Cow::from),
+        module: f.module,
+        asked_by: f.by.as_ref().map(asked_by),
+        why: f.why.as_deref().map(Cow::from),
+    }
+}
+
+fn asked_by(by: &By) -> AskedByForm<'_> {
+    AskedByForm {
+        name: (&by.name).into(),
+        module: by.module,
+        rva: by.rva.map(Address),
+        function: by.function.as_deref().map(Cow::from),
+        certainty: if by.certain { "certain" } else { "likely" }.into(),
+    }
 }
 
 fn searched(s: &Searched) -> SearchedForm<'_> {

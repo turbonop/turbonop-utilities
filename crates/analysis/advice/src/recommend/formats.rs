@@ -93,13 +93,15 @@ pub(super) fn macho_chained(
     out.push(Recommendation {
         kind: "chained-fixups",
         advice: format!(
-            "link with -Wl,-fixup_chains (a deployment target of macOS 11, iOS 13.4, or later; Apple's ld does by default for macOS 12 and iOS 15): its {} fixups' rebase and bind opcodes ({opcodes} bytes{}) become {chained} bytes of chained fixups, each pointer holding the next's offset",
-            fixups.len(),
+            "link with -Wl,-fixup_chains (a deployment target of macOS 11, iOS 13.4, or later; Apple's ld does by default for macOS 12 and iOS 15): its {} fixups' rebase and bind opcodes ({} bytes{}) become {} bytes of chained fixups, each pointer holding the next's offset",
+            num(fixups.len()),
+            num(opcodes),
             if helper > 0 {
-                format!(", and {helper} of __stub_helper")
+                format!(", and {} of __stub_helper", num(helper))
             } else {
                 String::new()
-            }
+            },
+            num(chained)
         ),
         saving,
         examples: Vec::new(),
@@ -208,8 +210,10 @@ pub(super) fn elf_relr(elf: &turbonop_elf::Elf<'_>, out: &mut Vec<Recommendation
     out.push(Recommendation {
         kind: "relr",
         advice: format!(
-            "link with -z pack-relative-relocs (lld; GNU ld 2.38 and later): its {} relative relocations ({bytes} bytes) become a {relr}-byte RELR table",
-            offsets.len()
+            "link with -z pack-relative-relocs (lld; GNU ld 2.38 and later): its {} relative relocations ({} bytes) become a {}-byte RELR table",
+            num(offsets.len()),
+            num(bytes),
+            num(relr)
         ),
         saving: bytes.saturating_sub(relr),
         examples: Vec::new(),

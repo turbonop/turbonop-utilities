@@ -56,7 +56,7 @@ def main(work):
 
     # PE.
     link = ["/nologo", "/Brepro", "/nodefaultlib"]
-    for arch, vendor in [("x64", "x86_64"), ("x86", "i686"), ("arm64", "aarch64")]:
+    for arch, vendor in [("x64", "x86_64"), ("x86", "i686"), ("arm64", "aarch64"), ("arm", "thumbv7")]:
         with open(os.path.join(work, f"{arch}.def"), "w") as f:
             f.write("LIBRARY kernel32.dll\nEXPORTS\n")
             f.writelines(f"  {name}\n" for name in KERNEL32)
@@ -70,14 +70,17 @@ def main(work):
     tool("lld-link", *link, "/dll", "/noentry", "/export:plugin_start", "/implib:plugin.lib", o, f"/out:{out('plugin.dll')}")
 
     # ELF.
-    for arch, target in [("x64", "x86_64"), ("x86", "i686"), ("arm64", "aarch64"), ("riscv64", "riscv64")]:
-        target += "-linux-gnu"
+    for arch, target in [("x64", "x86_64"), ("x86", "i686"), ("arm64", "aarch64"), ("riscv64", "riscv64"),
+                         ("arm", "armv7a"), ("thumb", "armv7a")]:
+        target += "-linux-gnueabihf" if target == "armv7a" else "-linux-gnu"
         libc = compile(target, "libc.c", f"libc-{arch}", "-O1", "-fPIC")
         tool("ld.lld", "--build-id=none", "-shared", "-soname", "libc.so.6", libc, "-o", f"libc-{arch}.so")
-        o = compile(target, "dynamic.c", f"elf-{arch}", "-O1", "-fPIC")
+        # (T32's is linked for one address, which its code has as constants.)
+        code, kind = (["-mthumb", "-fno-pic"], "-no-pie") if arch == "thumb" else (["-fPIC"], "-pie")
+        o = compile(target, "dynamic.c", f"elf-{arch}", "-O1", *code)
         # (One without its symbols.)
         strip = "--strip-all" if arch == "x64" else "--strip-debug"
-        tool("ld.lld", "--build-id=none", "-pie", strip, "-dynamic-linker", "/lib/ld.so", "-e", "_start",
+        tool("ld.lld", "--build-id=none", kind, strip, "-dynamic-linker", "/lib/ld.so", "-e", "_start",
              o, f"libc-{arch}.so", "-o", out(f"{arch}.elf"))
     o = compile("x86_64-linux-gnu", "plugin.c", "elf-plugin", "-O1", "-fPIC")
     tool("ld.lld", "--build-id=none", "-shared", "-soname", "libplugin.so", o, "-o", out("libplugin.so"))

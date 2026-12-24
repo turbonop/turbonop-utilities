@@ -1426,6 +1426,7 @@ dependencies = [
  "turbonop-wasm",
  "turbonop-wasm-isa",
  "turbonop-x86",
+ "turbonop-xref",
  "turbonop-zip",
 ]
 
@@ -2063,6 +2064,7 @@ name = "turbonop-references"
 version = "0.0.7"
 dependencies = [
  "rustc-hash",
+ "turbonop-arm32",
  "turbonop-arm64",
  "turbonop-clr",
  "turbonop-coff",
@@ -2081,9 +2083,11 @@ dependencies = [
  "turbonop-loongarch",
  "turbonop-macho",
  "turbonop-macho-image",
+ "turbonop-mips",
  "turbonop-msil",
  "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-powerpc",
  "turbonop-program-model",
  "turbonop-riscv",
  "turbonop-wasm",

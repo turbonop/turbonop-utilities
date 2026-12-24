@@ -11,8 +11,11 @@
 //! of Arm's specification, by its name there; its features, its assembler
 //! template, its operands' fields) and whether it decodes at all;
 //! [`format`] writes it as text, in the syntax of LLVM's disassembler.
-//! [`A32`] and [`T32`] put the decoder on [`turbonop_isa::Isa`] (T32's
-//! [`Context`]: the conditions IT blocks give), and encode
+//! [`A32`] and [`T32`] put the decoder on [`turbonop_isa::Isa`] (their
+//! [`Context`]: the conditions IT blocks give, and the data among the
+//! code: literal pools, jump tables) and its capabilities (registers and
+//! memory read and written, operands, what instructions compute), and
+//! encode
 //! ([`turbonop_isa::Encode`]): an instruction as a [`MachineInstruction`],
 //! its operands typed ([`MachineOperand`]), its branch and literal
 //! targets [`Reference`](turbonop_isa::Reference)s, and back. T32's 16-
@@ -21,7 +24,10 @@
 //! choice. Neither decoding nor encoding panics.
 //!
 //! The oracle is LLVM: its disassembler for text (`tests/it/golden.rs`),
-//! its assembler for encodings (`examples/llvm_encode.rs`).
+//! its assembler for encodings (`examples/llvm_encode.rs`), and its
+//! instruction descriptions for the registers and memory each instruction
+//! accesses (`tests/it/access.rs`; where this says otherwise, and why, is
+//! there).
 
 #![no_std]
 #![warn(missing_docs)]
@@ -30,14 +36,21 @@
 
 extern crate alloc;
 
+mod access;
+mod assignment;
+mod common;
+mod context;
+mod effects;
 mod encode;
 pub mod format;
 mod isa;
 mod machine;
 mod operand;
 
+pub use access::RegisterSet;
+pub use context::Context;
 pub use encode::Field;
-pub use isa::{A32, Context, InstructionSet, T32};
+pub use isa::{A32, InstructionSet, Syntax, T32};
 pub use machine::{Encoding, MachineInstruction, MachineOperand, MachineOperands};
 pub use operand::{Condition, Layout, Register, RegisterList, RegisterRange, Shift, ShiftKind};
 pub use tables::opcodes;
@@ -213,6 +226,7 @@ pub fn mnemonic_of(template: &'static str) -> &'static str {
 mod tables {
     // (Generated: conditions as the table writes them.)
     #![allow(dead_code, unused_parens, clippy::all, clippy::pedantic)]
+    use crate::effects::{Compute, Effects, Form, Named, What, flag};
     use crate::encode::Source;
     use crate::isa::{Flow, FlowKind};
     use crate::operand::{Kind, Layout, Spec};
@@ -529,6 +543,13 @@ pub(crate) fn flow_of(opcode: Opcode) -> isa::Flow {
         .get(usize::from(opcode.0))
         .copied()
         .unwrap_or(isa::Flow(isa::FlowKind::Next, 0, 0))
+}
+
+/// What `opcode`'s encoding reads, writes, and computes.
+#[inline]
+pub(crate) fn effects_of(opcode: Opcode) -> &'static effects::Effects {
+    let k = usize::from(tables::EFFECT[usize::from(opcode.0) % tables::OPCODES]);
+    &tables::EFFECTS[k % tables::EFFECTS.len()]
 }
 
 /// The canonical value of the bits of `opcode`'s encoding no operand

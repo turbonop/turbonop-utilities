@@ -1,5 +1,7 @@
 use super::*;
 
+mod arm32;
+
 fn node(start: u64, end: u64, code: bool) -> Node {
     Node { start, end, code }
 }
@@ -666,8 +668,13 @@ fn arm_code_in_a32() {
     let calls = |a32: bool, is_big: bool, code: &[u8]| {
         let mut b = Builder::new(vec![node(0x1000, 0x1008, true), node(0x1100, 0x1110, true)]);
         if a32 {
-            b.a32([0x1000].into_iter().collect(), is_big);
+            b.a32([0x1000].into_iter().collect());
         }
+        b.mode(Mode {
+            big: is_big,
+            arm_big_code: is_big,
+            ..Mode::default()
+        });
         b.code(0, Arch::Arm, code);
         b.finish().references(0).to_vec()
     };

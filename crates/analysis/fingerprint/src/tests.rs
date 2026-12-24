@@ -115,6 +115,7 @@ fn x86_64_code_is_position_independent() {
         &make(0x1000, 0x5000, 0x6000),
         0x1000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -124,6 +125,7 @@ fn x86_64_code_is_position_independent() {
         &make(0x2000, 0x5000, 0x6004),
         0x2000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -136,6 +138,7 @@ fn x86_64_code_is_position_independent() {
         &make(0x2000, 0x7000, 0x6000),
         0x2000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -145,7 +148,7 @@ fn x86_64_code_is_position_independent() {
     let mut d = make(0x2000, 0x5000, 0x6000);
     d[7] = 0x0D; // lea rcx
     assert_ne!(
-        code(Arch::X64, Mode::default(), &d, 0x2000, None, &[], &nodes).local,
+        code(Arch::X64, Mode::default(), &d, 0x2000, None, 0, &[], &nodes).local,
         a.local
     );
     // A different immediate (not an address): a different hash.
@@ -156,6 +159,7 @@ fn x86_64_code_is_position_independent() {
             &[0x83, 0xC0, v, 0xC3],
             0x1000,
             None,
+            0,
             &[],
             &nodes,
         )
@@ -169,6 +173,7 @@ fn x86_64_code_is_position_independent() {
         &make(0x2000, 0x9000, 0x6000),
         0x2000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -198,6 +203,7 @@ fn x86_absolute_addresses() {
         &make(0x40_3000),
         0x40_1000,
         None,
+        0,
         &[(0x40_1001, 0x40_3000)],
         &nodes,
     );
@@ -207,6 +213,7 @@ fn x86_absolute_addresses() {
         &make(0x40_4000),
         0x40_1000,
         None,
+        0,
         &[(0x40_1001, 0x40_4000)],
         &nodes,
     );
@@ -219,6 +226,7 @@ fn x86_absolute_addresses() {
         &make(0x40_4000),
         0x40_1000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -252,6 +260,7 @@ fn arm64_code_is_position_independent() {
         &make(0x1000, 0x5000, 0x3_6010),
         0x1000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -261,6 +270,7 @@ fn arm64_code_is_position_independent() {
         &make(0x8000, 0x5000, 0x3_6010),
         0x8000,
         None,
+        0,
         &[],
         &nodes,
     );
@@ -294,7 +304,7 @@ fn data_masks_pointers() {
 /// and callees; unlike for other operations or registers.
 #[test]
 fn shapes() {
-    let x64 = |code: &[u8]| shape(Arch::X64, Mode::default(), code).unwrap();
+    let x64 = |code: &[u8]| shape(Arch::X64, Mode::default(), code, 0).unwrap();
     // mov eax, [rdi+4]; add eax, 3; ret  vs  mov rax, [rdi+8]; add rax, 5; ret
     let a = x64(&[0x8B, 0x47, 0x04, 0x83, 0xC0, 0x03, 0xC3]);
     let b = x64(&[0x48, 0x8B, 0x47, 0x08, 0x48, 0x83, 0xC0, 0x05, 0xC3]);
@@ -312,7 +322,7 @@ fn shapes() {
     // other offsets and constants.
     let arm = |words: &[u32]| {
         let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        shape(Arch::Arm64, Mode::default(), &bytes).unwrap()
+        shape(Arch::Arm64, Mode::default(), &bytes, 0).unwrap()
     };
     let w = arm(&[0xB940_0400, 0x1100_0C00, 0xD65F_03C0]);
     let x = arm(&[0xF940_0400, 0x9100_1400, 0xD65F_03C0]);
@@ -320,5 +330,5 @@ fn shapes() {
     // (sub, not add)
     assert_ne!(w, arm(&[0xB940_0400, 0x5100_0C00, 0xD65F_03C0]));
     // No decoder: no shape.
-    assert_eq!(shape(Arch::Sparc, Mode::default(), &[0, 0, 0, 0]), None);
+    assert_eq!(shape(Arch::Sparc, Mode::default(), &[0, 0, 0, 0], 0), None);
 }

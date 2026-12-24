@@ -287,6 +287,9 @@ struct Reader<'a, 'data> {
     sections: Vec<Range>,
     /// The global offset table, as 32-bit x86's code finds it.
     global: Option<u64>,
+    /// 64-bit PowerPC's table of contents' pointer: 32 KiB into the global
+    /// offset table, as its ABIs have it.
+    contents: Option<u64>,
     width: u32,
     wasm: Option<wasm::Module<'data>>,
 }
@@ -348,6 +351,12 @@ impl<'a, 'data> Reader<'a, 'data> {
                 .into_iter()
                 .find_map(|name| image.sections().iter().find(|s| s.name == name))
                 .map(|s| s.address),
+            contents: image
+                .sections()
+                .iter()
+                .find(|s| s.name == b".got")
+                .filter(|_| x.arch == turbonop_core::Arch::PowerPc64)
+                .map(|s| s.address.wrapping_add(0x8000)),
             width: x.arch.pointer_size().map_or(8, u32::from),
             wasm,
         }
@@ -404,7 +413,8 @@ impl<'a, 'data> Reader<'a, 'data> {
         }
         let code = Memory::code(self, address);
         let code = &code[..code.len().min(32)];
-        let (flows, _) = turbonop_isa_code::sweep_in(self.x.arch, self.x.mode, code, address);
+        let entry = self.x.code_entry(address);
+        let (flows, _) = turbonop_isa_code::sweep_in(self.x.arch, self.x.mode, code, entry);
         // (Straight to its one jump.)
         let last = flows.iter().find(|i| i.flow != Flow::Next)?;
         // (RISC-V's links as it jumps, for the loader to know which it is.)
@@ -502,7 +512,8 @@ impl<'a, 'data> Reader<'a, 'data> {
     fn read(&self, code: &[u8], address: u64, entries: &[u64]) -> Followed {
         let windows = self.image.format() == Format::Pe;
         let (arch, mode) = (self.x.arch, self.x.mode);
-        follow::follow(arch, mode, windows, code, address, entries, self)
+        let entry = self.x.code_entry(address);
+        follow::follow(arch, mode, windows, code, entry, entries, self)
     }
 
     /// Where code apart from a function, that it jumps to (its cold part),
@@ -511,7 +522,7 @@ impl<'a, 'data> Reader<'a, 'data> {
         let (arch, mode) = (self.x.arch, self.x.mode);
         let graph = &self.x.graph;
         let jumps = |code: &[u8], at: u64| {
-            turbonop_isa_code::sweep_in(arch, mode, code, at)
+            turbonop_isa_code::sweep_in(arch, mode, code, self.x.code_entry(at))
                 .0
                 .into_iter()
                 .filter(|i| matches!(i.flow, Flow::Jump | Flow::Branch))
@@ -945,6 +956,10 @@ impl Memory for Reader<'_, '_> {
 
     fn code(&self, address: u64) -> &[u8] {
         self.bytes(address, 64)
+    }
+
+    fn contents(&self) -> Option<u64> {
+        self.contents
     }
 
     fn global(&self, address: u64) -> Option<u64> {

@@ -128,8 +128,26 @@ impl<N: Resolve> Visit for Code<'_, N> {
         let cx = isa.context(code, start);
         let (mut r, mut a) = (0, 0);
         let mut at = 0usize;
+        // The words in it that hold (part of) an address.
+        let mut words: Vec<u64> = Vec::new();
         while at < code.len() {
             let pc = start.saturating_add(at as u64);
+            // (32-bit ARM's literals and jump tables: as they are, but for
+            // the words that hold an address, or the way to one.)
+            if let Some(end) = isa.data_end(&cx, pc) {
+                let size = usize::try_from(end.wrapping_sub(pc)).unwrap_or(usize::MAX);
+                let size = size.clamp(1, code.len() - at);
+                h.write_u8(0xFE);
+                for (k, w) in code[at..at + size].chunks(4).enumerate() {
+                    if words.contains(&(pc + 4 * k as u64)) {
+                        h.write_u8(0xFD);
+                    } else {
+                        h.write(w);
+                    }
+                }
+                at += size;
+                continue;
+            }
             let Ok(i) = isa.decode(&cx, &code[at..], pc) else {
                 // (What isn't code: a literal pool, as it is.)
                 h.write_u8(0xFF);
@@ -176,6 +194,13 @@ impl<N: Resolve> Visit for Code<'_, N> {
                     })
             };
             let masked = !mine.is_empty() || !abs.is_empty() || part;
+            if part {
+                words.extend(isa.memory_accesses(&cx, &i, pc).filter_map(|m| {
+                    let at = m.displacement.cast_unsigned();
+                    let own = m.base == Base::Pc && m.index.is_none() && m.size == Some(4);
+                    (own && (start..end).contains(&at)).then_some(at)
+                }));
+            }
             h.write_u32(turbonop_isa::Opcode::index(I::opcode(&i)));
             for o in isa.operands(&cx, &i, pc) {
                 operand(&mut h, o, masked, (start, end));
@@ -212,6 +237,10 @@ impl Visit for Shape<'_> {
         let mut count = 0;
         let mut at = 0usize;
         while at < code.len() {
+            if let Some(end) = isa.data_end(&cx, at as u64) {
+                at = usize::try_from(end).unwrap_or(usize::MAX).max(at + 1);
+                continue;
+            }
             let Ok(i) = isa.decode(&cx, &code[at..], at as u64) else {
                 h.write_u8(0xFF);
                 break;

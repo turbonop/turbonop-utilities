@@ -25,8 +25,7 @@ mod scan;
 mod sweep;
 
 pub use scan::{
-    Arch, CodeRef, Memory, Mode, Part, Via, scan, scan_a32, scan_absolute, scan_image, scan_parts,
-    scan_with,
+    Arch, CodeRef, Memory, Mode, Part, Via, scan, scan_absolute, scan_image, scan_parts, scan_with,
 };
 
 /// One node: `[start, end)`, and whether it is code.
@@ -98,7 +97,6 @@ pub struct Builder {
     forwards: Forwards,
     /// See [`Builder::a32`].
     a32: turbonop_hash::Set<u64>,
-    a32_big: bool,
     /// The references to addresses in no node (and the node of each).
     missed: Vec<(u32, CodeRef)>,
     /// Which nodes to split where they are referred to (empty: none).
@@ -145,7 +143,6 @@ impl Builder {
             through: std::collections::BTreeMap::new(),
             forwards: Forwards::default(),
             a32: turbonop_hash::Set::default(),
-            a32_big: false,
             missed: Vec::new(),
             split: Vec::new(),
             addressed: Vec::new(),
@@ -217,11 +214,9 @@ impl Builder {
     }
 
     /// Which nodes (by start) of a 32-bit ARM image are A32 code: the rest
-    /// is read as T32. `big`: its instructions are big-endian (as well as
-    /// its literals: not linked BE8). Call it before scanning code.
-    pub fn a32(&mut self, starts: turbonop_hash::Set<u64>, big: bool) {
+    /// is read as T32. Call it before scanning code.
+    pub fn a32(&mut self, starts: turbonop_hash::Set<u64>) {
         self.a32 = starts;
-        self.a32_big = big;
     }
 
     /// The word at `slot` (a GOT's entry) holds `to`: code that loads it
@@ -440,16 +435,14 @@ impl Builder {
         refs: &mut Vec<CodeRef>,
     ) {
         let start = self.nodes[node as usize].start;
-        if arch == Arch::Arm && self.a32.contains(&start) {
-            return scan::a32(code, start, self.bias, (self.a32_big, self.mode.big), refs);
-        }
+        let start = start | u64::from(arch == Arch::Arm && !self.a32.contains(&start));
         let through = &self.through;
         let got = |at: u64| through.get(&at).copied();
         scan_with(
             arch,
             self.mode,
             code,
-            self.nodes[node as usize].start,
+            start,
             self.image_base,
             self.bias,
             &Memory { got: &got, literal },
@@ -493,6 +486,17 @@ impl Builder {
                 } else {
                     r.via
                 },
+            };
+            // (32-bit ARM's T32 code's address, its low bit set to say so:
+            // the function's.)
+            let thumb = arch == Arch::Arm
+                && r.to & 1 == 1
+                && self
+                    .node_at(r.to)
+                    .is_some_and(|n| self.nodes[n as usize].code);
+            let r = &CodeRef {
+                to: r.to - u64::from(thumb),
+                ..*r
             };
             let (to, kind) = match r.via {
                 Via::Call | Via::Jump => {

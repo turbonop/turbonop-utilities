@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use turbonop_core::Arch;
 use turbonop_flow::blocks;
 use turbonop_isa::{
-    Assignment, Assignments, Base, BinaryOperator, Destination, FlowKind, MemoryAccess, Register,
-    RegisterSet, Term, Update, Value as Computed,
+    Assignment, Assignments, Base, BinaryOperator, Delay, Destination, FlowKind, MemoryAccess,
+    Register, RegisterSet, Term, Update, Value as Computed,
 };
 use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::{Flow, Mode};
@@ -95,6 +95,10 @@ pub(super) trait Memory: Sync {
     fn global(&self, _address: u64) -> Option<u64> {
         None
     }
+    /// 64-bit PowerPC's table of contents' pointer (`r2`'s value).
+    fn contents(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// The registers calls use, by an instruction set and its platform.
@@ -110,6 +114,15 @@ struct Convention<R> {
     width: u32,
     /// 32-bit x86: a call may take its arguments off the stack.
     pops: bool,
+    /// Registers that hold the same wherever code is (MIPS's `$gp`,
+    /// PowerPC's table of contents' pointer), whoever sets them.
+    pinned: Vec<(R, u64)>,
+    /// What others hold where the function starts (MIPS's `$t9`,
+    /// PowerPC's `r12`: its own address).
+    initial: Vec<(R, u64)>,
+    /// Whether an address's low bit says how the code there is read (32-bit
+    /// ARM's, MIPS's).
+    low_bit: bool,
 }
 
 /// Whether [`follow`] reads `arch`'s code.
@@ -123,6 +136,11 @@ pub(super) fn reads(arch: Arch) -> bool {
             | Arch::RiscV64
             | Arch::LoongArch32
             | Arch::LoongArch64
+            | Arch::Arm
+            | Arch::Mips
+            | Arch::Mips64
+            | Arch::PowerPc
+            | Arch::PowerPc64
     )
 }
 
@@ -141,14 +159,17 @@ pub(super) fn follow(
     if !reads(arch) {
         return Followed::default();
     }
-    let width = if matches!(arch, Arch::X86 | Arch::RiscV32 | Arch::LoongArch32) {
-        4
-    } else {
-        8
-    };
+    let width = arch.pointer_size().map_or(8, u32::from);
     let (flows, stop) = turbonop_isa_code::sweep_in(arch, mode, code, address);
+    // (32-bit ARM's T32 code: at the even address.)
+    let entry = address;
+    let address = if arch == Arch::Arm {
+        address & !1
+    } else {
+        address
+    };
     let input = Input {
-        code,
+        code: &turbonop_isa_code::little_endian(arch, mode, code, entry),
         address,
         entries,
         memory,
@@ -156,7 +177,7 @@ pub(super) fn follow(
         flows: &flows,
         whole: stop.is_none(),
     };
-    match turbonop_isa_code::isa(arch, mode, address) {
+    match turbonop_isa_code::isa(arch, mode, entry) {
         Some(AnyIsa::X86(isa)) => {
             use turbonop_x86::{Register, RegisterClass};
             let wide = width == 8;
@@ -185,6 +206,9 @@ pub(super) fn follow(
                 stack: general(4),
                 width,
                 pops: !wide,
+                pinned: Vec::new(),
+                initial: Vec::new(),
+                low_bit: false,
             };
             run(&isa, &input, &convention)
         }
@@ -202,6 +226,9 @@ pub(super) fn follow(
                 stack: Register::Sp,
                 width,
                 pops: false,
+                pinned: Vec::new(),
+                initial: Vec::new(),
+                low_bit: false,
             };
             run(&isa, &input, &convention)
         }
@@ -214,6 +241,9 @@ pub(super) fn follow(
                 stack: Register::X(2),
                 width,
                 pops: false,
+                pinned: Vec::new(),
+                initial: Vec::new(),
+                low_bit: false,
             };
             run(&isa, &input, &convention)
         }
@@ -226,10 +256,64 @@ pub(super) fn follow(
                 stack: Register::R(3),
                 width,
                 pops: false,
+                pinned: Vec::new(),
+                initial: Vec::new(),
+                low_bit: false,
+            };
+            run(&isa, &input, &convention)
+        }
+        Some(AnyIsa::A32(isa)) => run(&isa, &input, &arm32()),
+        Some(AnyIsa::T32(isa)) => run(&isa, &input, &arm32()),
+        Some(AnyIsa::Mips(isa)) => {
+            use turbonop_mips::Register;
+            let gp = Register::Gpr(28);
+            let convention = Convention {
+                arguments: (4..8).map(Register::Gpr).collect(),
+                // ($s0 to $s7, $gp, $sp, $fp.)
+                clobbered: |r| !matches!(r, Register::Gpr(0 | 16..=23 | 26..=30)),
+                result: Register::Gpr(2),
+                stack: Register::Gpr(29),
+                width,
+                pops: false,
+                pinned: mode.mips_gp.map(|v| (gp, v)).into_iter().collect(),
+                initial: vec![(Register::Gpr(25), address)],
+                low_bit: true,
+            };
+            run(&isa, &input, &convention)
+        }
+        Some(AnyIsa::PowerPc(isa)) => {
+            use turbonop_powerpc::Register;
+            let contents = memory.contents().filter(|_| width == 8);
+            let convention = Convention {
+                arguments: (3..7).map(Register::R).collect(),
+                clobbered: |r| !matches!(r, Register::R(1 | 2 | 13..=31)),
+                result: Register::R(3),
+                stack: Register::R(1),
+                width,
+                pops: false,
+                pinned: contents.map(|v| (Register::R(2), v)).into_iter().collect(),
+                initial: vec![(Register::R(12), address)],
+                low_bit: false,
             };
             run(&isa, &input, &convention)
         }
         _ => Followed::default(),
+    }
+}
+
+/// 32-bit ARM's procedure call standard.
+fn arm32() -> Convention<turbonop_arm32::Register> {
+    use turbonop_arm32::Register;
+    Convention {
+        arguments: (0..4).map(Register::R).collect(),
+        clobbered: |r| !matches!(r, Register::R(4..=11 | 13)),
+        result: Register::R(0),
+        stack: Register::SP,
+        width: 4,
+        pops: false,
+        pinned: Vec::new(),
+        initial: Vec::new(),
+        low_bit: true,
     }
 }
 
@@ -333,6 +417,22 @@ enum Place {
     Address(u64),
     Stack(u64, i64),
     Unknown,
+}
+
+/// A call, or a jump out of the function.
+#[derive(Clone, Copy, Debug)]
+struct Transfer {
+    at: u64,
+    /// Where it goes, if it's known.
+    to: Option<Value>,
+    is_call: bool,
+    conditional: bool,
+    /// Whether the instruction after it runs before it goes.
+    delayed: bool,
+    /// The stack pointer, before it.
+    stack: Option<Held>,
+    /// The address it returns to.
+    next: u64,
 }
 
 /// The most blocks a function followed has: more is a generated table of
@@ -448,6 +548,9 @@ impl<I: Assignments> Machine<'_, I> {
         for (n, r) in (0u8..).zip(&c.arguments) {
             self.set(&mut state, *r, Some(certain(Value::Argument(n))));
         }
+        for &(r, v) in &c.initial {
+            self.set(&mut state, r, Some(certain(Value::Address(v))));
+        }
         if c.arguments.is_empty() {
             for n in 0..ARGUMENTS as u8 {
                 let at = i64::from(c.width) * (i64::from(n) + 1);
@@ -477,6 +580,13 @@ impl<I: Assignments> Machine<'_, I> {
     }
 
     fn read(&self, state: &State, r: I::Register) -> Option<Held> {
+        let pinned = self.convention.pinned.iter();
+        if let Some(&(_, v)) = pinned.clone().find(|p| p.0.storage() == r.storage()) {
+            return Some(Held {
+                value: Value::Address(v),
+                certain: true,
+            });
+        }
         let held = state.registers[self.storage(r)?]?;
         let bits = r.bits();
         if bits.offset != 0 {
@@ -536,18 +646,19 @@ impl<I: Assignments> Machine<'_, I> {
         if m.segment.is_some() || m.vector_length_units {
             return None;
         }
-        let displacement = m.displacement.cast_unsigned();
+        let displacement = match m.base {
+            Base::Pc => m.displacement.cast_unsigned(),
+            _ => self.mask(m.displacement.cast_unsigned()),
+        };
         let base = match m.base {
             Base::None => Held {
                 value: Value::Constant(0),
                 certain: true,
             },
-            Base::Pc => {
-                return m.index.is_none().then_some(Held {
-                    value: Value::Address(displacement),
-                    certain: true,
-                });
-            }
+            Base::Pc => Held {
+                value: Value::Address(displacement),
+                certain: true,
+            },
             Base::Register(r) => self.read(state, r)?,
             _ => return None,
         };
@@ -560,6 +671,7 @@ impl<I: Assignments> Machine<'_, I> {
                 _ => return None,
             },
         };
+        let displacement = if m.base == Base::Pc { 0 } else { displacement };
         self.binary(
             BinaryOperator::Add,
             base,
@@ -584,7 +696,7 @@ impl<I: Assignments> Machine<'_, I> {
         match base {
             Some(Value::Address(a)) => Some(a.wrapping_add(displacement)),
             // (32-bit x86's: a register scaled may be either.)
-            None if (0x1000..0x8000_0000).contains(&displacement) => {
+            None if self.convention.pops && (0x1000..0x8000_0000).contains(&displacement) => {
                 Some(self.input.memory.address(displacement))
             }
             _ => None,
@@ -674,6 +786,22 @@ impl<I: Assignments> Machine<'_, I> {
             Computed::Binary(op, x, y) => {
                 self.binary(op, self.term(state, x)?, self.term(state, y)?)
             }
+            Computed::Insert {
+                into,
+                value,
+                offset,
+                width,
+            } => {
+                let (x, y) = (self.term(state, into)?, self.term(state, value)?);
+                let (Value::Constant(old), Value::Constant(new)) = (x.value, y.value) else {
+                    return None;
+                };
+                let bits = !(u64::MAX << width.min(63)) << offset.min(63);
+                Some(Held {
+                    value: Value::Constant(old & !bits | new << offset.min(63) & bits),
+                    certain: x.certain && y.certain,
+                })
+            }
             Computed::AddressOf(m) => self.address_of(state, &m),
             Computed::Load(m) => {
                 // (A decoder that doesn't say lists only whole loads: a
@@ -707,6 +835,8 @@ impl<I: Assignments> Machine<'_, I> {
     fn block(&self, b: usize, state: &mut State, mut out: Option<&mut Followed>) {
         let block = &self.input.blocks[b];
         let flows = &self.input.flows[block.first..][..block.count];
+        // (A call or a jump whose delay slot's instruction is next.)
+        let mut delayed = None::<Transfer>;
         for f in flows {
             if f.address != self.input.address && self.input.entries.contains(&f.address) {
                 *state = State::unknown(self.count);
@@ -721,21 +851,90 @@ impl<I: Assignments> Machine<'_, I> {
             let Ok(i) = self.isa.decode(&self.context, bytes, f.address) else {
                 return;
             };
-            self.step(&i, f, state, out.as_deref_mut());
+            let transfer = self.step(&i, f, state, out.as_deref_mut());
+            if let Some(mut t) = delayed.take() {
+                t.next = f.end();
+                self.site(&t, state, out.as_deref_mut());
+                self.called(state, &t);
+            }
+            match transfer {
+                Some(t) if t.delayed => delayed = Some(t),
+                Some(t) => self.called(state, &t),
+                None => {}
+            }
         }
     }
 
-    /// One instruction.
+    /// The function's own code.
+    fn own(&self) -> std::ops::Range<u64> {
+        let size = self.input.code.len() as u64;
+        self.input.address..self.input.address.saturating_add(size)
+    }
+
+    /// Where the call or jump `i` goes, if it's one that may leave the
+    /// function.
+    fn transfer(
+        &self,
+        i: &I::EncodedInstruction,
+        f: &turbonop_isa_code::InstructionFlow,
+        state: &State,
+    ) -> Option<Transfer> {
+        let (isa, cx, pc) = (self.isa, &self.context, f.address);
+        let c = self.convention;
+        let flow = isa.flow(cx, i, pc);
+        let is_call = flow.kind == FlowKind::Call;
+        let target = flow.direct_target();
+        let leaves =
+            Flow::of(flow) == Flow::Jump && target.is_none_or(|t| !self.own().contains(&t));
+        if !is_call && !leaves {
+            return None;
+        }
+        let to = target.map(Value::Address).or_else(|| {
+            isa.possible_assignments(cx, i, pc)
+                .find(|a| a.destination == Destination::Pc)
+                .and_then(|a| self.computed(state, &a))
+                .map(|h| match h.value {
+                    Value::Constant(v) if c.low_bit => Value::Address(self.input.memory.address(v)),
+                    v => v,
+                })
+        });
+        let to = to.map(|to| match to {
+            Value::Address(a) if c.low_bit => Value::Address(a & !1),
+            to => to,
+        });
+        Some(Transfer {
+            at: pc,
+            to,
+            is_call,
+            conditional: flow.conditional,
+            delayed: flow.delay != Delay::None,
+            stack: self.read(state, c.stack),
+            next: f.end(),
+        })
+    }
+
+    /// Records a call, or a jump to another function, as `state` was when it
+    /// was made.
+    fn site(&self, t: &Transfer, state: &State, out: Option<&mut Followed>) {
+        let Some(out) = out else { return };
+        out.jumps |= !t.is_call && t.to.is_none();
+        out.sites.extend(t.to.map(|to| Site {
+            at: t.at,
+            to,
+            arguments: self.arguments(state, t.is_call),
+        }));
+    }
+
+    /// One instruction; the call or jump it is, if it leaves the function.
     fn step(
         &self,
         i: &I::EncodedInstruction,
         f: &turbonop_isa_code::InstructionFlow,
         state: &mut State,
-        out: Option<&mut Followed>,
-    ) {
+        mut out: Option<&mut Followed>,
+    ) -> Option<Transfer> {
         let (isa, cx, pc) = (self.isa, &self.context, f.address);
         let c = self.convention;
-        let is_call = isa.flow(cx, i, pc).kind == FlowKind::Call;
         // (A push where the stack isn't known to be: from here on, it is.)
         if self.read(state, c.stack).is_none() {
             let held = Held {
@@ -744,24 +943,21 @@ impl<I: Assignments> Machine<'_, I> {
             };
             self.set(state, c.stack, Some(held));
         }
-        // What it computes, from what was.
-        let assignments: Vec<(Assignment<I::Register>, Option<Held>)> = isa
+        let transfer = self.transfer(i, f, state);
+        // What it computes, from what was; and where it stores it.
+        let assignments: Vec<(Assignment<I::Register>, Option<Held>, Option<Place>)> = isa
             .assignments(cx, i, pc)
-            .map(|a| (a, self.computed(state, &a)))
+            .map(|a| {
+                let place = match a.destination {
+                    Destination::Memory(m) => Some(self.place(state, &m)),
+                    _ => None,
+                };
+                (a, self.computed(state, &a), place)
+            })
             .collect();
-        let to = f.target.map(Value::Address).or_else(|| {
-            assignments
-                .iter()
-                .find(|(a, _)| a.destination == Destination::Pc)
-                .and_then(|(_, h)| h.map(|h| h.value))
-        });
-        if let Some(out) = out {
-            let end = self
-                .input
-                .address
-                .saturating_add(self.input.code.len() as u64);
-            let own = self.input.address..end;
-            let known = assignments.iter().filter_map(|(a, h)| {
+        if let Some(out) = out.as_deref_mut() {
+            let own = self.own();
+            let known = assignments.iter().filter_map(|(a, h, _)| {
                 match (a.destination, h.as_ref()?.value) {
                     (Destination::Pc, _) => None,
                     // (A page: the address is what is added to it.)
@@ -778,16 +974,30 @@ impl<I: Assignments> Machine<'_, I> {
                 .filter_map(|m| self.indexed(state, &m));
             let all = known.chain(indexed);
             out.addresses.extend(all.filter(|a| !own.contains(a)));
-            let leaves = f.flow == Flow::Jump && f.target.is_none_or(|t| !own.contains(&t));
-            out.jumps |= leaves && to.is_none();
-            if is_call || leaves {
-                out.sites.extend(to.map(|to| Site {
-                    at: pc,
-                    to,
-                    arguments: self.arguments(state, is_call),
-                }));
-            }
         }
+        if let Some(t) = transfer.as_ref().filter(|t| !t.delayed) {
+            self.site(t, state, out);
+        }
+        self.effects(
+            i,
+            pc,
+            state,
+            &assignments,
+            transfer.is_some_and(|t| t.is_call),
+        );
+        transfer
+    }
+
+    /// What an instruction leaves in the registers and on the stack.
+    fn effects(
+        &self,
+        i: &I::EncodedInstruction,
+        pc: u64,
+        state: &mut State,
+        assignments: &[(Assignment<I::Register>, Option<Held>, Option<Place>)],
+        is_call: bool,
+    ) {
+        let (isa, cx, c) = (self.isa, &self.context, self.convention);
         // What it writes, whether or not what is known.
         let (_, written) = isa.register_sets(cx, i, pc);
         let stack = self.read(state, c.stack);
@@ -799,11 +1009,14 @@ impl<I: Assignments> Machine<'_, I> {
                 writes.push((self.place(state, &m), m.size));
             }
             if let Base::Register(r) = m.base {
+                // (Under a condition, it may not be moved.)
+                let always = m.access.reads() || m.access.writes();
                 let by = match m.update {
                     Update::None => None,
-                    Update::Pre => Some(m.displacement),
+                    _ if !always => None,
+                    Update::Pre => Some(m.displacement).filter(|_| m.index.is_none()),
                     Update::Post(turbonop_isa::Offset::Immediate(n)) => Some(n),
-                    Update::Post(turbonop_isa::Offset::Register(_)) => None,
+                    Update::Post(_) => None,
                 };
                 if let (Some(by), Some(held)) = (by, self.read(state, r)) {
                     let by = Held {
@@ -814,7 +1027,11 @@ impl<I: Assignments> Machine<'_, I> {
                 }
                 // (x86's `push` and `pop`, whose moving of the stack isn't
                 // listed.)
-                if m.implicit && r.storage() == c.stack.storage() && m.index.is_none() {
+                if m.implicit
+                    && m.update == Update::None
+                    && r.storage() == c.stack.storage()
+                    && m.index.is_none()
+                {
                     moved = Some(if m.access.writes() {
                         m.displacement
                     } else {
@@ -841,55 +1058,22 @@ impl<I: Assignments> Machine<'_, I> {
         for (r, held) in updated {
             self.set(state, r, held);
         }
-        for (a, held) in &assignments {
+        for (a, held, place) in assignments {
             match a.destination {
                 Destination::Register(r) => self.set(state, r, *held),
                 Destination::Memory(m) => {
-                    // (Its place is as the registers were.)
-                    let at = self.store_place(stack, &m, state);
                     let size = m.size.or(match a.value {
                         Computed::Term(Term::Register(r)) => Some(r.bits().width / 8),
                         _ => None,
                     });
-                    if let (Some(Place::Stack(base, at)), Some(held), Some(size)) = (at, held, size)
+                    if let (Some(Place::Stack(base, at)), Some(held), Some(size)) =
+                        (*place, held, size)
                     {
                         state.slots.insert((base, at), (size, *held));
                     }
                 }
                 Destination::Pc => {}
             }
-        }
-        if is_call {
-            self.called(state, stack, pc, f, to);
-        }
-    }
-
-    /// Where a store is: by the stack pointer as it was, or a register the
-    /// instruction doesn't change.
-    fn store_place(
-        &self,
-        stack: Option<Held>,
-        m: &MemoryAccess<I::Register>,
-        state: &State,
-    ) -> Option<Place> {
-        let Base::Register(r) = m.base else {
-            return None;
-        };
-        if r.storage() != self.convention.stack.storage() {
-            return (m.update == Update::None).then(|| self.place(state, m));
-        }
-        if m.index.is_some() {
-            return None;
-        }
-        match stack?.value {
-            Value::Stack(base, at) => {
-                let by = match m.update {
-                    Update::Post(_) => 0,
-                    _ => m.displacement,
-                };
-                Some(Place::Stack(base, at.checked_add(by)?))
-            }
-            _ => None,
         }
     }
 
@@ -911,20 +1095,22 @@ impl<I: Assignments> Machine<'_, I> {
         })
     }
 
-    /// What is known after a call.
-    fn called(
-        &self,
-        state: &mut State,
-        stack: Option<Held>,
-        pc: u64,
-        f: &turbonop_isa_code::InstructionFlow,
-        to: Option<Value>,
-    ) {
+    /// What is known after a call (`t`, if it is one).
+    fn called(&self, state: &mut State, t: &Transfer) {
+        if !t.is_call {
+            return;
+        }
         let c = self.convention;
+        let (stack, pc, to) = (t.stack, t.at, t.to);
+        // (A call of the next instruction, for the return address: how
+        // PowerPC's and MIPS's code finds where it is. Nothing is called.)
+        if !c.pops && to == Some(Value::Address(t.next)) {
+            return;
+        }
         // (A call of the next instruction, to pop where it is: 32-bit x86's
         // position-independent code. It only pushes the address.)
         if c.pops
-            && to == Some(Value::Address(f.end()))
+            && to == Some(Value::Address(t.next))
             && let Some(Held {
                 value: Value::Stack(base, at),
                 certain,
@@ -932,7 +1118,7 @@ impl<I: Assignments> Machine<'_, I> {
         {
             let at = at.wrapping_sub(i64::from(c.width));
             let held = |value| Held { value, certain };
-            let next = held(Value::Address(f.end()));
+            let next = held(Value::Address(t.next));
             state.slots.insert((base, at), (c.width, next));
             self.set(state, c.stack, Some(held(Value::Stack(base, at))));
             return;
@@ -963,10 +1149,15 @@ impl<I: Assignments> Machine<'_, I> {
             && modrm & 0xC7 == 0x04
         {
             let next = Held {
-                value: Value::Address(f.end()),
+                value: Value::Address(t.next),
                 certain: true,
             };
             state.registers[usize::from(modrm >> 3)] = Some(next);
+            return;
+        }
+        // (One made under a condition, perhaps: what it returns, or what
+        // was there.)
+        if t.conditional {
             return;
         }
         let result = Held {

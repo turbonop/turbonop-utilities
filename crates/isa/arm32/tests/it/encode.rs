@@ -93,7 +93,7 @@ fn sampled(stride: u64, thumb: bool) -> u64 {
                             let [c, d] = (word as u16).to_le_bytes();
                             round_trip(&T32, &Context::new(), &[a, b, c, d])
                         } else {
-                            round_trip(&A32, &(), &word.to_le_bytes())
+                            round_trip(&A32, &Context::new(), &word.to_le_bytes())
                         };
                         match r {
                             Ok(true) => {
@@ -150,7 +150,7 @@ fn thumb(i: &MachineInstruction, cx: &Context) -> Result<Vec<u8>, EncodeError> {
 
 fn arm(i: &MachineInstruction) -> Result<u32, EncodeError> {
     let mut out = [0u8; 4];
-    A32.encode(&(), i, PLACE, &Numeric, &mut out, |_| {})?;
+    A32.encode(&Context::new(), i, PLACE, &Numeric, &mut out, |_| {})?;
     Ok(u32::from_le_bytes(out))
 }
 
@@ -254,7 +254,8 @@ fn built_by_hand() {
     ];
     for (i, want) in &a32_cases {
         assert_eq!(arm(i), Ok(*want), "{i:?}");
-        testing::canonical(&A32, &(), i, PLACE).unwrap_or_else(|e| panic!("{i:?}: {e}"));
+        testing::canonical(&A32, &Context::new(), i, PLACE)
+            .unwrap_or_else(|e| panic!("{i:?}: {e}"));
     }
 }
 
@@ -333,8 +334,10 @@ fn references_and_fixups() {
         ],
     );
     let mut fixups = Vec::new();
-    A32.encode(&(), &movw, PLACE, &Numeric, &mut out, |f| fixups.push(f))
-        .unwrap();
+    A32.encode(&Context::new(), &movw, PLACE, &Numeric, &mut out, |f| {
+        fixups.push(f)
+    })
+    .unwrap();
     assert_eq!(u32::from_le_bytes(out), 0xE305_0678);
     assert_eq!(
         fixups[0].field,
@@ -365,7 +368,7 @@ fn padding() {
     T32.padding(&Context::new(), &mut out).unwrap();
     assert_eq!(out, [0xAF, 0xF3, 0x00, 0x80, 0x00, 0xBF]);
     let mut out = [0u8; 4];
-    A32.padding(&(), &mut out).unwrap();
+    A32.padding(&Context::new(), &mut out).unwrap();
     assert_eq!(u32::from_le_bytes(out), 0xE320_F000);
-    assert!(A32.padding(&(), &mut [0u8; 2]).is_err());
+    assert!(A32.padding(&Context::new(), &mut [0u8; 2]).is_err());
 }

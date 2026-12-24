@@ -125,8 +125,12 @@ impl<'a, 'data> Reader<'a, 'data> {
             bytes = bytes.get(locals.code_start..).unwrap_or_default();
             at = at.wrapping_add(locals.code_start as u64);
         }
-        let (mut instructions, stop) =
-            turbonop_isa_code::sweep_in(self.xref.arch, self.xref.mode, bytes, at);
+        let (mut instructions, stop) = turbonop_isa_code::sweep_in(
+            self.xref.arch,
+            self.xref.mode,
+            bytes,
+            self.xref.code_entry(at),
+        );
         if self.image.wasm().is_some() {
             // (A call's function is by its index.)
             for i in &mut instructions {
@@ -211,7 +215,8 @@ impl<'a, 'data> Reader<'a, 'data> {
             self.xref.arch,
             self.xref.mode,
             self.bytes(node),
-            self.xref.graph.nodes()[node as usize].start,
+            self.xref
+                .code_entry(self.xref.graph.nodes()[node as usize].start),
             self.image.coff().is_some().then_some(0),
             self.image.pointer_base(),
             refs,

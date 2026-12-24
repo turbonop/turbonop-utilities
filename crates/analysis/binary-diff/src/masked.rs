@@ -82,7 +82,16 @@ fn read(s: &Side<'_, '_>, wasm: Option<&Wasm<'_>>, at: u64, code: &[u8]) -> (Ite
         .collect();
     let referred = Referred::default();
     let base = s.is_pe().then_some(0);
-    let item = turbonop_fingerprint::code(s.arch(), s.mode(), code, at, base, &absolute, &referred);
+    let item = turbonop_fingerprint::code(
+        s.arch(),
+        s.mode(),
+        code,
+        s.code_entry(at),
+        base,
+        s.code_bias(),
+        &absolute,
+        &referred,
+    );
     (item, referred.0.into_inner())
 }
 

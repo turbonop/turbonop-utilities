@@ -244,10 +244,8 @@ struct Search<'a, 'd> {
     scanned: BTreeMap<u64, u64>,
     /// The jumps read: where each is, and where it goes.
     jumps: Vec<(u64, u64)>,
-    /// Of 32-bit ARM's code, whether it is A32 (which its symbols said, but
-    /// for the entry point's), and whether its instructions and its
-    /// literals are big-endian.
-    a32: Option<(bool, bool)>,
+    /// Which of 32-bit ARM's code is T32.
+    thumb: turbonop_image::ThumbCode,
 }
 
 /// The range of `ranges` (by address, apart) that `at` is in.
@@ -307,7 +305,7 @@ impl<'a, 'd> Search<'a, 'd> {
             recorded: BTreeMap::new(),
             scanned: BTreeMap::new(),
             jumps: Vec::new(),
-            a32: a32(image),
+            thumb: turbonop_image::ThumbCode::of(image),
         }
     }
 
@@ -582,6 +580,12 @@ impl<'a, 'd> Search<'a, 'd> {
                     len -= n;
                 }
             }
+            Arch::Arm => {
+                let t32 = self.thumb.at(start);
+                while let Some(n) = arm_padding(&code[..len], t32, self.mode.arm_big_code) {
+                    len -= n;
+                }
+            }
             // (A jump's delay slot is a `nop` like any other.)
             Arch::Mips | Arch::Mips64 => {}
             arch => {
@@ -638,19 +642,16 @@ impl<'a, 'd> Search<'a, 'd> {
         let image_base = this.image.pe().map(|_| 0);
         let found = turbonop_par::map_balanced(&pieces, 16, |&(start, code)| {
             let mut refs: Vec<CodeRef> = Vec::new();
-            match this.a32 {
-                Some(big) => turbonop_xref::scan_a32(code, start, this.bias, big, &mut refs),
-                None => turbonop_xref::scan_with(
-                    this.arch,
-                    this.mode,
-                    code,
-                    start,
-                    image_base,
-                    this.bias,
-                    &Memory::NONE,
-                    &mut refs,
-                ),
-            }
+            turbonop_xref::scan_with(
+                this.arch,
+                this.mode,
+                code,
+                this.thumb.entry(start),
+                image_base,
+                this.bias,
+                &Memory::NONE,
+                &mut refs,
+            );
             refs.iter()
                 // (A call of what follows it is how code finds where it is.)
                 .filter(|r| r.via != Via::Call || r.to <= r.from || r.to - r.from > 8)
@@ -677,14 +678,41 @@ impl<'a, 'd> Search<'a, 'd> {
     }
 }
 
-/// How `image`'s code is read, if it is 32-bit ARM's A32: as its entry
-/// point is (see [`Search::a32`]).
-fn a32(image: &AnyImage<'_>) -> Option<(bool, bool)> {
-    const EF_ARM_BE8: u32 = 0x0080_0000;
-    let header = image.elf()?.header();
-    let a32 = image.arch() == Arch::Arm && header.entry != 0 && header.entry & 1 == 0;
-    let big = image.endian() == turbonop_core::Endian::Big;
-    a32.then_some((big && header.flags & EF_ARM_BE8 == 0, big))
+/// How many bytes of padding 32-bit ARM's code `code` ends with, at least: a
+/// `nop`, LLVM's linker's trap, or zeros.
+fn arm_padding(code: &[u8], t32: bool, big: bool) -> Option<usize> {
+    let word = |at: usize| -> Option<u32> {
+        let b = *code.get(at..)?.first_chunk::<4>()?;
+        Some(if big {
+            u32::from_be_bytes(b)
+        } else {
+            u32::from_le_bytes(b)
+        })
+    };
+    let half = |at: usize| -> Option<u16> {
+        let b = *code.get(at..)?.first_chunk::<2>()?;
+        Some(if big {
+            u16::from_be_bytes(b)
+        } else {
+            u16::from_le_bytes(b)
+        })
+    };
+    // (Not all there is: a function has an instruction.)
+    let at = |n: usize| code.len().checked_sub(n).filter(|&at| at > 0);
+    if !t32 {
+        // (`nop`, and `mov r0, r0`, as it was before ARMv6K.)
+        return matches!(word(at(4)?)?, 0 | 0xE320_F000 | 0xE1A0_0000 | 0xD4D4_D4D4).then_some(4);
+    }
+    // (Not the second half of an instruction of four bytes.)
+    let whole = |at: usize| at.checked_sub(2).and_then(half).is_none_or(|h| h < 0xE800);
+    let last = at(2)?;
+    match half(last)? {
+        0 | 0xD4D4 => Some(2),
+        0xBF00 if whole(last) => Some(2),
+        // (`nop.w`)
+        0x8000 if half(last.checked_sub(2)?)? == 0xF3AF => at(4).map(|_| 4),
+        _ => None,
+    }
 }
 
 /// How much of x86 code `code` is before the zeros it is padded with at the

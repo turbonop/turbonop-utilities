@@ -5,6 +5,7 @@
 //! function's start; and its base registers.
 
 use turbonop_core::Arch;
+use turbonop_isa::Assignments;
 use turbonop_isa_any::AnyIsa;
 use turbonop_isa_code::Mode;
 
@@ -160,10 +161,58 @@ pub(crate) fn scan(
             );
             sweep(&isa, code, address, &o, out, parts);
         }
+        AnyIsa::A32(isa) => arm32(&isa, mode, code, address, bias, memory, out, parts),
+        AnyIsa::T32(isa) => arm32(&isa, mode, code, address & !1, bias, memory, out, parts),
         // (Without assignments: not the generic sweep's.)
-        AnyIsa::A32(_) | AnyIsa::T32(_) | AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return false,
+        AnyIsa::Wasm(_) | AnyIsa::Msil(_) => return false,
     }
     true
+}
+
+/// 32-bit ARM's code, A32 or T32, at `address`.
+#[allow(clippy::too_many_arguments)]
+fn arm32<I: Assignments<Register = turbonop_arm32::Register>>(
+    isa: &I,
+    mode: Mode,
+    code: &[u8],
+    address: u64,
+    bias: u64,
+    memory: &Memory<'_>,
+    out: &mut Vec<CodeRef>,
+    parts: Option<&mut Vec<crate::scan::Part>>,
+) {
+    use turbonop_arm32::Register;
+    // (r0 to r3, r12, and the link register.)
+    let clobbered = |r: Register| matches!(r, Register::R(0..=3 | 12 | 14));
+    // (A literal's four bytes: the function's own, at its end, but for one
+    // the caller knows, which it may share.)
+    let literal = |at: u64| {
+        let own = || {
+            let i = usize::try_from(at.checked_sub(address)?).ok()?;
+            let b = *code.get(i..)?.first_chunk::<4>()?;
+            Some(u64::from(if mode.big {
+                u32::from_be_bytes(b)
+            } else {
+                u32::from_le_bytes(b)
+            }))
+        };
+        own().or_else(|| (memory.literal)(at))
+    };
+    let memory = Memory {
+        got: memory.got,
+        literal: &literal,
+    };
+    let instructions = turbonop_isa_code::little_endian(
+        Arch::Arm,
+        mode,
+        code,
+        address | u64::from(I::ALIGNMENT == 2),
+    );
+    let o = Options {
+        words: Some(bias),
+        ..options(0xFFFF_FFFF, &memory, &clobbered, &[], &[], &[], &[])
+    };
+    sweep(isa, &instructions, address, &o, out, parts);
 }
 
 /// A sweep's options: `mask`'s addresses, `memory`'s GOT and literals, an
@@ -186,6 +235,7 @@ fn options<'a, R>(
         bases,
         image_base: None,
         absolute: None,
+        words: None,
         immediate: None,
         pc_base: None,
         got: memory.got,

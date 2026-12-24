@@ -1466,7 +1466,9 @@ dependencies = [
 name = "turbonop-hardening"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "serde",
+ "serde_json",
  "turbonop-codeview",
  "turbonop-coff",
  "turbonop-core",
@@ -1481,6 +1483,7 @@ dependencies = [
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-program",
+ "turbonop-size",
  "turbonop-wasm",
 ]
 

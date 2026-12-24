@@ -4,11 +4,15 @@ use turbonop_elf::{
     DynamicTag, FileType, Machine, SectionType, SegmentType, gnu_property, segment_flags,
 };
 
+use turbonop_image::AnyImage;
+
+use super::evidence::{self, Fortify, Guard, Names};
 use super::{Check, State, c, on_off};
 
 /// An ELF file's checks: an image's (`image`), or an object's (`None`: it
 /// has no segments or dynamic section).
 pub(super) fn elf_checks(
+    file: &AnyImage<'_>,
     elf: &turbonop_elf::Elf<'_>,
     image: Option<&turbonop_elf_image::ImageFile<'_>>,
 ) -> Vec<Check> {
@@ -35,7 +39,13 @@ pub(super) fn elf_checks(
             } else {
                 State::NotApplicable
             },
-            "a fixed-address executable (ET_EXEC)",
+            if elf.is_object() {
+                "an object: its link decides"
+            } else if elf.header().kind == FileType::Executable {
+                "a fixed-address executable (ET_EXEC)"
+            } else {
+                "not an executable"
+            },
         )
     } else if flags1 & 0x0800_0000 != 0 || interp {
         c("PIE", State::On, "a position-independent executable")
@@ -76,7 +86,11 @@ pub(super) fn elf_checks(
             } else {
                 State::Off
             },
-            "no PT_GNU_RELRO",
+            if elf.is_object() {
+                "an object: its link decides"
+            } else {
+                "no PT_GNU_RELRO"
+            },
         ),
     });
     match segs.iter().find(|s| s.kind == SegmentType::GNU_STACK) {
@@ -94,6 +108,7 @@ pub(super) fn elf_checks(
         // without one to want it.)
         None => {
             let (state, detail) = match elf.header().machine {
+                _ if elf.is_object() => object_stack(elf),
                 _ if segs.is_empty() => (State::NotApplicable, "no segments"),
                 Machine::I386 => (
                     State::Off,
@@ -124,7 +139,9 @@ pub(super) fn elf_checks(
         })
         .map(|s| format!("{:#x}", s.vaddr))
         .collect();
-    out.push(if wx.is_empty() {
+    out.push(if segs.is_empty() {
+        c("No W+X segments", State::NotApplicable, "no segments")
+    } else if wx.is_empty() {
         c(
             "No W+X segments",
             State::On,
@@ -137,96 +154,46 @@ pub(super) fn elf_checks(
             format!("writable and executable segments at {}", wx.join(", ")),
         )
     });
-    // Symbols: the canary's and FORTIFY's (dynamic, and the symbol table's).
-    let names: Vec<&[u8]> = elf.symbols().iter().map(|s| s.name).collect();
-    let named = |n: &[u8]| names.contains(&n);
-    let canary = named(b"__stack_chk_fail")
-        || named(b"__stack_chk_guard")
-        || named(b"__stack_chk_fail_local");
-    out.push(c(
-        "Stack canaries",
-        on_off(canary),
-        if canary {
-            "calls __stack_chk_fail"
-        } else {
-            "no __stack_chk_fail"
+    // Its code apart from what else it loads.
+    if let Some(first) = segs
+        .iter()
+        .find(|s| s.kind == SegmentType::LOAD && s.offset == 0 && s.filesz > 0)
+    {
+        let apart = first.flags & segment_flags::X == 0;
+        out.push(c(
+            "Separate code",
+            on_off(apart),
+            if apart {
+                "its headers are in no executable segment"
+            } else {
+                "its headers, and what data is beside them, are executable (-z noseparate-code)"
+            },
+        ));
+    }
+    let names = names(elf, image);
+    let reads = match elf.header().machine {
+        Machine::X86_64 => evidence::canary_reads(&evidence::code(file), true),
+        Machine::I386 => evidence::canary_reads(&evidence::code(file), false),
+        _ => 0,
+    };
+    out.push(evidence::canaries(&names, &GUARD, reads));
+    let musl = segs
+        .iter()
+        .filter(|s| s.kind == SegmentType::INTERP)
+        .filter_map(|s| image?.segment_data(s))
+        .chain(image.iter().flat_map(|i| i.needed()))
+        .any(|n| memchr::memmem::find(n, b"ld-musl").is_some() || n.starts_with(b"libc.musl"));
+    out.push(evidence::fortify(
+        &names,
+        &Fortify {
+            prefix: "",
+            functions: FORTIFIABLE,
+            rust: evidence::is_rust(file),
+            none: musl,
         },
     ));
-    let fortified: Vec<String> = {
-        let mut v: Vec<String> = names
-            .iter()
-            .filter(|n| {
-                n.starts_with(b"__") && n.ends_with(b"_chk") && !n.starts_with(b"__stack_chk")
-            })
-            .map(|n| String::from_utf8_lossy(n).into_owned())
-            .collect();
-        v.sort();
-        v.dedup();
-        v
-    };
-    const FORTIFIABLE: &[&str] = &[
-        "memcpy",
-        "memmove",
-        "memset",
-        "strcpy",
-        "strncpy",
-        "strcat",
-        "strncat",
-        "sprintf",
-        "snprintf",
-        "vsprintf",
-        "vsnprintf",
-        "printf",
-        "fprintf",
-        "gets",
-        "read",
-        "fgets",
-        "realpath",
-        "stpcpy",
-    ];
-    // (Imported: a definition of its own, a static program's C library's,
-    // says nothing of who calls it.)
-    let imported: Vec<&[u8]> = elf
-        .symbols()
-        .iter()
-        .filter(|s| s.shndx == turbonop_elf::section_index::UNDEF)
-        .map(|s| s.name)
-        .collect();
-    let plain: Vec<&str> = FORTIFIABLE
-        .iter()
-        .copied()
-        .filter(|f| imported.contains(&f.as_bytes()))
-        .collect();
-    out.push(match (fortified.is_empty(), plain.is_empty()) {
-        (false, _) => c(
-            "FORTIFY_SOURCE",
-            if plain.is_empty() {
-                State::On
-            } else {
-                State::Partial
-            },
-            format!(
-                "{} checked calls ({}){}",
-                fortified.len(),
-                fortified.join(", "),
-                if plain.is_empty() {
-                    String::new()
-                } else {
-                    format!("; unchecked: {}", plain.join(", "))
-                }
-            ),
-        ),
-        (true, false) => c(
-            "FORTIFY_SOURCE",
-            State::Off,
-            format!("unchecked calls: {}", plain.join(", ")),
-        ),
-        (true, true) => c(
-            "FORTIFY_SOURCE",
-            State::NotApplicable,
-            "no fortifiable calls",
-        ),
-    });
+    out.extend(cpp_checks(&names));
+    out.extend(clang_checks(&names));
     // GNU properties: x86's IBT and SHSTK, AArch64's BTI and PAC.
     let marked = image.map_or_else(
         || elf.gnu_properties(),
@@ -262,21 +229,31 @@ pub(super) fn elf_checks(
                 "not marked BTI (every object must be)"
             },
         ));
-        out.push(c(
-            "PAC",
-            on_off(marked.has(gnu_property::AARCH64_FEATURE_PAC)),
-            if marked.has(gnu_property::AARCH64_FEATURE_PAC) {
-                "GNU_PROPERTY_AARCH64_FEATURE_1_PAC"
-            } else {
-                "not marked PAC"
-            },
-        ));
+        // (Code signs its return addresses whether or not all of it does,
+        // which is what is marked.)
+        let pac = match evidence::signed_returns(&evidence::code(file)) {
+            _ if marked.has(gnu_property::AARCH64_FEATURE_PAC) => {
+                (State::On, "GNU_PROPERTY_AARCH64_FEATURE_1_PAC".to_string())
+            }
+            0 => (State::Off, "no code signs its return address".into()),
+            n => (
+                State::Partial,
+                format!("not marked PAC, but return addresses are signed in {n} places"),
+            ),
+        };
+        out.push(c("PAC", pac.0, pac.1));
     }
     let text_rel = has(DynamicTag::TEXTREL).is_some() || flags & 0x4 != 0;
     out.push(c(
         "No text relocations",
-        on_off(!text_rel),
-        if text_rel {
+        if elf.is_object() {
+            State::NotApplicable
+        } else {
+            on_off(!text_rel)
+        },
+        if elf.is_object() {
+            "an object: its link decides"
+        } else if text_rel {
             "DT_TEXTREL: the loader writes to code"
         } else {
             "none"
@@ -304,7 +281,9 @@ pub(super) fn elf_checks(
         if let Some(v) = has(tag) {
             let p = dstr(v);
             let risky = p.split(':').any(|e| {
-                e.is_empty() || e == "." || !e.starts_with('/') && !e.starts_with("$ORIGIN")
+                !["/", "$ORIGIN", "${ORIGIN}"]
+                    .iter()
+                    .any(|from| e.starts_with(from))
             });
             out.push(c(
                 if tag == DynamicTag::RPATH {
@@ -331,4 +310,154 @@ pub(super) fn elf_checks(
         if stripped { "stripped" } else { "not stripped" },
     ));
     out
+}
+
+/// Whether an object asks for a stack that isn't executable.
+fn object_stack(elf: &turbonop_elf::Elf<'_>) -> (State, &'static str) {
+    /// `SHF_EXECINSTR`.
+    const EXECUTABLE: u64 = 4;
+    match elf.section_by_name(b".note.GNU-stack") {
+        Some(s) if s.flags & EXECUTABLE != 0 => (
+            State::Off,
+            ".note.GNU-stack asks for an executable stack: what links it has one",
+        ),
+        Some(_) => (
+            State::On,
+            ".note.GNU-stack doesn't ask for an executable one",
+        ),
+        None => (
+            State::Unknown,
+            "no .note.GNU-stack: some linkers make the stack executable for that",
+        ),
+    }
+}
+
+/// How GCC and Clang check a function's stack.
+const GUARD: Guard = Guard {
+    fails: "__stack_chk_fail",
+    others: &["__stack_chk_guard", "__stack_chk_fail_local"],
+};
+
+/// What has a checked variant in glibc or Bionic.
+const FORTIFIABLE: &[&str] = &[
+    "memcpy",
+    "memmove",
+    "memset",
+    "strcpy",
+    "strncpy",
+    "strcat",
+    "strncat",
+    "sprintf",
+    "snprintf",
+    "vsprintf",
+    "vsnprintf",
+    "printf",
+    "fprintf",
+    "gets",
+    "read",
+    "fgets",
+    "realpath",
+    "stpcpy",
+];
+
+/// What `elf` names: in its symbol table and its loader's.
+fn names<'a>(
+    elf: &turbonop_elf::Elf<'a>,
+    image: Option<&turbonop_elf_image::ImageFile<'a>>,
+) -> Names<'a> {
+    let mut out = Names::default();
+    for table in elf.sections() {
+        if !matches!(table.kind, SectionType::SYMTAB | SectionType::DYNSYM) {
+            continue;
+        }
+        let symbols = elf.symbols_in(table);
+        out.every |= table.kind == SectionType::SYMTAB && symbols.len() > 1;
+        for s in symbols.into_iter().filter(|s| !s.name.is_empty()) {
+            if s.shndx == turbonop_elf::section_index::UNDEF {
+                out.imported.insert(s.name);
+            } else {
+                out.defined.insert(s.name);
+            }
+        }
+    }
+    out.imports = elf.is_object()
+        || !out.imported.is_empty()
+        || image.is_some_and(|i| !i.needed().is_empty());
+    out
+}
+
+/// The checks of the C++ library's own use, as its calls show them.
+fn cpp_checks(names: &Names<'_>) -> Option<Check> {
+    let name = "C++ library checks";
+    // (libstdc++'s: a function of its own, or, before GCC 12's, one in each
+    // program.)
+    let libstdcpp = [
+        "_ZSt21__glibcxx_assert_failPKciS0_S0_",
+        "_ZSt20__replacement_assertPKciS0_S0_",
+    ];
+    if libstdcpp.iter().any(|n| names.has(n)) {
+        return Some(c(
+            name,
+            State::On,
+            "_GLIBCXX_ASSERTIONS: its code fails libstdc++'s assertions",
+        ));
+    }
+    let libcpp = "_ZNSt3__122__libcpp_verbose_abortEPKcz";
+    if names.uses(libcpp) {
+        return Some(c(
+            name,
+            State::Unknown,
+            "it uses __libcpp_verbose_abort, as libc++'s hardening does, and code built \
+             without exceptions",
+        ));
+    }
+    None
+}
+
+/// Clang's control-flow integrity and SafeStack, if its names show them.
+/// (Without them, they can't be told, and few programs have them: nothing
+/// is said.)
+fn clang_checks(names: &Names<'_>) -> Vec<Check> {
+    let mut out = Vec::new();
+    let mut found = |name, of: &[&str]| {
+        if let Some(n) = of.iter().find(|n| names.has(n)) {
+            out.push(c(name, State::On, format!("it has {n}")));
+        }
+    };
+    found(
+        "Clang CFI",
+        &["__cfi_check", "__cfi_slowpath", "__cfi_slowpath_diag"],
+    );
+    found(
+        "SafeStack",
+        &["__safestack_init", "__safestack_unsafe_stack_ptr"],
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(of: &'static str) -> Names<'static> {
+        Names {
+            imported: [of.as_bytes()].into(),
+            ..Names::default()
+        }
+    }
+
+    #[test]
+    fn the_cpp_library_s_and_clang_s_checks() {
+        let state = |of| cpp_checks(&names(of)).map(|c| c.state);
+        let failed = "_ZSt21__glibcxx_assert_failPKciS0_S0_";
+        assert_eq!(state(failed), Some(State::On));
+        // Hardening's, and that of code without exceptions.
+        let abort = "_ZNSt3__122__libcpp_verbose_abortEPKcz";
+        assert_eq!(state(abort), Some(State::Unknown));
+        assert_eq!(state("_ZSt4cout"), None);
+        let found = clang_checks(&names("__cfi_slowpath"));
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].name, found[0].state), ("Clang CFI", State::On));
+        assert!(clang_checks(&names("puts")).is_empty());
+    }
 }

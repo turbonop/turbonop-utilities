@@ -10,7 +10,7 @@ use turbonop_explore::types::Base;
 
 use super::{a_kind, build};
 use crate::options::{Arguments, Outcome};
-use crate::out::{answer, more};
+use crate::out::{answer, change, more, num};
 
 pub(super) fn run(
     args: &Arguments,
@@ -58,7 +58,7 @@ fn text(c: &Comparison) -> String {
     {
         let _ = writeln!(out, "In the old build: {}", before.name);
     }
-    let _ = writeln!(out, "\n  {:>10} {:>10} {:>10}", "before", "after", "change");
+    let _ = writeln!(out, "\n  {:>11} {:>11} {:>11}", "before", "after", "change");
     let size = |s: &Option<Side>| s.as_ref().map(|s| s.size).unwrap_or_default();
     let (b, a) = (size(&c.before), size(&c.after));
     for (before, after, what) in [
@@ -66,7 +66,12 @@ fn text(c: &Comparison) -> String {
         (b.vm, a.vm, "bytes in memory"),
     ] {
         let change = signed(before, after);
-        let _ = writeln!(out, "  {before:>10} {after:>10} {change:>10}  {what}");
+        let _ = writeln!(
+            out,
+            "  {:>11} {:>11} {change:>11}  {what}",
+            num(before),
+            num(after)
+        );
     }
     changes(&mut out, "Sections it is in", &c.section_changes);
     changes(&mut out, "COFF groups", &c.group_changes);
@@ -83,11 +88,7 @@ fn text(c: &Comparison) -> String {
 
 /// `after - before`, with its sign.
 fn signed(before: u64, after: u64) -> String {
-    match after.cmp(&before) {
-        std::cmp::Ordering::Equal => "0".into(),
-        std::cmp::Ordering::Greater => format!("+{}", after - before),
-        std::cmp::Ordering::Less => format!("-{}", before - after),
-    }
+    change(i128::from(after) - i128::from(before))
 }
 
 /// How a mark says what became of something.
@@ -107,11 +108,12 @@ fn changes(out: &mut String, title: &str, all: &Changes) {
     let _ = writeln!(
         out,
         "\n{title} that differ, {} ({} have the same size):",
-        all.changed_count, all.same_count
+        num(all.changed_count),
+        num(all.same_count)
     );
     let _ = writeln!(
         out,
-        "  {:>10} {:>10} {:>10} {:>10}  name",
+        "  {:>11} {:>11} {:>11} {:>11}  name",
         "file", "change", "memory", "change"
     );
     for c in &all.changed {
@@ -126,11 +128,11 @@ fn changes(out: &mut String, title: &str, all: &Changes) {
             .unwrap_or_default();
         let _ = writeln!(
             out,
-            "{} {:>10} {:>10} {:>10} {:>10}  {}{was}{copies}",
+            "{} {:>11} {:>11} {:>11} {:>11}  {}{was}{copies}",
             mark(c.state),
-            a.size.file,
+            num(a.size.file),
             signed(b.size.file, a.size.file),
-            a.size.vm,
+            num(a.size.vm),
             signed(b.size.vm, a.size.vm),
             c.name
         );

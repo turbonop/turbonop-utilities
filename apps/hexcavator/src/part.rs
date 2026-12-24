@@ -11,7 +11,7 @@ use turbonop_explore::part::{self, Build, Kind, Place, Request, Response, Within
 use turbonop_explore::size::Named;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::out::{answer, more};
+use crate::out::{answer, more, num};
 
 pub(crate) const ABOUT: &str = "\
 One part of an image: a library, an object (an object file, or a compile
@@ -145,10 +145,10 @@ fn text(p: &Response) -> String {
     let _ = writeln!(
         out,
         "{} bytes in the file, {} in memory ({} of the sections' {})",
-        p.size.file,
-        p.size.vm,
+        num(p.size.file),
+        num(p.size.vm),
         percent(p.size.vm, p.of.vm),
-        p.of.vm
+        num(p.of.vm)
     );
     if let Some(w) = &p.within {
         let _ = writeln!(
@@ -156,10 +156,10 @@ fn text(p: &Response) -> String {
             "{} of the {}'s {}, and {} of the {}'s {}",
             percent(p.size.vm, w.size.vm),
             w.kind.name(),
-            w.size.vm,
+            num(w.size.vm),
             percent(p.size.vm, w.part_total.vm),
             p.kind.name(),
-            w.part_total.vm
+            num(w.part_total.vm)
         );
     }
     if matches!(p.kind, Kind::Section | Kind::Group) {
@@ -199,10 +199,10 @@ fn text(p: &Response) -> String {
         more(&mut out, p.builds.len(), p.build_count);
     }
     if !p.symbols.is_empty() {
-        let _ = writeln!(out, "\nSymbols, {}:", p.symbol_count);
+        let _ = writeln!(out, "\nSymbols, {}:", num(p.symbol_count));
         let _ = writeln!(
             out,
-            "  {:>9} {:>9}  {:<18}  name",
+            "  {:>11} {:>11}  {:<18}  name",
             "file", "memory", "address"
         );
         for s in &p.symbols {
@@ -213,9 +213,9 @@ fn text(p: &Response) -> String {
             };
             let _ = writeln!(
                 out,
-                "  {:>9} {:>9}  {:<18}  {}{folded}",
-                s.size.file,
-                s.size.vm,
+                "  {:>11} {:>11}  {:<18}  {}{folded}",
+                num(s.size.file),
+                num(s.size.vm),
                 s.address.to_string(),
                 s.name
             );
@@ -240,7 +240,7 @@ fn places(out: &mut String, title: &str, all: &[Place]) {
         return;
     }
     let _ = writeln!(out, "\n{title}:");
-    let _ = writeln!(out, "  {:>9} {:>9}  name", "file", "memory");
+    let _ = writeln!(out, "  {:>11} {:>11}  name", "file", "memory");
     for p in all {
         let holds = p
             .description
@@ -248,8 +248,10 @@ fn places(out: &mut String, title: &str, all: &[Place]) {
             .unwrap_or_default();
         let _ = writeln!(
             out,
-            "  {:>9} {:>9}  {}{holds}",
-            p.size.file, p.size.vm, p.name
+            "  {:>11} {:>11}  {}{holds}",
+            num(p.size.file),
+            num(p.size.vm),
+            p.name
         );
     }
 }
@@ -262,9 +264,15 @@ fn all_named(out: &mut String, title: &str, all: &[Named], count: usize) {
         1 => writeln!(out, "\n{title}:"),
         n => writeln!(out, "\n{title}, {n}:"),
     };
-    let _ = writeln!(out, "  {:>9} {:>9}  name", "file", "memory");
+    let _ = writeln!(out, "  {:>11} {:>11}  name", "file", "memory");
     for n in all {
-        let _ = writeln!(out, "  {:>9} {:>9}  {}", n.size.file, n.size.vm, n.name);
+        let _ = writeln!(
+            out,
+            "  {:>11} {:>11}  {}",
+            num(n.size.file),
+            num(n.size.vm),
+            n.name
+        );
     }
     more(out, all.len(), count);
 }

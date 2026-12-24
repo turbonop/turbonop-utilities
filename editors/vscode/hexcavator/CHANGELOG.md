@@ -36,6 +36,11 @@ the command line; 3, it couldn't be done).
 - `hexcavator about`, of a name that isn't there, says why: folded, inlined
   everywhere (and where), discarded, only declared, or not known of; and what
   the file doesn't record.
+- Two builds of a Rust program compared by object: a crate's objects are
+  compared together (`shop-*.rcgu.o`), as their names, with a build's hashes in
+  them, aren't the same in both; each was removed and added.
+- Sizes and counts as text have thousands separators, in every command. (JSON
+  and CSV have the digits alone.) What there is none of is said to be none.
 - `hexcavator info`, of a PE image: what it is and runs under, what linked it
   and when, the libraries it needs, how much it imports and exports, and the PDB
   it names.

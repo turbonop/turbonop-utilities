@@ -38,8 +38,10 @@ with, as far as the image shows them (each with what shows it): opt-level,
 debug, strip, overflow-checks, lto, panic, incremental, codegen-units.
 
 Without debug information (none given, and none found), only what the
-image's own structure shows: its exports, relative relocations as RELR
-and a .hash beside .gnu.hash (ELF), or custom sections (WebAssembly).";
+image's own structure and code show: its exports, relative relocations as
+RELR and a .hash beside .gnu.hash (ELF), or custom sections (WebAssembly);
+identical functions that aren't folded, and nearly identical ones; and
+constants defined more than once.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -146,7 +148,7 @@ fn shown(r: &Response) -> String {
         ),
         (None, None) if r.debug => {}
         (None, None) => out.push_str(
-            "No debug information: only what the image's structure shows (give it with --debug for the rest).\n",
+            "No debug information: only what the image's structure and code show (give it with --debug for the rest).\n",
         ),
     }
     if let Some(why) = r.unreachable_unknown {

@@ -93,6 +93,44 @@ pub(super) fn structural_only(image: &AnyImage<'_>) -> Gathered {
     }
 }
 
+/// What the code and data of `program`, which has no debug information,
+/// recommend: functions of the same code that aren't folded, or nearly the
+/// same, read-only data defined more than once, and cleanups nothing can
+/// throw through. (Not what nothing reaches: without names, what refers to
+/// it can be missed.)
+pub(super) fn by_its_code(
+    session: &Session,
+    program: &Program<'_>,
+) -> Result<Vec<Recommendation>, Error> {
+    use turbonop_advice::recommend::{identical_data, near_identical, noexcept};
+    let (image, debug) = (&program.image, &program.debug);
+    let model = program.model()?;
+    let symbols = program.symbols()?;
+    session.check()?;
+    let x = program.references()?;
+    session.check()?;
+    let toolchain = Toolchain::of(image, None);
+    let rust = Settings::of_symbols(image).is_some();
+    let compiled = turbonop_references::compiled::Compiled::of(debug);
+    let folds = turbonop_references::fingerprint::foldable(image, model, x);
+    let near = turbonop_references::fingerprint::near_identical(image, model, x, &folds);
+    session.check()?;
+    let duplicates = findings::duplicate_data(image, debug, symbols);
+    let evidence = Link::evidence(image, debug, &compiled);
+    let foldable = (!evidence.opt_icf).then_some(&folds.classes[..]);
+    // (It is taken to have collected what nothing reaches: see above.)
+    let link = Link {
+        opt_ref: true,
+        ..evidence
+    };
+    let mut out = recommend(x, toolchain, Some(link), foldable, &duplicates, &compiled);
+    out.extend(identical_data(image, x, &duplicates));
+    let handled = turbonop_references::exceptions::exceptions(image, x, symbols);
+    out.extend(noexcept(x, &handled, toolchain, rust));
+    out.extend(near_identical(&near, rust));
+    Ok(out)
+}
+
 /// The recommendations for `program`, by its debug information.
 pub(super) fn recommendations(session: &Session, program: &Program<'_>) -> Result<Gathered, Error> {
     let (image, debug) = (&program.image, &program.debug);

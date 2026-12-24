@@ -379,6 +379,7 @@ impl<'data> PdbInfo<'data> {
         let types = self.pdb.types().is_ok_and(|t| !t.is_empty());
         let mut out = crate::Recorded {
             types,
+            overriding: types,
             ..crate::Recorded::default()
         };
         if let Ok(dbi) = self.pdb.dbi() {

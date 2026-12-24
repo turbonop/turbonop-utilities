@@ -902,7 +902,7 @@ fn queries(debug: &turbonop_debuginfo::DebugInfo<'_>) {
     let _ = debug.source_lines();
     let _ = debug.annotations();
     let _ = debug.groups();
-    let _ = debug.classes();
+    let _ = (debug.classes(), debug.program_classes());
     let _ = debug.linker_info();
     // Frames: at symbols' addresses and inside them, and anywhere.
     let mut locator = debug.locator();

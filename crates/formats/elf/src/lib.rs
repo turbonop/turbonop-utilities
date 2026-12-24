@@ -643,6 +643,15 @@ impl<'data> Elf<'data> {
         })
     }
 
+    /// This file, with `sections` (the null one first) in place of its
+    /// own: of an image whose section headers are gone, those that something
+    /// else says it has.
+    #[must_use]
+    pub fn with_sections(mut self, sections: Vec<Section<'data>>) -> Self {
+        self.sections = sections;
+        self
+    }
+
     pub fn data(&self) -> &'data [u8] {
         self.data
     }

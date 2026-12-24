@@ -45,6 +45,9 @@ pub struct Response {
     pub phases: Vec<Phase>,
     /// The program's own code, which runs next.
     pub main: Option<Function>,
+    /// What may run besides, that nothing in the image tells.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<&'static str>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -142,6 +145,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         library: found.library,
         phases,
         main: found.main.map(|m| functions.listed(m, of_main)),
+        unknown: found.unknown,
         note: crate::session::note(&opened),
     })
 }

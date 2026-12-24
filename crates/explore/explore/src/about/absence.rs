@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, InlineSites, MethodKind};
+use turbonop_debuginfo::{DebugInfo, InlineSites};
 use turbonop_image::{ExportTarget, ImageView as _, Imported};
 use turbonop_program::Program;
 use turbonop_program_model::lookup::Lookup;
@@ -12,7 +12,7 @@ use turbonop_program_model::members;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
 
-use super::{is_code, method_of};
+use super::{Declared, is_code, method_of};
 use crate::inlines::{self, Copies};
 use crate::{Address, Error, Session, types};
 
@@ -96,7 +96,7 @@ pub enum What {
 
 /// The function or datum `name` isn't, of the class that declares it: the
 /// class, and how it is declared.
-pub(super) type Declaration = Option<(String, Vec<MethodKind>)>;
+pub(super) type Declaration = Option<(String, Vec<Declared>)>;
 
 /// What `program` has of a name that none of its symbols answers to alone,
 /// and why; and the class that declares it. At most `limit` of each list.
@@ -198,7 +198,7 @@ pub(crate) fn explain(
         return Ok((absent, None));
     }
     if let Some((_, kinds)) = &declared {
-        let pure = !kinds.is_empty() && kinds.iter().all(|k| k.is_pure());
+        let pure = !kinds.is_empty() && kinds.iter().all(|k| k.kind.is_pure());
         let reason = if pure {
             "declared pure virtual, which needs no code: none is in the image"
         } else {

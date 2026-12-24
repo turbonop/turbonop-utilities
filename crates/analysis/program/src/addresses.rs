@@ -25,6 +25,7 @@ use turbonop_debuginfo::{DebugInfo, Locator};
 use turbonop_image::{AnyImage, ImageSymbol, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
+use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use crate::Error;
 
@@ -108,6 +109,8 @@ struct Module<'a> {
     locator: Option<Locator<'a, 'a>>,
     /// Its own symbols (read when first needed).
     symbols: Option<Vec<ImageSymbol<'a>>>,
+    /// What finds its functions with no debug information, if it has none.
+    program: Option<crate::Program<'a>>,
 }
 
 impl Module<'_> {
@@ -173,6 +176,9 @@ pub struct Frame {
     pub line: u32,
     /// Whether the next frame's function has it inlined.
     pub inlined: bool,
+    /// Whether nothing names it: the function was found by its unwind data,
+    /// or what calls it, and `name` is made of its address.
+    pub inferred: bool,
 }
 
 impl Frame {
@@ -212,7 +218,7 @@ pub fn with_symbolizer<R>(
     let mut opened = Vec::with_capacity(images.len());
     for (i, ImageAt { path, .. }) in images.iter().enumerate() {
         let debug = debug.filter(|_| i == 0);
-        opened.push(match crate::Opened::open_with(path, debug, slice) {
+        opened.push(match crate::Opened::open_or_infer(path, debug, slice) {
             Ok(x) => File::Debug(Box::new(x)),
             Err(e) if debug.is_some() => return Err(e),
             Err(_) => File::Plain(Mmap::open(path).map_err(Error::io(path))?),
@@ -221,6 +227,7 @@ pub fn with_symbolizer<R>(
     let debug: Vec<Option<DebugInfo<'_>>> = opened
         .iter()
         .map(|x| match x {
+            File::Debug(d) if d.missing_debug().is_some() => None,
             File::Debug(d) => d.debug_info().ok(),
             File::Plain(_) => None,
         })
@@ -236,6 +243,10 @@ pub fn with_symbolizer<R>(
             base: *base,
             locator: d.as_ref().map(DebugInfo::locator),
             symbols: None,
+            program: match x {
+                File::Debug(d) if d.missing_debug().is_some() => d.program().ok(),
+                _ => None,
+            },
         });
     }
     Ok(f(&mut Symbolizer {
@@ -324,6 +335,18 @@ impl Symbolizer<'_> {
         if frames.is_empty() && !(m.locator.is_some() && m.image.coff().is_some()) {
             frames.extend(image_symbol(m, look));
         }
+        if frames.is_empty()
+            && let Some(f) = inferred_function(m, look)
+        {
+            return vec![Frame {
+                name: f.name.clone(),
+                offset: addr.checked_sub(f.addr),
+                file: None,
+                line: 0,
+                inlined: false,
+                inferred: f.kind == SymbolKind::Inferred,
+            }];
+        }
         frames
             .into_iter()
             .map(|f| {
@@ -350,6 +373,7 @@ impl Symbolizer<'_> {
                     file: f.file,
                     line: f.line,
                     inlined: f.inlined,
+                    inferred: false,
                 }
             })
             .collect()
@@ -482,6 +506,18 @@ fn image_symbol(m: &mut Module<'_>, addr: u64) -> Option<turbonop_debuginfo::Fra
         start: Some(s.address),
         ..turbonop_debuginfo::Frame::default()
     })
+}
+
+/// The function (or export) at `addr` of an image with no debug
+/// information, found by what else the image says
+/// ([`turbonop_program_model::inferred`]).
+fn inferred_function<'m>(m: &'m Module<'_>, addr: u64) -> Option<&'m Symbol> {
+    let symbols = m.program.as_ref()?.symbols().ok()?;
+    let past = symbols.partition_point(|s| s.addr <= addr);
+    // (Or an export: a Mach-O image's names are only in a tree of them.)
+    let is_place = |s: &&Symbol| matches!(s.kind, SymbolKind::Inferred | SymbolKind::Public);
+    let found = symbols[..past].iter().rev().find(is_place)?;
+    (addr - found.addr < found.size.vm.max(found.size.file)).then_some(found)
 }
 
 /// The longest line read whole: longer ones are copied unannotated.

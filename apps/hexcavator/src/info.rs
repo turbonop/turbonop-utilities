@@ -62,9 +62,7 @@ fn tools_for(facts: &Facts, stripped: bool) -> Vec<&'static str> {
         if facts.format != Format::Wasm {
             t.push("relocations");
         }
-        if debug {
-            t.push("init");
-        }
+        t.push("init");
         // (What Rust compiles to, by its names; a future's type, only the
         // debug information has.)
         if facts.rust {

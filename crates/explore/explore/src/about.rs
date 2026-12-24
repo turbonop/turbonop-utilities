@@ -187,7 +187,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             let name = demangled(request.name);
             let name = name.as_deref().unwrap_or(request.name);
             let (absent, method) = explain(session, &program, name, request.limit)?;
-            let (member_of, declared) = declaration(method, &program.debug);
+            let (member_of, declared) = declaration(method);
             Response {
                 note: None,
                 name: name.to_string(),
@@ -301,7 +301,7 @@ fn present(
             instructions: f.pgo.map(|p| p.instructions),
             live_instructions: f.pgo.map(|p| p.live_instructions),
         });
-    let (member_of, declared) = declaration(method, debug);
+    let (member_of, declared) = declaration(method);
     Response {
         note: None,
         name: main.name.clone(),
@@ -329,12 +329,10 @@ fn present(
 
 /// The class that declares a function, and how, in words.
 fn declaration(
-    method: Option<(String, Vec<MethodKind>)>,
-    debug: &DebugInfo<'_>,
+    method: Option<(String, Vec<Declared>)>,
 ) -> (Option<String>, Option<Vec<&'static str>>) {
-    let words = |kind| kind_words(kind, debug.pdb().is_some());
     method
-        .map(|(class, kinds)| (class, kinds.into_iter().map(words).collect()))
+        .map(|(class, all)| (class, all.into_iter().map(Declared::words).collect()))
         .unzip()
 }
 
@@ -370,20 +368,32 @@ fn inlined_into(all: &InlineSites, addr: u64) -> Vec<InlinedFunction> {
     out
 }
 
-/// `kind` in words. `overriding`: whether the debug information says that a
-/// function overrides another (a PDB does; DWARF, only that it is virtual).
-fn kind_words(kind: MethodKind, overriding: bool) -> &'static str {
-    match kind {
-        MethodKind::Virtual if !overriding => "virtual",
-        MethodKind::PureVirtual if !overriding => "pure virtual",
-        MethodKind::Plain => "not virtual",
-        MethodKind::Virtual => "virtual, overriding a base's",
-        MethodKind::IntroVirtual => "virtual, introduced here",
-        MethodKind::PureVirtual => "pure virtual, overriding a base's",
-        MethodKind::PureIntroVirtual => "pure virtual, introduced here",
-        MethodKind::Static => "static",
-        MethodKind::Friend => "a friend",
-        _ => "declared",
+/// How a class declares a member function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+    /// What kind of function it says it is.
+    pub kind: MethodKind,
+    /// If it is virtual, whether it overrides a base's, if that is known.
+    pub overrides: Option<bool>,
+}
+
+impl Declared {
+    /// It in words.
+    fn words(self) -> &'static str {
+        match (self.kind, self.overrides) {
+            (MethodKind::Plain, _) => "not virtual",
+            (MethodKind::Static, _) => "static",
+            (MethodKind::Friend, _) => "a friend",
+            (kind, overrides) => match (kind.is_virtual(), kind.is_pure(), overrides) {
+                (false, ..) => "declared",
+                (_, false, Some(true)) => "virtual, overriding a base's",
+                (_, false, Some(false)) => "virtual, introduced here",
+                (_, false, None) => "virtual",
+                (_, true, Some(true)) => "pure virtual, overriding a base's",
+                (_, true, Some(false)) => "pure virtual, introduced here",
+                (_, true, None) => "pure virtual",
+            },
+        }
     }
 }
 
@@ -498,8 +508,8 @@ pub fn source_line(
 
 /// What the class of `name` (a member function) says of it: the class,
 /// and how it is declared, if one class declares it.
-pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<MethodKind>)> {
-    let classes = debug.classes().ok()?;
+pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<Declared>)> {
+    let classes = debug.program_classes().ok()?;
     let by_name: HashMap<String, &turbonop_debuginfo::Class> = classes
         .iter()
         .map(|c| {
@@ -519,15 +529,23 @@ pub fn method_of(debug: &DebugInfo<'_>, name: &str) -> Option<(String, Vec<Metho
         .and_then(|s| unqualified.strip_prefix(*s))
         .and_then(|r| r.strip_prefix("::"))
         .unwrap_or(unqualified);
-    let mut kinds: Vec<MethodKind> = class
+    // (DWARF says only that it is virtual: what its bases have tells.)
+    let recorded = debug.recorded().overriding;
+    let mut namer = turbonop_program_model::names::Namer::new(debug);
+    let mut kinds: Vec<Declared> = class
         .methods
         .iter()
         .filter(|m| m.name == short)
-        .map(|m| match m.kind {
-            // (With no base's to override: DWARF doesn't say so itself.)
-            MethodKind::Virtual if class.bases.is_empty() => MethodKind::IntroVirtual,
-            MethodKind::PureVirtual if class.bases.is_empty() => MethodKind::PureIntroVirtual,
-            kind => kind,
+        .map(|m| Declared {
+            kind: m.kind,
+            overrides: match m.kind {
+                MethodKind::IntroVirtual | MethodKind::PureIntroVirtual => Some(false),
+                MethodKind::Virtual | MethodKind::PureVirtual if recorded => Some(true),
+                MethodKind::Virtual | MethodKind::PureVirtual => {
+                    namer.overrides(&classes, class, m)
+                }
+                _ => None,
+            },
         })
         .collect();
     kinds.dedup();

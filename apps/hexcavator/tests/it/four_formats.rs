@@ -68,7 +68,7 @@ fn sizes_by_symbol_and_compile_unit() {
     // with their sections. Every symbol is in `symbols`.)
     each(
         &["symbols", "@", "name~price_table"],
-        &["shop::price_table ", "shop::price_table_again", " 1024 "],
+        &["shop::price_table ", "shop::price_table_again", " 1,024 "],
     );
     each(
         &["symbols", "@", "name~welcome"],
@@ -76,7 +76,7 @@ fn sizes_by_symbol_and_compile_unit() {
     );
     each(
         &["symbols", "@", "name~scratch"],
-        &["shop::scratch", " 4096 "],
+        &["shop::scratch", " 4,096 "],
     );
 }
 
@@ -99,7 +99,7 @@ fn a_function_and_a_datum() {
     );
     each(
         &["about", "@", "shop::price_table"],
-        &["data at 0x", "1024 bytes in the file, 1024 in memory"],
+        &["data at 0x", "1,024 bytes in the file, 1,024 in memory"],
     );
     // Its address is the one `data` gives, as the format's tools show it.
     for format in FORMATS {

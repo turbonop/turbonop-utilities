@@ -36,6 +36,8 @@ the command line; 3, it couldn't be done).
 - `hexcavator about`, of a name that isn't there, says why: folded, inlined
   everywhere (and where), discarded, only declared, or not known of; and what
   the file doesn't record.
+- Sizes and counts as text have thousands separators, in every command. (JSON
+  and CSV have the digits alone.) What there is none of is said to be none.
 - `hexcavator info`, of a PE image: what it is and runs under, what linked it
   and when, the libraries it needs, how much it imports and exports, and the PDB
   it names.

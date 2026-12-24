@@ -9,7 +9,7 @@ use std::path::Path;
 use turbonop_explore::{Session, annotations, inlines, sourcefiles};
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
-use crate::out::{answer, counted, more, notes};
+use crate::out::{answer, counted, more, notes, num};
 
 pub(crate) const INLINES_ABOUT: &str = "\
 The functions inlined into an image's code (from its PDB or DWARF), by the
@@ -77,12 +77,18 @@ fn copies_text(found: &inlines::Copies) -> String {
         "{}: {}, {} bytes, inlined into {}, most first:",
         found.inlinee,
         counted(found.copy_count, "copy", "copies"),
-        found.size,
+        num(found.size),
         counted(found.function_count, "function", "functions")
     );
-    let _ = writeln!(out, "  {:>8}  {:>6}  function", "bytes", "copies");
+    let _ = writeln!(out, "  {:>11}  {:>9}  function", "bytes", "copies");
     for f in &found.functions {
-        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.size, f.copy_count, f.function);
+        let _ = writeln!(
+            out,
+            "  {:>11}  {:>9}  {}",
+            num(f.size),
+            num(f.copy_count),
+            f.function
+        );
     }
     more(&mut out, found.functions.len(), found.function_count);
     let _ = writeln!(
@@ -91,7 +97,7 @@ fn copies_text(found: &inlines::Copies) -> String {
     );
     let _ = writeln!(
         out,
-        "  {:>8}  {:>8}  {:<18}  function",
+        "  {:>11}  {:>11}  {:<18}  function",
         "bytes", "whole", "address"
     );
     for s in &found.sites {
@@ -102,8 +108,10 @@ fn copies_text(found: &inlines::Copies) -> String {
         };
         let _ = writeln!(
             out,
-            "  {:>8}  {:>8}  {address:<18}  {}{through}",
-            s.size, s.whole_size, s.function
+            "  {:>11}  {:>11}  {address:<18}  {}{through}",
+            num(s.size),
+            num(s.whole_size),
+            s.function
         );
     }
     more(&mut out, found.sites.len(), found.copy_count);
@@ -117,18 +125,21 @@ fn inlines_text(found: &inlines::Response) -> String {
         "{} of {}: {} bytes of code, most first:",
         counted(found.site_count, "inline site", "inline sites"),
         counted(found.inlinee_count, "function", "functions"),
-        found.size
+        num(found.size)
     );
     let _ = writeln!(
         out,
-        "  {:>8}  {:>6}  {:>9}  inlined function",
+        "  {:>11}  {:>9}  {:>9}  inlined function",
         "bytes", "copies", "functions"
     );
     for i in &found.inlinees {
         let _ = writeln!(
             out,
-            "  {:>8}  {:>6}  {:>9}  {}",
-            i.size, i.copy_count, i.function_count, i.name
+            "  {:>11}  {:>9}  {:>9}  {}",
+            num(i.size),
+            num(i.copy_count),
+            num(i.function_count),
+            i.name
         );
     }
     more(&mut out, found.inlinees.len(), found.inlinee_count);
@@ -160,11 +171,13 @@ fn lines_text(found: &sourcefiles::Lines) -> String {
     let _ = writeln!(
         out,
         "{}: {} bytes of code from {} lines, most first:",
-        found.source, found.size, found.line_count
+        found.source,
+        num(found.size),
+        num(found.line_count)
     );
-    let _ = writeln!(out, "  {:>8}  line", "bytes");
+    let _ = writeln!(out, "  {:>11}  line", "bytes");
     for l in &found.lines {
-        let _ = writeln!(out, "  {:>8}  {}", l.size, l.line);
+        let _ = writeln!(out, "  {:>11}  {}", num(l.size), l.line);
     }
     more(&mut out, found.lines.len(), found.line_count);
     out
@@ -176,11 +189,17 @@ fn files_text(found: &sourcefiles::Response) -> String {
         out,
         "{}: {} bytes of code, most first:",
         counted(found.file_count, "source file", "source files"),
-        found.size
+        num(found.size)
     );
-    let _ = writeln!(out, "  {:>8}  {:>6}  file", "bytes", "lines");
+    let _ = writeln!(out, "  {:>11}  {:>9}  file", "bytes", "lines");
     for f in &found.files {
-        let _ = writeln!(out, "  {:>8}  {:>6}  {}", f.size, f.line_count, f.source);
+        let _ = writeln!(
+            out,
+            "  {:>11}  {:>9}  {}",
+            num(f.size),
+            num(f.line_count),
+            f.source
+        );
     }
     more(&mut out, found.files.len(), found.file_count);
     out

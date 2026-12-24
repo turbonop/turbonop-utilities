@@ -14,6 +14,7 @@ use turbonop_explore::types::Base;
 use turbonop_references::xref::Linker;
 
 use crate::options::{self, Arguments, OptionSpec, Outcome};
+use crate::out::{change, num};
 
 pub(crate) const ABOUT: &str = "\
 What refers to a function or datum of an image (PE, ELF, Mach-O,
@@ -155,7 +156,7 @@ fn summary(s: &Summary, inferred: bool, only: bool) -> String {
         }
     );
     for u in list {
-        let _ = write!(out, "  {:>10}  {}", u.node.size, u.node.name);
+        let _ = write!(out, "  {:>11}  {}", num(u.node.size), u.node.name);
         let _ = match &u.kept {
             None => writeln!(out),
             Some(kept) => writeln!(out, "  [{kept}]"),
@@ -169,7 +170,9 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
     let _ = writeln!(
         out,
         "{} functions and data, {} references, {} roots",
-        s.node_count, s.reference_count, s.root_count
+        num(s.node_count),
+        num(s.reference_count),
+        num(s.root_count)
     );
     if let Some(why) = &s.unreachable_unknown {
         let _ = writeln!(out, "What is unreachable can't be known: {why}");
@@ -178,9 +181,9 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
     let _ = writeln!(
         out,
         "{} unreachable ({} of {} bytes)",
-        s.unreachable_count.unwrap_or(0),
-        s.unreachable_size.unwrap_or(0),
-        s.size
+        num(s.unreachable_count.unwrap_or(0)),
+        num(s.unreachable_size.unwrap_or(0)),
+        num(s.size)
     );
     let Some(kept) = s.kept_sizes.filter(|_| !inferred) else {
         return;
@@ -213,7 +216,7 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
         (kept.not_known, unknown),
     ] {
         if bytes > 0 {
-            let _ = writeln!(out, "  {bytes:>10} bytes {what}");
+            let _ = writeln!(out, "  {:>11} bytes {what}", num(bytes));
         }
     }
 }
@@ -231,7 +234,7 @@ fn references_text(r: &References) -> String {
         out,
         "{} ({} bytes{})",
         r.node.name,
-        r.node.size,
+        num(r.node.size),
         if r.reached == Some(false) {
             ", unreachable"
         } else {
@@ -284,14 +287,14 @@ fn vtables(v: &Vtables) -> String {
         out,
         "{}; {} that no code refers to ({} bytes), largest first:",
         crate::out::counted(v.vtable_count, "vtable", "vtables"),
-        v.without_code_count,
-        v.without_code_size
+        num(v.without_code_count),
+        num(v.without_code_size)
     );
     for t in &v.without_code {
         let _ = writeln!(
             out,
-            "  {:>8}  {}{}",
-            t.node.size,
+            "  {:>11}  {}{}",
+            num(t.node.size),
             t.node.name,
             if t.reached == Some(false) {
                 "  (unreachable)"
@@ -299,7 +302,7 @@ fn vtables(v: &Vtables) -> String {
                 ""
             }
         );
-        referrers(&mut out, "              ", &t.referrers);
+        referrers(&mut out, "                 ", &t.referrers);
     }
     crate::out::more(&mut out, v.without_code.len(), v.without_code_count);
     out
@@ -312,18 +315,18 @@ fn identical(found: &Identical) -> String {
         out,
         "{} of identical functions the linker didn't fold ({} bytes would be saved), largest saving first:",
         crate::out::counted(found.group_count, "group", "groups"),
-        found.saving
+        num(found.saving)
     );
     for g in &found.groups {
         let _ = writeln!(
             out,
-            "  {:>8}  {} x {} bytes:",
-            g.saving,
-            g.functions.len(),
-            g.size
+            "  {:>11}  {} x {} bytes:",
+            num(g.saving),
+            num(g.functions.len()),
+            num(g.size)
         );
         for name in &g.functions {
-            let _ = writeln!(out, "              {name}");
+            let _ = writeln!(out, "                 {name}");
         }
     }
     crate::out::more(&mut out, found.groups.len(), found.group_count);
@@ -335,7 +338,11 @@ fn comparison(c: &Comparison) -> String {
     let _ = writeln!(
         out,
         "Functions: {} unchanged, {} changed, {} renamed, {} added, {} removed",
-        c.unchanged_count, c.changed_count, c.renamed_count, c.added_count, c.removed_count
+        num(c.unchanged_count),
+        num(c.changed_count),
+        num(c.renamed_count),
+        num(c.added_count),
+        num(c.removed_count)
     );
     if !c.renamed.is_empty() {
         let _ = writeln!(
@@ -346,7 +353,11 @@ fn comparison(c: &Comparison) -> String {
             old, new, new_size, ..
         } in &c.renamed
         {
-            let _ = writeln!(out, "  {new_size:>8}  {new}\n            was {old}");
+            let _ = writeln!(
+                out,
+                "  {:>11}  {new}\n               was {old}",
+                num(new_size)
+            );
         }
         crate::out::more(&mut out, c.renamed.len(), c.renamed_count);
     }
@@ -357,7 +368,7 @@ fn comparison(c: &Comparison) -> String {
         );
         for f in &c.changed {
             let delta = i128::from(f.new_size) - i128::from(f.old_size);
-            let _ = writeln!(out, "  {delta:>+8}  {}", f.new);
+            let _ = writeln!(out, "  {:>11}  {}", change(delta), f.new);
         }
         crate::out::more(&mut out, c.changed.len(), c.changed_count);
     }
@@ -370,7 +381,7 @@ fn comparison(c: &Comparison) -> String {
         }
         let _ = writeln!(out, "\n{title}, largest first:");
         for SizedFunction { name, size } in list {
-            let _ = writeln!(out, "  {size:>8}  {name}");
+            let _ = writeln!(out, "  {:>11}  {name}", num(size));
         }
         crate::out::more(&mut out, list.len(), all);
     }

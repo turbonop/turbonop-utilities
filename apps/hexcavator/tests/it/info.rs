@@ -39,7 +39,7 @@ fn wasm() {
 fn pe() {
     assert_eq!(
         info("xref/xref-x64.exe"),
-        "PE32+ image, x64, 14336 bytes\n  \
+        "PE32+ image, x64, 14,336 bytes\n  \
          program, Windows CUI subsystem 6.0, entry 0x140001910\n  \
          linker version 14.51, a reproducible build\n  \
          needs: KERNEL32.dll, VCRUNTIME140.dll, api-ms-win-crt-stdio-l1-1-0.dll, \
@@ -56,7 +56,7 @@ fn pe() {
 fn elf() {
     assert_eq!(
         info("elf/consumer.so"),
-        "ELF64 little-endian, x86-64, 2712 bytes\n  \
+        "ELF64 little-endian, x86-64, 2,712 bytes\n  \
          shared object\n  \
          needs: libversions.so\n  \
          build ID: 92264d77f3e8bfb8325ad02dd89d05f51b92ff72\n  \
@@ -70,7 +70,7 @@ fn elf() {
 fn coff_objects() {
     assert_eq!(
         info("coff/objects.obj"),
-        "COFF object, x64, 13231 bytes\n  \
+        "COFF object, x64, 13,231 bytes\n  \
          48 sections, 139 symbols\n  \
          debug information: CodeView (.debug$S, .debug$T)\n"
     );
@@ -116,9 +116,9 @@ fn bitcode() {
         multi.contains("\n  module 2:\n    target x86_64-unknown-linux-gnu, from every.ll"),
         "{multi}"
     );
-    assert!(info("bitcode/embed-darwin.bc").starts_with("LLVM bitcode (wrapped), 4064 bytes\n"));
+    assert!(info("bitcode/embed-darwin.bc").starts_with("LLVM bitcode (wrapped), 4,064 bytes\n"));
     assert!(info("bitcode/warn.dia").starts_with(
-        "clang serialized diagnostics (bitstream), 1224 bytes\n  6 top-level blocks\n"
+        "clang serialized diagnostics (bitstream), 1,224 bytes\n  6 top-level blocks\n"
     ));
     assert!(
         info("bitcode/embed.opt.bitstream").starts_with("LLVM optimization remarks (bitstream), ")
@@ -141,7 +141,7 @@ fn managed() {
     let sample = info("clr/Sample.dll");
     assert!(
         sample.starts_with(
-            "PE32 image, x86, 18432 bytes\n  \
+            "PE32 image, x86, 18,432 bytes\n  \
              DLL, Windows CUI subsystem 4.0, entry 0x10005eea\n  \
              linker version 48.0, a reproducible build\n  \
              needs: mscoree.dll\n  \
@@ -165,7 +165,7 @@ fn managed() {
 fn dex() {
     assert_eq!(
         info("dex/Sample-039.dex"),
-        "Android DEX file (version 039), 21736 bytes\n  \
+        "Android DEX file (version 039), 21,736 bytes\n  \
          DEX 039, 21736 bytes: checksum 2e7f522b valid, signature d6a1a69d99f37dede50c9c57aeeaccf4ed10f4cc valid\n  \
          413 strings, 101 types, 75 prototypes, 65 fields, 153 methods, 20 classes\n  \
          76 methods with code, 5557 bytes of code items\n  \
@@ -173,7 +173,7 @@ fn dex() {
     );
     let c = info("dex/Handmade-container.dex");
     assert!(
-        c.starts_with("Android DEX file (version 041), 4000 bytes\n  container of 2 DEX files\n"),
+        c.starts_with("Android DEX file (version 041), 4,000 bytes\n  container of 2 DEX files\n"),
         "{c}"
     );
     assert!(
@@ -187,7 +187,7 @@ fn dex() {
 fn java() {
     assert_eq!(
         info("java/main/fixture/Hello.class"),
-        "Java class file, version 65.0 (Java 21), 1098 bytes\n  \
+        "Java class file, version 65.0 (Java 21), 1,098 bytes\n  \
          class fixture.Hello\n  \
          0 fields, 2 methods, 0 interfaces; constant pool of 57 entries (853 bytes)\n  \
          source file: Hello.java\n"
@@ -211,7 +211,7 @@ fn java() {
     assert!(mr.contains("multi-release: versions 17"), "{mr}");
     assert_eq!(
         info("zip/prefixed.zip"),
-        "ZIP archive, 1 entries, 676 bytes\n  1 entries, 7490 bytes uncompressed, after 46 bytes of other data\n"
+        "ZIP archive, 1 entry, 676 bytes\n  1 entry, 7490 bytes uncompressed, after 46 bytes of other data\n"
     );
 }
 

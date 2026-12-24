@@ -89,7 +89,10 @@ fn describe_zip(data: &[u8]) -> String {
             } else {
                 "ZIP archive"
             };
-            format!("{kind}, {} entries", a.len())
+            format!(
+                "{kind}, {}",
+                crate::summary::count(a.len(), "entry", "entries")
+            )
         }
         Err(e) => format!("ZIP archive (unreadable: {e})"),
     }

@@ -521,6 +521,107 @@ fn blob(data: &[u8], block: &TopBlock) -> Option<(u64, u64)> {
     }
 }
 
+/// A run of a bitcode file's bytes that is one block's, or side by side
+/// blocks' of one kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// Its first byte's offset in the file.
+    pub start: u64,
+    /// The offset past its last.
+    pub end: u64,
+    /// What it is.
+    pub kind: RegionKind,
+}
+
+/// What a [`Region`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RegionKind {
+    /// The wrapper around the bitcode (Darwin's).
+    Wrapper,
+    /// The bitcode's magic.
+    Magic,
+    /// A block, by its ID; of a module's, what is in none of the blocks in
+    /// it.
+    Block(u32),
+    /// What follows the last block.
+    Padding,
+}
+
+impl RegionKind {
+    /// Its name: a block's as LLVM names it (`FUNCTION_BLOCK`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wrapper => "wrapper",
+            Self::Magic => "magic",
+            // (llvm-bcanalyzer has no name for it.)
+            Self::Block(SYNC_SCOPE_NAMES_BLOCK_ID) => "SYNC_SCOPE_NAMES_BLOCK",
+            Self::Block(id) => block_name(id).unwrap_or("unknown block"),
+            Self::Padding => "padding",
+        }
+    }
+}
+
+/// The blocks of the file `bitcode` was read from, the module's one level
+/// deep: every byte once, in order.
+pub fn regions(bitcode: &Bitcode<'_>) -> Vec<Region> {
+    let mut marks = alloc::vec![(0, RegionKind::Magic)];
+    for b in &bitcode.blocks {
+        marks.push((b.start, RegionKind::Block(b.id)));
+        if b.id == MODULE_BLOCK_ID {
+            // (As far as it reads.)
+            let _ = blocks_of_module(bitcode.stream, b, &mut marks);
+        }
+    }
+    if let Some(last) = bitcode.blocks.last() {
+        marks.push((last.end, RegionKind::Padding));
+    }
+    let file = bitcode.data.len() as u64;
+    let base = bitcode.stream_offset.min(file);
+    let mut out: Vec<Region> = Vec::new();
+    let mut add = |start: u64, end: u64, kind: RegionKind| match out.last_mut() {
+        _ if start >= end => {}
+        Some(r) if r.kind == kind => r.end = end,
+        _ => out.push(Region { start, end, kind }),
+    };
+    add(0, base, RegionKind::Wrapper);
+    for (i, &(bit, kind)) in marks.iter().enumerate() {
+        let end = marks.get(i + 1).map_or(u64::MAX, |n| n.0);
+        let r = bytes(bitcode, bit, end);
+        add(r.start, r.end, kind);
+    }
+    out
+}
+
+fn blocks_of_module(
+    data: &[u8],
+    block: &TopBlock,
+    marks: &mut Vec<(u64, RegionKind)>,
+) -> Result<()> {
+    let mut c = Cursor::new(data, block.header)?;
+    c.enter_block(MODULE_BLOCK_ID)?;
+    let mut ops = Vec::new();
+    loop {
+        let before = c.position();
+        match c.advance()? {
+            Entry::EndBlock => return Ok(()),
+            Entry::SubBlock(id) => {
+                if id == BLOCKINFO_BLOCK_ID {
+                    let info = c.read_block_info()?;
+                    c.set_block_info(alloc::sync::Arc::new(info));
+                } else {
+                    c.skip_block()?;
+                }
+                marks.push((before, RegionKind::Block(id)));
+                marks.push((c.position(), RegionKind::Block(MODULE_BLOCK_ID)));
+            }
+            Entry::Record(a) => {
+                ops.clear();
+                c.read_record(a, &mut ops)?;
+            }
+        }
+    }
+}
+
 /// Which global object alone uses each of `m`'s constants (an index into
 /// [`Module::constants`] each): its value ID. None's, if several use it,
 /// or metadata does, or nothing. A constant that another uses is used by
@@ -607,4 +708,71 @@ pub fn bytes(bitcode: &Bitcode<'_>, start: u64, end: u64) -> core::ops::Range<u6
         at.min(bitcode.data.len() as u64)
     };
     byte(start)..byte(end).max(byte(start))
+}
+
+/// A global object (a global variable, function, alias, or ifunc) and the
+/// part of the file that stands for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Object {
+    /// Its module: an index into [`Bitcode::modules`].
+    pub module: u32,
+    /// Its value ID ([`Module::value`]).
+    pub value: u32,
+    /// Its part: an index into the [`layout`].
+    pub part: u32,
+}
+
+/// Each global object of the file and where it is: a function's block; a
+/// variable's initializer, if that is a constant nothing else uses; else
+/// (a declaration, an alias, a variable whose value is `zeroinitializer` or
+/// `i32 0` as others' are) its record. (One whose record has no byte's
+/// first bit is in none, which a whole record's never lacks.) In the parts'
+/// order.
+pub fn objects(bitcode: &Bitcode<'_>, parts: &[Part]) -> Vec<Object> {
+    let owners: Vec<Vec<Option<u32>>> = bitcode.modules.iter().map(owners).collect();
+    let mut out = Vec::new();
+    for (i, p) in (0u32..).zip(parts) {
+        let Some(m) = bitcode.modules.get(p.module as usize) else {
+            continue;
+        };
+        let value = match p.what {
+            What::Body(b) => m.bodies[b as usize]
+                .function
+                .and_then(|f| m.functions.get(f))
+                .map(|f| f.value),
+            What::Constant(c) => {
+                let owner = owners[p.module as usize].get(c as usize).copied().flatten();
+                owner.filter(|&v| initializer(m, v) == Some(c))
+            }
+            What::Record(v) => Some(v).filter(|&v| match m.value(v) {
+                Some(ValueRef::Function(f)) => m.functions[f].body.is_none(),
+                Some(ValueRef::Global(_)) => initializer(m, v).is_none_or(|c| {
+                    let owners = &owners[p.module as usize];
+                    owners.get(c as usize).copied().flatten() != Some(v)
+                }),
+                _ => true,
+            }),
+            What::Detail(_) | What::Table(_) => None,
+        };
+        if let Some(value) = value {
+            out.push(Object {
+                module: p.module,
+                value,
+                part: i,
+            });
+        }
+    }
+    out
+}
+
+/// The constant global variable `v`'s initializer is: an index into
+/// [`Module::constants`].
+fn initializer(m: &Module<'_>, v: u32) -> Option<u32> {
+    let Some(ValueRef::Global(g)) = m.value(v) else {
+        return None;
+    };
+    match m.value(m.globals.get(g)?.initializer?)? {
+        ValueRef::Constant(c) => u32::try_from(c).ok(),
+        _ => None,
+    }
 }

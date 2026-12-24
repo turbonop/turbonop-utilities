@@ -6,7 +6,7 @@ For each bitcode file there: llvm-dis's IR (<file>.ll), llvm-bcanalyzer's
 dump and per-block summary (<file>.dump.txt, without the per-record
 histogram; other options' in <file>.<variant>.txt), and for those with a
 symbol table, llvm-lto2's view of it
-(<file>.symtab.txt). Line endings are \\n; the tools run in the directory,
+(<file>.symtab.txt); and llvm-nm's list of symbols (<file>.nm.txt). Line endings are \\n; the tools run in the directory,
 on bare file names, so no path but the fixtures' own is recorded.
 """
 
@@ -69,6 +69,11 @@ def main() -> int:
     for name, suffix, options in VARIANTS:
         dump = run(bin_dir / "llvm-bcanalyzer.exe", [*options, name], out)
         write(out / (name + suffix), dump)
+    for name in BITCODE:
+        symbols = run(bin_dir / "llvm-nm.exe", ["--format=just-symbols", name], out)
+        kinds = run(bin_dir / "llvm-nm.exe", [name], out)
+        kinds = "".join(line[17:18] + " " + s + "\n" for line, s in zip(kinds.splitlines(), symbols.splitlines()))
+        write(out / (name + ".nm.txt"), kinds)
     for name in SYMTAB:
         symtab = run(bin_dir / "llvm-lto2.exe", ["dump-symtab", name], out)
         write(out / (name + ".symtab.txt"), symtab)

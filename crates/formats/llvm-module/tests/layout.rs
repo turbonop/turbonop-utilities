@@ -7,7 +7,9 @@ use turbonop_global_alloc as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use turbonop_llvm_module::layout::{Part, Table, What, layout, owners};
+use turbonop_llvm_module::layout::{
+    Part, RegionKind, Table, What, layout, objects, owners, regions,
+};
 use turbonop_llvm_module::{Bitcode, ConstantKind, ValueRef};
 
 const FIXTURES: &[&str] = &[
@@ -146,4 +148,43 @@ fn constants_are_what_alone_uses_theirs() {
         }
     }
     assert!(own > 3, "{own}");
+}
+
+/// Every block is a region, every byte is in one, and every global object
+/// is one part's.
+#[test]
+fn regions_and_objects() {
+    for name in FIXTURES {
+        let data = read(name);
+        let bitcode = Bitcode::parse(&data).unwrap();
+        let mut at = 0;
+        for r in regions(&bitcode) {
+            assert_eq!(r.start, at, "{name}");
+            assert!(r.end > r.start, "{name}");
+            assert_ne!(r.kind.name(), "unknown block", "{name}: {:?}", r.kind);
+            at = r.end;
+        }
+        assert_eq!(at, data.len() as u64, "{name}");
+        let parts = layout(&bitcode);
+        let functions: u64 = regions(&bitcode)
+            .iter()
+            .filter(|r| r.kind == RegionKind::Block(12))
+            .map(|r| r.end - r.start)
+            .sum();
+        assert_eq!(
+            functions,
+            sum(&parts, |w| matches!(w, What::Body(_))),
+            "{name}"
+        );
+        let objects = objects(&bitcode, &parts);
+        let mut values: Vec<(u32, u32)> = objects.iter().map(|o| (o.module, o.value)).collect();
+        let all: usize = bitcode
+            .modules
+            .iter()
+            .map(|m| m.globals.len() + m.functions.len() + m.aliases.len())
+            .sum();
+        values.sort_unstable();
+        values.dedup();
+        assert_eq!((values.len(), objects.len()), (all, all), "{name}");
+    }
 }

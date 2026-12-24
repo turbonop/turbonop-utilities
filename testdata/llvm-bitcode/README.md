@@ -29,6 +29,7 @@ The oracles' outputs, each beside its file:
   `--dump-blockinfo --show-binary-blobs`).
 - `<file>.ll`: `llvm-dis`.
 - `<file>.symtab.txt`: `llvm-lto2 dump-symtab`.
+- `<file>.nm.txt`: `llvm-nm`: each symbol's letter and name.
 
 They are compared byte for byte (`.gitattributes` keeps them as they
 were written, with `\n` line ends).

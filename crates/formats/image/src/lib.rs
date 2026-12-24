@@ -29,7 +29,7 @@
 //! native tools use: RVAs (relative to the image base) for PE images,
 //! virtual addresses for ELF and Mach-O, and offsets into the code
 //! section's contents for WebAssembly (as DWARF has them), and offsets into
-//! the file for Java's and Android's bytecode. COFF and ELF
+//! the file for Java's and Android's bytecode and LLVM's bitcode. COFF and ELF
 //! objects have no address space: their sections are laid out as a linker
 //! would (see [`Section::address`]). Mach-O objects lay their sections out in
 //! one.
@@ -43,8 +43,7 @@
 //!
 //! Covers what every kind of file has alike, for PE images, COFF objects,
 //! ELF images and objects, Mach-O images and objects, and WebAssembly
-//! modules. Leaves out: what is one format's (its reader's), LLVM bitcode,
-//! and an image's loader relocations as a typed view (`pointer_slots` gives
+//! modules. Leaves out: what is one format's (its reader's) and an image's loader relocations as a typed view (`pointer_slots` gives
 //! where they point).
 //!
 //! Its oracles, and how they're checked:
@@ -59,6 +58,8 @@
 //!   SizeBench's test binaries in testdata against what their builds are
 //!   (`x64_dll`, `debug_id_matches_pdb_reference`, `bytes_at`,
 //!   `architectures`), and of COFF objects (`coff_object`).
+//! - LLVM bitcode's sections and symbols: turbonop-llvm-module's tests, against
+//!   llvm-bcanalyzer; and `bitcode_symbols_are_llvm_nms` (CI).
 //! - Each kind's section flags: the unit tests (`src/pe.rs`, `src/elf.rs`,
 //!   `src/macho.rs`, `src/wasm.rs`).
 //! - Damage: `truncated_inputs_are_errors_not_panics`,
@@ -79,6 +80,7 @@ extern crate alloc;
 extern crate std;
 
 mod arch;
+mod bitcode;
 mod bytecode;
 mod common;
 mod elf;
@@ -101,6 +103,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
 pub use arch::{Arch, Hybrid};
+pub use bitcode::BitcodeFile;
 pub use bytecode::{BytecodeFile, BytecodeKind};
 pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
@@ -140,6 +143,8 @@ pub enum Format {
     Class,
     /// A JAR.
     Jar,
+    /// A file of LLVM bitcode.
+    Bitcode,
 }
 
 impl Format {
@@ -155,6 +160,7 @@ impl Format {
             Format::Dex => "DEX",
             Format::Class => "Java class",
             Format::Jar => "JAR",
+            Format::Bitcode => "LLVM bitcode",
         }
     }
 }
@@ -260,6 +266,8 @@ pub enum AnyImage<'data> {
     Wasm(WasmModule<'data>),
     /// A file of Java's or Android's bytecode.
     Bytecode(BytecodeFile<'data>),
+    /// A file of LLVM bitcode.
+    Bitcode(BitcodeFile<'data>),
 }
 
 /// `$body` with `$v` each kind's view.
@@ -274,6 +282,7 @@ macro_rules! dispatch {
             AnyImage::MachOObject($v) => $body,
             AnyImage::Wasm($v) => $body,
             AnyImage::Bytecode($v) => $body,
+            AnyImage::Bitcode($v) => $body,
         }
     };
 }
@@ -358,6 +367,9 @@ impl<'data> AnyImage<'data> {
                 ));
             };
             return Self::macho_file(MachO::parse(slice)?);
+        }
+        if turbonop_llvm_bitcode::is_bitcode(data) {
+            return BitcodeFile::parse(data).map(AnyImage::Bitcode);
         }
         if turbonop_wasm::is_wasm(data) {
             return Module::parse(data).map(|m| AnyImage::Wasm(WasmModule::new(m)));
@@ -481,6 +493,14 @@ impl<'data> AnyImage<'data> {
     pub fn bytecode(&self) -> Option<&BytecodeFile<'data>> {
         match self {
             AnyImage::Bytecode(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The file of LLVM bitcode, if this is one.
+    pub fn bitcode(&self) -> Option<&BitcodeFile<'data>> {
+        match self {
+            AnyImage::Bitcode(b) => Some(b),
             _ => None,
         }
     }

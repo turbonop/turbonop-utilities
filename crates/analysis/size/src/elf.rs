@@ -58,7 +58,7 @@ use turbonop_elf_image::{ImageFile, Segment};
 
 use turbonop_listing::disasm::Arch;
 
-use crate::builder::{self, Architecture, Entry, Extent, Input, Loaded, Name, Part, Place};
+use crate::builder::{self, Architecture, At, Entry, Extent, Input, Loaded, Name, Part, Place};
 use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
 use crate::sources::{Maps, Source};
@@ -351,17 +351,21 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
                         {
                             // The name, and its terminator.
                             let name_at = t.offset.saturating_add(u64::from(sym.name_offset));
-                            add(Entry::new(of, name_at, sym.name.len() as u64 + 1));
+                            add(Entry::new(
+                                At::Memory(of),
+                                name_at,
+                                sym.name.len() as u64 + 1,
+                            ));
                         }
                         let at = s.offset + sym.index as u64 * stride;
-                        add(Entry::new(of, at, stride));
+                        add(Entry::new(At::Memory(of), at, stride));
                     }
                 }
                 SectionType::RELA | SectionType::REL => {
                     for r in elf.relocations_in(s) {
                         let section = self.index_base + u64::from(s.info);
                         if let Some(of) = to_vm(r.offset, section, self.object) {
-                            add(Entry::new(of, r.file_offset, r.size));
+                            add(Entry::new(At::Memory(of), r.file_offset, r.size));
                         }
                     }
                 }
@@ -376,7 +380,7 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
                     _ => Vec::new(),
                 };
                 for e in entries {
-                    add(Entry::new(e.pc, s.offset + e.offset, e.size));
+                    add(Entry::new(At::Memory(e.pc), s.offset + e.offset, e.size));
                 }
             }
         }

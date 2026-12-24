@@ -62,6 +62,17 @@ pub(crate) trait Format<'d> {
     fn starts(&self) -> Vec<u64> {
         Vec::new()
     }
+
+    /// The library it is, or that says there is none, where a file says.
+    fn library(&self) -> Option<&str> {
+        None
+    }
+
+    /// Whether a short gap is what is before it's padding (as bloaty has
+    /// it), and not its section's.
+    fn absorbs_padding(&self) -> bool {
+        true
+    }
 }
 
 /// One architecture's part of the input.
@@ -114,6 +125,13 @@ pub(crate) enum Place {
     File(u64, u64),
 }
 
+/// A byte of the image's memory, or of its file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum At {
+    Memory(u64),
+    File(u64),
+}
+
 /// What a symbol is called.
 #[derive(Clone, Debug)]
 pub(crate) enum Name<'d> {
@@ -144,8 +162,8 @@ pub(crate) struct Symbol<'d> {
 /// its name; a relocation; a function's unwind information.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Entry {
-    /// The address of what it describes.
-    pub of: u64,
+    /// Where what it describes is.
+    pub of: At,
     /// Where it is in the image's file.
     pub at: u64,
     pub size: u64,
@@ -154,7 +172,7 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
-    pub fn new(of: u64, at: u64, size: u64) -> Self {
+    pub fn new(of: At, at: u64, size: u64) -> Self {
         Self {
             of,
             at,
@@ -219,6 +237,18 @@ pub(crate) trait Image<'d> {
     /// `name`, a symbol's, as C++'s ABI has it (Mach-O puts a `_` before).
     fn abi_name<'n>(&self, name: &'n [u8]) -> &'n [u8] {
         name
+    }
+
+    /// The crate (for `source`) of a symbol whose name is only known as it is
+    /// shown, if it has one.
+    fn crate_of(
+        &self,
+        _source: Source,
+        _crates: &Crates,
+        _shown: &str,
+        _address: Option<u64>,
+    ) -> Option<String> {
+        None
     }
 
     /// Gives `add` the entries of its tables.
@@ -380,6 +410,11 @@ impl<'d> Builder<'_, 'd> {
         match source {
             Source::InputFiles => {
                 let l = self.labels.intern(self.file_name);
+                map.fill_from(&self.base, |_| l);
+                return map;
+            }
+            Source::Libraries if let Some(library) = self.format.library() => {
+                let l = self.labels.intern(library);
                 map.fill_from(&self.base, |_| l);
                 return map;
             }
@@ -558,7 +593,13 @@ impl<'d> Builder<'_, 'd> {
             for (n, s) in symbols.iter().enumerate() {
                 let label = match &s.name {
                     Name::Raw(_) => shown.get(place[n]).copied(),
-                    Name::Shown(name) => Some(self.labels.intern(name)),
+                    Name::Shown(name) => {
+                        let whose = source
+                            .is_crates()
+                            .then(|| image.crate_of(source, self.crates, name, s.address))
+                            .flatten();
+                        Some(self.labels.intern(whose.as_ref().unwrap_or(name)))
+                    }
                     Name::Same(as_) => given.get(*as_).copied().flatten(),
                     Name::None => None,
                 };
@@ -577,7 +618,11 @@ impl<'d> Builder<'_, 'd> {
                 if e.of_section && of_symbols {
                     return;
                 }
-                if let Some(owner) = map.vm.get(i.address(e.of)) {
+                let owner = match e.of {
+                    At::Memory(at) => map.vm.get(i.address(at)),
+                    At::File(at) => map.file.get(i.input.offset.saturating_add(at)),
+                };
+                if let Some(owner) = owner {
                     let bytes = i.input.file(e.at, e.size);
                     add_file(map, bytes, owner.label, Some(&self.base), self.len);
                 }
@@ -683,7 +728,12 @@ pub(crate) fn maps(
     format.parts(Part::Headers, &mut |name, _| {
         headers.insert(labels.intern(name));
     });
-    let starts = Starts::of(&sections, |l| !headers.contains(&l), format.starts());
+    let absorb_padding = format.absorbs_padding();
+    let starts = if absorb_padding {
+        Starts::of(&sections, |l| !headers.contains(&l), format.starts())
+    } else {
+        Starts::default()
+    };
 
     let inputs = format.inputs().into_iter().map(|input| Asked {
         input,
@@ -714,7 +764,7 @@ pub(crate) fn maps(
         base: b.base,
         sources,
         file_size: len,
-        absorb_padding: true,
+        absorb_padding,
         starts,
     }
 }

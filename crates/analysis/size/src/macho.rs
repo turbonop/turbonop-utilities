@@ -53,7 +53,7 @@ use turbonop_macho::{
 use turbonop_macho::{MachO, SliceChoice, fat_archs, fat_header_size, fat_slice, is_fat};
 
 use crate::builder::{
-    self, Architecture, Entry, Extent, Format, Image, Input, Loaded, Name, Part, Place, Symbol,
+    self, Architecture, At, Entry, Extent, Format, Image, Input, Loaded, Name, Part, Place, Symbol,
 };
 use crate::crates::Crates;
 use crate::dwarf_units::{DwarfInput, DwarfSection};
@@ -385,7 +385,7 @@ impl<'d> Image<'d> for MachFile<'d> {
             let mut entry = |at, size| {
                 add(Entry {
                     of_section,
-                    ..Entry::new(s.n_value, at, size)
+                    ..Entry::new(At::Memory(s.n_value), at, size)
                 });
             };
             let size = self.m.nlist_size();

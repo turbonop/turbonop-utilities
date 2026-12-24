@@ -674,10 +674,11 @@ impl<'s> TypeStream<'s> {
 
     /// Builds (once) the offset of every record, for O(1) lookups.
     pub fn build_offsets(&self) -> &[u32] {
-        turbonop_par::once(&self.offsets, || {
+        let offsets: &Vec<u32> = turbonop_par::once(&self.offsets, || {
             self.offsets_in_parallel()
                 .unwrap_or_else(|| self.walk_offsets())
-        })
+        });
+        offsets
     }
 
     /// Every record's offset, walked from the first.

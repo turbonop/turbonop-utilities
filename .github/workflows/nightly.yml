@@ -69,6 +69,38 @@ jobs:
       # (The allocator keeps its memory to the end.)
       - run: MIRIFLAGS=-Zmiri-ignore-leaks cargo miri test -p turbonop-core -p turbonop-alloc --lib
 
+  # Hexcavator timed against its build of a week before, in turn, on that
+  # build's own executable (with its PDB, or its DWARF) and WebAssembly
+  # module: what became slower by a quarter fails (tools/benchmark).
+  benchmark:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - run: cargo build --release -p hexcavator
+      - run: git worktree add ../before "$(git rev-list -1 --before='7 days ago' HEAD)"
+      - working-directory: ../before
+        run: |
+          cargo build --release -p hexcavator
+          rustup target add wasm32-wasip1-threads
+          cargo build --release -p hexcavator --target wasm32-wasip1-threads
+      - run: |
+          exe=; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          export PYTHONIOENCODING=utf-8
+          python tools/benchmark/benchmark.py \
+            ../before/target/release/hexcavator$exe target/release/hexcavator$exe \
+            ../before/target/release/hexcavator$exe \
+            ../before/target/wasm32-wasip1-threads/release/hexcavator.wasm |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
   fuzz:
     # (Coverage from LLVM's profiling counters; proven on Windows.)
     runs-on: windows-latest

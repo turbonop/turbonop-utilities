@@ -653,37 +653,22 @@ fn builder(mut nodes: Vec<(Node, Info)>) -> (Builder, Vec<Info>) {
 /// The nodes wholly within `[start, end)`.
 /// Exception data, attached to each function its frame description (an
 /// ELF image's `.eh_frame`, a Mach-O image's `__eh_frame`) names it for:
-/// its LSDA (what is in it, to the next LSDA or its section's end: its
+/// its LSDA (what is in it: its
 /// type table's slots, which point to type information) and its
 /// personality routine (or the pointer to it).
 fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) {
     let frames = turbonop_program_model::frames::frames(image);
-    let tables: Vec<(u64, u64)> = image
-        .sections()
-        .iter()
-        .filter(|s| s.name == b".gcc_except_table" || s.name == b"__gcc_except_tab")
-        .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
-        .collect();
-    let mut lsdas: Vec<u64> = frames.iter().filter_map(|f| f.lsda).collect();
-    lsdas.sort_unstable();
-    lsdas.dedup();
+    let lsdas = frames.iter().filter_map(|f| f.lsda);
+    let tables = turbonop_program_model::frames::ExceptionTables::new(image, lsdas);
     for f in &frames {
         let Some(func) = b.node_starting_at(f.function) else {
             continue;
         };
         let mut attached: Vec<u32> = Vec::new();
         if let Some(at) = f.lsda {
-            let end = tables
-                .iter()
-                .find(|t| (t.0..t.1).contains(&at))
-                .map_or(at, |t| t.1);
-            let next = lsdas
-                .get(lsdas.partition_point(|&l| l <= at))
-                .copied()
-                .filter(|&n| n < end)
-                .unwrap_or(end);
+            let end = at.saturating_add(tables.size(image, at));
             attached.extend(b.node_at(at));
-            attached.extend(within(b, at, next));
+            attached.extend(within(b, at, end));
         }
         attached.extend(f.personality.and_then(|p| b.node_at(p)));
         attached.sort_unstable();

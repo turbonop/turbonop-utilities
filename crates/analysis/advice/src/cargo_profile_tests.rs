@@ -156,5 +156,16 @@ fn what_is_not_shown_is_said() {
     assert_eq!(some.unsaid(), ["opt-level", "debug", "strip", "lto"]);
     let shown = some.shown();
     assert_eq!(shown[0].value, "\"abort\"");
-    assert!(shown[1].evidence.ends_with("at least: semver 1.0.27 in 2"));
+    assert_eq!(
+        shown[1].evidence,
+        "1 crate compiled in several units, at least: semver 1.0.27 in 2"
+    );
+    // (Of many, a line's worth.)
+    let many = Settings {
+        codegen_units: (0..60).map(|n| (format!("c{n}"), 16)).collect(),
+        ..Settings::default()
+    };
+    let evidence = &many.shown()[0].evidence;
+    assert!(evidence.starts_with("60 crates compiled in several units, at least: c0 in 16, "));
+    assert!(evidence.ends_with(", c7 in 16, and 52 more"), "{evidence}");
 }

@@ -151,6 +151,7 @@ turbonop-symbolize = { path = "crates/symbols/symbolize" }
 turbonop-trace-synth = { path = "crates/trace/trace-synth" }
 turbonop-abi = { path = "crates/debug/abi" }
 turbonop-unwind = { path = "crates/debug/unwind" }
+turbonop-watch = { path = "crates/debug/watch" }
 turbonop-minidump = { path = "crates/formats/minidump" }
 turbonop-target = { path = "crates/debugger/target" }
 turbonop-frames = { path = "crates/debugger/frames" }

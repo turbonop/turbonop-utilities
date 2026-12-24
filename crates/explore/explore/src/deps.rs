@@ -14,6 +14,7 @@ use form::text;
 
 pub mod compare;
 mod form;
+pub mod run;
 mod run_time;
 mod saved;
 
@@ -54,6 +55,9 @@ pub struct Request<'a> {
     /// Whether what each module's file says of it is read: its version, when
     /// it was linked, its checksum (of the whole file), its size.
     pub facts: bool,
+    /// How to run the program, to see what it loads as well (`None`: nothing
+    /// is run). Only for whoever typed the command that asks for it.
+    pub run: Option<run::Launching>,
 }
 
 impl<'a> Request<'a> {
@@ -73,6 +77,7 @@ impl<'a> Request<'a> {
             run_time: false,
             follow_run_time: false,
             facts: false,
+            run: None,
         }
     }
 }
@@ -88,6 +93,8 @@ pub struct Response {
     pub program_given: bool,
     /// Whether the graph is a saved one, not made of the files.
     pub saved: bool,
+    /// What the program loaded when it was run, if it was.
+    pub run: Option<run::Run>,
 }
 
 impl Response {
@@ -189,7 +196,8 @@ impl Outcome {
     }
 }
 
-/// Finds what `request`'s image loads. Nothing is loaded or run.
+/// Finds what `request`'s image loads. Nothing is loaded or run, unless
+/// [`Request::run`] asks for it.
 ///
 /// # Errors
 ///
@@ -198,6 +206,12 @@ impl Outcome {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     if saved::is_one(request.image) {
         session.check()?;
+        if request.run.is_some() {
+            return Err(Error::Request(format!(
+                "{} is a saved graph, which can't be run",
+                request.image.display()
+            )));
+        }
         let mut found = saved::read(request.image).map_err(Error::Saved)?;
         if let Some(note) = saved_note(&found, request) {
             found.graph.notes.insert(0, note);
@@ -212,11 +226,24 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             request.image.display()
         )));
     }
+    if request.run.is_some() && request.sysroot.is_some() {
+        return Err(Error::Request(
+            "a program runs on this system, not on --sysroot's".into(),
+        ));
+    }
     let graph = analyze(session, request, &options(session, request)?)?;
+    let run = match &request.run {
+        Some(launching) => {
+            session.check()?;
+            Some(run::run(request.image, &graph, launching)?)
+        }
+        None => None,
+    };
     Ok(Response {
         graph,
         program_given: request.program.is_some(),
         saved: false,
+        run,
     })
 }
 
@@ -350,7 +377,8 @@ pub fn exports(
 /// The graph `request` asks for, with what its modules load by name as they
 /// run if it asks for that too.
 fn analyze(session: &Session, request: &Request<'_>, options: &Options) -> Result<Graph, Error> {
-    if !request.run_time && !request.follow_run_time {
+    // (What is run is compared with all that its files say.)
+    if !request.run_time && !request.follow_run_time && request.run.is_none() {
         return Ok(turbonop_deps::analyze(request.image, options)?);
     }
     // (Cancelled, the rest are quick: none is read.)

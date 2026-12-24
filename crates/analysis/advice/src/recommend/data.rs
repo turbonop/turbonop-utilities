@@ -90,7 +90,7 @@ pub fn identical_data(
         kind: "identical-data",
         advice: format!(
             "keep one definition of read-only data that is defined under several names with the same bytes, {} {}{linker}",
-            same.len(),
+            num(same.len()),
             if same.len() == 1 { "case" } else { "cases" },
         ),
         saving: same.iter().map(|s| s.1).sum(),
@@ -174,7 +174,8 @@ pub fn pointer_tables(
             .find(|r| r.relative)
             .map_or(0.0, |r| relocs.share(r));
         let why = format!(
-            "{pointers} pointers, each a relocation ({per:.1} bytes here) and a page the loader writes{}",
+            "{} pointers, each a relocation ({per:.1} bytes here) and a page the loader writes{}",
+            num(pointers),
             if relocs.word > 4 {
                 ", and 4 bytes wider than an offset"
             } else {
@@ -189,7 +190,7 @@ pub fn pointer_tables(
                     if these.len() == 1 {
                         "a vtable holds".to_string()
                     } else {
-                        format!("{} vtables hold", these.len())
+                        format!("{} vtables hold", num(these.len()))
                     }
                 )
             } else {
@@ -198,14 +199,14 @@ pub fn pointer_tables(
                     if these.len() == 1 {
                         "a table of data holds".to_string()
                     } else {
-                        format!("{} tables of data hold", these.len())
+                        format!("{} tables of data hold", num(these.len()))
                     }
                 )
             },
             saving,
             examples: these
                 .iter()
-                .map(|t| (format!("{} ({} pointers)", t.name, t.pointers), cost(t)))
+                .map(|t| (format!("{} ({} pointers)", t.name, num(t.pointers)), cost(t)))
                 .collect(),
         });
     }
@@ -251,18 +252,19 @@ pub fn strings(
         out.push(Recommendation {
             kind: "build-paths",
             advice: format!(
-                "{how}{}: {paths} source files' paths (__FILE__, in asserts and logging{}) hold the directory they were built in",
+                "{how}{}: {} source files' paths (__FILE__, in asserts and logging{}) hold the directory they were built in",
                 match roots.len() {
                     1 => String::new(),
                     2 => ", and so for one other directory".to_string(),
-                    n => format!(", and so for {} other directories", n - 1),
+                    n => format!(", and so for {} other directories", num(n - 1)),
                 },
+                num(paths),
                 if top.rust { "; panics' locations" } else { "" }
             ),
             saving,
             examples: roots
                 .iter()
-                .map(|r| (format!("{} ({} paths)", r.root, r.paths.len()), r.saving))
+                .map(|r| (format!("{} ({} paths)", r.root, num(r.paths.len())), r.saving))
                 .collect(),
         });
     }
@@ -286,7 +288,7 @@ pub fn strings(
                 if dups.len() == 1 {
                     "a string literal has".to_string()
                 } else {
-                    format!("{} string literals have", dups.len())
+                    format!("{} string literals have", num(dups.len()))
                 }
             ),
             saving,
@@ -297,7 +299,7 @@ pub fn strings(
                     if t.len() < d.text.len() {
                         t.push('…');
                     }
-                    (format!("\"{}\" ({} copies)", t.escape_debug(), d.copies.len()), d.size * (d.copies.len() as u64 - 1))
+                    (format!("\"{}\" ({} copies)", t.escape_debug(), num(d.copies.len())), d.size * (d.copies.len() as u64 - 1))
                 })
                 .collect(),
         });

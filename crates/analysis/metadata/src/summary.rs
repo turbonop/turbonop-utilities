@@ -2,6 +2,7 @@
 //! itself (its tools, certificates, libraries, build ID, symbols, debug
 //! information).
 
+use turbonop_core::text::{date_time, thousands as num};
 use turbonop_elf::{DynamicTag, FileType, SegmentType};
 
 /// What `data`, a file's contents, holds, a line each (without a line for
@@ -114,19 +115,23 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
             .filter(|a| a.kind == turbonop_llvm_ir::AliasKind::Alias)
             .count();
         out.push(format!(
-            "{indent}{defined} functions defined, {} declared; {} globals, {aliases} aliases, {} ifuncs, {} comdats",
-            m.functions.len() - defined,
-            m.globals.len(),
-            m.aliases.len() - aliases,
-            m.comdats.len()
+            "{indent}{} functions defined, {} declared; {} globals, {} aliases, {} ifuncs, {} comdats",
+            num(defined),
+            num(m.functions.len() - defined),
+            num(m.globals.len()),
+            num(aliases),
+            num(m.aliases.len() - aliases),
+            num(m.comdats.len())
         ));
         let instructions: usize = m.bodies.iter().map(|b| b.instructions.len()).sum();
         let blocks: u64 = m.bodies.iter().map(|b| b.blocks).sum();
         let bits: u64 = m.bodies.iter().map(|b| b.bits).sum();
         out.push(format!(
-            "{indent}{instructions} instructions in {blocks} basic blocks; function bodies {} bytes of the module's {}",
-            bits / 8,
-            m.bits / 8
+            "{indent}{} instructions in {} basic blocks; function bodies {} bytes of the module's {}",
+            num(instructions),
+            num(blocks),
+            num(bits / 8),
+            num(m.bits / 8)
         ));
         let units = m.metadata.compile_units();
         if let Some(u) = units.first() {
@@ -181,7 +186,7 @@ fn embedded_bitcode(data: &[u8]) -> Vec<String> {
             format!(
                 "embedded bitcode: {}, {} bytes ({triple})",
                 String::from_utf8_lossy(e.section.as_deref().unwrap_or_default()),
-                e.data.len()
+                num(e.data.len())
             )
         })
         .collect()
@@ -197,9 +202,10 @@ fn ltcg_details(o: &turbonop_coff_object::ltcg::LtcgObject<'_>) -> Vec<String> {
             .filter(|s| s.storage().is_public_definition())
             .count();
         out.push(format!(
-            "{} symbols ({defined} public definitions), {} source files",
-            g.symbols.len(),
-            g.source_files.len()
+            "{} symbols ({} public definitions), {} source files",
+            num(g.symbols.len()),
+            num(defined),
+            num(g.source_files.len())
         ));
     }
     if let Some(c) = o.compiler() {
@@ -258,12 +264,16 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     if !certs.is_empty() {
         let bytes: usize = certs.iter().map(|c| c.data.len()).sum();
         out.push(format!(
-            "{} ({bytes} bytes)",
-            count(certs.len(), "certificate", "certificates")
+            "{} ({} bytes)",
+            count(certs.len(), "certificate", "certificates"),
+            num(bytes)
         ));
     }
     if let Some((at, size)) = pe.overlay() {
-        out.push(format!("overlay: {size} bytes at file offset {at:#x}"));
+        out.push(format!(
+            "overlay: {} bytes at file offset {at:#x}",
+            num(size)
+        ));
     }
     let bound = pe.bound_imports();
     if !bound.is_empty() {
@@ -300,7 +310,7 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
         match stamp {
             _ if pe.is_reproducible() => ", a reproducible build".to_owned(),
             0 => String::new(),
-            _ => format!(", linked {}", utc(stamp)),
+            _ => format!(", linked {} UTC", date_time(stamp.into())),
         }
     ));
     for (what, names) in [
@@ -351,31 +361,7 @@ fn image_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
 
 /// How many of a thing, in words: `1 entry`, `2 entries`.
 pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
-/// A time stamp (seconds since 1970) as a date and time.
-fn utc(stamp: u32) -> String {
-    let (days, seconds) = (stamp / 86_400, stamp % 86_400);
-    // (Days counted from 1 March of year 0, so that a leap day ends a year.)
-    let day = days + 719_468;
-    let (era, day) = (day / 146_097, day % 146_097);
-    let year = (day - day / 1_460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let date = day - (153 * month + 2) / 5 + 1;
-    let (month, next) = if month < 10 {
-        (month + 3, 0)
-    } else {
-        (month - 9, 1)
-    };
-    format!(
-        "{:04}-{month:02}-{date:02} {:02}:{:02}:{:02} UTC",
-        era * 400 + year + next,
-        seconds / 3_600,
-        seconds / 60 % 60,
-        seconds % 60
-    )
+    format!("{} {}", num(n), if n == 1 { one } else { many })
 }
 
 /// Of a managed image: the assembly (or
@@ -464,11 +450,11 @@ fn class_details(data: &[u8]) -> Vec<String> {
     }
     out.push(format!(
         "{} fields, {} methods, {} interfaces; constant pool of {} entries ({} bytes)",
-        cf.fields.len(),
-        cf.methods.len(),
-        cf.interfaces.len(),
-        cf.constant_pool.count().saturating_sub(1),
-        cf.layout().constant_pool.end - cf.layout().constant_pool.start
+        num(cf.fields.len()),
+        num(cf.methods.len()),
+        num(cf.interfaces.len()),
+        num(cf.constant_pool.count().saturating_sub(1)),
+        num(cf.layout().constant_pool.end - cf.layout().constant_pool.start)
     ));
     if let Some(s) = cf.source_file() {
         out.push(format!("source file: {s}"));
@@ -486,10 +472,11 @@ fn zip_details(a: turbonop_zip::Archive<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let total: u64 = a.entries().iter().map(|e| e.uncompressed_size).sum();
     out.push(format!(
-        "{}, {total} bytes uncompressed{}",
+        "{}, {} bytes uncompressed{}",
         count(a.len(), "entry", "entries"),
+        num(total),
         if a.base() > 0 {
-            format!(", after {} bytes of other data", a.base())
+            format!(", after {} bytes of other data", num(a.base()))
         } else {
             String::new()
         }
@@ -735,7 +722,7 @@ fn dex_details(data: &[u8]) -> Vec<String> {
         out.push(format!(
             "DEX {}{at}, {} bytes: checksum {:08x} {}, signature {} {}",
             h.version_str(),
-            h.file_size,
+            num(h.file_size),
             h.checksum,
             ok(v.checksum_ok),
             h.signature
@@ -746,12 +733,12 @@ fn dex_details(data: &[u8]) -> Vec<String> {
         ));
         out.push(format!(
             "{} strings, {} types, {} prototypes, {} fields, {} methods, {} classes",
-            h.string_ids_size,
-            h.type_ids_size,
-            h.proto_ids_size,
-            h.field_ids_size,
-            h.method_ids_size,
-            h.class_defs_size
+            num(h.string_ids_size),
+            num(h.type_ids_size),
+            num(h.proto_ids_size),
+            num(h.field_ids_size),
+            num(h.method_ids_size),
+            num(h.class_defs_size)
         ));
         let (mut methods, mut code_bytes) = (0u64, 0u64);
         for s in turbonop_dex::size::class_sizes(d).into_iter().flatten() {
@@ -761,7 +748,9 @@ fn dex_details(data: &[u8]) -> Vec<String> {
             }
         }
         out.push(format!(
-            "{methods} methods with code, {code_bytes} bytes of code items"
+            "{} methods with code, {} bytes of code items",
+            num(methods),
+            num(code_bytes)
         ));
         let extra: Vec<String> = [
             (d.call_site_count(), "call sites"),
@@ -787,9 +776,10 @@ fn wasm_details(m: &turbonop_wasm::Module<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let defined = m.functions().len();
     out.push(format!(
-        "{defined} functions ({} imported), {} data segments",
-        m.imported_functions(),
-        m.data_segments().len()
+        "{} functions ({} imported), {} data segments",
+        num(defined),
+        num(m.imported_functions()),
+        num(m.data_segments().len())
     ));
     let custom: Vec<String> = m
         .sections()
@@ -871,11 +861,12 @@ fn legacy_details(data: &[u8]) -> Vec<String> {
         let pages = lx.pages();
         let fixups: usize = (0..h.pages.min(1 << 20)).map(|p| lx.fixups(p).len()).sum();
         out.push(format!(
-            "{} objects, {} pages of {} bytes ({fixups} fixups), {} entries, imports from {}",
-            lx.objects().len(),
-            pages.len(),
-            h.page_size,
-            lx.entries().len(),
+            "{} objects, {} pages of {} bytes ({} fixups), {} entries, imports from {}",
+            num(lx.objects().len()),
+            num(pages.len()),
+            num(h.page_size),
+            num(fixups),
+            num(lx.entries().len()),
             match lx.import_modules() {
                 m if m.is_empty() => "nothing".to_string(),
                 m => m.join(", "),
@@ -883,18 +874,4 @@ fn legacy_details(data: &[u8]) -> Vec<String> {
         ));
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::utc;
-
-    #[test]
-    fn times() {
-        assert_eq!(utc(0), "1970-01-01 00:00:00 UTC");
-        assert_eq!(utc(951_782_400), "2000-02-29 00:00:00 UTC");
-        assert_eq!(utc(1_000_000_000), "2001-09-09 01:46:40 UTC");
-        assert_eq!(utc(1_735_689_599), "2024-12-31 23:59:59 UTC");
-        assert_eq!(utc(u32::MAX), "2106-02-07 06:28:15 UTC");
-    }
 }

@@ -84,6 +84,13 @@ the command line; 3, it couldn't be done).
   refers to them.
 - Libraries are named where the file itself says: a Mach-O image's debug map, and
   a Rust program's crates. Where nothing does, that is said, with what would.
+- `hexcavator security` says a mitigation is not known where the binary doesn't
+  show it (a stripped static program's stack canaries, say), and why, in place
+  of "no". It checks more: Rust's overflow checks, in every format; code apart
+  from data, the C++ library's checks, and Clang's CFI, in ELF; dependent load
+  flags, shared sections, and /GS as the linker counted it, in PE; read-only
+  pointers, relative RPATHs, and `FORTIFY_SOURCE`, in Mach-O; and whether a stack
+  overflow runs into data, in WebAssembly.
 - `hexcavator inlines --of <function>` lists each copy: where, and its bytes.
 - `hexcavator export`: all of a binary's tables as SQL for SQLite, or as an
   Excel workbook; and `--xlsx` for every command that has `--json`.
@@ -134,7 +141,10 @@ the command line; 3, it couldn't be done).
   opened on another machine without the libraries; and compared with another
   build's or another machine's; and what the code loads by name as it runs
   (`LoadLibrary`, `dlopen`), as far as it shows. (`hexcavator deps`:
-  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.)
+  `--search`, `--order`, `--save`, `--csv`, `--dynamic`, and `-- <base>`.) The
+  page runs nothing; `hexcavator deps --run app.exe`, in a terminal, runs the
+  program to see what it really loads, and a graph saved so opens here with
+  what it did.
 - Light and high-contrast themes: code and values legible in each.
 
 ### What it reads
@@ -157,6 +167,10 @@ the command line; 3, it couldn't be done).
   README says why not.
 - `hexcavator diff` says which parts it couldn't compare, in place of calling
   them the same.
+- `hexcavator security`: ARC is what an image's Objective-C classes say, not
+  what it calls; an entitlement that is `false` isn't one it has; MinGW's stack
+  canaries, and those of a static ELF program's code, are found; and an object
+  isn't said to lack what its link decides.
 - Many crashes on damaged files, found by fuzzing.
 
 ## 0.0.11

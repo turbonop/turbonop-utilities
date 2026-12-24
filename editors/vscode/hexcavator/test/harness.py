@@ -1162,6 +1162,16 @@ def deps_checks(exe, shot):
     assert "(a saved graph)" in text and "null" not in text.split("[{")[0], text
     named = [m["name"] for part in ("removed", "added", "changed") for m in differs[part]]
     assert named and all(n in text for n in named), named
+    # Of a program that was run by whoever saved it: what it loaded then. The
+    # page has no way to run one.
+    ran = os.path.join(REPO, "testdata", "deps", "saved-run.json")
+    ran = dict(message, file=ran, graph=read(ran))
+    dom = render(None, shot=shot("deps-run"), html_page=page("document.querySelector('[data-view=run]').click();", ran))
+    text = text_of(dom)
+    for part in ("exited with status 3", "Found only by running it", "Not loaded in this run", "computed.dll", "plugin_absent", "not found (0xc0000135)", "just before 0x1054"):
+        assert part in text, f"{part}: {text}"
+    assert dom.count("<tr") > len(ran["graph"]["run"]["loaded"]) and '"command":"refresh"' not in posted_of(dom), text
+    assert 'data-view="run"' not in render(None, html_page=page("")), "a run that wasn't"
     # A chain deeper than calls can go: found, and shown.
     deep = json.loads(json.dumps(graph))
     model = deep["modules"][1]
@@ -1254,7 +1264,12 @@ def managed_checks(exe, shot):
     listing = hexcavator(exe, "disasm", "-json", image, "Sample.Code::Exceptions")
     for mode in ("raw", "blocks", "source", "graph"):
         message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
-        dom = render(None, shot=shot("managed-" + mode), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+        # (The heading is above the listing, or the graph, not under it.)
+        place = """var b = document.getElementById('body').children;
+var below = Array.from(b).slice(1).every(function (e) { return e.getBoundingClientRect().top >= b[0].getBoundingClientRect().bottom; });
+document.getElementById('posted').textContent = b[0].className + (below ? ' above' : ' over') + ' the rest';"""
+        dom = render(None, shot=shot("managed-" + mode), html_page=disasm_page(message, place, vscode=True, state={"mode": mode}))
+        assert "heading muted above the rest" in text(dom), f"the heading's place: {mode}"
         assert "finally" in text(dom) and "ldarg.0" in text(dom), f"IL: {mode}"
         if mode == "graph":
             assert dom.count('class="gnode') == len(listing["blocks"]) > 4, "a node per block"

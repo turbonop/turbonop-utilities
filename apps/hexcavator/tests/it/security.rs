@@ -68,9 +68,11 @@ fn elf_on_and_off() {
         assert_eq!(state(&h, name), "on", "{name}");
     }
     let a = checks("testdata/elf/hardened-aarch64-linux-gnu");
-    for name in ["PIE", "RELRO", "BTI", "PAC", "Stack canaries"] {
+    for name in ["PIE", "RELRO", "BTI", "PAC"] {
         assert_eq!(state(&a, name), "on", "{name}");
     }
+    // (Its canary routine is its own; who calls it isn't recorded.)
+    assert_eq!(state(&a, "Stack canaries"), "not-known");
     let p = checks("testdata/elf/program-x86_64-linux-gnu");
     for name in ["PIE", "Stack canaries", "CET IBT", "CET shadow stack"] {
         assert_eq!(state(&p, name), "off", "{name}");
@@ -255,6 +257,47 @@ fn wasm() {
             .unwrap()
             .contains("+bulk-memory"),
         "{features}"
+    );
+}
+
+/// What an image doesn't show is not known, with why, in each format; what
+/// one built with it or without does show isn't.
+#[test]
+fn not_known_is_not_off() {
+    let of = |file: &str, name: &str| state(&checks(file), name);
+    let canaries = "Stack canaries";
+    let cookies = "Stack cookies (/GS)";
+    for (file, name, expected) in [
+        ("testdata/elf/program-stripped", canaries, "not-known"),
+        ("testdata/hardening/guarded-static", canaries, "on"),
+        ("testdata/hardening/plain.so", canaries, "off"),
+        (
+            "testdata/macho/libsecond-arm64.dylib",
+            canaries,
+            "not-known",
+        ),
+        ("testdata/hardening/guarded.dylib", canaries, "on"),
+        ("testdata/hardening/plain.dylib", canaries, "off"),
+        ("testdata/hardening/unnamed.wasm", canaries, "not-known"),
+        ("testdata/hardening/guarded.wasm", canaries, "on"),
+        ("testdata/hardening/plain.wasm", canaries, "off"),
+        ("testdata/four-formats/shop.exe", cookies, "not-known"),
+        ("testdata/hardening/guarded.dll", cookies, "on"),
+        ("testdata/mingw/program.exe", cookies, "off"),
+    ] {
+        assert_eq!(of(file, name), expected, "{file}");
+    }
+    // As text: its word, and why.
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg("security")
+        .arg(root().join("testdata/elf/program-stripped"))
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().find(|l| l.contains(canaries)).unwrap();
+    assert!(
+        line.contains("  unknown  ") && line.contains("imports nothing"),
+        "{line}"
     );
 }
 

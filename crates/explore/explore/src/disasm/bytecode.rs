@@ -68,7 +68,7 @@ pub(super) fn disassembly(
     let text = (labels != Labels::Blocks).then(|| text(info, &body, &name, places.as_ref()));
     Ok(Disassembly {
         isa,
-        body: Body::Code(Code {
+        body: Body::Code(Box::new(Code {
             heading: heading(&body, &listing, is_moved),
             address: body.start,
             size: body.bytes.len(),
@@ -76,7 +76,7 @@ pub(super) fn disassembly(
             variables,
             text,
             listing,
-        }),
+        })),
         name,
     })
 }

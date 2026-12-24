@@ -254,6 +254,16 @@ impl Builder {
     /// Every node's index after is by its place among them all: each added
     /// one's is returned, and the others keep their order.
     pub fn insert(&mut self, arch: Arch, added: &[Node]) -> Vec<u32> {
+        self.insert_as(arch, added, false)
+    }
+
+    /// [`Builder::insert`], of nodes to split where they are referred to (see
+    /// [`Builder::split`]).
+    pub fn insert_split(&mut self, arch: Arch, added: &[Node]) -> Vec<u32> {
+        self.insert_as(arch, added, true)
+    }
+
+    fn insert_as(&mut self, arch: Arch, added: &[Node], to_split: bool) -> Vec<u32> {
         if added.is_empty() {
             return Vec::new();
         }
@@ -286,6 +296,11 @@ impl Builder {
             }
         }
         self.nodes = nodes;
+        if to_split {
+            for &n in &placed {
+                self.split(n);
+            }
+        }
         for e in &mut self.edges {
             (e.0, e.1) = (moved[e.0 as usize], moved[e.1 as usize]);
         }

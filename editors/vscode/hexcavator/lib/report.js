@@ -120,9 +120,9 @@ function commandArgs(what, view) {
   return ["size", "-d", view.sources.join(","), "-n", "0", `-config=${view.config}`, ...options(what, view), ...files(what)];
 }
 
-/** The data sources there are, with a workspace's (see kept). */
-function listArgs(settings) {
-  return ["size", "-list-sources", "-json", ...(settings.config ? [`-config=${settings.config}`] : []), ...(settings.own.length ? [`-config-text=${configText(settings.own)}`] : [])];
+/** The data sources there are, with a workspace's (see kept): as they are in `file`'s format. */
+function listArgs(settings, file) {
+  return ["size", "-list-sources", "-json", ...(file ? [file] : []), ...(settings.config ? [`-config=${settings.config}`] : []), ...(settings.own.length ? [`-config-text=${configText(settings.own)}`] : [])];
 }
 
 /** What a custom source's rules do to its base's labels: a table of each label before and after. */

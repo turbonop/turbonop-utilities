@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use turbonop_image::AnyImage;
+use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_linkmap::LinkMap;
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
@@ -107,6 +107,70 @@ pub fn crates(path: &Path, debug: Option<&Path>, slice: SliceChoice) -> Crates {
         .unwrap_or_default()
 }
 
+/// What is to be said of the libraries of the image of `files` (see
+/// [`turbonop_program_model::libraries::note`]): nothing, if its linker's map
+/// is given, or it isn't a linked image.
+pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
+    if files.map.is_some() {
+        return None;
+    }
+    let debug = files.debug_file.or(files.debug);
+    let opened = Opened::open_or_infer(files.image, debug, slice)
+        .or_else(|_| Opened::open_or_infer(files.image, None, slice))
+        .ok()?;
+    let program = opened.program().ok()?;
+    let linked = program.image.kind() == turbonop_image::FileType::Linked;
+    let managed = turbonop_program_model::clr::is_managed(opened.data());
+    if !linked || managed {
+        return None;
+    }
+    let model = program.model().ok()?;
+    turbonop_program_model::libraries::note(&model.libraries_known(), program.image.format())
+}
+
+/// Labels `maps`' `libraries` of an ELF, Mach-O, or WebAssembly file without
+/// its linker's map: an archive's bytes are its own, an object's in none, and
+/// an image's as it and its debug information say (see
+/// [`turbonop_program_model::libraries`]).
+fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice: SliceChoice) {
+    if files.map.is_some() || !sources.contains(&Source::Libraries) {
+        return;
+    }
+    let path = files.image;
+    let Ok(data) = Mmap::open(path) else { return };
+    let whole = if turbonop_archive::Archive::is_archive(&data) {
+        path.display().to_string()
+    } else {
+        // (What is given for a module may be its source map.)
+        let debug = files.debug_file.or(files.debug);
+        let Ok(opened) = Opened::open_or_infer(path, debug, slice)
+            .or_else(|_| Opened::open_or_infer(path, None, slice))
+        else {
+            return;
+        };
+        let Ok(program) = opened.program() else {
+            return;
+        };
+        if program.image.kind() == turbonop_image::FileType::Linked {
+            if let Ok(model) = program.model() {
+                let offset = |a| program.image.address_to_offset(a);
+                let module = program.image.wasm().is_some();
+                sources::apply_libraries(maps, model, module.then_some(&offset));
+            }
+            return;
+        }
+        turbonop_program_model::libraries::NO_LIBRARY.to_string()
+    };
+    let label = maps.labels.intern(&whole);
+    for (source, map) in &mut maps.sources {
+        if *source == Source::Libraries {
+            let mut all = turbonop_size::rangemap::DualMap::default();
+            all.fill_from(&maps.base, |_| label);
+            *map = all;
+        }
+    }
+}
+
 fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Maps, Error> {
     let Files {
         image: path,
@@ -139,6 +203,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
+        label_libraries(&mut maps, files, sources, slice);
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -157,17 +222,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             slice,
         )
         .map_err(Error::format(path))?;
-        // (Without a linker's map, a debug map's archives are the
-        // libraries.)
-        if map.is_none()
-            && sources.contains(&Source::Libraries)
-            && let Ok(opened) = Opened::open_with(path, debug_file, slice)
-            && opened.is_debug_map()
-            && let Ok(program) = opened.program()
-            && let Ok(model) = program.model()
-        {
-            sources::apply_libraries(&mut maps, model);
-        }
+        label_libraries(&mut maps, files, sources, slice);
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -185,6 +240,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
+        label_libraries(&mut maps, files, sources, slice);
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }

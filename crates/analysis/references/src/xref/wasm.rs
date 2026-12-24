@@ -18,6 +18,7 @@ pub fn wasm(
     debug: &turbonop_debuginfo::DebugInfo<'_>,
     model: &Model,
     symbols: &[Symbol],
+    unnamed: Unnamed,
 ) -> Result<Xref, Error> {
     use turbonop_wasm_isa::code;
     let m = image.wasm().ok_or(Error::Format)?;
@@ -29,7 +30,7 @@ pub fn wasm(
             .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
             .flatten()
     };
-    let (mut b, infos, _) = common(image, model, symbols, arch, Some(&in_place));
+    let (mut b, infos, _) = common(image, model, symbols, arch, Some(&in_place), unnamed);
     let code_at = m
         .sections()
         .iter()
@@ -73,7 +74,7 @@ pub fn wasm(
                 && let Some(n) = b.node_at(to)
                 && !b.nodes()[n as usize].code
             {
-                let to = b.nodes()[n as usize].start;
+                // (That address: unlabeled data is split there.)
                 if b.node_at(pc).is_some() {
                     b.edge_at(pc, to, Edge::Address);
                 } else {

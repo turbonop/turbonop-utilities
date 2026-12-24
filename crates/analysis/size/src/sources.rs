@@ -22,10 +22,11 @@ use turbonop_program_model::symbols::Symbol;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Source {
-    /// The image's sections (PE has no segments, so `segments` is the same).
+    /// The file's sections.
     Sections,
+    /// Its segments (PE and WebAssembly have none, so these are the same).
     Segments,
-    /// COFF groups (`.text$mn`, `.rdata$r`, ...).
+    /// COFF groups (`.text$mn`, `.rdata$r`, ...), which only PE has.
     Groups,
     /// Symbols: functions, data, and the image's own structures, each
     /// function charged its unwind and exception data too. For ELF,
@@ -35,7 +36,8 @@ pub enum Source {
     RawSymbols,
     /// Symbols with names demangled in full (bloaty's `fullsymbols`).
     FullSymbols,
-    /// Compilands (bloaty's `compileunits`): object files.
+    /// Object files (a PDB's compilands, a linker map's inputs), or DWARF's
+    /// compile units (bloaty's `compileunits`).
     CompileUnits,
     /// Archive members (bloaty's `armembers`): for an image, its
     /// compilands; for a library, its members.
@@ -46,7 +48,7 @@ pub enum Source {
     /// The input file's name.
     InputFiles,
     /// Source lines (bloaty's `inlines`): `file:line` for each span of code,
-    /// from the DWARF line tables.
+    /// from the line tables; PDB or DWARF.
     Inlines,
     /// Source files: each span of code labeled by the file its line table
     /// names (a header's inlined code, the header's); PDB or DWARF.
@@ -101,28 +103,26 @@ impl Source {
         }
     }
 
+    /// What its labels are, in any format (see [`crate::terms`] for what
+    /// they are in each).
     pub fn description(self) -> &'static str {
         match self {
-            Source::Sections => "the image's sections",
-            Source::Segments => "the same as sections (PE has no segments)",
-            Source::Groups => "COFF groups (.text$mn, ...), from the PDB",
-            Source::Symbols => {
-                "symbols: functions, data, and the image's structures (ELF: names short)"
-            }
-            Source::RawSymbols => "symbols, names as mangled (as shown, where none is recorded)",
-            Source::FullSymbols => "symbols, names demangled in full (ELF; PE: as symbols)",
-            Source::CompileUnits => "compilands (object files), from the PDB",
-            Source::ArMembers => "archive members (for an image, its compilands)",
-            Source::Libraries => "libraries (archives), from the PDB",
-            Source::InputFiles => "the input file",
-            Source::Archs => "architectures (a universal file's slices)",
-            Source::Inlines => "source lines (file:line), from line tables (PDB or DWARF)",
+            Source::Sections => "the file's sections",
+            Source::Segments => "the segments a loader maps",
+            Source::Groups => "the parts of sections, as compilers named them (.text$mn)",
+            Source::Symbols => "functions, data, and the file's own structures, by name",
+            Source::RawSymbols => "symbols, their names as mangled",
+            Source::FullSymbols => "symbols, their names demangled in full",
+            Source::CompileUnits => "what was compiled at once: object files, or compile units",
+            Source::ArMembers => "a static library's members",
+            Source::Libraries => "the libraries object files are from (a Rust unit's: its crate)",
+            Source::InputFiles => "the files the report is of",
+            Source::Archs => "architectures",
+            Source::Inlines => "source lines (file:line), code by its line tables",
             Source::SourceFiles => {
-                "source files: code by the file its line tables name (PDB or DWARF)"
+                "source files: code by the file its line tables name (a header's, the header)"
             }
-            Source::Crates => {
-                "Rust crates, with their versions: symbols by crate (C++: by top-level namespace)"
-            }
+            Source::Crates => "Rust crates, with their versions; C++ top-level namespaces",
             Source::CrateOrigins => {
                 "Rust crates by origin: std, dependencies, or the program's own"
             }
@@ -389,22 +389,35 @@ pub struct Inputs<'a> {
 
 /// Relabels `maps`' `libraries` source by `model`'s libraries (each of its
 /// compilands' pieces by the library the compiland is in; a compiland in
-/// none, `[no library]`), the rest of the image keeping the base's
-/// labels: an image's libraries its debug information names (a Mach-O
-/// debug map's archives), as a Unix linker's map names them
-/// ([`crate::unixmap`]).
-pub fn apply_libraries(maps: &mut Maps, model: &Model) {
+/// none, `[no library]`, or in one that isn't known, so), the rest of the
+/// image keeping its labels: an image's libraries as it and its debug
+/// information name them (see `turbonop_program_model::libraries`), as a
+/// Unix linker's map does ([`crate::unixmap`]). `file`: for a WebAssembly
+/// module, whose maps are of its file alone, where in it an address is.
+pub fn apply_libraries(maps: &mut Maps, model: &Model, file: Option<&dyn Fn(u64) -> Option<u64>>) {
     for (source, map) in &mut maps.sources {
         if *source != Source::Libraries {
             continue;
         }
         let mut m = DualMap::default();
         for (place, l) in crate::pe::library_pieces(model, &mut maps.labels) {
-            if let crate::builder::Place::Memory(start, end) = place {
-                m.add_vm(start, end, l, &maps.base);
+            let crate::builder::Place::Memory(start, end) = place else {
+                continue;
+            };
+            match file {
+                None => {
+                    m.add_vm(start, end, l, &maps.base);
+                }
+                Some(offset) => {
+                    if let Some(at) = offset(start) {
+                        m.add_file(at, at.saturating_add(end - start), l, &maps.base);
+                    }
+                }
             }
         }
-        m.fill_from(&maps.base, |l| l);
+        // (What is no compiland's: as the source labels it without them.)
+        let rest = std::mem::take(map);
+        m.fill_from(&rest, |l| l);
         m.vm.compress();
         m.file.compress();
         *map = m;

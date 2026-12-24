@@ -3,7 +3,7 @@
 //! bloaty-style report by any data sources, optionally as a diff against a
 //! base image.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use turbonop_explore::size::{
     self, Attributed, DataSource, DebugSource, Images, Noted, Overview, ReportRequest, SectionSize,
@@ -40,7 +40,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     .repeated(),
     options::flag(
         &["list-sources"],
-        "list the data sources (with --config, its own too)",
+        "list the data sources, and what each is in each format, or in the file given (with \
+         --config, its own too)",
     ),
     options::value(
         &["limit", "n", "top"],
@@ -254,21 +255,56 @@ fn configuration(args: &Arguments) -> Result<Config, Error> {
 }
 
 /// `--list-sources`.
-fn list_sources(args: &Arguments) -> Result<String, options::Failure> {
-    let found = size::sources(&configuration(args)?);
+fn list_sources(args: &Arguments, session: &Session) -> Result<String, options::Failure> {
+    // (Of a file, in its format's terms, if it has one format: a universal
+    // file or an archive has none of its own.)
+    let format = match args.rest.first() {
+        None => None,
+        Some(file) => match size::format_of(Path::new(file), session) {
+            None if !Path::new(file).is_file() => {
+                return Err(options::Failure::Failed(format!("{file}: no such file")));
+            }
+            format => format,
+        },
+    };
+    let found = size::sources(&configuration(args)?, format);
     if args.has("json") {
         return Ok(line_of_json(found)?);
     }
     let built_in = found.sources.iter();
     let mut lines: Vec<String> = built_in
-        .map(|s| format!("{:<15} {}\n", s.name, s.description))
+        .map(|s| {
+            let what = match s.available {
+                Some(false) => format!("({})", s.description),
+                _ => s.description.to_string(),
+            };
+            let what = options::wrapped(&what, 14, 80);
+            let mut out = format!("{:<13} {}", s.name, what.trim_start());
+            // (Formats it is the same in, together.)
+            let mut said: Vec<(&str, Vec<&str>)> = Vec::new();
+            for f in &s.formats {
+                match said.iter_mut().find(|(what, _)| *what == f.description) {
+                    Some((_, of)) => of.push(f.format),
+                    None => said.push((f.description, vec![f.format])),
+                }
+            }
+            for (what, of) in said {
+                let of = match of.len() {
+                    4 => "every format".to_string(),
+                    _ => of.join(", "),
+                };
+                let line = options::wrapped(&format!("{of}: {what}"), 16, 80);
+                out.push_str(&line);
+            }
+            out
+        })
         .collect();
     lines.extend(found.custom.iter().map(|s| {
         let rules = match s.rewrites.len() {
             1 => "1 rule".to_string(),
             n => format!("{n} rules"),
         };
-        format!("{:<15} {}, rewritten by {rules}\n", s.name, s.base)
+        format!("{:<13} {}, rewritten by {rules}\n", s.name, s.base)
     }));
     Ok(lines.concat())
 }
@@ -447,7 +483,7 @@ fn choices(
 
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     if args.has("list-sources") {
-        return Ok(crate::out::print(list_sources(args)?.as_bytes()));
+        return Ok(crate::out::print(list_sources(args, session)?.as_bytes()));
     }
     let asked = asked(args, &args.rest)?;
     let images = asked.images();
@@ -479,7 +515,10 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         // By sections, libraries, and compilands; or by sections alone,
         // when nothing says more.
         match overview(session, &images.image)? {
-            Some(found) => tables(&found, &images.image, asked.rows.max_rows),
+            Some(found) => {
+                crate::out::notes(&found.notes);
+                tables(&found, &images.image, asked.rows.max_rows)
+            }
             None => report(session, &asked, &[Source::Sections.into()])?,
         }
     };
@@ -625,6 +664,7 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         DebugSource::Pdb(path) => ("PDB", path),
         DebugSource::Dwarf(path) => ("Debug", path),
         DebugSource::Map(path) => ("Map", path),
+        DebugSource::DebugMap(path) => ("Debug map (its objects aren't found)", path),
     };
     let _ = writeln!(out, "{} ({})", files.image.display(), found.arch);
     let _ = writeln!(out, "{what}: {}\n", path.display());
@@ -660,20 +700,26 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         ("Libraries", "Library", &found.libraries),
         ("Compilands", "Compiland", &found.compilands),
     ] {
+        if all.is_empty() {
+            let _ = writeln!(out, "\n{what}: not known");
+        }
         let more = if all.len() > top {
             format!(", top {top}; --limit 0 lists all")
         } else {
             String::new()
         };
-        let _ = writeln!(out, "\n{what}: {} (by file size{more})", all.len());
-        let _ = writeln!(out, "{:>14} {:>14}  {one}", "File size", "Memory size");
+        if !all.is_empty() {
+            let _ = writeln!(out, "\n{what}: {} (by file size{more})", all.len());
+            let _ = writeln!(out, "{:>14} {:>14}  {one}", "File size", "Memory size");
+        }
         for n in all.iter().take(top) {
             let _ = writeln!(
                 out,
-                "{:>14} {:>14}  {}",
+                "{:>14} {:>14}  {}{}",
                 num(n.size.file),
                 num(n.size.vm),
-                or_unknown(&n.name)
+                or_unknown(&n.name),
+                if n.likely { " (likely)" } else { "" }
             );
         }
     }

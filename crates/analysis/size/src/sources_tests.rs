@@ -289,10 +289,12 @@ fn referenced_data_stays_in_its_objects_contribution() {
             turbonop_program_model::Compiland {
                 name: r"C:\o\a.obj".into(),
                 library: 0,
+                library_known: turbonop_program_model::libraries::Known::Linker,
             },
             turbonop_program_model::Compiland {
                 name: "/t/b-0123.b.4567-cgu.0.rcgu.o".into(),
                 library: 0,
+                library_known: turbonop_program_model::libraries::Known::Linker,
             },
         ],
         // f and its data (0x1020..0x1028), then b's (0x1028..0x1040).

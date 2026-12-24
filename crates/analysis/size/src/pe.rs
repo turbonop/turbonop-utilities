@@ -432,28 +432,17 @@ fn shown_name(s: &Symbol) -> &str {
 }
 
 /// Each of a model's pieces, and the library it is from (`[no library]`, if
-/// none).
+/// none; or that it isn't known: see `turbonop_program_model::libraries`).
 pub(crate) fn library_pieces(model: &Model, labels: &mut Labels) -> Vec<(Place, Label)> {
-    let libraries: Vec<Label> = model
-        .libraries
-        .iter()
-        .map(|l| {
-            labels.intern(if l.name.is_empty() {
-                "[no library]"
-            } else {
-                &l.name
-            })
-        })
+    let libraries: Vec<Label> = (0u32..)
+        .take(model.compilands.len())
+        .map(|c| labels.intern(model.library_label(c)))
         .collect();
-    let library = |compiland: u32| {
-        let compiland = model.compilands.get(compiland as usize)?;
-        libraries.get(compiland.library as usize).copied()
-    };
     let pieces = model.pieces.iter();
     pieces
         .filter_map(|p| {
             let place = Place::Memory(p.range.addr, p.range.end());
-            Some((place, library(p.compiland)?))
+            Some((place, *libraries.get(p.compiland as usize)?))
         })
         .collect()
 }

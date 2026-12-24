@@ -1204,6 +1204,7 @@ mod tests {
             compilands: vec![Compiland {
                 name: "a.obj".into(),
                 library: 0,
+                library_known: crate::libraries::Known::Linker,
             }],
             pieces: vec![Piece {
                 range: Range::new(0x1000, 0x200, false),

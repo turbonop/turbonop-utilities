@@ -62,13 +62,13 @@ pub const COLUMNS: [Column; 14] = [
         name: "compiland",
         kind: Kind::Str,
         summable: false,
-        doc: "the object whose debug information holds it",
+        doc: "the object (or compile unit) whose debug information holds it",
     },
     Column {
         name: "library",
         kind: Kind::Str,
         summable: false,
-        doc: "the library that object came from",
+        doc: "the library that object came from (a Rust unit's crate), if known",
     },
     Column {
         name: "folded",
@@ -184,6 +184,15 @@ impl Table for SymbolTable<'_> {
     fn cell(&self, row: usize, column: usize) -> Value<'_> {
         let s = &self.symbols[row];
         let compiland = s.compiland.and_then(|c| self.modules.get(c as usize));
+        // (Without debug information, a Mach-O image's debug map may say.)
+        let mapped = || {
+            let i = self
+                .model
+                .pieces
+                .partition_point(|p| p.range.addr <= s.addr);
+            let p = self.model.pieces.get(i.checked_sub(1)?)?;
+            (self.modules.is_empty() && s.addr < p.range.end()).then_some(p.compiland)
+        };
         match column {
             0 => Value::Str(Cow::Borrowed(&s.name)),
             1 => Value::Str(Cow::Borrowed(s.kind.label())),
@@ -196,8 +205,19 @@ impl Table for SymbolTable<'_> {
             5 => Value::Address(s.addr),
             6 => self.section_at(s.addr).map_or(Value::Null, Value::Str),
             7 => self.group_at(s.addr).map_or(Value::Null, Value::Str),
-            8 => text(compiland.map(|c| c.name.as_str())),
-            9 => text(compiland.map(|c| c.library.as_str())),
+            8 => text(match compiland {
+                Some(c) => Some(c.name.as_str()),
+                None => mapped()
+                    .and_then(|c| self.model.compilands.get(c as usize))
+                    .map(|c| c.name.as_str()),
+            }),
+            9 => text(match compiland {
+                Some(c) => Some(c.library.as_str()),
+                None => mapped()
+                    .and_then(|c| self.model.compilands.get(c as usize))
+                    .and_then(|c| self.model.libraries.get(c.library as usize))
+                    .map(|l| l.name.as_str()),
+            }),
             10 => Value::Bool(s.folded),
             11 => Value::Bool(s.file_static),
             12 => text(

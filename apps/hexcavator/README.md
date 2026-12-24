@@ -119,13 +119,14 @@ hexcavator size -d segments,symbols app.elf                     # ELF executable
 hexcavator size -d archs,segments App.app/App                   # Mach-O and universal files too
 hexcavator size -d symbols app.wasm                             # and WebAssembly modules
 hexcavator disasm app.wasm main                                 # one function's code (PE, ELF, Mach-O, WebAssembly), calls named
+hexcavator data app.elf 0x3100                                  # what is at an address, named or not: bytes, text, pointers, and what refers to it
 hexcavator disasm app.exe "v<int>::push" --compare "v<char>::push" # two functions' code, line by line: what tells them apart
 hexcavator size -d compileunits --debug-file app.debug app      # DWARF in a separate file (a dSYM next to a Mach-O image is found)
 hexcavator size -d compileunits,symbols app.elf                 # ELF compile units from DWARF; symbols demangled (fullsymbols, rawsymbols)
 hexcavator size -d symbols --source-filter '^std::' app         # only labels a regular expression matches
 hexcavator size --stripped -d symbols app.elf                   # as if stripped: DWARF and .symtab name things but aren't counted
 hexcavator size -c project.bloaty app                           # bloaty config files: custom sources rewriting labels
-hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... (--json; with --config, its own too)
+hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... and what each is in each format (after a file: in its; --json; with --config, its own too)
 hexcavator size --addresses app.exe                             # as JSON, where each symbol a report names is
 hexcavator findings app.exe                                     # what wastes space (duplicate data, template bloat, wasteful virtuals), with advice
 hexcavator about app.exe "Widget::paint"                        # everything about one function or datum, or why it isn't there

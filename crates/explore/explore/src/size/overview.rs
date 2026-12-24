@@ -7,7 +7,8 @@ use serde::Serialize;
 use turbonop_image::{AnyImage, FileType, Format, ImageView as _};
 use turbonop_mmap::Mmap;
 use turbonop_program::maps::{Files, model_of_map};
-use turbonop_program_model::{Model, NO_GROUP, Size};
+use turbonop_program_model::libraries::{self, Known};
+use turbonop_program_model::{Model, NO_GROUP, Piece, Size};
 use turbonop_size::describe;
 
 use crate::{Error, Session};
@@ -24,13 +25,18 @@ pub struct Overview {
     pub sections: Vec<SectionSize>,
     /// All of them.
     pub total: Size,
-    /// Its libraries, by size in the file.
+    /// Its libraries, by size in the file (none, if nothing says which
+    /// there are).
     pub libraries: Vec<Named>,
     /// Its compilands (its object files, or compile units), by size in the
     /// file.
     pub compilands: Vec<Named>,
     /// How much of it is known to be some compiland's.
     pub attributed: Attributed,
+    /// How its libraries are known, or why they aren't, if the linker's own
+    /// word isn't what they rest on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 /// What says whose an image's bytes are.
@@ -43,6 +49,9 @@ pub enum DebugSource {
     Dwarf(PathBuf),
     /// Its linker's map.
     Map(PathBuf),
+    /// A Mach-O image's own debug map: what each object has of it. (The
+    /// objects themselves, which have its debug information, aren't found.)
+    DebugMap(PathBuf),
 }
 
 /// A section, or one of its COFF groups.
@@ -71,6 +80,9 @@ pub struct Named {
     /// Its size.
     #[serde(flatten)]
     pub size: Size,
+    /// Whether that some of it is a library's is only likely.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub likely: bool,
 }
 
 /// How much of an image is known to be some compiland's. (The rest are the
@@ -168,13 +180,21 @@ fn with_model<T>(
         Err(e @ Error::Program(_)) if debug.is_some() && image.format() == Format::Wasm => {
             return without(NoModel::NotDebug(e));
         }
+        // (No debug information; but the linker's record of its objects.)
+        Err(Error::Program(e @ turbonop_program::Error::NoDebug { .. }))
+            if debug.is_none() && !image.macho_image().is_none_or(|m| m.debug_map().is_empty()) =>
+        {
+            session.open_or_infer(path, None).map_err(|_| e)?
+        }
         opened => opened?,
     };
     let program = opened.program()?;
     let model = program.model()?;
     session.check()?;
     let debug = opened.debug_path().to_path_buf();
-    let debug = if program.debug.pdb().is_some() {
+    let debug = if opened.missing_debug().is_some() {
+        DebugSource::DebugMap(debug)
+    } else if program.debug.pdb().is_some() {
         DebugSource::Pdb(debug)
     } else {
         DebugSource::Dwarf(debug)
@@ -202,11 +222,10 @@ fn described(image: &AnyImage<'_>, model: &Model, debug: DebugSource) -> Overvie
         debug,
         sections: sections(model, format),
         total,
-        libraries: named(
-            model.totals(|p| Some(model.library_of(p.compiland))),
-            |s| s.file,
-            |l| model.libraries.get(l as usize).map(|l| l.name.as_str()),
-        ),
+        libraries: libraries(model, |s| s.file),
+        notes: libraries::note(&model.libraries_known(), format)
+            .into_iter()
+            .collect(),
         compilands: named(
             model.totals(|p| Some(p.compiland)),
             |s| s.file,
@@ -250,6 +269,39 @@ fn sections(model: &Model, format: Format) -> Vec<SectionSize> {
         .collect()
 }
 
+/// The libraries of `model`, the largest first: what isn't known to be any
+/// one's (or known to be none's) without a name, if some is.
+pub(crate) fn libraries(model: &Model, rank: impl Fn(Size) -> u64) -> Vec<Named> {
+    // (Of compilands in no library, those known to be in none are apart.)
+    let library = |p: &Piece| {
+        let c = model.compilands.get(p.compiland as usize)?;
+        let l = model.libraries.get(c.library as usize)?;
+        Some((c.library, l.name.is_empty() && c.library_known.is_known()))
+    };
+    let totals = model.totals(library);
+    let keys: Vec<(u32, bool)> = totals.keys().copied().collect();
+    let likely = |library: u32| {
+        let mut all = model.compilands.iter();
+        all.any(|c| c.library == library && c.library_known == Known::Sources)
+    };
+    let mut out = named((0u32..).zip(totals.into_values()), rank, |i| {
+        let (library, none) = *keys.get(i as usize)?;
+        Some(match model.libraries.get(library as usize) {
+            _ if none => libraries::NO_LIBRARY,
+            Some(l) => l.name.as_str(),
+            None => "",
+        })
+    });
+    if out.iter().all(|l| l.name.is_empty()) {
+        out.clear();
+    }
+    for l in &mut out {
+        let index = model.libraries.iter().position(|x| x.name == l.name);
+        l.likely = index.is_some_and(|i| likely(u32::try_from(i).unwrap_or(u32::MAX)));
+    }
+    out
+}
+
 /// Each of `totals` with its name, the largest first by `rank` (of equals,
 /// by its size in the file, then in memory).
 pub(crate) fn named<'m>(
@@ -263,6 +315,7 @@ pub(crate) fn named<'m>(
         .map(|(i, size)| Named {
             name: name(i).unwrap_or_default().to_string(),
             size,
+            likely: false,
         })
         .collect()
 }

@@ -507,7 +507,12 @@ pub fn function<'d>(data: &'d [u8], function: &str) -> std::result::Result<Funct
     // As the name section has it, demangled short or in full (as for ELF
     // symbols), or by its index; else the one function whose name is it
     // with parameters (as for PE images).
+    let asked = crate::stripped::address(function);
     let exact = pieces.iter().find(|p| {
+        let start = asked.and_then(|_| turbonop_image::wasm_function_range(&m, p));
+        if let Some((start, _)) = start {
+            return asked == Some(start);
+        }
         raw_names.get(&p.index).is_some_and(|n| {
             crate::elf::names_symbol(&mut demangler, &String::from_utf8_lossy(n), function)
         }) || format!("func[{}]", p.index - base) == function

@@ -231,6 +231,13 @@ fn addresses_just_before_a_node() {
     ]);
     b.code(0, Arch::X64, &[0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00]); // lea rax, [2000h]
     assert_eq!(b.finish().references(0), [(1, Edge::Address)]);
+    // Bytes nothing names just before a function are not the function.
+    let mut b = Builder::new(vec![
+        node(0x1000, 0x1007, true),
+        node(0x2004, 0x2008, true),
+    ]);
+    b.code(0, Arch::X64, &[0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00]); // lea rax, [2000h]
+    assert_eq!(b.finish().references(0), []);
     // The load alone keeps only the node it reads.
     let mut b = Builder::new(vec![
         node(0x1000, 0x1014, true),

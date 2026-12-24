@@ -246,6 +246,10 @@ impl<'d> ElfFile<'d> {
                         Name::Raw(sym.name.into())
                     },
                     place,
+                    address: match place {
+                        Place::Memory(at, _) if !self.object => Some(at),
+                        _ => None,
+                    },
                     is_function: sym.kind == SymbolType::FUNC
                         && sym.size > 0
                         && section.is_some_and(Section::is_alloc),
@@ -281,10 +285,6 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
     }
 
     fn is_relocated(&self) -> bool {
-        !self.object
-    }
-
-    fn crates_know_addresses(&self) -> bool {
         !self.object
     }
 

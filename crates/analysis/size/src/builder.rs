@@ -12,6 +12,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
+use turbonop_hash::Map as HashMap;
 use turbonop_image::Arch;
 use turbonop_listing::disasm::Reference;
 
@@ -120,6 +121,8 @@ pub(crate) enum Name<'d> {
     Raw(Cow<'d, [u8]>),
     /// As it is shown, whatever the source.
     Shown(String),
+    /// As the symbol so numbered (an earlier one) is.
+    Same(usize),
     /// It names nothing (an assembler's label for a section's start).
     None,
 }
@@ -129,7 +132,9 @@ pub(crate) enum Name<'d> {
 pub(crate) struct Symbol<'d> {
     pub name: Name<'d>,
     pub place: Place,
-    /// Whether it is a function, all of it code.
+    /// Its address as the image's [`Crates`] know it, if they do.
+    pub address: Option<u64>,
+    /// Whether it is a function, all of it code in memory.
     pub is_function: bool,
     /// See [`Named::strong`].
     pub strong: bool,
@@ -189,11 +194,6 @@ pub(crate) trait Image<'d> {
         true
     }
 
-    /// Whether its addresses are those its [`Crates`] are told by.
-    fn crates_know_addresses(&self) -> bool {
-        true
-    }
-
     /// What it names: where two are at one address, the first is that
     /// byte's.
     fn symbols(&self) -> Vec<Symbol<'d>>;
@@ -201,6 +201,12 @@ pub(crate) trait Image<'d> {
     /// Whether it is linked, and its symbol table has been removed (what is
     /// left names only what it exports).
     fn is_stripped(&self) -> bool {
+        false
+    }
+
+    /// Whether its names, though it isn't stripped as [`Image::is_stripped`]
+    /// has it, are only what is left of them (its exports').
+    fn is_inferred(&self) -> bool {
         false
     }
 
@@ -232,6 +238,24 @@ pub(crate) trait Image<'d> {
     /// Its debug information: a separate debug file's, then its own.
     /// `offset`, `moved`: see [`Input`].
     fn dwarf(&self, offset: u64, moved: u64) -> Vec<DwarfInput<'_>>;
+
+    /// What something other than DWARF (a source map) says of `source`, one
+    /// that DWARF would: whose each place is.
+    fn stated(&self, _source: Source, _labels: &mut Labels) -> Option<Vec<(Place, Label)>> {
+        None
+    }
+
+    /// The sizes of the variables its DWARF locates, by address, if not its
+    /// symbols'.
+    fn sizes(&self) -> Option<HashMap<u64, u64>> {
+        None
+    }
+
+    /// Functions (start and end in its file) whose first bytes DWARF gives
+    /// no one: all of each is its unit's.
+    fn whole_functions(&self) -> Vec<(u64, u64)> {
+        Vec::new()
+    }
 }
 
 /// An input, and what more than one step asks of it.
@@ -411,6 +435,19 @@ impl<'d> Builder<'_, 'd> {
         add_file(map, (0, self.len), l, Some(&self.base), self.len);
     }
 
+    /// Labels `place` of input `i`.
+    fn place_into(&self, map: &mut DualMap, i: &Asked<'_, '_>, place: Place, label: Label) {
+        match place {
+            Place::Memory(start, end) => {
+                map.add_vm(i.address(start), i.address(end), label, &self.base);
+            }
+            Place::File(start, end) => {
+                let bytes = i.input.file(start, end.saturating_sub(start));
+                add_file(map, bytes, label, Some(&self.base), self.len);
+            }
+        }
+    }
+
     /// What `source`, one that goes by what images hold, says of them.
     fn contents_into(&mut self, source: Source, map: &mut DualMap) {
         match source {
@@ -423,12 +460,21 @@ impl<'d> Builder<'_, 'd> {
                 self.references_into(map, LeaveOut::Nothing);
                 self.entries_into(map, true);
             }
+            _ if self.stated_into(source, map) => {}
             Source::CompileUnits => {
                 for i in self.inputs.iter().filter(|i| i.input.is_relocated()) {
-                    let sizes = charging::sizes(&i.named());
+                    let sizes = i.input.image.sizes();
+                    let sizes = sizes.unwrap_or_else(|| charging::sizes(&i.named()));
                     for dwarf in i.input.image.dwarf(i.input.offset, i.input.moved) {
                         let (labels, base) = (&mut self.labels, &self.base);
                         dwarf_units::compile_units(&dwarf, &sizes, self.len, labels, map, base);
+                    }
+                    for (start, end) in i.input.image.whole_functions() {
+                        let (start, end) = i.input.file(start, end.saturating_sub(start));
+                        let unit = map.file.overlapping(start, end).next();
+                        if let Some(e) = unit {
+                            map.add_file(start, end, e.label, &self.base);
+                        }
                     }
                 }
                 self.references_into(map, LeaveOut::Strong);
@@ -459,6 +505,21 @@ impl<'d> Builder<'_, 'd> {
         }
     }
 
+    /// What images state of `source` (see [`Image::stated`]); whether any
+    /// does.
+    fn stated_into(&mut self, source: Source, map: &mut DualMap) -> bool {
+        let mut any = false;
+        for i in &self.inputs {
+            if let Some(stated) = i.input.image.stated(source, &mut self.labels) {
+                any = true;
+                for (place, label) in stated {
+                    self.place_into(map, i, place, label);
+                }
+            }
+        }
+        any
+    }
+
     /// Each symbol's bytes, to it.
     fn symbols_into(&mut self, source: Source, map: &mut DualMap) {
         // (The crates are one image's, at its addresses.)
@@ -474,22 +535,20 @@ impl<'d> Builder<'_, 'd> {
                     map.add_vm(i.address(start), i.address(end), l, &self.base);
                 }
             }
-            let known = alone && i.input.member.is_none() && image.crates_know_addresses();
+            self.inferred |= image.is_inferred();
+            let known = alone && i.input.member.is_none();
             // What is to be labeled: which symbol, by its name's place among
             // the raw ones.
             let symbols = i.symbols();
             let mut raw: Vec<naming::Raw<'_>> = Vec::with_capacity(symbols.len());
             let mut place = vec![usize::MAX; symbols.len()];
             for (n, s) in symbols.iter().enumerate() {
-                let (at, empty) = match s.place {
-                    Place::Memory(start, end) => (known.then_some(start), start >= end),
-                    Place::File(start, end) => (None, start >= end),
-                };
+                let (Place::Memory(start, end) | Place::File(start, end)) = s.place;
                 if let Name::Raw(name) = &s.name
-                    && !empty
+                    && start < end
                 {
                     place[n] = raw.len();
-                    raw.push((name, at));
+                    raw.push((name, s.address.filter(|_| known)));
                 }
             }
             let shown = naming::shown(&raw, source, self.crates);
@@ -500,19 +559,12 @@ impl<'d> Builder<'_, 'd> {
                 let label = match &s.name {
                     Name::Raw(_) => shown.get(place[n]).copied(),
                     Name::Shown(name) => Some(self.labels.intern(name)),
+                    Name::Same(as_) => given.get(*as_).copied().flatten(),
                     Name::None => None,
                 };
                 given.push(label);
                 let Some(label) = label else { continue };
-                match s.place {
-                    Place::Memory(start, end) => {
-                        map.add_vm(i.address(start), i.address(end), label, &self.base);
-                    }
-                    Place::File(start, end) => {
-                        let bytes = i.input.file(start, end.saturating_sub(start));
-                        add_file(map, bytes, label, Some(&self.base), self.len);
-                    }
-                }
+                self.place_into(map, i, s.place, label);
             }
         }
     }

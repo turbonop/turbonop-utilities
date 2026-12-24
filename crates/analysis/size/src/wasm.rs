@@ -29,7 +29,7 @@
 //! lines).
 
 use turbonop_hash::Map as HashMap;
-use turbonop_image::ImageView;
+use turbonop_image::{Arch, ImageView};
 use turbonop_listing::disasm;
 
 use turbonop_core::Result;
@@ -37,11 +37,12 @@ use turbonop_debuginfo::DataSymbol;
 use turbonop_demangle::itanium::Demangler;
 use turbonop_wasm::{Module, NAME_DATA_SEGMENT, NAME_FUNCTION, SYMBOL_FUNCTION, SYMBOL_UNDEFINED};
 
+use crate::builder::{self, Architecture, Extent, Format, Image, Input, Name, Part, Place, Symbol};
 use crate::crates::Crates;
-use crate::naming;
-use crate::rangemap::{DualMap, Labels, Starts};
+use crate::dwarf_units::DwarfInput;
+use crate::rangemap::{Label, Labels};
 use crate::sourcemap::SourceMap;
-use crate::sources::{Maps, Source, UNMAPPED};
+use crate::sources::{Maps, Source};
 
 pub const WASM_HEADER: &str = "[WASM Header]";
 
@@ -49,30 +50,9 @@ pub fn is_wasm_input(data: &[u8]) -> bool {
     turbonop_wasm::is_wasm(data)
 }
 
-fn add(
-    map: &mut DualMap,
-    s: u64,
-    n: u64,
-    label: crate::rangemap::Label,
-    base: Option<&DualMap>,
-    len: u64,
-) {
-    let e = s.saturating_add(n).min(len);
-    if s >= e {
-        return;
-    }
-    match base {
-        Some(b) => {
-            map.add_file(s, e, label, b);
-        }
-        None => map.file.add(s, e, label),
-    }
-}
-
-/// Builds the maps of a WebAssembly module for `sources`.
 /// A module's own DWARF (its `.debug_*` custom sections), its code's
 /// addresses its code section's offsets.
-fn dwarf_input<'d>(m: &Module<'d>) -> Option<crate::dwarf_units::DwarfInput<'d>> {
+fn dwarf_input<'d>(m: &Module<'d>) -> Option<DwarfInput<'d>> {
     let code = m
         .sections()
         .iter()
@@ -91,7 +71,7 @@ fn dwarf_input<'d>(m: &Module<'d>) -> Option<crate::dwarf_units::DwarfInput<'d>>
     sections
         .iter()
         .any(|(n, _, _)| *n == b"info")
-        .then_some(crate::dwarf_units::DwarfInput {
+        .then_some(DwarfInput {
             endian: turbonop_core::Endian::Little,
             sections,
             code_at: Some(code.contents_offset),
@@ -187,6 +167,7 @@ fn data_symbols(m: &Module<'_>) -> Vec<(u64, u64, String)> {
     out
 }
 
+/// Builds the maps of a WebAssembly module for `sources`.
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
     maps_with_source_map(data, file_name, sources, None, &Crates::default())
 }
@@ -200,229 +181,227 @@ pub fn maps_with_source_map(
     source_map: Option<&SourceMap>,
     crates: &Crates,
 ) -> Result<Maps> {
-    let m = Module::parse(data)?;
+    let input = WasmFile {
+        m: Module::parse(data)?,
+        source_map,
+    };
     let len = data.len() as u64;
-    let mut labels = Labels::default();
-    let sections_into = |labels: &mut Labels, map: &mut DualMap, base: Option<&DualMap>| {
-        for s in m.sections() {
-            let l = labels.intern(&String::from_utf8_lossy(s.name));
-            add(map, s.offset, s.size, l, base, len);
-        }
-    };
-    let fallback_into = |labels: &mut Labels, map: &mut DualMap, base: Option<&DualMap>| {
-        for s in m.sections() {
-            let l = labels.intern(&format!("[section {}]", String::from_utf8_lossy(s.name)));
-            add(map, s.offset, s.size, l, base, len);
-        }
-        let l = labels.intern(WASM_HEADER);
-        add(map, 0, 8, l, base, len);
-        let l = labels.intern(UNMAPPED);
-        add(map, 0, len, l, base, len);
-    };
+    Ok(builder::maps(&input, len, file_name, sources, crates))
+}
 
-    let mut base = DualMap::default();
-    sections_into(&mut labels, &mut base, None);
-    fallback_into(&mut labels, &mut base, None);
-    base.file.compress();
+/// A module, and its source map, if it has one.
+struct WasmFile<'d> {
+    m: Module<'d>,
+    source_map: Option<&'d SourceMap>,
+}
 
-    let mut sections = DualMap::default();
-    sections_into(&mut labels, &mut sections, None);
-    let pieces = [m.functions(), m.data_segments()].concat();
-    let starts = Starts::of(&sections, |_| true, pieces.iter().map(|p| p.offset));
+/// A piece of the module's file: it has no memory of its own.
+fn piece(offset: u64, size: u64) -> Extent {
+    (None, (offset, offset.saturating_add(size)))
+}
 
-    let mut out = Vec::new();
-    let mut inferred = false;
-    for &source in sources {
-        let mut map = DualMap::default();
-        match source {
-            Source::Sections | Source::Segments => {
-                sections_into(&mut labels, &mut map, Some(&base));
-            }
-            Source::Symbols
-            | Source::RawSymbols
-            | Source::FullSymbols
-            | Source::Crates
-            | Source::CrateOrigins => {
-                // (Where a function's body is, as DWARF has it.)
-                let code = m
-                    .sections()
-                    .iter()
-                    .find(|s| s.id == turbonop_wasm::SECTION_CODE);
-                let address =
-                    |f: &turbonop_wasm::Piece| m.body(f)?.0.checked_sub(code?.contents_offset);
-                let functions = m.functions();
-                let addresses: HashMap<u32, u64> = functions
-                    .iter()
-                    .filter_map(|f| Some((f.index, address(f)?)))
-                    .collect();
-                // The functions' names: the name section's, in its order; and
-                // which each function has (the first of its index).
-                let funcs = m.names(NAME_FUNCTION);
-                let mut raw: Vec<naming::Raw<'_>> = Vec::with_capacity(funcs.len());
-                let mut name_of: HashMap<u32, usize> = HashMap::default();
-                let mut name = |index: u32, name| {
-                    name_of.entry(index).or_insert(raw.len());
-                    raw.push((name, addresses.get(&index).copied()));
-                };
-                for n in &funcs {
-                    name(n.index, n.name);
+impl<'d> Format<'d> for WasmFile<'d> {
+    fn parts(&self, part: Part, add: &mut dyn FnMut(&str, Extent)) {
+        match part {
+            Part::Segments | Part::Sections => {
+                for s in self.m.sections() {
+                    add(&String::from_utf8_lossy(s.name), piece(s.offset, s.size));
                 }
-                // (Without: its exports'.)
-                if funcs.is_empty() {
-                    inferred = !m.is_object();
-                    for (index, exported) in exported_names(&m) {
-                        name(index, exported);
-                    }
-                }
-                // (An object has no name section: its symbol table.)
-                for s in m.linking_symbols() {
-                    if s.kind == SYMBOL_FUNCTION
-                        && s.flags & SYMBOL_UNDEFINED == 0
-                        && let Some(symbol) = s.name
-                    {
-                        name(s.index, symbol);
-                    }
-                }
-                // (At once: the module's DWARF is much to read.)
-                let (variables, shown) =
-                    turbonop_par::join(|| data_symbols(&m), || naming::shown(&raw, source, crates));
-                let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
-                let names = labels.intern_many(&shown);
-                // The name section's entries, to what they name.
-                for (n, &l) in funcs.iter().zip(&names) {
-                    add(&mut map, n.offset, n.size, l, Some(&base), len);
-                }
-                let segs = m.names(NAME_DATA_SEGMENT);
-                let mut seg_names = HashMap::default();
-                for n in &segs {
-                    let l = labels.intern(&String::from_utf8_lossy(n.name));
-                    add(&mut map, n.offset, n.size, l, Some(&base), len);
-                    seg_names.entry(n.index).or_insert(n.name);
-                }
-                let base_index = m.imported_functions();
-                for f in &functions {
-                    let l = match name_of.get(&f.index) {
-                        Some(&n) => names[n],
-                        None => labels.intern(&format!("func[{}]", f.index - base_index)),
-                    };
-                    add(&mut map, f.offset, f.size, l, Some(&base), len);
-                }
-                // Variables, then what else their segments hold.
-                let raw: Vec<naming::Raw<'_>> = variables
-                    .iter()
-                    .map(|(_, _, name)| (name.as_bytes(), None))
-                    .collect();
-                let shown = naming::shown(&raw, source, crates);
-                for ((offset, size, _), name) in variables.iter().zip(shown) {
-                    let l = labels.intern(&name);
-                    add(&mut map, *offset, *size, l, Some(&base), len);
-                }
-                for d in m.data_segments() {
-                    let name = match seg_names.get(&d.index) {
-                        Some(n) => String::from_utf8_lossy(n).into_owned(),
-                        None => format!("data[{}]", d.index),
-                    };
-                    let l = labels.intern(&name);
-                    add(&mut map, d.offset, d.size, l, Some(&base), len);
+                if part == Part::Segments {
+                    add(WASM_HEADER, piece(0, 8));
                 }
             }
-            Source::InputFiles | Source::ArMembers => {
-                let l = labels.intern(file_name);
-                map.fill_from(&base, |_| l);
-            }
-            Source::Archs => {
-                // (A module with a 64-bit memory: wasm64.)
-                let l = labels.intern(if m.is_memory64() { "wasm64" } else { "wasm32" });
-                map.fill_from(&base, |_| l);
-            }
-            Source::CompileUnits | Source::Inlines | Source::SourceFiles
-                if source_map.is_none() =>
-            {
-                // Its DWARF's, if it has any: its code's units and lines,
-                // and its DWARF's own bytes.
-                if let Some(input) = dwarf_input(&m) {
-                    match source {
-                        Source::CompileUnits => {
-                            let mut sizes = HashMap::default();
-                            for v in variables(data) {
-                                sizes.entry(v.addr).or_insert(v.size);
-                            }
-                            crate::dwarf_units::compile_units(
-                                &input,
-                                &sizes,
-                                len,
-                                &mut labels,
-                                &mut map,
-                                &base,
-                            );
-                            // A function's size and locals, before its
-                            // instructions, are its unit's too.
-                            for f in m.functions() {
-                                let end = f.offset.saturating_add(f.size);
-                                let unit = map.file.overlapping(f.offset, end).next();
-                                if let Some(e) = unit {
-                                    add(&mut map, f.offset, f.size, e.label, Some(&base), len);
-                                }
-                            }
-                        }
-                        Source::Inlines => {
-                            crate::dwarf_units::inlines(&input, &mut labels, &mut map, &base);
-                        }
-                        _ => crate::dwarf_units::source_files(&input, &mut labels, &mut map, &base),
-                    }
+            Part::Fallback => {
+                for s in self.m.sections() {
+                    let name = format!("[section {}]", String::from_utf8_lossy(s.name));
+                    add(&name, piece(s.offset, s.size));
                 }
+                add(WASM_HEADER, piece(0, 8));
             }
-            Source::CompileUnits | Source::Inlines | Source::SourceFiles => {
-                if let Some(sm) = source_map {
-                    let mut bodies: Vec<(u64, u64)> = m
-                        .functions()
-                        .iter()
-                        .map(|f| (f.offset, f.offset + f.size))
-                        .collect();
-                    bodies.sort_unstable();
-                    let body_of = |at: u64| {
-                        let i = bodies.partition_point(|b| b.0 <= at).checked_sub(1)?;
-                        (at < bodies[i].1).then_some(bodies[i])
-                    };
-                    for (i, seg) in sm.segments.iter().enumerate() {
-                        let Some(o) = seg.source else { continue };
-                        let next = sm.segments.get(i + 1).map(|n| n.offset);
-                        let end = match (next, body_of(seg.offset)) {
-                            (Some(n), Some(b)) => n.min(b.1),
-                            (Some(n), None) => n,
-                            (None, Some(b)) => b.1,
-                            (None, None) => continue,
-                        };
-                        if end <= seg.offset {
-                            continue;
-                        }
-                        let file = &sm.sources[o.file as usize];
-                        let name = if source == Source::Inlines {
-                            format!("{file}:{}", u64::from(o.line) + 1)
-                        } else {
-                            file.clone()
-                        };
-                        let l = labels.intern(&name);
-                        add(&mut map, seg.offset, end - seg.offset, l, Some(&base), len);
-                    }
-                }
-            }
-            // PE notions.
-            Source::Groups | Source::Libraries => {}
+            Part::Archive | Part::Unsegmented | Part::Headers => {}
         }
-        fallback_into(&mut labels, &mut map, Some(&base));
-        map.file.compress();
-        out.push((source, map));
     }
-    Ok(Maps {
-        inferred,
-        labels,
-        base,
-        sources: out,
-        file_size: len,
-        absorb_padding: true,
-        starts,
-    })
+
+    fn inputs(&self) -> Vec<Input<'_, 'd>> {
+        vec![Input {
+            image: self,
+            offset: 0,
+            moved: 0,
+            memory: (0, 0),
+            member: None,
+        }]
+    }
+
+    fn architectures(&self) -> Vec<Architecture> {
+        // (A module with a 64-bit memory: wasm64.)
+        let name = if self.is_wide() { "wasm64" } else { "wasm32" };
+        vec![Architecture {
+            name: name.to_string(),
+            bytes: (0, u64::MAX),
+            memory: Vec::new(),
+        }]
+    }
+
+    fn starts(&self) -> Vec<u64> {
+        let pieces = [self.m.functions(), self.m.data_segments()].concat();
+        pieces.iter().map(|p| p.offset).collect()
+    }
+}
+
+impl<'d> Image<'d> for WasmFile<'d> {
+    fn data(&self) -> &'d [u8] {
+        self.m.data()
+    }
+
+    fn arch(&self) -> Arch {
+        if self.is_wide() {
+            Arch::Wasm64
+        } else {
+            Arch::Wasm32
+        }
+    }
+
+    fn is_wide(&self) -> bool {
+        self.m.is_memory64()
+    }
+
+    /// Each entry of the `name` section, which is what it names' (an
+    /// import has no other bytes), then the functions, variables, and data
+    /// segments.
+    fn symbols(&self) -> Vec<Symbol<'d>> {
+        let m = &self.m;
+        let symbol = |name, start: u64, size: u64, address| Symbol {
+            name,
+            place: Place::File(start, start.saturating_add(size)),
+            address,
+            is_function: false,
+            strong: false,
+        };
+        // (Where a function's body is, as DWARF has it.)
+        let code = m
+            .sections()
+            .iter()
+            .find(|s| s.id == turbonop_wasm::SECTION_CODE);
+        let functions = m.functions();
+        let addresses: HashMap<u32, u64> = functions
+            .iter()
+            .filter_map(|f| Some((f.index, m.body(f)?.0.checked_sub(code?.contents_offset)?)))
+            .collect();
+        let mut out = Vec::new();
+        // The functions' names: the name section's; and which each function
+        // has (the first of its index).
+        let mut name_of: HashMap<u32, Name<'d>> = HashMap::default();
+        for n in m.names(NAME_FUNCTION) {
+            name_of.entry(n.index).or_insert(Name::Same(out.len()));
+            let address = addresses.get(&n.index).copied();
+            out.push(symbol(Name::Raw(n.name.into()), n.offset, n.size, address));
+        }
+        // (Without: its exports'.)
+        if out.is_empty() {
+            for (index, exported) in exported_names(m) {
+                name_of.insert(index, Name::Raw(exported.into()));
+            }
+        }
+        // (An object has no name section: its symbol table.)
+        for s in m.linking_symbols() {
+            if s.kind == SYMBOL_FUNCTION
+                && s.flags & SYMBOL_UNDEFINED == 0
+                && let Some(symbol) = s.name
+            {
+                name_of
+                    .entry(s.index)
+                    .or_insert_with(|| Name::Raw(symbol.into()));
+            }
+        }
+        let mut segment_names: HashMap<u32, String> = HashMap::default();
+        for n in m.names(NAME_DATA_SEGMENT) {
+            let name = String::from_utf8_lossy(n.name).into_owned();
+            segment_names.entry(n.index).or_insert_with(|| name.clone());
+            out.push(symbol(Name::Shown(name), n.offset, n.size, None));
+        }
+        let first = m.imported_functions();
+        for f in functions {
+            let name = name_of
+                .remove(&f.index)
+                .unwrap_or_else(|| Name::Shown(format!("func[{}]", f.index - first)));
+            let address = addresses.get(&f.index).copied();
+            out.push(symbol(name, f.offset, f.size, address));
+        }
+        // Variables, then what else their segments hold.
+        for (offset, size, name) in data_symbols(m) {
+            let name = Name::Raw(name.into_bytes().into());
+            out.push(symbol(name, offset, size, None));
+        }
+        for d in m.data_segments() {
+            let name = segment_names
+                .remove(&d.index)
+                .unwrap_or_else(|| format!("data[{}]", d.index));
+            out.push(symbol(Name::Shown(name), d.offset, d.size, None));
+        }
+        out
+    }
+
+    fn is_inferred(&self) -> bool {
+        !self.m.is_object() && self.m.names(NAME_FUNCTION).is_empty()
+    }
+
+    /// Its source map's: each segment's bytes, to its next segment's.
+    fn stated(&self, source: Source, labels: &mut Labels) -> Option<Vec<(Place, Label)>> {
+        let map = self.source_map?;
+        let mut bodies: Vec<(u64, u64)> = self
+            .m
+            .functions()
+            .iter()
+            .map(|f| (f.offset, f.offset + f.size))
+            .collect();
+        bodies.sort_unstable();
+        let body_of = |at: u64| {
+            let i = bodies.partition_point(|b| b.0 <= at).checked_sub(1)?;
+            (at < bodies[i].1).then_some(bodies[i])
+        };
+        let mut out = Vec::new();
+        for (i, segment) in map.segments.iter().enumerate() {
+            let Some(o) = segment.source else { continue };
+            let next = map.segments.get(i + 1).map(|n| n.offset);
+            let end = match (next, body_of(segment.offset)) {
+                (Some(n), Some(b)) => n.min(b.1),
+                (Some(n), None) => n,
+                (None, Some(b)) => b.1,
+                (None, None) => continue,
+            };
+            let file = &map.sources[o.file as usize];
+            let label = if source == Source::Inlines {
+                labels.intern(&format!("{file}:{}", u64::from(o.line) + 1))
+            } else {
+                labels.intern(file)
+            };
+            out.push((Place::File(segment.offset, end), label));
+        }
+        Some(out)
+    }
+
+    fn dwarf(&self, _offset: u64, _moved: u64) -> Vec<DwarfInput<'_>> {
+        dwarf_input(&self.m).into_iter().collect()
+    }
+
+    /// Its variables', in linear memory.
+    fn sizes(&self) -> Option<HashMap<u64, u64>> {
+        let mut sizes = HashMap::default();
+        for v in variables(self.data()) {
+            sizes.entry(v.addr).or_insert(v.size);
+        }
+        Some(sizes)
+    }
+
+    /// A function's size and locals, before its instructions, are no part
+    /// of what DWARF gives it.
+    fn whole_functions(&self) -> Vec<(u64, u64)> {
+        let functions = self.m.functions();
+        functions
+            .iter()
+            .map(|f| (f.offset, f.offset.saturating_add(f.size)))
+            .collect()
+    }
 }
 
 /// The names a module exports its functions by, by index: what names them

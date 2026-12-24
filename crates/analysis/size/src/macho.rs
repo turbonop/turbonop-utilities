@@ -299,6 +299,7 @@ fn symbols_of<'d>(m: &MachO<'d>) -> Vec<Symbol<'d>> {
                 Name::Raw(s.name.into())
             },
             place: Place::Memory(s.n_value, end),
+            address: Some(s.n_value),
             is_function: section_at(m, s.n_value).is_some_and(is_code),
             strong: s.n_type & (nlist::N_EXT | nlist::N_PEXT) != 0
                 && s.n_desc & nlist::N_WEAK_DEF == 0,

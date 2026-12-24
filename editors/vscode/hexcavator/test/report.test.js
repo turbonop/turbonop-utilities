@@ -28,18 +28,18 @@ const kind = { name: "kind of \"it\"", base: "sections", rewrites: [{ pattern: "
 
 test("the usual sources are asked for at once, others by name, a filter of the levels alone", () => {
   const what = { file: "a.exe" };
-  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["libraries", "symbols"] }), ["size", "-table", "a.exe"]);
-  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["crates", "symbols"] }), ["size", "-table", "-d", "crates,symbols", "a.exe"]);
-  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], filter: "-x" }), ["size", "-table", "-d", "symbols", "-source-filter=-x", "a.exe"]);
-  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], stripped: true }), ["size", "-table", "-stripped", "a.exe"]);
+  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["libraries", "symbols"] }), ["size", "--table", "a.exe"]);
+  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["crates", "symbols"] }), ["size", "--table", "-d", "crates,symbols", "a.exe"]);
+  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], filter: "-x" }), ["size", "--table", "-d", "symbols", "--source-filter=-x", "a.exe"]);
+  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], stripped: true }), ["size", "--table", "--stripped", "a.exe"]);
 });
 
 test("every file, and what is given for each", () => {
   const what = reports.report({ file: "a", base: "b", more: ["c", 1, ""], moreBases: ["d"], given: { map: "a.map", "base-debug": "b.pdb", rm: "x" }, args: ["x"] });
   assert.deepStrictEqual(what, { file: "a", base: "b", more: ["c"], moreBases: ["d"], given: { map: "a.map", "base-debug": "b.pdb" } });
-  assert.deepStrictEqual(reports.reportArgs(what, { sources: ["symbols"] }, "-csv"), ["size", "-d", "symbols", "-n", "0", "-csv", "-map=a.map", "-base-debug=b.pdb", "a", "c", "--", "b", "d"]);
+  assert.deepStrictEqual(reports.reportArgs(what, { sources: ["symbols"] }, "--csv"), ["size", "-d", "symbols", "-n", "0", "--csv", "--map=a.map", "--base-debug=b.pdb", "a", "c", "--", "b", "d"]);
   // (The names are the first build's; without a base, there is nothing of it.)
-  assert.deepStrictEqual(reports.namesArgs(what), ["size", "-mangled", "-map=a.map", "a", "c"]);
+  assert.deepStrictEqual(reports.namesArgs(what), ["size", "--mangled", "--map=a.map", "a", "c"]);
   assert.deepStrictEqual(reports.report({ file: "a", moreBases: ["d"], more: "x", given: null }), { file: "a" });
 });
 
@@ -94,7 +94,7 @@ if (exe) {
       const view = { sources: [kind.name, "symbols", "sections"], custom: [kind], filter: "s" };
       for (const what of [{ file }, { file, more: [other] }, { file, base: other, moreBases: [file] }]) {
         const t = json(reports.tableArgs(what, view));
-        const r = json(reports.reportArgs(what, view, "-json"));
+        const r = json(reports.reportArgs(what, view, "--json"));
         assert.deepStrictEqual(t.columns, view.sources);
         assert.deepStrictEqual([t.file, t.vm], [r.total.file, r.total.vm], f);
         assert.deepStrictEqual(t.filtered, { file: r.filtered.file, vm: r.filtered.vm }, f);
@@ -123,10 +123,10 @@ if (exe) {
 
   test("the command line copied names the file, if that says no more than the page", () => {
     const view = { sources: ["kind", "symbols"], custom: [{ ...kind, name: "kind" }], config: "r.bloaty", asks: { sourceFilter: null, baseFilenames: [] } };
-    assert.deepStrictEqual(reports.commandArgs({ file: "a" }, view), ["size", "-d", "kind,symbols", "-n", "0", "-config=r.bloaty", "a"]);
-    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: "x", baseFilenames: [] } })[5], /^-config-text=/);
-    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: null, baseFilenames: ["b"] } })[5], /^-config-text=/);
-    assert.match(reports.commandArgs({ file: "a" }, { ...view, custom: [{ ...view.custom[0], own: true }] })[5], /^-config-text=/);
+    assert.deepStrictEqual(reports.commandArgs({ file: "a" }, view), ["size", "-d", "kind,symbols", "-n", "0", "--config=r.bloaty", "a"]);
+    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: "x", baseFilenames: [] } })[5], /^--config-text=/);
+    assert.match(reports.commandArgs({ file: "a" }, { ...view, asks: { sourceFilter: null, baseFilenames: ["b"] } })[5], /^--config-text=/);
+    assert.match(reports.commandArgs({ file: "a" }, { ...view, custom: [{ ...view.custom[0], own: true }] })[5], /^--config-text=/);
     assert.deepStrictEqual(reports.commandArgs({ file: "a" }, { ...view, sources: ["symbols"] }), ["size", "-d", "symbols", "-n", "0", "a"]);
   });
 }

@@ -63,13 +63,13 @@ function kept(settings) {
 /** The arguments that define the custom sources among `levels`. */
 function defined(levels, custom) {
   const used = (custom || []).filter((s) => levels.includes(s.name));
-  return used.length ? [`-config-text=${configText(used)}`] : [];
+  return used.length ? [`--config-text=${configText(used)}`] : [];
 }
 
 /** The options `what` and `view` give, besides the levels. */
 function options(what, view) {
   const given = Object.keys(GIVEN).filter((k) => isName((what.given || {})[k]) && (what.base || !k.startsWith("base-")));
-  return [...(view.stripped ? ["-stripped"] : []), ...(isName(view.filter) ? [`-source-filter=${view.filter}`] : []), ...given.map((k) => `-${k}=${what.given[k]}`)];
+  return [...(view.stripped ? ["--stripped"] : []), ...(isName(view.filter) ? [`--source-filter=${view.filter}`] : []), ...given.map((k) => `--${k}=${what.given[k]}`)];
 }
 
 /** The files of `what`, as a command line names them. */
@@ -84,25 +84,25 @@ function reportArgs(what, view, format) {
 
 /**
  * The table of the files' labels, which a page groups itself (hexcavator size
- * -table): of the usual sources, all at once, if those will do; else of the
+ * --table): of the usual sources, all at once, if those will do; else of the
  * levels alone (some are costly, and a filter is of the levels' labels).
  */
 function tableArgs(what, view) {
   const usual = !isName(view.filter) && view.sources.every((s) => USUAL.includes(s));
-  return ["size", "-table", ...(usual ? [] : ["-d", view.sources.join(","), ...defined(view.sources, view.custom)]), ...options(what, view), ...files(what)];
+  return ["size", "--table", ...(usual ? [] : ["-d", view.sources.join(","), ...defined(view.sources, view.custom)]), ...options(what, view), ...files(what)];
 }
 
-/** Each symbol's name and mangled one (hexcavator size -mangled). */
+/** Each symbol's name and mangled one (hexcavator size --mangled). */
 function namesArgs(what) {
   const { base, moreBases, ...rest } = what;
-  return ["size", "-mangled", ...options(rest, {}), ...files(rest)];
+  return ["size", "--mangled", ...options(rest, {}), ...files(rest)];
 }
 
-/** Where each symbol of the levels is, by the names they give it (hexcavator size -addresses): the first file's. */
+/** Where each symbol of the levels is, by the names they give it (hexcavator size --addresses): the first file's. */
 function addressesArgs(what, sources) {
   const { base, moreBases, more, ...rest } = what;
   const named = sources.filter((s) => ["symbols", "rawsymbols", "fullsymbols"].includes(s));
-  return ["size", "-addresses", ...(named.length ? ["-d", named.join(",")] : []), ...options(rest, {}), rest.file];
+  return ["size", "--addresses", ...(named.length ? ["-d", named.join(",")] : []), ...options(rest, {}), rest.file];
 }
 
 /**
@@ -117,19 +117,19 @@ function commandArgs(what, view) {
   if (!used.length || !view.config || more || used.some((s) => s.own)) {
     return reportArgs(what, view, []);
   }
-  return ["size", "-d", view.sources.join(","), "-n", "0", `-config=${view.config}`, ...options(what, view), ...files(what)];
+  return ["size", "-d", view.sources.join(","), "-n", "0", `--config=${view.config}`, ...options(what, view), ...files(what)];
 }
 
 /** The data sources there are, with a workspace's (see kept): as they are in `file`'s format. */
 function listArgs(settings, file) {
-  return ["size", "-list-sources", "-json", ...(file ? [file] : []), ...(settings.config ? [`-config=${settings.config}`] : []), ...(settings.own.length ? [`-config-text=${configText(settings.own)}`] : [])];
+  return ["size", "--list-sources", "--json", ...(file ? [file] : []), ...(settings.config ? [`--config=${settings.config}`] : []), ...(settings.own.length ? [`--config-text=${configText(settings.own)}`] : [])];
 }
 
 /** What a custom source's rules do to its base's labels: a table of each label before and after. */
 function previewArgs(what, source) {
   const view = { sources: [source.base, source.name], custom: [source] };
   const { base, moreBases, ...rest } = what;
-  return ["size", "-table", "-d", view.sources.join(","), ...defined(view.sources, view.custom), ...options(rest, view), ...files(rest)];
+  return ["size", "--table", "-d", view.sources.join(","), ...defined(view.sources, view.custom), ...options(rest, view), ...files(rest)];
 }
 
 /** `levels` without those that aren't among the sources there are (another workspace's, or a file's no longer), and each once; the usual, if none is left. */

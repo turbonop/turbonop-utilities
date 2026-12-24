@@ -148,7 +148,7 @@ function quote(arg, shell = shellOf()) {
  * tables still name what is left, but their own bytes don't count.
  */
 function withStripped(args, stripped) {
-  return stripped && args[0] === "size" && !args.includes("-stripped") ? ["size", "-stripped", ...args.slice(1)] : args;
+  return stripped && args[0] === "size" && !args.includes("--stripped") ? ["size", "--stripped", ...args.slice(1)] : args;
 }
 
 /** The command line that runs hexcavator `exe` with `args`, typed in `shell` (see shellOf). */
@@ -243,7 +243,7 @@ function toolsOf(info) {
 }
 
 /**
- * What hexcavator says a file supports (`hexcavator info -json`): its format, kind,
+ * What hexcavator says a file supports (`hexcavator info --json`): its format, kind,
  * debug information, and `tools` (see toolsOf). Without it (hexcavator couldn't say), what
  * every file has, whatever its name or format: its size report, a
  * comparison, and what it is.
@@ -285,7 +285,7 @@ function toolsFor(entry, caps, baseCaps) {
             t("sectionsDiff", "Sections Compared", "list-flat", "bloaty's diff by section", { run: "text", args: ["size", "-d", "sections", "-n", "0", file, "--", base] }),
             t("functionsDiff", "Functions Compared", "symbol-method", "the same, changed, renamed (same code, another name), added, and removed functions", {
               run: "text",
-              args: ["diff", "-functions", "-n", "0", base, file],
+              args: ["diff", "--functions", "-n", "0", base, file],
             }),
             t("findingsDiff", "Findings Compared", "lightbulb", "what each build's findings gained and lost", { run: "text", args: ["findings", "-n", "0", file, "--", base] }),
             t("typesDiff", "Type Layouts Compared", "symbol-structure", "the types whose layout changed, and those added or removed", {
@@ -327,9 +327,9 @@ function toolsFor(entry, caps, baseCaps) {
           }),
           t("refs", "References…", "references", "what refers to a symbol and what it refers to, to explore", { run: "tree", ask: "symbol" }),
           t("xref", "Reference Summary", "type-hierarchy", "what refers to what: roots, edges, what nothing reaches", { run: "text", args: ["refs", file] }),
-          t("unreachable", "Unreachable Code and Data", "circle-slash", "what no root reaches, largest first", { run: "text", args: ["refs", "-unreachable", "-n", "0", file] }),
-          t("vtables", "Unreferenced Vtables", "symbol-interface", "vtables no constructor or destructor stores, and what does", { run: "text", args: ["refs", "-vtables", "-n", "0", file] }),
-          t("identical", "Identical Functions", "files", "functions the linker could have folded, by saving", { run: "text", args: ["refs", "-identical", "-n", "0", file] }),
+          t("unreachable", "Unreachable Code and Data", "circle-slash", "what no root reaches, largest first", { run: "text", args: ["refs", "--unreachable", "-n", "0", file] }),
+          t("vtables", "Unreferenced Vtables", "symbol-interface", "vtables no constructor or destructor stores, and what does", { run: "text", args: ["refs", "--vtables", "-n", "0", file] }),
+          t("identical", "Identical Functions", "files", "functions the linker could have folded, by saving", { run: "text", args: ["refs", "--identical", "-n", "0", file] }),
         ],
         has
       ),
@@ -354,16 +354,16 @@ function toolsFor(entry, caps, baseCaps) {
         [
           t("query", "Query Symbols…", "filter", "filter, group, and sort the symbols (name~'^std::' group by compiland)", { run: "text", ask: "query" }),
           t("types", "Type Layouts", "symbol-structure", "classes and structures by the bytes their padding wastes", { run: "text", args: ["types", "-n", "0", file] }),
-          t("templates", "Function Templates", "symbol-parameter", "the templates with several instances: what folding the identical ones would save, and each instance", { run: "text", args: ["types", "-templates", "-n", "0", file] }),
+          t("templates", "Function Templates", "symbol-parameter", "the templates with several instances: what folding the identical ones would save, and each instance", { run: "text", args: ["types", "--templates", "-n", "0", file] }),
           t("layout", "A Type's Layout…", "symbol-field", "each base, vfptr, member, and hole of one type", { run: "text", ask: "type" }),
           t("inlines", "Inlined Functions", "fold", "functions by the bytes their inlined copies take", { run: "text", args: ["inlines", "-n", "0", file] }),
           t("sourcefiles", "Code by Source File", "file-code", "code bytes by the source file (and line) they came from", { run: "text", args: ["sourcefiles", "-n", "0", file] }),
           t("annotations", "Annotations", "tag", "strings the code attached to addresses (__annotation)", { run: "text", args: ["annotations", file] }),
           t("disassemble", "Disassemble…", "code", "a function's code, by blocks", { run: "disassemble", ask: "function" }),
           t("checksec", "Hardening", "shield", "the exploit mitigations it was built with, and the inputs built without them", { run: "text", args: ["security", file] }),
-          t("audit", "Build Options Audit", "checklist", "the compilers and options its parts were built with, and the parts that differ", { run: "text", args: ["security", "-audit", file] }),
-          t("dump", "Headers", "list-tree", "the file's headers, as dumpbin, readelf, or otool show them", { run: "text", args: ["dump", "-headers", file] }),
-          t("dwarf", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "-summary", file] }),
+          t("audit", "Build Options Audit", "checklist", "the compilers and options its parts were built with, and the parts that differ", { run: "text", args: ["security", "--audit", file] }),
+          t("dump", "Headers", "list-tree", "the file's headers, as dumpbin, readelf, or otool show them", { run: "text", args: ["dump", "--headers", file] }),
+          t("dwarf", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "--summary", file] }),
           t("info", "File Format", "info", "what kind of file it is", { run: "text", args: ["info", file] }),
         ],
         has
@@ -379,7 +379,7 @@ function toolsFor(entry, caps, baseCaps) {
  * and the pages of
  * its contents (Symbols, Types), then Compare; and the rest, under
  * Miscellaneous Queries.
- * `caps` is what hexcavator says the file supports (`hexcavator info -json`): its
+ * `caps` is what hexcavator says the file supports (`hexcavator info --json`): its
  * tools, and where its debug information is.
  */
 function sidebarFor(entry, caps) {
@@ -409,9 +409,9 @@ function sidebarFor(entry, caps) {
   }
   const debug = caps.debug || null;
   if (debug && debug.kind === "pdb" && debug.path) {
-    items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its PDB: ${debug.path}`, { run: "text", args: ["dump", "pdb", "-summary", debug.path] }));
+    items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its PDB: ${debug.path}`, { run: "text", args: ["dump", "pdb", "--summary", debug.path] }));
   } else if (can(caps, "dwarf")) {
-    items.push(t("debuginfo", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "-summary", file] }));
+    items.push(t("debuginfo", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "--summary", file] }));
   }
   if (can(caps, "init")) {
     items.push(t("initialization", "Initialization", "rocket", "what runs before main (or when it's loaded), in order, and what each function calls", { run: "init" }));
@@ -448,7 +448,7 @@ function sidebarFor(entry, caps) {
   return { items, misc };
 }
 
-/** Tools whose output (with -json) shows as tables. */
+/** Tools whose output (with --json) shows as tables. */
 const TABLE_TOOLS = ["xref", "unreachable", "vtables", "identical", "query", "types", "templates", "layout", "inlines", "sourcefiles", "annotations", "functionsDiff", "findingsDiff", "typesDiff", "generics", "panics", "futures"];
 
 /** Whether a tool's output shows as tables (else as text). */
@@ -479,23 +479,23 @@ const LARGEST_FIRST = ["file", "vm", "line", "count"];
 function pageArgs(args, { from, n, filter, sort, desc }) {
   const options = ["-n", String(n || 0)];
   if (from) {
-    options.push("-from", String(from));
+    options.push("--from", String(from));
   }
   if (typeof filter === "string" && filter) {
-    options.push("-filter", filter);
+    options.push("--filter", filter);
   }
   if (typeof sort === "string" && sort) {
-    options.push("-sort", sort);
+    options.push("--sort", sort);
     if (!!desc !== LARGEST_FIRST.includes(sort)) {
-      options.push("-reverse");
+      options.push("--reverse");
     }
   }
   return [args[0], ...options, ...args.slice(3)];
 }
 
-/** A command's arguments with -json. */
+/** A command's arguments with --json. */
 function jsonArgs(args) {
-  return args.includes("-json") ? args.slice() : withOptions(args, "-json");
+  return args.includes("--json") ? args.slice() : withOptions(args, "--json");
 }
 
 /**
@@ -506,13 +506,13 @@ function shapeOf(args) {
   const compared = args.lastIndexOf("--") === args.length - 2;
   switch (args[0]) {
     case "types":
-      return compared ? (args.includes("-layout") ? "layoutDiff" : "typesDiff") : args.includes("-templates") ? "templates" : undefined;
+      return compared ? (args.includes("--layout") ? "layoutDiff" : "typesDiff") : args.includes("--templates") ? "templates" : undefined;
     case "findings":
       return compared ? "findingsDiff" : undefined;
     case "about":
       return compared ? "aboutDiff" : "about";
     case "inlines":
-      return args.includes("-of") ? "copies" : "inlines";
+      return args.includes("--of") ? "copies" : "inlines";
     case "part":
       return compared ? "partDiff" : "part";
     case "recommend":
@@ -543,19 +543,19 @@ function asked(file, link, base) {
     return { title: `Before and After: ${link.about}`, args: ["about", file, link.about, "--", base], base };
   }
   if (is(base) && is(link.layoutOf)) {
-    return { title: `Layout Before and After: ${link.layoutOf}`, args: ["types", "-layout", link.layoutOf, file, "--", base], base };
+    return { title: `Layout Before and After: ${link.layoutOf}`, args: ["types", "--layout", link.layoutOf, file, "--", base], base };
   }
   if (is(link.about)) {
     return { title: `About ${link.about}`, args: ["about", "-n", "0", file, link.about] };
   }
   if (is(link.inlinee)) {
     // (Its name as it is: the option takes a pattern too, if none is.)
-    return { title: `Inlined: ${link.inlinee}`, args: ["inlines", "-n", "0", "-of", link.inlinee, file] };
+    return { title: `Inlined: ${link.inlinee}`, args: ["inlines", "-n", "0", "--of", link.inlinee, file] };
   }
   if (is(link.part) && Object.prototype.hasOwnProperty.call(PARTS, link.kind)) {
-    const share = is(link.within) ? ["-in", link.within, ...(PLACES.includes(link.withinKind) ? ["-in-kind", link.withinKind] : [])] : [];
+    const share = is(link.within) ? ["--in", link.within, ...(PLACES.includes(link.withinKind) ? ["--in-kind", link.withinKind] : [])] : [];
     const title = `${PARTS[link.kind]}: ${baseName(link.part)}${share.length ? ` in ${link.within}` : ""}`;
-    const args = ["part", "-n", "0", "-kind", link.kind, ...share, file, link.part];
+    const args = ["part", "-n", "0", "--kind", link.kind, ...share, file, link.part];
     return is(base) ? { title: `Before and After: ${title}`, args: [...args, "--", base], base } : { title, args };
   }
   if (is(link.why)) {
@@ -565,13 +565,13 @@ function asked(file, link, base) {
     return { title: `References: ${link.refs}`, args: ["refs", file, link.refs] };
   }
   if (is(link.typeRefs)) {
-    return { title: `References: ${link.typeRefs} (${baseName(file)})`, args: ["types", "-refs", link.typeRefs, file] };
+    return { title: `References: ${link.typeRefs} (${baseName(file)})`, args: ["types", "--refs", link.typeRefs, file] };
   }
   if (is(link.copiesOf)) {
     return { title: `Copies of ${link.copiesOf}`, args: ["symbols", "-n", "0", file, `${nameIs(link.copiesOf)} select name, kind, file, vm, rva, compiland, library`] };
   }
   if (is(link.template)) {
-    return { title: `Function Templates (${baseName(file)})`, args: ["types", "-templates", "-n", "0", file], filter: link.template };
+    return { title: `Function Templates (${baseName(file)})`, args: ["types", "--templates", "-n", "0", file], filter: link.template };
   }
   if (link.changes) {
     return { title: `Build Changes (${baseName(file)})`, args: ["recommend", "-n", "0", file] };
@@ -700,7 +700,7 @@ function argsWith(tool, entry, answer) {
     case "query":
       return ["symbols", "-n", "0", entry.file, answer];
     case "layout":
-      return ["types", "-layout", answer, entry.file];
+      return ["types", "--layout", answer, entry.file];
     default:
       return tool.args;
   }
@@ -723,7 +723,7 @@ function symbolsArgs(file, functionsOnly, typed, n) {
     const re = typedPattern(typed);
     filter += ` and (name~'${re}' or source~'${re}' or compiland~'${re}')`;
   }
-  return ["symbols", "-json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
+  return ["symbols", "--json", file, `${filter} sort by file desc select name, kind, file, source, line, compiland limit ${n}`];
 }
 
 /**
@@ -759,12 +759,12 @@ function atPicks(at) {
 
 /** The arguments for types to pick from: as symbolsArgs, by name. */
 function typesArgs(file, typed, n) {
-  return ["types", "-json", "-n", String(n), "-sort", "size", ...(typed && typed.trim() ? ["-regex", "-filter", typedPattern(typed)] : []), file];
+  return ["types", "--json", "-n", String(n), "--sort", "size", ...(typed && typed.trim() ? ["--regex", "--filter", typedPattern(typed)] : []), file];
 }
 
 /** The arguments for all the functions from source files named as `source` is (functionsByLine's rows). */
 function sourceFunctionsArgs(file, source) {
-  return ["symbols", "-json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line limit 0`];
+  return ["symbols", "--json", file, `kind=function and source~'(?i)(^|[\\\\/])${asPattern(baseName(source))}$' select name, file, source, line limit 0`];
 }
 
 /**
@@ -807,7 +807,7 @@ function compareArgs(file, name, typed, n, family) {
   if (family) {
     filter += ` and name~'^${family.split("<>").map(asPattern).join("<.*>")}'`;
   }
-  return ["symbols", "-json", file, `${filter} sort by file desc select name, file limit ${family ? 0 : n}`];
+  return ["symbols", "--json", file, `${filter} sort by file desc select name, file limit ${family ? 0 : n}`];
 }
 
 /**
@@ -1021,7 +1021,7 @@ function serveLaunch(get) {
 
 /**
  * A command's JSON output, parsed: hexcavator serve gives it as a value when
- * asked (`"json": true`, as runHexc asks for `-json` commands), else as
+ * asked (`"json": true`, as runHexc asks for `--json` commands), else as
  * the text it printed.
  */
 function parsed(out) {

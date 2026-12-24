@@ -1,4 +1,4 @@
-// The Dependencies page: what a binary loads (hexcavator deps -json). First
+// The Dependencies page: what a binary loads (hexcavator deps --json). First
 // whether it loads, and what's wrong (each problem opens to its library).
 // Then three views: the tree (each library it names, where its platform's
 // loader would find it, and what that loads: each library's own once, later

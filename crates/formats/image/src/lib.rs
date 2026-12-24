@@ -350,7 +350,8 @@ impl<'data> AnyImage<'data> {
             Some(&[lo, hi]) if turbonop_coff::Machine(u16::from_le_bytes([lo, hi])).is_known() => {
                 ObjectFile::parse(data).map(|o| AnyImage::CoffObject(CoffObject::new(o)))
             }
-            _ => Err(Error::new(ErrorKind::BadMagic, 0, not_an_image(data))),
+            Some(_) => Err(Error::new(ErrorKind::BadMagic, 0, not_an_image(data))),
+            None => Err(Error::new(ErrorKind::Truncated, 0, "file format")),
         }
     }
 

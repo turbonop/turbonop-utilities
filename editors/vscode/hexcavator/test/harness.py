@@ -503,7 +503,7 @@ def main():
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:
         assert f"<h2>{heading}</h2>" in dom, heading
     # The build changes (hexcavator recommend), first, each with its saving.
-    recs = hexcavator(exe, "recommend", "-json", image)
+    recs = hexcavator(exe, "recommend", "-json", "-n", "0", image)
     # (Its duplicated variables are Duplicate data's: not listed twice, nor
     # counted twice.)
     dup = {"kind": "duplicates", "advice": "define 3 variables once", "saving": 1000000, "examples": []}
@@ -1765,7 +1765,7 @@ def shape_checks(exe, shot):
         assert link in posted_by(dom), f"{link}: {posted_by(dom)}"
     # The findings: each class, function, template, and variable a link.
     image = old
-    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", image)}
+    message = {"kind": "findings", "file": image, "findings": hexcavator(exe, "findings", "-com", "-json", "-n", "0", image), "recommendations": hexcavator(exe, "recommend", "-json", "-n", "0", image)}
     dom = render(message, "setTimeout(function () { document.querySelectorAll('details').forEach(function (d) { d.open = true; }); document.querySelectorAll('td a').forEach(function (a) { a.click(); }); }, 200);", vscode=True, shot=shot("findings-links"))
     sent = posted_by(dom)
     for link in [

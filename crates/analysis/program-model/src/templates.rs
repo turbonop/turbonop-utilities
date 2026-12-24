@@ -50,7 +50,7 @@ pub fn template_family(name: &str) -> Option<String> {
 }
 
 /// The name of a .NET method's native code with its type arguments emptied
-/// (`Ns.List`1<int32>::Add(!0)` becomes `Ns.List`1<>::Add(!0)`), if it has
+/// (``Ns.List`1<int32>::Add(!0)`` becomes ``Ns.List`1<>::Add(!0)``), if it has
 /// any: its parameters stay, which its overloads differ by. (The names a
 /// compiler gives have none, `<>c::<Main>b__0_0`; nor does an interface's
 /// in a method's, `IEnumerable<int32>.GetEnumerator`.)

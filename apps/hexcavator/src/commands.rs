@@ -144,6 +144,17 @@ impl Command {
                 o.typed()
             )));
         }
+        // (No request can allow this: names in it may come from a file, and
+        // a page's reader hasn't been asked.)
+        let runs = |o: &&OptionSpec| o.runs && args.has(o.names[0]);
+        if caller != Caller::CommandLine
+            && let Some(o) = self.options().iter().find(runs)
+        {
+            return Err(Failure::Failed(format!(
+                "{} runs the program, which only the command line can ask for",
+                o.typed()
+            )));
+        }
         let Some(path) = args.path("xlsx") else {
             return run(&args, session);
         };
@@ -173,7 +184,7 @@ impl Command {
     }
 
     /// What it takes, by name, as JSON Schema's properties; and which of
-    /// them it needs. (Not what would write a file.)
+    /// them it needs. (Not what would write a file, or run the program.)
     pub(crate) fn schema(&self) -> (Map<String, Value>, Vec<&'static str>) {
         let mut properties = Map::new();
         for o in self.operands {
@@ -187,7 +198,7 @@ impl Command {
             let options = "its options, each as it is typed (above)";
             properties.insert("options".into(), options::strings(options));
         }
-        for o in self.options.iter().filter(|o| !o.writes) {
+        for o in self.options.iter().filter(|o| o.is_offered()) {
             properties.insert(o.names[0].into(), o.schema());
         }
         let required = self.operands.iter().filter(|o| o.required);

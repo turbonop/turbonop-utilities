@@ -20,9 +20,10 @@ use turbonop_image::Format;
 
 use super::Response;
 use super::form::{
-    CallForm, Detail, FIRST_VERSION, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm,
-    ReasonForm, RunTimeForm,
+    AskedByForm, CallForm, Detail, FactsForm, GRAPH_VERSION, GraphForm, ImportForm, ModuleForm,
+    ReasonForm, RunForm, RunTimeForm,
 };
+use super::run::{self, By, Failed, Failure, How, Library, Run};
 
 /// The largest file read.
 const MAX_FILE: u64 = 1 << 28;
@@ -76,11 +77,11 @@ pub(super) fn parse(data: &[u8]) -> Result<Response, String> {
     let not_one = |e: serde_json::Error| format!("not a saved dependency graph: {e}");
     let Versioned { graph_version } = serde_json::from_slice(data).map_err(not_one)?;
     match graph_version {
-        Some(FIRST_VERSION..=GRAPH_VERSION) => {}
+        Some(GRAPH_VERSION) => {}
         Some(other) => {
             return Err(format!(
-                "a saved dependency graph of version {other}: this reads versions \
-                 {FIRST_VERSION} to {GRAPH_VERSION}"
+                "a saved dependency graph of version {other}: this reads version \
+                 {GRAPH_VERSION}"
             ));
         }
         None => {
@@ -106,19 +107,6 @@ fn paths(texts: Vec<String>) -> Vec<PathBuf> {
 /// `text`, as `named` reads it; `what` it is, where it isn't one.
 fn word<T>(text: &str, what: &str, named: impl Fn(&str) -> Option<T>) -> Result<T, String> {
     named(text).ok_or_else(|| format!("'{text}' is no {what}"))
-}
-
-/// A word of a few: as it is now (`api-set`), whichever version wrote it
-/// (`apiSet`).
-fn hyphened(word: &str) -> String {
-    let mut out = String::with_capacity(word.len() + 4);
-    for c in word.chars() {
-        if c.is_ascii_uppercase() {
-            out.push('-');
-        }
-        out.push(c.to_ascii_lowercase());
-    }
-    out
 }
 
 fn graph(form: GraphForm<'_>) -> Result<Response, String> {
@@ -200,6 +188,7 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
             })
             .collect::<Result<_, String>>()?,
     };
+    let run = form.run.map(|r| ran(r, &index)).transpose()?;
     let graph = Graph {
         modules,
         problems: form
@@ -261,6 +250,69 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
         graph,
         program_given: form.program_given,
         saved: true,
+        run,
+    })
+}
+
+/// What the program loaded when it was run.
+fn ran(r: RunForm<'_>, index: &impl Fn(usize) -> Result<usize, String>) -> Result<Run, String> {
+    let by = |by: AskedByForm<'_>| {
+        Ok::<_, String>(By {
+            name: by.name.into_owned(),
+            module: by.module.map(index).transpose()?,
+            rva: by.rva.map(|a| a.0),
+            function: owned(by.function),
+            certain: word(&by.certainty, "way to know who asked", |w| match w {
+                "certain" => Some(true),
+                "likely" => Some(false),
+                _ => None,
+            })?,
+        })
+    };
+    Ok(Run {
+        arguments: r.arguments.into_iter().map(Cow::into_owned).collect(),
+        time_limit: r.time_limit,
+        ended: word(&r.ended, "way that a program ends", |w| {
+            run::ended_named(w, r.exit_code)
+        })?,
+        libraries: r
+            .loaded
+            .into_iter()
+            .map(|l| {
+                Ok(Library {
+                    name: l.name.into_owned(),
+                    path: l.path.into(),
+                    module: l.module.map(index).transpose()?,
+                    elsewhere: l.elsewhere,
+                    system: l.is_system,
+                    how: word(&l.loaded_how, "way to be loaded", How::named)?,
+                    by: l.asked_by.map(by).transpose()?,
+                    during: owned(l.loaded_during),
+                    unloaded: l.unloaded,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        failures: r
+            .failures
+            .into_iter()
+            .map(|f| {
+                Ok(Failure {
+                    what: word(&f.kind, "thing that fails", Failed::named)?,
+                    name: f.name.into_owned(),
+                    library: owned(f.library),
+                    module: f.module.map(index).transpose()?,
+                    by: f.asked_by.map(by).transpose()?,
+                    why: owned(f.why),
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        not_seen: r
+            .not_seen
+            .into_iter()
+            .map(index)
+            .collect::<Result<_, _>>()?,
+        more: !r.complete,
+        notes: r.notes.into_iter().map(Cow::into_owned).collect(),
     })
 }
 
@@ -284,7 +336,7 @@ fn module(
             .map(PathBuf::from)
             .ok_or_else(|| format!("module {} is {}, but has no path", m.id, m.status))
     };
-    let status = match hyphened(&m.status).as_str() {
+    let status = match &*m.status {
         "found" => Status::Found {
             path: place()?,
             how: word(m.how.as_deref().unwrap_or(""), "way to find a file", |t| {
@@ -292,8 +344,7 @@ fn module(
             })?,
         },
         "missing" => Status::Missing { tried },
-        // (As the first version has it.)
-        "wrong-architecture" | "wrong-arch" => Status::WrongArch {
+        "wrong-architecture" => Status::WrongArch {
             path: place()?,
             arch: arch.unwrap_or_default(),
         },
@@ -333,9 +384,7 @@ fn module(
             .format
             .map(|f| {
                 word(&f, "format", |name| {
-                    // (The first version has `PE`, not `pe`.)
-                    let is = |f: &Format| crate::format_word(*f) == name || f.name() == name;
-                    formats.into_iter().find(is)
+                    formats.into_iter().find(|f| crate::format_word(*f) == name)
                 })
             })
             .transpose()?,
@@ -382,7 +431,7 @@ fn run_time(r: RunTimeForm<'_>, deps: usize) -> Result<RunTime, String> {
 
 fn call(c: CallForm<'_>, deps: usize) -> Result<Call, String> {
     Ok(Call {
-        does: word(&c.does, "thing a call does", |t| Does::named(&hyphened(t)))?,
+        does: word(&c.does, "thing a call does", Does::named)?,
         routine: owned(c.routine),
         address: c.address.0,
         function: owned(c.function),
@@ -416,7 +465,7 @@ fn imports(list: Vec<ImportForm<'_>>) -> Result<Vec<Import>, String> {
             let to = owned(i.forwarded_to);
             let to = || to.clone().unwrap_or_default();
             Ok(Import {
-                status: match hyphened(&i.status).as_str() {
+                status: match &*i.status {
                     "unchecked" => ImportStatus::Unchecked,
                     "found" => ImportStatus::Found,
                     "forwarded" => ImportStatus::Forwarded(to()),

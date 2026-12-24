@@ -247,6 +247,12 @@ impl From<turbonop_program::Error> for Failure {
     }
 }
 
+impl From<turbonop_binary_diff::Error> for Failure {
+    fn from(e: turbonop_binary_diff::Error) -> Self {
+        Failure::Failed(e.to_string())
+    }
+}
+
 /// How a command ends.
 pub(crate) type Outcome = Result<ExitCode, Failure>;
 

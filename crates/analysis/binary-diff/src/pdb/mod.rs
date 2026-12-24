@@ -84,8 +84,12 @@ struct Side<'d> {
 }
 
 impl<'d> Side<'d> {
-    fn open(data: &'d [u8], path: &std::path::Path, equivalent: bool) -> Result<Side<'d>, String> {
-        let pdb = Pdb::parse(data).map_err(|e| format!("{}: {e}", path.display()))?;
+    fn open(
+        data: &'d [u8],
+        path: &std::path::Path,
+        equivalent: bool,
+    ) -> Result<Side<'d>, turbonop_program::Error> {
+        let pdb = Pdb::parse(data).map_err(turbonop_program::Error::format(path))?;
         let names = pdb.names().ok();
         let modules = module_keys(&pdb, equivalent);
         let types = pdb.types().ok().map(|t| {
@@ -342,7 +346,7 @@ fn module_keys(pdb: &Pdb<'_>, equivalent: bool) -> Vec<String> {
 }
 
 /// Compares the PDBs `a` and `b`.
-pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, String> {
+pub(crate) fn compare(a: &[u8], b: &[u8], o: &Options) -> Result<Report, crate::Error> {
     let (sa, sb) = turbonop_par::join(
         || Side::open(a, &o.a, o.equivalent),
         || Side::open(b, &o.b, o.equivalent),

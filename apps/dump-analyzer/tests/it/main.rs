@@ -191,8 +191,14 @@ fn errors() {
 
 #[test]
 fn mcp_tools() {
-    use dump_analyzer::mcp::handle;
     use serde_json::json;
+    // The answer to one message, if it has one.
+    let handle = |message: &serde_json::Value, hints: &Hints| -> Option<serde_json::Value> {
+        let output = turbonop_serve::Output::new(Vec::new());
+        dump_analyzer::mcp::serve(message.to_string().as_bytes(), &output, hints).unwrap();
+        let answer = output.into_inner();
+        (!answer.is_empty()).then(|| serde_json::from_slice(&answer).unwrap())
+    };
     let init = handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}), &hints()).unwrap();
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
     assert!(
@@ -228,4 +234,44 @@ fn mcp_tools() {
     assert_eq!(bad["error"]["code"], -32602);
     let missing = handle(&json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "stack", "arguments": {"dump": "no-such.dmp"}}}), &hints()).unwrap();
     assert_eq!(missing["result"]["isError"], true);
+}
+
+/// `serve`, as an editor runs it: requests answered by their ids, whatever
+/// is among them.
+#[test]
+fn serves_an_editor() {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let dump = testdata("minidump/crash-x64.dmp");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dump-analyzer"))
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = Vec::new();
+    for args in [
+        vec!["stack", &dump],
+        vec!["threads", &dump],
+        vec!["stack", "no-such.dmp"],
+        vec!["mcp"],
+    ] {
+        let id = input.iter().filter(|&&b| b == b'\n').count();
+        writeln!(input, "{}", serde_json::json!({ "id": id, "args": args })).unwrap();
+    }
+    input.extend_from_slice(b"\xFF\n{\"cancel\": 9}\n");
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let mut answers: Vec<serde_json::Value> = out
+        .stdout
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).unwrap())
+        .collect();
+    answers.sort_by_key(|a| a["id"].as_u64().unwrap_or(u64::MAX));
+    assert_eq!(answers.len(), 5);
+    assert_eq!(answers[0]["json"]["frames"][0]["function"], "leaf");
+    assert!(answers[1]["json"].is_array());
+    assert!(answers[2..].iter().all(|a| a["error"].is_string()));
 }

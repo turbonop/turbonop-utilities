@@ -84,13 +84,13 @@ pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
     for path in paths {
         let result = match Mmap::open(path) {
             Ok(map) => turbonop_dump::ltcg::dump(&mut out, &o, path, &map),
-            Err(e) => Ok(Err(e.to_string())),
+            Err(e) => Ok(Err(turbonop_program::Error::io(path.as_ref())(e).into())),
         };
         match result {
             Ok(Ok(())) => {}
-            Ok(Err(message)) => {
+            Ok(Err(e)) => {
                 let _ = out.flush();
-                ereport!("hexcavator: {path}: {message}");
+                ereport!("hexcavator: {e}");
                 ok = false;
             }
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(ExitCode::SUCCESS),

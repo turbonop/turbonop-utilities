@@ -31,6 +31,7 @@ turbonop-etw.workspace = true
 turbonop-trace.workspace = true
 turbonop-trace-analysis.workspace = true
 turbonop-trace-synth.workspace = true
+turbonop-serve.workspace = true
 turbonop-symbolize.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true

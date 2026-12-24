@@ -177,8 +177,11 @@ pub(crate) fn read_map(text: &str) -> Vec<(u64, String)> {
 
 /// Names from the linker map at `path`. `sections` is the image's (address,
 /// size) of each section, for sizes, which a map doesn't give.
-pub(crate) fn of_map(path: &Path, sections: &[(u64, u64)]) -> Result<Names, String> {
-    let text = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+pub(crate) fn of_map(
+    path: &Path,
+    sections: &[(u64, u64)],
+) -> Result<Names, turbonop_program::Error> {
+    let text = std::fs::read(path).map_err(turbonop_program::Error::io(path))?;
     let list = read_map(&String::from_utf8_lossy(&text));
     let raw = list.into_iter().map(|(r, n)| (r, 0, n)).collect();
     Ok(finish(raw, "the map", Vec::new(), sections))
@@ -192,7 +195,7 @@ pub(crate) fn of_program(
     program: &Program<'_>,
     missing: bool,
     sections: &[(u64, u64)],
-) -> Result<Names, String> {
+) -> Result<Names, turbonop_program::Error> {
     let image = &program.image;
     let own = || {
         let all = image.symbols();
@@ -213,7 +216,7 @@ pub(crate) fn of_program(
     };
     let pe = image.pe().is_some();
     let base = image.image_base();
-    let symbols = program.symbols().map_err(|e| e.to_string())?;
+    let symbols = program.symbols()?;
     let raw = symbols
         .iter()
         // (A function named by its address isn't named.)

@@ -45,14 +45,18 @@ impl Build {
 /// (a PDB's modules: S_COMPILE3, and the command line S_BUILDINFO names;
 /// DWARF's units, a dSYM's or a debug map's objects', split units'
 /// too), and a PDB's record of the link (`S_ENVBLOCK`).
+///
+/// # Errors
+///
+/// If the image or its debug information can't be read, or there is none.
 pub fn read(
     path: &Path,
     debug: Option<&Path>,
     slice: turbonop_macho::SliceChoice,
-) -> Result<(Vec<Build>, Environment), String> {
-    let opened =
-        turbonop_program::Opened::open_with(path, debug, slice).map_err(|e| e.to_string())?;
-    let info = opened.debug_info().map_err(|e| e.to_string())?;
+) -> Result<(Vec<Build>, Environment), turbonop_program::Error> {
+    let opened = turbonop_program::Opened::open_with(path, debug, slice)?;
+    let info = opened.debug_info()?;
+    let unread = turbonop_program::Error::format(opened.debug_path());
     if let Some(p) = info.pdb() {
         let linker = info
             .linker_info()
@@ -60,14 +64,14 @@ pub fn read(
             .flatten()
             .map(|i| i.environment)
             .unwrap_or_default();
-        return Ok((pdb_builds(p)?, linker));
+        return Ok((pdb_builds(p).map_err(unread)?, linker));
     }
-    Ok((dwarf_builds(&info)?, Vec::new()))
+    Ok((dwarf_builds(&info).map_err(unread)?, Vec::new()))
 }
 
-fn pdb_builds(pdb: &turbonop_pdb::Pdb<'_>) -> Result<Vec<Build>, String> {
+fn pdb_builds(pdb: &turbonop_pdb::Pdb<'_>) -> turbonop_core::Result<Vec<Build>> {
     use turbonop_codeview::symbols::Symbol;
-    let dbi = pdb.dbi().map_err(|e| e.to_string())?;
+    let dbi = pdb.dbi()?;
     let ids = pdb.ids().ok();
     let mut out = Vec::new();
     for m in dbi.modules() {
@@ -223,9 +227,9 @@ fn msvc_switches(cmd: &str) -> Vec<(String, String)> {
 /// (GCC's `-grecord-gcc-switches` and clang's `-grecord-command-line`, in
 /// `DW_AT_producer`; Apple's `DW_AT_APPLE_flags`; clang's
 /// `-frecord-command-line`; see [`turbonop_debuginfo::options`]).
-fn dwarf_builds(debug: &turbonop_debuginfo::DebugInfo<'_>) -> Result<Vec<Build>, String> {
-    let units = debug.compilands().map_err(|e| e.to_string())?;
-    let options = debug.compile_options().map_err(|e| e.to_string())?;
+fn dwarf_builds(debug: &turbonop_debuginfo::DebugInfo<'_>) -> turbonop_core::Result<Vec<Build>> {
+    let units = debug.compilands()?;
+    let options = debug.compile_options()?;
     let mut out = Vec::new();
     for (c, o) in units.into_iter().zip(options) {
         let command: Vec<&str> = std::iter::once(o.compiler.as_str())

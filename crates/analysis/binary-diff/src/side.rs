@@ -113,8 +113,8 @@ impl<'p, 'd> Side<'p, 'd> {
         image: &'p AnyImage<'d>,
         program: Option<&'p Program<'d>>,
         equivalent: bool,
-        names: impl FnOnce(&[(u64, u64)]) -> Result<Names, String>,
-    ) -> Result<Side<'p, 'd>, String> {
+        names: impl FnOnce(&[(u64, u64)]) -> Result<Names, turbonop_program::Error>,
+    ) -> Result<Side<'p, 'd>, turbonop_program::Error> {
         let sections = sections(image);
         let all = names(&spans(&sections))?;
         let pointer = u64::from(image.arch().pointer_size().unwrap_or(8));

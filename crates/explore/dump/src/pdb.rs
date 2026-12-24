@@ -9,6 +9,8 @@ use turbonop_codeview::symbols::{Symbol, kind};
 use turbonop_codeview::types::{Field, TypeFormatter, leaf};
 use turbonop_pdb::{Pdb, info::format_guid};
 
+use crate::Error;
+
 /// What to show.
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -103,14 +105,14 @@ pub fn dump(
     debug: Option<&Path>,
     options: &Options,
     slice: turbonop_macho::SliceChoice,
-) -> io::Result<Result<(), String>> {
+) -> io::Result<Result<(), Error>> {
     let map = match pdb_of(path, debug, slice) {
         Ok(m) => m,
         Err(e) => return Ok(Err(e)),
     };
     let pdb = match Pdb::parse(&map) {
         Ok(p) => p,
-        Err(e) => return Ok(Err(format!("{}: {e}", path.display()))),
+        Err(e) => return Ok(Err(Error::damaged(&path.display().to_string())(e))),
     };
     if options.dia {
         return dia_format(out, &pdb).map(Ok);
@@ -124,7 +126,10 @@ pub fn dump(
                 .iter()
                 .position(|(va, size, _)| rva >= *va && rva - va < (*size).max(1));
             let Some(i) = at else {
-                return Ok(Err(format!("{rva:#x} is in none of the image's sections")));
+                return Ok(Err(Error::NoSection {
+                    file: path.display().to_string(),
+                    address: rva,
+                }));
             };
             options.addr.push((
                 u16::try_from(i + 1).unwrap_or(u16::MAX),
@@ -678,21 +683,23 @@ fn pdb_of(
     path: &Path,
     debug: Option<&Path>,
     slice: turbonop_macho::SliceChoice,
-) -> Result<turbonop_mmap::Mmap, String> {
+) -> Result<turbonop_mmap::Mmap, Error> {
     let show = |p: &Path| p.display().to_string();
-    let map = turbonop_mmap::Mmap::open(path).map_err(|e| format!("{}: {e}", show(path)))?;
+    let map = turbonop_mmap::Mmap::open(path).map_err(turbonop_program::Error::io(path))?;
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);
     }
-    let image = turbonop_image::AnyImage::parse_with(&map, slice)
-        .map_err(|e| format!("{}: not a PDB, nor an image: {e}", show(path)))?;
+    let image =
+        turbonop_image::AnyImage::parse_with(&map, slice).map_err(|error| Error::NotAPdb {
+            file: show(path),
+            error,
+        })?;
     let (found, pdb) = turbonop_program::find_debug(path, &image, debug, slice)?;
     if Pdb::parse(&pdb).is_err() {
-        return Err(format!(
-            "{}: its debug information ({}) isn't a PDB (hexcavator dump dwarf reads DWARF)",
-            show(path),
-            show(&found)
-        ));
+        return Err(Error::DebugNotAPdb {
+            file: show(path),
+            debug: show(&found),
+        });
     }
     Ok(pdb)
 }

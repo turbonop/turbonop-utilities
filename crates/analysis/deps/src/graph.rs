@@ -49,6 +49,8 @@ pub enum Found {
     LdSoConf,
     /// A default directory (`/lib`, `/usr/lib`, ...).
     DefaultDir,
+    /// A directory dyld looks in last, for an image built with an old SDK.
+    Fallback,
     /// `@loader_path`.
     LoaderPath,
     /// `@executable_path`.
@@ -78,7 +80,7 @@ pub enum Found {
 }
 
 impl Found {
-    const ALL: [Found; 31] = [
+    const ALL: [Found; 32] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
@@ -98,6 +100,7 @@ impl Found {
         Found::Cache,
         Found::LdSoConf,
         Found::DefaultDir,
+        Found::Fallback,
         Found::LoaderPath,
         Found::ExecutablePath,
         Found::SharedFramework,
@@ -157,6 +160,7 @@ impl Found {
             Found::Cache => "ld.so.cache",
             Found::LdSoConf => "ld.so.conf",
             Found::DefaultDir => "default directory",
+            Found::Fallback => "dyld's fallback directory",
             Found::LoaderPath => "@loader_path",
             Found::ExecutablePath => "@executable_path",
             Found::SharedFramework => "shared framework",

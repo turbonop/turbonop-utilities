@@ -216,7 +216,8 @@ follows; each rule has a test. What's left is under each:
    file, a DLL's own),
    publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
    loads a library (`--program`) count. Left:
-   - dyld's, which rest on Apple's documentation alone: to run on macOS;
+   - dyld's, answered by a clean-room researcher (docs/loader-questions.md)
+     and never seen running: to run on macOS;
    - Android's linker (the native libraries an Android package loads are
      found in it, and Android's own known by the NDK's list);
    - the known DLLs, a list in our source (Windows 11's);
@@ -236,11 +237,10 @@ follows; each rule has a test. What's left is under each:
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
      rules.
    - macOS: [x] re-exported and upward libraries, a universal file's own
-     image, the fallback directories (said not to be known), compatibility
-     versions (a warning), dyld's environment as its manual has it
-     (`--environment`). Left: the dyld shared cache, its libraries' names and
-     exports; `DYLD_VERSIONED_*`, and the variables a program carries itself
-     (said not to be looked at); Mac Catalyst's own copies of the system's.
+     image, the fallback directories by the SDK, the platform, dyld's
+     variables (`--environment`, and those a program carries itself),
+     `/System/iOSSupport`. Left: the dyld shared cache, its libraries' names
+     and exports.
 3. [x] **What every module must have for the process to have it**
    (`deps --protections`): whether the process gets it, which modules
    prevent it, what loads them, and what happens when a library without it
@@ -252,7 +252,7 @@ follows; each rule has a test. What's left is under each:
    validation, pointer authentication, the oldest system. Left, each said
    not to be known: what an ARM64 machine with `GCS` does; RISC-V's shadow
    stacks and landing pads; the floating-point ABIs of ARM, MIPS, and
-   RISC-V; what dyld does with an arm64 library in an arm64e process.
+   RISC-V.
 4. [x] **What it says of each module** (`deps --modules`): version, link
    time, checksum recorded and real, subsystem, preferred base, size,
    symbols; and circular forwarding, which is an error, apart from circular

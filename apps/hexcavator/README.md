@@ -289,8 +289,8 @@ application's directory, `System32` or `SysWOW64`, API sets by the system's
 API set schema, side-by-side assemblies by the manifests that name them,
 `.local`, `/DEPENDENTLOADFLAG`; rpath, runpath, `ld.so.cache`, `ld.so.conf`,
 glibc-hwcaps, preloaded libraries and filters, the default directories,
-glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, the dyld
-shared cache), each library's architecture checked, and imports
+glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, dyld's
+variables and fallback directories, the dyld shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
 libraries are leaves unless `--system`. What the code loads by name as it

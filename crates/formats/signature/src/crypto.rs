@@ -33,6 +33,19 @@ impl Hash {
         })
     }
 
+    /// The hash that Java's name for it says ("SHA-256", "SHA1", "MD5").
+    pub fn named(name: &str) -> Option<Self> {
+        let plain = name.replace('-', "").to_ascii_uppercase();
+        Some(match plain.as_str() {
+            "MD5" => Hash::Md5,
+            "SHA" | "SHA1" => Hash::Sha1,
+            "SHA256" => Hash::Sha256,
+            "SHA384" => Hash::Sha384,
+            "SHA512" => Hash::Sha512,
+            _ => return None,
+        })
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Hash::Md5 => "MD5",
@@ -124,19 +137,151 @@ pub fn verify(
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), Failure> {
+    let is_rsa = matches!(
+        key.algorithm.oid.as_str(),
+        oid::RSA_ENCRYPTION | oid::RSA_PSS
+    );
+    if is_rsa && algorithm.oid == oid::RSA_PSS {
+        let (hash, salt) = pss_parameters(algorithm)?;
+        return verify_pss(key, hash, salt, &hash.digest(message), signature);
+    }
     let hash = Hash::of(&algorithm.oid)
         .or_else(|| digest.and_then(|d| Hash::of(&d.oid)))
         .ok_or_else(|| Failure::Unsupported(format!("the hash of {}", algorithm.name())))?;
     let hashed = hash.digest(message);
     match key.algorithm.oid.as_str() {
-        oid::RSA_ENCRYPTION => {
-            if algorithm.oid == oid::RSA_PSS {
-                return Err(Failure::Unsupported("RSASSA-PSS".into()));
-            }
-            verify_rsa(key, hash, &hashed, signature)
-        }
+        oid::RSA_ENCRYPTION => verify_rsa(key, hash, &hashed, signature),
         oid::EC_PUBLIC_KEY => verify_ecdsa(key, &hashed, signature),
         o => Err(Failure::Unsupported(format!("{} keys", oid::display(o)))),
+    }
+}
+
+/// A way to sign that a number names (an APK Signature Scheme's), not an
+/// object identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    /// RSASSA-PSS, its mask made with the same hash; and the salt's size.
+    RsaPss(Hash, usize),
+    /// RSASSA-PKCS1-v1_5.
+    RsaPkcs1(Hash),
+    Ecdsa(Hash),
+}
+
+/// Checks `signature` over `message` by `key`, exactly as `scheme` has it
+/// (nothing that old signers wrote otherwise is let pass).
+pub fn verify_scheme(
+    key: &PublicKey<'_>,
+    scheme: Scheme,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(), Failure> {
+    let wanted = match scheme {
+        Scheme::RsaPss(..) | Scheme::RsaPkcs1(_) => oid::RSA_ENCRYPTION,
+        Scheme::Ecdsa(_) => oid::EC_PUBLIC_KEY,
+    };
+    if key.algorithm.oid != wanted {
+        return Err(Failure::Invalid);
+    }
+    match scheme {
+        Scheme::RsaPss(hash, salt) => verify_pss(key, hash, salt, &hash.digest(message), signature),
+        Scheme::RsaPkcs1(hash) => rsa_key(key)?
+            .verify(pkcs1(hash), &hash.digest(message), signature)
+            .map_err(|_| Failure::Invalid),
+        Scheme::Ecdsa(hash) => verify_ecdsa(key, &hash.digest(message), signature),
+    }
+}
+
+/// The hash and the salt's size that RSASSA-PSS's parameters (RFC 4055)
+/// say; what they leave out has its default.
+fn pss_parameters(algorithm: &Algorithm<'_>) -> Result<(Hash, usize), Failure> {
+    let malformed = |_| Failure::Unsupported("malformed RSASSA-PSS parameters".into());
+    let (mut hash, mut mask, mut salt) = (Hash::Sha1, Hash::Sha1, 20);
+    let Some(params) = algorithm.params else {
+        return Ok((hash, salt));
+    };
+    let known = |a: &Algorithm<'_>| {
+        Hash::of(&a.oid).ok_or_else(|| Failure::Unsupported(format!("the hash of {}", a.name())))
+    };
+    let mut r = params
+        .expect(tag::SEQUENCE, "RSASSA-PSS parameters")
+        .map_err(malformed)?
+        .reader();
+    while let Some(field) = r.next().map_err(malformed)? {
+        let value = field
+            .reader()
+            .take("RSASSA-PSS parameter")
+            .map_err(malformed)?;
+        match field.tag {
+            0xA0 => hash = known(&Algorithm::parse(value).map_err(malformed)?)?,
+            0xA1 => {
+                let function = Algorithm::parse(value).map_err(malformed)?;
+                let of = function.params.filter(|_| function.oid == oid::MGF1);
+                let of = of.ok_or_else(|| {
+                    Failure::Unsupported(format!("the mask of {}", function.name()))
+                })?;
+                mask = known(&Algorithm::parse(of).map_err(malformed)?)?;
+            }
+            0xA2 => {
+                let size = value.small().map_err(malformed)?;
+                salt = usize::try_from(size)
+                    .ok()
+                    .filter(|&s| s <= 2048)
+                    .ok_or_else(|| Failure::Unsupported(format!("a salt of {size} bytes")))?;
+            }
+            // (The trailer: there is only one.)
+            _ => {}
+        }
+    }
+    if mask != hash {
+        return Err(Failure::Unsupported(format!(
+            "RSASSA-PSS with {} and a mask of {}",
+            hash.name(),
+            mask.name()
+        )));
+    }
+    Ok((hash, salt))
+}
+
+fn verify_pss(
+    key: &PublicKey<'_>,
+    hash: Hash,
+    salt: usize,
+    hashed: &[u8],
+    signature: &[u8],
+) -> Result<(), Failure> {
+    use rsa::Pss;
+    let key = rsa_key(key)?;
+    match hash {
+        Hash::Md5 => key.verify(Pss::<md5::Md5>::new_with_salt(salt), hashed, signature),
+        Hash::Sha1 => key.verify(Pss::<sha1::Sha1>::new_with_salt(salt), hashed, signature),
+        Hash::Sha256 => key.verify(Pss::<sha2::Sha256>::new_with_salt(salt), hashed, signature),
+        Hash::Sha384 => key.verify(Pss::<sha2::Sha384>::new_with_salt(salt), hashed, signature),
+        Hash::Sha512 => key.verify(Pss::<sha2::Sha512>::new_with_salt(salt), hashed, signature),
+    }
+    .map_err(|_| Failure::Invalid)
+}
+
+fn rsa_key(key: &PublicKey<'_>) -> Result<rsa::PublicKey, Failure> {
+    use rsa::BoxedUint;
+    let (n, e) = key
+        .rsa()
+        .ok_or_else(|| Failure::Unsupported("a malformed RSA key".into()))?;
+    let n = BoxedUint::from_be_slice_vartime(n);
+    let e = BoxedUint::from_be_slice_vartime(e);
+    // (Old signatures have small keys, 512 bits and up: we check them,
+    // and say how big they are elsewhere.)
+    rsa::PublicKey::new_with_size_limits(n, e, 512..=16384)
+        .map_err(|e| Failure::Unsupported(format!("the RSA key ({e})")))
+}
+
+fn pkcs1(hash: Hash) -> rsa::Pkcs1v15Sign {
+    use rsa::Pkcs1v15Sign;
+    match hash {
+        Hash::Md5 => Pkcs1v15Sign::new::<md5::Md5>(),
+        Hash::Sha1 => Pkcs1v15Sign::new::<sha1::Sha1>(),
+        Hash::Sha256 => Pkcs1v15Sign::new::<sha2::Sha256>(),
+        Hash::Sha384 => Pkcs1v15Sign::new::<sha2::Sha384>(),
+        Hash::Sha512 => Pkcs1v15Sign::new::<sha2::Sha512>(),
     }
 }
 
@@ -146,24 +291,10 @@ fn verify_rsa(
     hashed: &[u8],
     signature: &[u8],
 ) -> Result<(), Failure> {
+    use rsa::Pkcs1v15Sign;
     use rsa::traits::PublicKeyParts;
-    use rsa::{BoxedUint, Pkcs1v15Sign};
-    let (n, e) = key
-        .rsa()
-        .ok_or_else(|| Failure::Unsupported("a malformed RSA key".into()))?;
-    let n = BoxedUint::from_be_slice_vartime(n);
-    let e = BoxedUint::from_be_slice_vartime(e);
-    // (Old signatures have small keys, 512 bits and up: we check them,
-    // and say how big they are elsewhere.)
-    let key = rsa::PublicKey::new_with_size_limits(n, e, 512..=16384)
-        .map_err(|e| Failure::Unsupported(format!("the RSA key ({e})")))?;
-    let scheme = match hash {
-        Hash::Md5 => Pkcs1v15Sign::new::<md5::Md5>(),
-        Hash::Sha1 => Pkcs1v15Sign::new::<sha1::Sha1>(),
-        Hash::Sha256 => Pkcs1v15Sign::new::<sha2::Sha256>(),
-        Hash::Sha384 => Pkcs1v15Sign::new::<sha2::Sha384>(),
-        Hash::Sha512 => Pkcs1v15Sign::new::<sha2::Sha512>(),
-    };
+    let key = rsa_key(key)?;
+    let scheme = pkcs1(hash);
     // (Old signers dropped the signature's leading zero bytes: as Windows
     // does, we put them back.)
     let size = key.size();

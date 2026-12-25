@@ -2,6 +2,7 @@
 
 pub const RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
 pub const RSA_PSS: &str = "1.2.840.113549.1.1.10";
+pub const MGF1: &str = "1.2.840.113549.1.1.8";
 pub const MD5_WITH_RSA: &str = "1.2.840.113549.1.1.4";
 pub const SHA1_WITH_RSA: &str = "1.2.840.113549.1.1.5";
 pub const SHA256_WITH_RSA: &str = "1.2.840.113549.1.1.11";
@@ -56,6 +57,7 @@ pub fn name(oid: &str) -> Option<&'static str> {
     Some(match oid {
         RSA_ENCRYPTION => "rsaEncryption",
         RSA_PSS => "RSASSA-PSS",
+        MGF1 => "MGF1",
         MD5_WITH_RSA => "md5WithRSAEncryption",
         SHA1_WITH_RSA | SHA1_WITH_RSA_OIW => "sha1WithRSAEncryption",
         SHA256_WITH_RSA => "sha256WithRSAEncryption",

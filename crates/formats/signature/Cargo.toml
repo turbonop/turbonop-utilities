@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-signature"
-description = "Code signatures (Authenticode, Apple code signing): parsed, hashed, and verified on any platform"
+description = "Code signatures (Authenticode, Apple code signing, signed JARs and Android packages): parsed, hashed, and verified on any platform"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,10 @@ repository.workspace = true
 turbonop-core.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-macho.workspace = true
+turbonop-java.workspace = true
+turbonop-android.workspace = true
+turbonop-zip.workspace = true
+turbonop-par.workspace = true
 # The cryptography (never ours): RustCrypto's.
 sha1.workspace = true
 sha2.workspace = true

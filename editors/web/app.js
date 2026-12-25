@@ -57,7 +57,7 @@
   V.setExtensionBase("ext/");
   const manifest = await (await fetch(new URL("package.json", base))).json();
   V.setManifest(manifest);
-  await N.preload(base.href, ["extension.js", "pages.js", "sidebar.js", "lib/hexcavator.js", "lib/report.js", "lib/report-page.js", "lib/line-server.js", "lib/server.js", "media/disasm.js", "media/format.js"]);
+  await N.preload(base.href, ["extension.js", "pages.js", "sidebar.js", "sources.js", "lib/hexcavator.js", "lib/report.js", "lib/report-page.js", "lib/line-server.js", "lib/server.js", "media/disasm.js", "media/format.js"]);
 
   const runtime = new HexcavatorRuntime(params.get("wasm") || "hexcavator.wasm");
   N.setRuntime(runtime);

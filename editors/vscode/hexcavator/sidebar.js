@@ -449,6 +449,8 @@ class Sidebar {
         return commandLine(["size", "-d", "symbols", "-n", "0", e.file, ...(e.base ? ["--", e.base] : [])]);
       case "buildinfo":
         return commandLine(["security", "--audit", e.file]);
+      case "signature":
+        return commandLine(["signature", e.file]);
       case "resources":
         return commandLine(["resources", e.file]);
       case "relocations":
@@ -792,6 +794,8 @@ async function runTool(sidebar, provider, node) {
       return sidebar.deps.openTypes(entry.file);
     case "buildinfo":
       return sidebar.deps.openBuildInfo(entry.file);
+    case "signature":
+      return sidebar.deps.openSignature(entry.file);
     case "deps":
       return sidebar.deps.openDeps(entry.file);
     case "init":

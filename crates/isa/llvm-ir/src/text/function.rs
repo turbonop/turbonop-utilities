@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use turbonop_llvm_module::types::llvm_name;
 use turbonop_llvm_module::{
-    Attribute, Function, FunctionBody, FunctionRecords, Linkage, Local, Type, UnnamedAddr,
+    Attribute, Function, FunctionBody, FunctionRecords, Linkage, LocalNames, Type, UnnamedAddr,
     Visibility,
 };
 
@@ -17,66 +17,17 @@ use super::{Line, LineKind, ModuleText, Style, Writer};
 /// The column a block's predecessors are written at.
 const PREDECESSORS: usize = 50;
 
-/// A function's values' and blocks' names, with their `%`.
-#[derive(Debug, Default)]
-pub(super) struct Locals {
-    /// Each local value's, from the body's first (a constant's is empty).
-    pub(super) values: Vec<String>,
-    /// Each basic block's.
-    pub(super) blocks: Vec<String>,
-}
-
-impl Locals {
-    /// `body`'s names; numbers for those without, or, by name, for all.
-    pub(super) fn new(body: &FunctionBody<'_>, style: Style) -> Self {
-        let named = style == Style::Assembly;
-        let value_names: HashMap<u32, &[u8]> = body
-            .value_names
-            .iter()
-            .filter(|_| named)
-            .map(|(v, n)| (*v, n.as_slice()))
-            .collect();
-        let block_names: HashMap<u32, &[u8]> = body
-            .block_names
-            .iter()
-            .filter(|_| named)
-            .map(|(b, n)| (*b, n.as_slice()))
-            .collect();
-        let mut slot = 0u32;
-        let mut number = |name: Option<&&[u8]>| match name {
-            Some(n) if !n.is_empty() => llvm_name('%', n),
-            _ if style == Style::Shapes => String::from("%_"),
-            _ => {
-                slot += 1;
-                format!("%{}", slot - 1)
-            }
-        };
-        let mut values = alloc::vec![String::new(); body.locals.len()];
-        let id = |i: usize| {
-            body.first_local
-                .wrapping_add(u32::try_from(i).unwrap_or(u32::MAX))
-        };
-        let mut results = HashMap::new();
-        for (i, l) in body.locals.iter().enumerate() {
-            match l {
-                Local::Argument(_) => values[i] = number(value_names.get(&id(i))),
-                Local::Instruction(n) => {
-                    results.insert(*n, i);
-                }
-                Local::Constant(_) => {}
-            }
-        }
-        let mut blocks: Vec<String> = Vec::new();
-        for (n, i) in (0u32..).zip(&body.instructions) {
-            while blocks.len() <= i.block as usize {
-                let index = u32::try_from(blocks.len()).unwrap_or(u32::MAX);
-                blocks.push(number(block_names.get(&index)));
-            }
-            if let Some(&at) = results.get(&n) {
-                values[at] = number(value_names.get(&id(at)));
-            }
-        }
-        Self { values, blocks }
+/// `body`'s values' and blocks' names, with their `%`; numbers for those
+/// without, or, by name, for all.
+pub(super) fn local_names(body: &FunctionBody<'_>, style: Style) -> LocalNames {
+    let mut slot = 0u32;
+    match style {
+        Style::Assembly => body.local_names(),
+        Style::Shapes => body.local_names_by(|_| String::from("%_")),
+        Style::Names => body.local_names_by(|_| {
+            slot += 1;
+            format!("%{}", slot - 1)
+        }),
     }
 }
 
@@ -140,7 +91,7 @@ impl<'d> ModuleText<'_, 'd> {
     /// The names of the function's basic blocks, as its text has them
     /// (`%entry`), by index.
     pub fn block_names(&self, body: &FunctionBody<'d>) -> Vec<String> {
-        Locals::new(body, self.style).blocks
+        local_names(body, self.style).blocks
     }
 }
 

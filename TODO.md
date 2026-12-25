@@ -776,10 +776,6 @@ bitcode file. What's left:
   noted, not read: their per-function instruction counts, call edges
   with hotness, references, and type tests; and combined index files
   (`MODULE_STRTAB_BLOCK`).
-- **The rest of the debug information.** Every metadata record is kept
-  with its operands; compile units, files, functions, lines, inlining, and
-  types are interpreted. Functions' parameters and locals (`#dbg_value` and
-  `#dbg_declare`) aren't: `about` could name them.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer

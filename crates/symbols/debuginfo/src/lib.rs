@@ -392,6 +392,21 @@ pub enum Place {
         /// Whether it is a parameter's.
         param: bool,
     },
+    /// A value of a function of LLVM IR, by its name there (`%x`): the
+    /// variable's own, or a field's.
+    Value {
+        /// The value's name.
+        value: String,
+        /// The field's offset in the variable, if it is only a field.
+        field: Option<u32>,
+    },
+    /// In memory, at an offset from what a value of a function of LLVM IR is.
+    AtValue {
+        /// The value's name.
+        value: String,
+        /// The offset from it.
+        offset: i32,
+    },
     /// A DWARF location expression that names no simple place: it computes
     /// an address (`DW_OP_deref`, arithmetic), or the value itself
     /// (`DW_OP_stack_value`, `DW_OP_implicit_value`), or is made of pieces
@@ -1512,7 +1527,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.variables(compiland, addr),
             DebugInfo::Clr(c) => Ok(c.variables(addr)),
             DebugInfo::Bytecode(c) => Ok(c.variables(addr)),
-            DebugInfo::Bitcode(_) => Ok(None),
+            DebugInfo::Bitcode(c) => Ok(c.variables(addr)),
         }
     }
 

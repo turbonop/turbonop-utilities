@@ -52,7 +52,7 @@ pub(super) fn disassembly(
         address: object.addr,
         size: usize::try_from(object.size).unwrap_or(usize::MAX),
         sources: places,
-        variables: None,
+        variables: sources.then(|| program.variables(None, object.addr, program.image.arch())),
         text: Some(whole),
         listing,
         il: Vec::new(),

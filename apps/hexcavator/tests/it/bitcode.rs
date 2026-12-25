@@ -420,6 +420,24 @@ fn a_listing_has_blocks_and_lines() {
     assert_eq!(define(&ours), define(&theirs));
 }
 
+/// A listing with its sources says what the function's variables are.
+#[test]
+fn a_listing_has_its_variables() {
+    let listing = json("disasm", &["--blocks", LINUX, "Circle::Circle(double)"]);
+    let all = listing["variables"].as_array().unwrap();
+    let one = |name: &str| all.iter().find(|v| v["name"] == name).unwrap();
+    let this = one("this");
+    assert_eq!(
+        (&this["type"], &this["param"]),
+        (&"Circle *".into(), &true.into())
+    );
+    let place = &this["ranges"][0];
+    assert_eq!(place["base"].as_str().unwrap().chars().next(), Some('%'));
+    let listing = json("disasm", &["--blocks", KINDS, "sum_va"]);
+    let text = listing["variables"].to_string();
+    assert!(text.contains("\"register\":\"%0\""), "{text}");
+}
+
 /// Two builds have the same functions where they do the same, whatever
 /// their values' and metadata's numbers.
 #[test]

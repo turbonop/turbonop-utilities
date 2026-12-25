@@ -301,3 +301,88 @@ fn a_windows_pdb_s_source_links() {
         assert!(text.contains("<AutoVisualizer"), "{text}");
     }
 }
+
+/// Everything a PDB says of a program's methods: each one's name, its lines
+/// (offset, size, file, line), and its variables (name, type, scope), each
+/// offset from the method's start.
+type Said = Vec<(String, Vec<(u64, u64, String, u32)>, Vec<Local>)>;
+type Local = (String, String, u64, u64);
+
+fn said(image: &[u8], pdb: &[u8]) -> Said {
+    let pe = ImageFile::parse(image).unwrap();
+    let metadata = ClrInfo::of_image(&pe).unwrap();
+    let methods = metadata.methods().to_vec();
+    let names = metadata.names().clone();
+    let debug = match DebugInfo::parse(pdb).unwrap() {
+        DebugInfo::Clr(clr) => DebugInfo::Clr(Box::new(clr.join(&pe).unwrap())),
+        DebugInfo::Pdb(pdb) => DebugInfo::Clr(Box::new(metadata.with_windows_pdb(pdb))),
+        _ => panic!("not a PDB"),
+    };
+    let ids = turbonop_image::AnyImage::parse(image).unwrap();
+    let ids = turbonop_image::ImageView::debug_ids(&ids);
+    assert!(ids.iter().any(|id| debug.matches(id)));
+    let lines = debug.source_lines().unwrap();
+    let of = |m: &turbonop_debuginfo::clr_backend::Method| {
+        let its = lines.spans.iter();
+        let its = its.filter(|s| s.addr >= m.addr && s.addr < m.addr + m.size);
+        let its = its.map(|s| {
+            let file = &lines.files[s.file as usize];
+            (s.addr - m.addr, s.size, file.clone(), s.line)
+        });
+        let variables = debug.variables(None, m.addr).unwrap().unwrap().variables;
+        let mut locals: Vec<Local> = Vec::new();
+        for v in variables {
+            let (start, end) = (v.ranges[0].start - m.addr, v.ranges[0].end - m.addr);
+            locals.push((v.name, v.type_name.unwrap(), start, end));
+        }
+        locals.sort();
+        (names.method(m.rid).unwrap().into(), its.collect(), locals)
+    };
+    methods.iter().map(of).collect()
+}
+
+/// A program compiled with a Windows PDB (`-debug:full`) and with a portable
+/// one: each says the same of its lines and locals.
+#[test]
+fn a_windows_pdb_says_what_a_portable_one_does() {
+    let portable = said(&fixture("Debugging.dll"), &fixture("Debugging.pdb"));
+    let windows = said(
+        &fixture("Windows/Debugging.dll"),
+        &fixture("Windows/Debugging.pdb"),
+    );
+    assert_eq!(portable.len(), windows.len());
+    for (p, w) in portable.iter().zip(&windows) {
+        assert_eq!(p, w);
+    }
+    assert!(windows.iter().map(|m| m.1.len()).sum::<usize>() > 40);
+    let late = windows
+        .iter()
+        .flat_map(|m| &m.2)
+        .any(|l| l.0 == "late" && l.1 == "object");
+    assert!(late, "{windows:#?}");
+}
+
+/// One of another build is not its PDB; and one damaged is read, or not,
+/// without panicking.
+#[test]
+fn a_damaged_windows_pdb_of_a_program() {
+    let (image, pdb) = (
+        fixture("Windows/Debugging.dll"),
+        fixture("Windows/Debugging.pdb"),
+    );
+    let pe = ImageFile::parse(&image).unwrap();
+    for i in (0..pdb.len()).step_by(37) {
+        let mut damaged = pdb.clone();
+        damaged[i] ^= 0xFF;
+        let Ok(DebugInfo::Pdb(p)) = DebugInfo::parse(&damaged) else {
+            continue;
+        };
+        let clr = ClrInfo::of_image(&pe).unwrap().with_windows_pdb(p);
+        let addresses: Vec<u64> = clr.methods().iter().map(|m| m.addr).collect();
+        let debug = DebugInfo::Clr(Box::new(clr));
+        let _ = debug.source_lines();
+        for at in addresses {
+            let _ = debug.variables(None, at);
+        }
+    }
+}

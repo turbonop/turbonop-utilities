@@ -78,11 +78,17 @@ impl ClrInfo<'_> {
     }
 
     /// Where on the Web the PDB says that its source files are: JSON.
-    pub(crate) fn source_link(&self) -> Option<Vec<u8>> {
-        let md = self.pdb.as_ref()?;
-        match Custom::find(md, Token::new(TableId::Module, 1), Kind::SourceLink)? {
-            Value::SourceLink(json) => Some(json.to_vec()),
-            _ => None,
+    pub(crate) fn source_links(&self) -> Vec<Vec<u8>> {
+        if let Some(windows) = &self.windows {
+            return windows.pdb.source_links();
         }
+        let link = self.pdb.as_ref().and_then(|md| {
+            let module = Token::new(TableId::Module, 1);
+            match Custom::find(md, module, Kind::SourceLink)? {
+                Value::SourceLink(json) => Some(json.to_vec()),
+                _ => None,
+            }
+        });
+        link.into_iter().collect()
     }
 }

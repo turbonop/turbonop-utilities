@@ -285,3 +285,43 @@ fn native_code_is_its_methods() {
     extents.sort_unstable();
     assert!(extents.windows(2).all(|w| w[0].0 + w[0].1 <= w[1].0));
 }
+
+/// A C++/CLI program's IL, as its metadata has it, is where the linker says
+/// in the PDB that it put it: as many contributions of IL, each as long
+/// (but for the padding after it).
+#[test]
+fn a_mixed_image_s_il_is_its_linker_s() {
+    let (data, pdb) = (testdata("Mixed.exe"), testdata("Mixed.pdb"));
+    let image = AnyImage::parse(&data).unwrap();
+    assert!(is_mixed(&image));
+    let debug = turbonop_debuginfo::DebugInfo::parse(&pdb).unwrap();
+    let model = crate::model::model(&image, &debug).unwrap();
+    let symbols = crate::symbols::build(&image, &debug, &model).unwrap();
+    let contributions = debug.contributions().unwrap();
+    let modules = debug.compilands().unwrap();
+    let il: Vec<&Symbol> = symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::IlCode)
+        .collect();
+    assert_eq!(il.len(), 96);
+    for s in &il {
+        let its = contributions.iter().find(|c| c.addr == s.addr).unwrap();
+        assert!((s.size.vm..s.size.vm + 4).contains(&its.size), "{s:?}");
+        assert_eq!(s.compiland, Some(its.compiland), "{s:?}");
+    }
+    let object = |name: &str| {
+        let i = find(&symbols, name).compiland.unwrap();
+        modules[i as usize].name.rsplit('\\').next().unwrap()
+    };
+    assert_eq!(object("Counter::get_Total()"), "Mixed.obj");
+    assert_eq!(object("<Module>::Twice(int32)"), "Mixed.obj");
+    assert_eq!(object("<Module>::_app_exit_callback()"), "msilexit.obj");
+    // Its native code is of functions, and none is at IL.
+    let native = find(&symbols, "CountLetters(const char*)");
+    assert_eq!((native.kind, native.size.vm), (SymbolKind::Function, 45));
+    let at_il = |s: &&Symbol| {
+        il.iter()
+            .any(|i| (i.addr..i.addr + i.size.vm).contains(&s.addr))
+    };
+    assert_eq!(symbols.iter().filter(at_il).count(), il.len());
+}

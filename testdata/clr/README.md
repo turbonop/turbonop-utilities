@@ -34,6 +34,10 @@ they record are `R:\...`):
   machines, closures, and locals of `dynamic` and tuple types.
 - `Windows/Debugging.dll` and `.pdb`: the same program, whose PDB is a
   Windows one (`/debug:full`), which has its lines and locals too.
+- `Mixed.exe` and `.pdb` (`Mixed.cpp`): a C++/CLI program, native code and IL
+  together, each calling the other: a managed class, native functions, and
+  native classes with virtual functions compiled to IL, which native code
+  calls through thunks. `tools/clr/mixed.cmd` builds it, with Visual C++.
 - `Legacy.dll` (`Legacy.vb`): a Visual Basic library, whose PDB is in it, with
   a default namespace, imports of the project's, and one of an XML namespace.
 - `Hello.exe` (`Hello.cs`): a 32-bit program (PE32, `32BITREQUIRED`, an

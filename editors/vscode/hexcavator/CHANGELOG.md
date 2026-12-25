@@ -89,6 +89,11 @@ the command line; 3, it couldn't be done).
   each piece under the IL it is of, with what the runtime must resolve before
   it first runs; `refs` and `at` know both, and `findings` has the generic
   methods with several instantiations.
+- C++/CLI images: their native code and their IL together. Their PDB names the
+  native code, and says which object each method's IL and each function is of;
+  the methods and the metadata are named beside them (kind `il-code`). `disasm`
+  lists each as what it is, and `why` and `refs` follow a call from managed code
+  to native code and back.
 - `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
   metadata, each row of its tables with what it names; methods' IL; resources,
   with the values in `.resources` files; the native code of one compiled ahead

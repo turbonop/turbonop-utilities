@@ -94,7 +94,8 @@ pub fn check(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> std::result::Result
         pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
             .is_some()
     });
-    if managed && debug.clr().is_none() {
+    // (A mixed image's PDB: see `clr::with_managed`.)
+    if managed && debug.clr().is_none() && !(has_pdb && crate::clr::is_mixed(image)) {
         return Err(Unsupported::Managed);
     }
     let linker = debug.linker_info().ok().flatten();

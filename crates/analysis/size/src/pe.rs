@@ -42,9 +42,15 @@ pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Map
         pe,
         arch: image.arch(),
         inputs,
+        // (A mixed image's symbols, of its PDB, say which are IL.)
         is_managed: pe
             .data_directory(directory::COM_DESCRIPTOR)
-            .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0),
+            .is_some_and(|d| d.virtual_address.get() != 0 && d.size.get() != 0)
+            && !inputs
+                .symbols
+                .unwrap_or_default()
+                .iter()
+                .any(|s| s.kind == SymbolKind::IlCode),
         described: OnceCell::new(),
         linkage: OnceCell::new(),
     };

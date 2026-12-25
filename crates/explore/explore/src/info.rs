@@ -144,7 +144,8 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     let linked = facts.kind == Kind::Linked;
     // (A debug file is read as an object is.)
     let object = match facts.kind {
-        Kind::Object => facts.format != Format::Archive,
+        // (A library's, if any of it is read.)
+        Kind::Object => facts.format != Format::Archive || facts.arch.is_some(),
         kind => kind == Kind::Debug,
     };
     if linked {
@@ -211,6 +212,10 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
         "recommend",
         "export",
     ]);
+    // (What a library's objects refer to in one another isn't read.)
+    if facts.format == Format::Archive {
+        all.retain(|c| !["refs", "why", "recommend"].contains(c));
+    }
     // (An object's is its own.)
     let debug = if linked {
         facts.has_debug()

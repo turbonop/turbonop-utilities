@@ -333,8 +333,8 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Noticed, not done
 
-- `symbols` and `diff` don't read static libraries (they say so); `dump` has
-  no JSON.
+- `refs`, `why`, and `recommend` don't read static libraries (what an object
+  refers to is its relocations); `dump` has no JSON.
 - An archive found beside an image isn't matched with its objects.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.

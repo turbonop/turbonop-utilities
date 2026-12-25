@@ -326,6 +326,11 @@ impl<'data> DwarfInfo<'data> {
     /// [`DwarfInfo::parse`], of a universal file the image `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: turbonop_macho::SliceChoice) -> Result<Self> {
         let image = AnyImage::parse_with(data, slice)?;
+        // (Each of a static library's objects has its own: see
+        // `crate::static_library_backend`.)
+        if image.static_library().is_some() {
+            return Err(Error::new(ErrorKind::Unsupported, 0, "DWARF of a library"));
+        }
         let sections = debug_sections(&image, false);
         if sections.get(Kind::Info).is_none() {
             return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));

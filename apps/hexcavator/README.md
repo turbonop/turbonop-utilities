@@ -10,7 +10,8 @@ and where its bytes go.
   (thin and universal) files and archives; WebAssembly modules; .NET
   assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
   files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
-  executables. A file in an archive opens as
+  executables. A static library is read whole, as the program its objects
+  would make laid out one after another. A file in an archive opens as
   `app.apk!/lib/arm64-v8a/liba.so`, an object in a static library as
   `core.lib!/parser.obj`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and

@@ -158,7 +158,8 @@ pub(crate) fn identify(
                 | AnyImage::Elf(_)
                 | AnyImage::ElfObject(_)
                 | AnyImage::Wasm(_)
-                | AnyImage::Bytecode(_),
+                | AnyImage::Bytecode(_)
+                | AnyImage::StaticLibrary(_),
             )
             | Err(_) => None,
         };
@@ -170,6 +171,8 @@ pub(crate) fn identify(
     }
     let image = AnyImage::parse(data).ok()?;
     match image.format() {
+        // (What is linked, not loaded.)
+        _ if image.static_library().is_some() => return None,
         Format::Pe | Format::Elf | Format::MachO => {}
         // (A module, not a relocatable object, which nothing loads.)
         Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}

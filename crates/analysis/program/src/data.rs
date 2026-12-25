@@ -254,9 +254,12 @@ impl Program<'_> {
             .iter()
             .filter(|s| !is_code(s.kind) && !s.folded && s.size.vm.max(s.size.file) > 0)
             .collect();
-        let target = match candidates.iter().find(|s| s.name == name) {
-            Some(s) => *s,
-            None => {
+        // (Several of one name, a `static` of each of several files or one in
+        // each of a static library's objects, are none of them it.)
+        let mut named = candidates.iter().filter(|s| s.name == name);
+        let target = match (named.next(), named.next()) {
+            (Some(s), None) => *s,
+            _ => {
                 if syms.iter().any(|s| s.name == name && is_code(s.kind)) {
                     return Err(crate::Error::IsCode {
                         path: self.path.to_path_buf(),
@@ -269,7 +272,9 @@ impl Program<'_> {
                     |s| (s.addr, s.name.as_str()),
                     |i| candidates[i],
                 );
-                alone.take().map_err(|e| crate::Error::NoDatum {
+                let base = self.image.image_base();
+                let found = alone.take().map_err(|e| e.told_apart(base));
+                found.map_err(|e| crate::Error::NoDatum {
                     path: self.path.to_path_buf(),
                     why: if self.debug.is_none() && e.candidates.is_empty() {
                         format!(

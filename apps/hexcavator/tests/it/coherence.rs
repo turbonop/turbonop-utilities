@@ -129,12 +129,15 @@ fn an_option_is_described_alike() {
 /// A file that isn't an image is said to be what it is.
 #[test]
 fn what_is_no_image_is_named() {
-    let library = "coff/archives/common-brepro.lib";
+    let library = "coff/ltcg.lib";
     let pdb = "xref/xref-x64.pdb";
     let neither = "sizebench/README.md";
     for command in ["symbols", "findings", "refs", "security", "types"] {
         for (file, says) in [
-            (library, "a static library, not an image"),
+            (
+                library,
+                "a static library with no object in it that is read",
+            ),
             (pdb, "a PDB, not an image"),
             (neither, "not an image or object of a format that is read"),
         ] {

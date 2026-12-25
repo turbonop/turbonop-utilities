@@ -29,6 +29,7 @@ pub mod data;
 mod error;
 pub mod locate;
 pub mod maps;
+mod static_library;
 pub mod variables;
 pub mod vtables;
 
@@ -490,6 +491,9 @@ pub struct Opened {
     /// The object files of a Mach-O image's debug map, when its DWARF is
     /// read from them (no dSYM found).
     objects: Vec<MapObject>,
+    /// The PDBs made of a static library's objects' CodeView, by their
+    /// numbers.
+    member_pdbs: Vec<Option<Mmap>>,
     /// A universal file's image: the one chosen.
     slice: SliceChoice,
     /// Why there is no debug information, if there is none
@@ -545,6 +549,7 @@ impl Opened {
                     debug: DebugFile::Mapped(open()?),
                     splits: Vec::new(),
                     objects: Vec::new(),
+                    member_pdbs: Vec::new(),
                     slice,
                     missing: Some(missing),
                 })
@@ -566,6 +571,10 @@ impl Opened {
         let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
         if image.bytecode().is_some() {
             return self.unread_bytecode();
+        }
+        if let Some(library) = image.static_library() {
+            let unread = static_library::unread(library)?;
+            return Some(format!("{}: {unread}", self.path.display()));
         }
         let metadata = ClrInfo::of_image(managed_pe(&image)?).ok()?;
         let cli = metadata.image()?;
@@ -642,6 +651,10 @@ impl Opened {
         slice: SliceChoice,
     ) -> Result<Self, Error> {
         let image = AnyImage::parse_with(&data, slice).map_err(Error::format(path))?;
+        if image.static_library().is_some() {
+            drop(image);
+            return Self::open_library(path, data, debug, slice);
+        }
         let given = debug.is_some();
         let (debug_path, debug) = match find_debug_file(path, &image, debug, slice) {
             Ok(found) => found,
@@ -662,6 +675,7 @@ impl Opened {
                     debug: DebugFile::Mapped(again),
                     splits: Vec::new(),
                     objects,
+                    member_pdbs: Vec::new(),
                     slice,
                     missing: None,
                 });
@@ -679,6 +693,45 @@ impl Opened {
             debug,
             splits,
             objects: Vec::new(),
+            member_pdbs: Vec::new(),
+            slice,
+            missing: None,
+        })
+    }
+
+    /// [`Opened::open_mapped_with`], of a static library: `image`, whose
+    /// bytes are `data`. Its objects have their own debug information.
+    fn open_library(
+        path: &Path,
+        data: Mmap,
+        debug: Option<&Path>,
+        slice: SliceChoice,
+    ) -> Result<Self, Error> {
+        if let Some(given) = debug {
+            let what = "a static library's objects have their own debug information";
+            let what = std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+            return Err(Error::io(given)(what));
+        }
+        let image = AnyImage::parse_with(&data, slice).map_err(Error::format(path))?;
+        let library = image.static_library();
+        let member_pdbs = library.map_or_else(Vec::new, |l| static_library::pdbs(path, l));
+        if library.is_none_or(|l| static_library::debug_info(path, l, &member_pdbs).is_none()) {
+            return Err(Error::NoDebug {
+                path: path.to_path_buf(),
+                what: "debug information",
+                tried: Vec::new(),
+            });
+        }
+        drop(image);
+        let again = turbonop_member::open(path).unwrap_or_else(|_| Mmap::from(data.to_vec()));
+        Ok(Self {
+            path: path.to_path_buf(),
+            data,
+            debug_path: path.to_path_buf(),
+            debug: DebugFile::Mapped(again),
+            splits: Vec::new(),
+            objects: Vec::new(),
+            member_pdbs,
             slice,
             missing: None,
         })
@@ -753,6 +806,13 @@ impl Opened {
     }
 
     fn debug_info_of<'a>(&'a self, image: &AnyImage<'a>) -> Result<DebugInfo<'a>, Error> {
+        if let Some(library) = image.static_library() {
+            return Ok(static_library::debug_info(
+                &self.path,
+                library,
+                &self.member_pdbs,
+            ));
+        }
         if self.missing.is_some() {
             return Ok(DebugInfo::none(image));
         }

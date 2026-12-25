@@ -3,7 +3,7 @@
 use alloc::vec::Vec;
 
 use crate::view::{UnwindKind, UnwindTable};
-use crate::{Arch, ImageView, PointerSlot, Section};
+use crate::{Arch, Format, ImageView, PointerSlot, Section, SectionFlags};
 
 /// An entry point's address as a header holds it: none if 0 (a
 /// resource-only DLL's, a library's), and a 32-bit ARM one's without its
@@ -28,11 +28,21 @@ pub(crate) fn section_offset(sections: &[Section<'_>], addr: u64) -> Option<u64>
     s.file_offset.checked_add(addr - s.address)
 }
 
+/// Whether `section`, of the object `view`, has an address of its own: a
+/// Mach-O object says where each is, the first at 0; another's sections are
+/// laid out, but those at 0, which would not be loaded. (A WebAssembly
+/// object's code is at its offsets, from 0, as a module's is.)
+pub(crate) fn is_laid_out(format: Format, section: &Section<'_>) -> bool {
+    section.address != 0
+        || format == Format::MachO
+        || format == Format::Wasm && section.flags.contains(SectionFlags::CODE)
+}
+
 /// An object's extent: from 0 to past its last section laid out.
-pub(crate) fn object_extent(sections: &[Section<'_>]) -> Option<(u64, u64)> {
+pub(crate) fn object_extent(format: Format, sections: &[Section<'_>]) -> Option<(u64, u64)> {
     let end = sections
         .iter()
-        .filter(|s| s.address != 0)
+        .filter(|s| is_laid_out(format, s))
         .filter_map(|s| s.address.checked_add(s.vm_size))
         .max()?;
     Some((0, end))

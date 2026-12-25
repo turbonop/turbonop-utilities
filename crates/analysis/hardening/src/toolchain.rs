@@ -73,6 +73,14 @@ pub fn recorded(image: &turbonop_image::AnyImage<'_>) -> Environment {
                 ));
             }
         }
+        AnyImage::StaticLibrary(library) => {
+            // (Each of its objects', once.)
+            for (what, tool) in library.members().iter().flat_map(|m| recorded(&m.image)) {
+                if !out.contains(&(what.clone(), tool.clone())) {
+                    out.push((what, tool));
+                }
+            }
+        }
         // (An object records no link, and bytecode has none.)
         AnyImage::CoffObject(_) | AnyImage::Bytecode(_) => {}
     }

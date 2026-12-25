@@ -20,6 +20,7 @@ use turbonop_image::{AnyImage, ImageView};
 use crate::{Model, Size};
 
 mod resolve;
+mod thread_local;
 
 pub use resolve::from_debug_symbols;
 
@@ -352,6 +353,7 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
 /// [`build`], of what has native code alone, or that of a mixed image.
 fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
     let mut symbols = debug.symbols()?;
+    thread_local::take_objects(image, &mut symbols);
     size_vtables(image, &mut symbols);
     // Thunks of modules with no section contributions at all (lld-link
     // records its import thunks in such modules, `Import:<dll>`) are not

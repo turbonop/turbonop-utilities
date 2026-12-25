@@ -235,11 +235,12 @@ pub(crate) fn elf_symbols<'data>(
         };
         for s in elf.symbols_in(table) {
             // Defined in a section (not undefined, absolute, or common).
-            // (Thread-local data is at an offset, not an address.)
+            // (A linked image's thread-local data is at an offset, not an
+            // address; an object's is in a section, as anything else is.)
             if s.shndx == section_index::UNDEF
                 || s.shndx >= section_index::LORESERVE
                 || s.name.is_empty()
-                || s.kind == SymbolType::TLS
+                || (s.kind == SymbolType::TLS && laid_out.is_none())
             {
                 continue;
             }
@@ -256,7 +257,7 @@ pub(crate) fn elf_symbols<'data>(
             let kind = match s.kind {
                 // (An indirect function's value is its resolver's.)
                 SymbolType::FUNC | SymbolType::GNU_IFUNC => SymbolKind::Function,
-                SymbolType::OBJECT => SymbolKind::Data,
+                SymbolType::OBJECT | SymbolType::TLS => SymbolKind::Data,
                 SymbolType::NOTYPE if s.bind != SymbolBinding::LOCAL => SymbolKind::Other,
                 _ => continue,
             };

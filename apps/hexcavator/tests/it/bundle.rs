@@ -8,13 +8,16 @@ use serde_json::Value;
 const BUNDLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/bundle");
 /// What they were made of.
 const LIBRARIES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/deps/dotnet");
-const ALL: [&str; 5] = [
+const ALL: [&str; 6] = [
     "app.exe",
     "compressed.exe",
     "net5.exe",
     "core3.exe",
     "app-linux",
+    "app-macos",
 ];
+/// The size of the string table of app-macos's host, as its linker made it.
+const STRINGS: u64 = 40;
 
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
@@ -66,6 +69,10 @@ fn size_names_each_file() {
         let left = rows.iter().filter(|r| r.0 == "[Unmapped]");
         let left: u64 = left.map(|r| r.2).sum();
         assert!(left < 16, "{name}: {left}");
+        // A Mach-O host's string table is said to go on over the bundle.
+        let strings = rows.iter().filter(|r| r.0 == "String Table");
+        let strings: u64 = strings.map(|r| r.2).sum();
+        assert_eq!(strings, if name == "app-macos" { STRINGS } else { 0 });
     }
 }
 

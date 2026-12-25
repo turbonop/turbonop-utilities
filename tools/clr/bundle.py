@@ -7,12 +7,14 @@ The .NET SDK's own bundler (Microsoft.NET.HostModel, which `dotnet publish
 /p:PublishSingleFile=true` runs) puts them together, through Bundle.cs, around
 hosts of ours (tools/deps/dotnet/host.c, of which .NET's bundler asks only the
 marker that .NET's hosts have); its libraries are testdata/deps/dotnet's.
-None of these programs runs. The ELF host is built in WSL, by its clang and lld.
+None of these programs runs. The ELF and Mach-O hosts are built in WSL, by its
+clang and lld.
 
 - app.exe: as .NET 6 and later have it (version 6 of the format).
 - compressed.exe: the same, its files compressed.
 - net5.exe, core3.exe: as .NET 5 (version 2) and .NET Core 3 (version 1).
 - app-linux: with an ELF host.
+- app-macos: with a Mach-O one, which the bundler signs, ad hoc.
 - *.txt: what the bundler says it put where: each file's type, offset, size,
   size compressed (0: it isn't), and name.
 """
@@ -73,6 +75,15 @@ def elf_host():
     return os.path.join(WORK, "app-linux")
 
 
+def macho_host():
+    shutil.copy(os.path.join(ROOT, "tools", "deps", "dotnet", "host.c"), WORK)
+    run("wsl.exe", "-e", "clang", "--target=x86_64-apple-macos13", "-O1", "-ffreestanding", "-fno-stack-protector",
+        "-fno-ident", "-c", "host.c", "-o", "app-macos.o")
+    run("wsl.exe", "-e", "ld64.lld", "-arch", "x86_64", "-platform_version", "macos", "13.0", "13.0", "-e", "_start",
+        "app-macos.o", "-o", "app-macos")
+    return os.path.join(WORK, "app-macos")
+
+
 def main():
     for d in (WORK, OUT):
         shutil.rmtree(d, ignore_errors=True)
@@ -85,6 +96,7 @@ def main():
         ("net5.exe", pe, "5.0", "WINDOWS", []),
         ("core3.exe", pe, "3.1", "WINDOWS", []),
         ("app-linux", elf_host(), "8.0", "LINUX", []),
+        ("app-macos", macho_host(), "8.0", "OSX", []),
     ]:
         files = os.path.join(WORK, f"in-{name}")
         os.makedirs(os.path.join(files, "data"))

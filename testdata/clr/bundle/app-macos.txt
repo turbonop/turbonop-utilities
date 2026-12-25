@@ -1,0 +1,6 @@
+Assembly 2100 3072 0 Lib.dll
+DepsJson 2d00 708 0 app.deps.json
+Assembly 3000 4096 0 app.dll
+RuntimeConfigJson 4000 329 0 app.runtimeconfig.json
+Unknown 4149 281 0 data/notes.txt
+Unknown 4262 2048 0 nat.dll

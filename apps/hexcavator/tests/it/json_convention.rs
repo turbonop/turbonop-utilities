@@ -17,6 +17,20 @@ use crate::stripped::Stripped;
 const ASKED: &[(&str, &[&str])] = &[
     ("info", &["{x}"]),
     ("info", &["four-formats/shop.exe", "nonesuch.exe"]),
+    ("dump", &["{x}"]),
+    (
+        "dump",
+        &["coff/objects.lib", "coff/imports.lib", "coff/ltcg.lib"],
+    ),
+    ("dump", &["elf/program.a", "macho/libprogram-universal.a"]),
+    (
+        "dump",
+        &["llvm-bitcode/libbitcode.a", "llvm-bitcode/kinds.bc"],
+    ),
+    (
+        "dump",
+        &["wasm/library.a", "alike/objects/x64.o", "nonesuch.o"],
+    ),
     ("resources", &["--all", "{x}"]),
     ("resources", &["--all", SIZEBENCH_NEW]),
     ("signature", &["signature/signed.exe", "nonesuch.exe"]),

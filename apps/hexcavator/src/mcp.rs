@@ -94,7 +94,7 @@ impl Tools for Commands {
 
 /// What the tool `c` answers `arguments` with.
 fn answer(c: &Command, arguments: &Map<String, Value>, session: &Session) -> Answer {
-    let json = arguments.get("json") == Some(&Value::Bool(true));
+    let json = asks_for_json(arguments);
     let (outcome, written) = out::capture(|| c.answer(arguments, session));
     let (text, is_error) = said(outcome, &written, json);
     let (text, is_error) = within_bounds(text, is_error, arguments);
@@ -106,6 +106,14 @@ fn answer(c: &Command, arguments: &Map<String, Value>, session: &Session) -> Ans
         structured,
         is_error,
     }
+}
+
+/// Whether `arguments` ask for JSON: by its own argument, or, of a command
+/// with another tool's options, among those.
+fn asks_for_json(arguments: &Map<String, Value>) -> bool {
+    let options = arguments.get("options").and_then(Value::as_array);
+    arguments.get("json") == Some(&Value::Bool(true))
+        || options.is_some_and(|all| all.iter().any(|o| o == "--json" || o == "-json"))
 }
 
 /// The most bytes of an answer: more is no use to a model, and says that
@@ -121,7 +129,7 @@ fn within_bounds(mut text: String, failed: bool, arguments: &Map<String, Value>)
         return (text, failed);
     }
     let narrow = "ask for less: a `limit`, a filter, or one item by its name";
-    if !failed && arguments.get("json") == Some(&Value::Bool(true)) {
+    if !failed && asks_for_json(arguments) {
         let e =
             format!("the answer is {size} bytes of JSON, over the most, {MOST_BYTES}; {narrow}");
         return (e, true);

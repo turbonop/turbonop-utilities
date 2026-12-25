@@ -29,6 +29,7 @@ pub mod at;
 pub mod batch;
 mod bodiless;
 pub mod budget;
+pub mod contents;
 pub mod data;
 pub mod deps;
 pub mod diff;

@@ -158,6 +158,13 @@ JSON's rows do. A diff pairs objects and libraries a build has under
 another directory (another checkout or build machine) by file name.
 `hexcavator findings` leaves out COM classes' wasteful virtuals (interfaces other
 code calls through), unless `--com`.
+Of a JAR, an APK, or another archive of bytecode (or a class or DEX file by
+itself), it says instead which files in it are the same, byte for byte; which
+classes are defined more than once; what debug information takes; which files
+are stored uncompressed and would compress; and which native libraries are for
+other processors, aren't stripped, or aren't aligned for 16 KB pages. `recommend`
+has the same as changes to make. A size with `~` is a share of a compressed
+file's: an estimate.
 
 `hexcavator about` tells everything known about one function or datum:
 its section, COFF group, compiland, library, and source line; the names

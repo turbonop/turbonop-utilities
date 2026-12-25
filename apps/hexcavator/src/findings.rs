@@ -6,7 +6,7 @@ use std::path::Path;
 
 use turbonop_explore::Session;
 use turbonop_explore::findings::{
-    self, Changed, Changes, Duplicates, Families, Findings, Request, Response, Virtuals,
+    self, Changed, Changes, Duplicates, Families, Findings, Packaging, Request, Response, Virtuals,
 };
 use turbonop_explore::types::Base;
 
@@ -16,7 +16,10 @@ use crate::out::{change, num};
 pub(crate) const ABOUT: &str = "\
 What wastes space in an image: duplicate data, template bloat, wasteful
 virtual functions, with advice on each. (See also `hexcavator recommend`:
-changes to the build, measured.)
+changes to the build, measured.) Of a JAR, an APK, a class file, or a DEX file:
+identical files, classes defined more than once, debug information, files not
+compressed, and native libraries for other processors, not stripped, or not
+aligned for 16 KB pages.
 
 With a base image after `--`: what changed from it, by item, largest change
 first.";
@@ -63,6 +66,10 @@ fn shown(found: &Findings, request: &Request<'_>) -> String {
     let mut out = String::new();
     // (Asked for all, nothing is cut short: not names, either.)
     let whole = request.limit == usize::MAX;
+    if let Some(found) = &found.packaging {
+        packaging(&mut out, found);
+        return out;
+    }
     duplicates(&mut out, &found.duplicate_data, found.rust);
     out.push('\n');
     families(&mut out, &found.template_families, found.rust, whole);
@@ -235,6 +242,38 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
     crate::out::more(out, found.items.len(), found.count);
 }
 
+/// What a file of bytecode has instead of data, templates, and virtual
+/// functions.
+fn packaging(out: &mut String, found: &[Packaging]) {
+    if found.is_empty() {
+        out.push_str("Nothing in it is there twice, uncompressed, or for debugging.\n");
+    }
+    for (i, group) in found.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let about = if group.is_estimate { "about " } else { "" };
+        let _ = write!(out, "{}: {}", group.title, num(group.count));
+        let _ = match group.wasted_file {
+            0 => writeln!(out, "."),
+            n => writeln!(out, "; {about}{} bytes.", num(n)),
+        };
+        let _ = writeln!(out, "To do: {}.", group.advice);
+        for item in &group.items {
+            let about = if item.is_estimate { "~" } else { "" };
+            let size = format!("{about}{}", num(item.wasted_file));
+            let _ = writeln!(out, "{size:>12}  {}  ({})", item.name, item.detail);
+            // (The first is its name, or all there is.)
+            for path in &item.paths {
+                if item.paths.len() > 1 && *path != item.name {
+                    let _ = writeln!(out, "{:>12}    {path}", "");
+                }
+            }
+        }
+        crate::out::more(out, group.items.len(), group.count);
+    }
+}
+
 fn compared(changes: &Changes) -> String {
     let mut out = String::new();
     let mut section = |title: &str, unit: &str, found: &Changed| {
@@ -266,6 +305,17 @@ fn compared(changes: &Changes) -> String {
         }
         crate::out::more(&mut out, found.changes.len(), found.changed_count);
     };
+    if let Some(kinds) = &changes.packaging {
+        for p in kinds {
+            section(&format!("{} (bytes)", p.title), "files", &p.changed);
+        }
+        if kinds.is_empty() {
+            out.push_str(
+                "Neither build has anything there twice, uncompressed, or for debugging.\n",
+            );
+        }
+        return out;
+    }
     section(
         "Duplicate data (wasted file bytes)",
         "copies",
@@ -331,6 +381,7 @@ mod tests {
             },
             template_families: nothing(),
             wasteful_virtuals: nothing(),
+            packaging: None,
             notes: Vec::new(),
         };
         let text = compared(&changes(3));

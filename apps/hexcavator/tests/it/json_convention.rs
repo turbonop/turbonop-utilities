@@ -132,6 +132,13 @@ const ASKED: &[(&str, &[&str])] = &[
     ("info", &["dex/Handmade-container.dex"]),
     ("info", &["android/debug.apk"]),
     ("info", &["android/app.aab"]),
+    ("findings", &["android/debug.apk"]),
+    (
+        "findings",
+        &["android/debug.apk", "--", "android/release.apk"],
+    ),
+    ("recommend", &["android/debug.apk"]),
+    ("batch", &["--findings", "android/debug.apk"]),
     // A .NET assembly.
     ("info", &[MANAGED]),
     ("generics", &[MANAGED]),

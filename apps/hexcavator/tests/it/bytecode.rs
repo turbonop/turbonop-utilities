@@ -105,6 +105,39 @@ fn every_command_answers_of_every_file_of_bytecode() {
     );
 }
 
+/// What wastes space in a package, as text and as recommendations; and
+/// compared with another.
+#[test]
+fn findings_of_a_package() {
+    let found = json("findings", &["-n", "0", APK]);
+    let groups = found["packaging"].as_array().unwrap();
+    let (_, text, _) = run(&["findings", "-n", "0", APK]);
+    for g in groups {
+        assert!(text.contains(g["title"].as_str().unwrap()), "{text}");
+        let items = g["items"].as_array().unwrap();
+        assert_eq!(g["count"], items.len());
+        let sum: u64 = items
+            .iter()
+            .map(|i| i["wastedFile"].as_u64().unwrap())
+            .sum();
+        assert_eq!(g["wastedFile"], sum);
+    }
+    assert!(
+        text.contains("        ~90  org.turbonop.shared.Shared"),
+        "{text}"
+    );
+    let (_, text, _) = run(&["recommend", APK]);
+    assert!(text.contains("strip the native libraries"), "{text}");
+    let (_, text, _) = run(&["findings", APK, "--", RELEASE_APK]);
+    assert!(
+        text.contains("Native libraries not stripped (bytes): 0 -> "),
+        "{text}"
+    );
+    let none = testdata!("android/sparse.apk");
+    let (_, text, _) = run(&["findings", none]);
+    assert!(text.starts_with("Nothing in it is there twice"), "{text}");
+}
+
 /// What a question of native code comes to is said, and why.
 #[test]
 fn what_does_not_apply_says_why() {
@@ -113,7 +146,7 @@ fn what_does_not_apply_says_why() {
         ("init", "<clinit>"),
         ("relocations", "bytecode has no relocations"),
         ("types", "where an object's fields are"),
-        ("recommend", "nothing is recommended for bytecode"),
+        ("recommend", "only how it is packaged is looked at"),
     ] {
         for image in [DEX, CLASS, JAR, APK] {
             let said = notes(&json(command, &[image]));

@@ -93,6 +93,7 @@ turbonop-llvm-bitcode = { path = "crates/formats/llvm-bitcode" }
 turbonop-llvm-module = { path = "crates/formats/llvm-module" }
 turbonop-llvm-bitcode-embedded = { path = "crates/formats/llvm-bitcode-embedded" }
 turbonop-clr = { path = "crates/formats/clr" }
+turbonop-native-aot = { path = "crates/formats/native-aot" }
 turbonop-dex = { path = "crates/formats/dex" }
 turbonop-android = { path = "crates/formats/android" }
 turbonop-zip = { path = "crates/formats/zip" }

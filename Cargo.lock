@@ -1936,6 +1936,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-native-aot"
+version = "0.0.7"
+dependencies = [
+ "memchr",
+ "turbonop-clr",
+ "turbonop-codeview",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-image",
+ "turbonop-par",
+ "turbonop-pdb",
+]
+
+[[package]]
 name = "turbonop-ne"
 version = "0.0.7"
 dependencies = [

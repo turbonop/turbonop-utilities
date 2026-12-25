@@ -1,7 +1,9 @@
 @echo off
 rem Builds the Native AOT fixtures (testdata\clr\aot): Ahead.cs compiled ahead
 rem of time by .NET's own compiler, ILC, and linked by Visual C++'s linker as
-rem the .NET SDK does; with what the compiler says it made of what.
+rem the .NET SDK does. What the compiler and the linker say of it stays in
+rem target\fixtures\aot: ILC's map of what it made (obj\Ahead.map.xml), its
+rem metadata (obj\Ahead.metadata.csv), and the linker's map.
 rem
 rem   ahead.cmd <the package's directory>
 rem
@@ -53,13 +55,24 @@ mkdir obj || exit /b 1
     --feature:System.Diagnostics.Tracing.EventSource.IsSupported=false ^
     --feature:System.StartupHookProvider.IsSupported=false --feature:System.Diagnostics.Debugger.IsSupported=false ^
     --runtimeknob:System.Globalization.Invariant=true --win32resourcemodule:Ahead || exit /b 1
-link /nologo obj\Ahead.obj /OUT:Ahead.exe /DEF:obj\Ahead.def /LIBPATH:"%ILC%\sdk" bootstrapper.obj ^
+rem (The runtime's libraries without their PDBs, which would make this one's
+rem twice as large: it has the names of their functions, not their types.)
+mkdir sdk || exit /b 1
+rem (The PDB names the linker's temporary files.)
+mkdir tmp || exit /b 1
+set "TMP=%WORK%\tmp"
+set "TEMP=%WORK%\tmp"
+copy "%ILC%\sdk\*.lib" sdk >nul || exit /b 1
+copy "%ILC%\sdk\bootstrapper.obj" sdk >nul || exit /b 1
+link /nologo obj\Ahead.obj /OUT:Ahead.exe /DEF:obj\Ahead.def /LIBPATH:sdk bootstrapper.obj ^
     Runtime.WorkstationGC.lib eventpipe-disabled.lib Runtime.VxsortDisabled.lib standalonegc-disabled.lib ^
     System.Globalization.Native.Aot.lib System.IO.Compression.Native.Aot.lib zlibstatic.lib ^
     advapi32.lib bcrypt.lib crypt32.lib iphlpapi.lib kernel32.lib mswsock.lib ncrypt.lib normaliz.lib ntdll.lib ^
     ole32.lib oleaut32.lib secur32.lib user32.lib version.lib ws2_32.lib ^
     /MANIFEST:NO /MERGE:.managedcode=.text /MERGE:hydrated=.bss /DEBUG /INCREMENTAL:NO /SUBSYSTEM:CONSOLE ^
-    /ENTRY:wmainCRTStartup /NOEXP /NOIMPLIB /STACK:1572864 /IGNORE:4104 /CETCOMPAT ^
+    /ENTRY:wmainCRTStartup /NOEXP /NOIMPLIB /STACK:1572864 /IGNORE:4104,4099 /CETCOMPAT ^
     /NODEFAULTLIB:libucrt.lib /DEFAULTLIB:ucrt.lib /OPT:REF /OPT:ICF /Brepro /MAP:Ahead.map || exit /b 1
 .\Ahead.exe > Ahead.txt || exit /b 1
+copy Ahead.exe "%OUT%" >nul || exit /b 1
+copy Ahead.pdb "%OUT%" >nul || exit /b 1
 exit /b 0

@@ -2,7 +2,9 @@
 //! sparse arrays, hash tables, and streams of nibbles.
 //!
 //! Everything here reads at an offset in the bytes given, which are a whole
-//! PE section's: tables refer back to what is before them.
+//! PE section's: tables refer back to what is before them. (Native AOT's
+//! tables have the same integers and hash tables: `turbonop-native-aot`
+//! reads them with these.)
 
 // (Places in a PE section are 32 bits, and what is counted here less.)
 #![allow(clippy::cast_possible_truncation)]
@@ -40,7 +42,11 @@ fn byte(data: &[u8], at: usize) -> Result<u8> {
 
 /// The unsigned integer at `at`, and where what follows it starts: the ones
 /// at the bottom of its first byte say how many more bytes it has.
-pub(crate) fn unsigned(data: &[u8], at: usize) -> Result<(u32, usize)> {
+///
+/// # Errors
+///
+/// If it is cut short, or no integer.
+pub fn unsigned(data: &[u8], at: usize) -> Result<(u32, usize)> {
     let first = byte(data, at)?;
     Ok(match first.trailing_ones() {
         0 => (u32::from(first) >> 1, at + 1),
@@ -54,7 +60,11 @@ pub(crate) fn unsigned(data: &[u8], at: usize) -> Result<(u32, usize)> {
 
 /// The signed integer at `at` (see [`unsigned`]), and where what follows it
 /// starts.
-pub(crate) fn signed(data: &[u8], at: usize) -> Result<(i32, usize)> {
+///
+/// # Errors
+///
+/// If it is cut short, or no integer.
+pub fn signed(data: &[u8], at: usize) -> Result<(i32, usize)> {
     let (value, end) = unsigned(data, at)?;
     // (Its bits are 7, 14, 21, 28, or 32.)
     let unused = match end - at {
@@ -140,7 +150,11 @@ impl<'d> SparseArray<'d> {
 
 /// Where each entry of the hash table at `at` is, in the order of its
 /// buckets.
-pub(crate) fn hash_entries(data: &[u8], at: usize) -> Result<Vec<usize>> {
+///
+/// # Errors
+///
+/// If it is damaged.
+pub fn hash_entries(data: &[u8], at: usize) -> Result<Vec<usize>> {
     let header = byte(data, at)?;
     let base = at + 1;
     let width = match header & 3 {

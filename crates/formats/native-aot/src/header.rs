@@ -190,7 +190,7 @@ pub fn section_name(id: u32) -> Option<&'static str> {
 impl Header {
     /// The header at `address`.
     pub(crate) fn read(memory: &Memory<'_>, address: u64) -> Result<Self> {
-        let fixed: [u8; FIXED as usize] = memory.array(address)?;
+        let fixed: [u8; 16] = memory.array(address)?;
         if fixed[..4] != SIGNATURE {
             return Err(Error::new(
                 ErrorKind::BadMagic,
@@ -327,9 +327,7 @@ impl Header {
         if signature != SIGNATURE {
             return None;
         }
-        Self::read(memory, address)
-            .ok()
-            .filter(Self::is_convincing)
+        Self::read(memory, address).ok().filter(Self::is_convincing)
     }
 
     /// Whether its sections are Native AOT's: ReadyToRun's assemblies' have

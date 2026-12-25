@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-clr.workspace = true
+turbonop-native-aot.workspace = true
 turbonop-coff.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true

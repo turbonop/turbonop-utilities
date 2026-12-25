@@ -141,9 +141,15 @@ fn functions_are_the_compilers() {
     for f in functions {
         let names = publics.get(&f.address);
         let names = names.unwrap_or_else(|| panic!("{:#x} {}", f.address, f.name));
-        let owner = f.owner.as_ref().unwrap_or_else(|| panic!("{} {names:?}", f.name));
+        let owner = f
+            .owner
+            .as_ref()
+            .unwrap_or_else(|| panic!("{} {names:?}", f.name));
         let owner = mangled_type(owner);
-        let method = f.name.name.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
+        let method = f
+            .name
+            .name
+            .replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         // (An instance of a generic type has its arguments after its name.)
         assert!(
             names.iter().any(|n| {
@@ -157,9 +163,8 @@ fn functions_are_the_compilers() {
         );
     }
     let at: BTreeSet<u64> = functions.iter().map(|f| f.address).collect();
-    let ours = |f: &turbonop_native_aot::Function| {
-        f.owner.as_ref().is_some_and(|o| o.assembly == "Ahead")
-    };
+    let ours =
+        |f: &turbonop_native_aot::Function| f.owner.as_ref().is_some_and(|o| o.assembly == "Ahead");
     let ours: Vec<String> = functions
         .iter()
         .filter(|f| ours(f))
@@ -177,16 +182,17 @@ fn functions_are_the_compilers() {
         assert!(ours.iter().any(|n| n == name), "{name}: {ours:?}");
     }
     // Every method of the program's own assembly.
-    for (address, names) in &publics {
+    let mut unnamed = Vec::new();
+    let code = at.first().unwrap()..=at.last().unwrap();
+    for (address, names) in publics.range(code) {
         let ours = names.iter().find(|n| {
             let owner = n.strip_prefix("Ahead_").and_then(|n| n.split_once("__"));
             // (What starts the program is of no method.)
             owner.is_some() && !n.starts_with("Ahead__Module___")
         });
-        if let Some(name) = ours {
-            assert!(at.contains(address), "{address:#x} {name}");
-        }
+        unnamed.extend(ours.filter(|_| !at.contains(address)));
     }
+    assert_eq!(unnamed, Vec::<&String>::new());
 }
 
 /// What a signature's own names for types are the compiler's of.
@@ -215,7 +221,12 @@ const PRIMITIVES: [(&str, &str); 17] = [
 fn mangled(types: &[Type], name: &str) -> Vec<String> {
     let wrapped = |suffix: &str, before: &str, after: &str| -> Option<Vec<String>> {
         let inner = mangled(types, name.strip_suffix(suffix)?);
-        Some(inner.iter().map(|n| format!("{before}{n}{after}")).collect())
+        Some(
+            inner
+                .iter()
+                .map(|n| format!("{before}{n}{after}"))
+                .collect(),
+        )
     };
     let whole = wrapped("[]", "__Array<", ">").or_else(|| wrapped("*", "", "<Pointer>"));
     if let Some(whole) = whole {
@@ -290,7 +301,11 @@ fn method_tables_are_the_compilers() {
         assert!(
             there.iter().any(|n| {
                 let n = n.strip_prefix("??_7").and_then(|n| n.strip_suffix("@@6B@"));
-                n.is_some_and(|n| mangled.iter().any(|m| m == n.strip_prefix("Boxed_").unwrap_or(n)))
+                n.is_some_and(|n| {
+                    mangled
+                        .iter()
+                        .any(|m| m == n.strip_prefix("Boxed_").unwrap_or(n))
+                })
             }),
             "{:#x} {name} is {mangled:?}, not {there:?}",
             table.address

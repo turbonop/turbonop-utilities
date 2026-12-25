@@ -10,8 +10,9 @@ use turbonop_core::Result;
 use crate::metadata::{
     ArraySignature, ByReferenceSignature, CustomAttribute, FunctionPointerSignature, Handle,
     MemberReference, Metadata, Method, MethodSignature, MethodTypeVariable, ModifiedType,
-    NamedArgument, NamespaceDefinition, NamespaceReference, PointerSignature, QualifiedMethod, ScopeDefinition, ScopeReference, SzArraySignature, TypeDefinition,
-    TypeInstantiation, TypeReference, TypeSpecification, TypeVariable, kind,
+    NamedArgument, NamespaceDefinition, NamespaceReference, PointerSignature, QualifiedMethod,
+    ScopeDefinition, ScopeReference, SzArraySignature, TypeDefinition, TypeInstantiation,
+    TypeReference, TypeSpecification, TypeVariable, kind,
 };
 
 /// How deep types may nest in each other's names.

@@ -82,8 +82,8 @@ and its debug information on the page; nothing leaves your computer (see
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
 `hexcavator dump pdb`, `hexcavator dump dwarf`, and `hexcavator dump dotnet` (a .NET
-assembly's metadata, IL, resources, and precompiled native code, or a portable
-PDB) show their contents, and the commands below
+assembly's metadata, IL, resources, and precompiled native code, a portable PDB,
+or what a Native AOT program keeps for its runtime) show their contents, and the commands below
 analyze them. An option means the same in every command that has it: a base to
 compare with follows `--` (or is `--base`'s), `--limit` is how many of a list
 to give (0: all), `--filter` keeps the names it finds, and `--debug` is the

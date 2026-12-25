@@ -29,6 +29,7 @@ turbonop-lx.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-mz.workspace = true
+turbonop-native-aot.workspace = true
 turbonop-ne.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true

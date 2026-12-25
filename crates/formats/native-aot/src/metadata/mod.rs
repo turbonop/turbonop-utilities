@@ -13,6 +13,7 @@ use crate::header::Runtime;
 
 /// What the metadata starts with.
 const SIGNATURE: [u8; 4] = 0xDEAD_DFFDu32.to_le_bytes();
+const SIGNATURE_SIZE: u32 = 4;
 
 /// The kinds of records.
 pub mod kind {
@@ -117,13 +118,13 @@ impl Packing {
     /// One of a record's, the kind in its low bits.
     fn encoded(self, value: u32) -> Handle {
         let kind = value & ((1 << self.bits()) - 1);
-        Handle::new(kind as u8, value >> self.bits())
+        Handle::new(kind.to_le_bytes()[0], value >> self.bits())
     }
 
     /// One written in 32 bits, the kind in its high ones.
     fn token(self, value: u32) -> Handle {
         let bits = 32 - self.bits();
-        Handle::new((value >> bits) as u8, value & ((1 << bits) - 1))
+        Handle::new((value >> bits).to_le_bytes()[0], value & ((1 << bits) - 1))
     }
 }
 
@@ -360,7 +361,7 @@ impl<'d> Metadata<'d> {
     ///
     /// If their list is damaged.
     pub fn scopes(&self) -> Result<Vec<Handle>> {
-        let mut r = self.reader(SIGNATURE.len() as u32);
+        let mut r = self.reader(SIGNATURE_SIZE);
         let scopes = Vec::<Of<{ kind::SCOPE_DEFINITION }>>::read(&mut r)?;
         Ok(scopes.into_iter().map(|h| h.0).collect())
     }

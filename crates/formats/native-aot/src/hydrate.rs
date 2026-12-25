@@ -111,7 +111,7 @@ impl<'d> Hydrated<'d> {
             }
             hydrated.pieces.push(Piece {
                 offset,
-                at: at as u32,
+                at: u32::try_from(at).map_err(|_| damaged(here))?,
             });
             hydrated.len += decoded.len;
             at = decoded.next;

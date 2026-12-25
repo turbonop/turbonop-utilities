@@ -142,9 +142,7 @@ impl<'d> NativeAot<'d> {
     /// `N` bytes at `address`, once the runtime has started.
     pub(crate) fn array<const N: usize>(&self, address: u64) -> Result<[u8; N]> {
         match &self.hydrated {
-            Some(h) if h.contains(address) => {
-                h.array(address).ok_or_else(|| unmapped(address))
-            }
+            Some(h) if h.contains(address) => h.array(address).ok_or_else(|| unmapped(address)),
             _ => self.memory.array(address),
         }
     }

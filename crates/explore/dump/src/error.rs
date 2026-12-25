@@ -64,6 +64,12 @@ pub enum Error {
         /// The file.
         file: String,
     },
+    /// It is a program compiled ahead of time without its IL, and what was
+    /// asked for is what only an assembly has.
+    NativeAot {
+        /// The file.
+        file: String,
+    },
     /// The library has no LTCG objects.
     NoLtcgMembers {
         /// The library.
@@ -103,6 +109,12 @@ impl fmt::Display for Error {
                 f,
                 "{file}: not an LTCG object (one compiled with /GL) or a library of them"
             ),
+            Error::NativeAot { file } => {
+                write!(
+                    f,
+                    "{file} is compiled ahead of time (Native AOT): it has no IL, no tables of metadata, and no portable PDB; --tables shows its types, --native its functions"
+                )
+            }
             Error::NotManaged { file } => {
                 write!(
                     f,

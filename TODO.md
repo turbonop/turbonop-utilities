@@ -746,11 +746,11 @@ disassembly, `size` with its findings, and the extension's pages.
   incremental LTCG, and the written object's debug information
   (`LNK4255` for two objects).
 - **`hexcavator vtables` without RTTI.** With RTTI, tables are found and
-  bounded by their locators (a stripped PDB's lambdas' tables too); an
-  image built without it (`/GR-`: link.exe) still infers a table with no
-  symbol, right after one, as more of it (link.exe's `std::function`s).
-  Heuristics to weigh: a second deleting destructor, or a run of slots
-  all of one other class. And a table RTTI names is named in the
+  bounded by their locators (a stripped PDB's lambdas' tables too);
+  without it (`/GR-`: link.exe), a table of no known size is bounded by
+  the next address code takes or data holds. A table no symbol names isn't
+  listed: code takes the address of a hand-written table of functions
+  alike, so it could only be said to be likely. And a table RTTI names is named in the
   demangler's long form (`` `int __cdecl main(int,char * *)'::`2'::<lambda_1> ``)
   where functions' names have the short one (`` `main'::`2'::<lambda_1> ``):
   its own class's slots aren't told from others' yet.

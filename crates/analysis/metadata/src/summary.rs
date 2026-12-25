@@ -229,27 +229,42 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
     out
 }
 
-/// Bitcode an object embeds (`-fembed-bitcode`, fat LTO objects).
+/// The bitcode in a library (its members) or an object (`-fembed-bitcode`,
+/// fat LTO objects).
 fn embedded_bitcode(data: &[u8]) -> Vec<String> {
-    turbonop_llvm_bitcode_embedded::find(data)
+    let target = |data: &[u8]| {
+        turbonop_llvm_module::Bitcode::parse(data)
+            .ok()
+            .and_then(|b| {
+                b.modules
+                    .first()
+                    .map(|m| String::from_utf8_lossy(&m.triple).into_owned())
+            })
+            .unwrap_or_else(|| "unreadable".to_string())
+    };
+    let all = turbonop_llvm_bitcode_embedded::find(data);
+    let (members, sections): (Vec<_>, Vec<_>) = all
         .iter()
-        .filter(|e| e.container != turbonop_llvm_bitcode_embedded::Container::File)
-        .map(|e| {
-            let triple = turbonop_llvm_module::Bitcode::parse(e.data)
-                .ok()
-                .and_then(|b| {
-                    b.modules
-                        .first()
-                        .map(|m| String::from_utf8_lossy(&m.triple).into_owned())
-                })
-                .unwrap_or_else(|| "unreadable".to_string());
-            format!(
-                "embedded bitcode: {}, {} bytes ({triple})",
-                String::from_utf8_lossy(e.section.as_deref().unwrap_or_default()),
-                num(e.data.len())
-            )
-        })
-        .collect()
+        .partition(|e| e.container == turbonop_llvm_bitcode_embedded::Container::File);
+    let mut out = Vec::new();
+    // (Reading them all would take a while, and they are of one build.)
+    if let Some(first) = members.first() {
+        out.push(format!(
+            "LLVM bitcode: {} of it, {} bytes (the first for {})",
+            count(members.len(), "member", "members"),
+            num(members.iter().map(|e| e.data.len()).sum::<usize>()),
+            target(first.data)
+        ));
+    }
+    out.extend(sections.iter().map(|e| {
+        format!(
+            "embedded bitcode: {}, {} bytes ({})",
+            String::from_utf8_lossy(e.section.as_deref().unwrap_or_default()),
+            num(e.data.len()),
+            target(e.data)
+        )
+    }));
+    out
 }
 
 /// What an LTCG object's IL holds.

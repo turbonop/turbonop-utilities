@@ -2267,6 +2267,7 @@ dependencies = [
  "turbonop-isa-code",
  "turbonop-linkmap",
  "turbonop-listing",
+ "turbonop-llvm-bitcode",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",

@@ -182,6 +182,24 @@ fn dumps_are_llvm_s() {
     assert!(err.contains("nothing that these show"), "{err}");
 }
 
+/// A static library's bitcode counts as a file's does, beside its native
+/// objects.
+#[test]
+fn a_library_s_bitcode_is_by_function() {
+    let library = testdata!("libbitcode.a");
+    let v = json("size", &["-d", "symbols", "--limit", "0", library]);
+    let len = std::fs::metadata(library).unwrap().len();
+    assert_eq!(v["total"]["file"], len);
+    let own = json("size", &["-d", "symbols", "--limit", "0", THIN]);
+    let size = |v: &Value| {
+        let all = v["total"]["children"].as_array().unwrap();
+        let found = all.iter().find(|c| c["name"] == "kinds_main").unwrap();
+        found["file"].as_u64().unwrap()
+    };
+    assert!(size(&v) > 0);
+    assert_eq!(size(&v), size(&own));
+}
+
 /// A file cut short is said to be, by whatever reads it.
 #[test]
 fn a_file_cut_short_is_said_to_be() {

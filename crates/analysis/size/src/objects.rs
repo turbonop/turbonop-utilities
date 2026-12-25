@@ -19,6 +19,9 @@
 //! it has file sizes only: the `sections` source labels each IL section by name, and
 //! the `symbols` source charges each function's IL, locals, and record, and
 //! each variable's record and initializer, to it.
+//!
+//! A library's members may be LLVM bitcode, in any format's library: see
+//! [`BitcodeMember`].
 
 use std::rc::Rc;
 
@@ -32,6 +35,7 @@ use turbonop_coff_object::ltcg::{LtcgObject, stream_name};
 use turbonop_core::Result;
 use turbonop_image::Arch;
 
+use crate::bitcode_member::BitcodeMember;
 use crate::builder::{
     self, Architecture, At, Entry, Extent, Format, Image, Input, Name, Part, Place, Symbol,
 };
@@ -543,6 +547,8 @@ impl CoffFile<'_> {
 /// An object, an import object, or an archive of them.
 struct CoffInput<'d> {
     files: Vec<CoffFile<'d>>,
+    /// The bitcode among a library's members.
+    bitcode: Vec<BitcodeMember<'d>>,
     /// The archive's own structures: (offset, size, name).
     archive: Vec<(u64, u64, &'static str)>,
     library: String,
@@ -550,6 +556,7 @@ struct CoffInput<'d> {
 
 impl<'d> Format<'d> for CoffInput<'d> {
     fn parts(&self, part: Part, add: &mut dyn FnMut(&str, Extent)) {
+        self.bitcode.iter().for_each(|b| b.parts(part, add));
         let mut each = |name: &dyn Fn(&str) -> String| {
             for f in &self.files {
                 f.parts(&mut |part, extent| {
@@ -584,16 +591,24 @@ impl<'d> Format<'d> for CoffInput<'d> {
                 memory: f.memory,
                 member: f.in_library.then(|| f.name.clone()),
             })
+            .chain(self.bitcode.iter().map(BitcodeMember::input))
             .collect()
     }
 
     fn architectures(&self) -> Vec<Architecture> {
         let machine = self.files.iter().find_map(CoffFile::machine);
-        vec![Architecture {
-            name: machine.map_or("unknown", Machine::short_name).to_string(),
+        // (A library of bitcode alone: its headers are of that too.)
+        let none = match (self.files.is_empty(), self.bitcode.is_empty()) {
+            (true, false) => Arch::LlvmIr.name(),
+            _ => "unknown",
+        };
+        let native = Architecture {
+            name: machine.map_or(none, Machine::short_name).to_string(),
             bytes: (0, u64::MAX),
             memory: vec![(0, u64::MAX)],
-        }]
+        };
+        let bitcode = self.bitcode.iter().map(BitcodeMember::architecture);
+        bitcode.chain([native]).collect()
     }
 
     fn library(&self) -> Option<&str> {
@@ -609,6 +624,7 @@ impl<'d> Format<'d> for CoffInput<'d> {
 pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
     let mut input = CoffInput {
         files: Vec::new(),
+        bitcode: Vec::new(),
         archive: Vec::new(),
         library: String::from("[no library]"),
     };
@@ -629,6 +645,10 @@ pub fn maps(data: &[u8], file_name: &str, sources: &[Source]) -> Result<Maps> {
                 }
                 MemberKind::LongNames => archive.push((m.data_offset, size, AR_LONG_NAMES)),
                 MemberKind::File => {
+                    if let Some(b) = BitcodeMember::new(m.data, m.data_offset, &m.name) {
+                        input.bitcode.push(b);
+                        continue;
+                    }
                     let name = String::from_utf8_lossy(&m.name).into_owned();
                     let file = coff_file(m.data, m.data_offset, name, true, &mut next);
                     input.files.push(file);

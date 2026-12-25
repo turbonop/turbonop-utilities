@@ -1,8 +1,8 @@
 //! A ReadyToRun image's native code and tables, as pieces of the image.
 
 use turbonop_clr::Metadata;
-use turbonop_clr::r2r;
 use turbonop_clr::r2r::names::Namer;
+use turbonop_clr::r2r::{self, exceptions};
 use turbonop_debuginfo::clr_backend::Names;
 use turbonop_debuginfo::clr_native::{NativeCode, owner_of};
 use turbonop_hash::Map as HashMap;
@@ -87,6 +87,13 @@ impl<'a, 'd> Native<'a, 'd> {
             b.add(range.start, range.end - range.start, what);
         }
         self.unwind_pieces(b);
+        for m in image.methods() {
+            // (Damaged ones are no method's.)
+            if let Ok(Some((at, size))) = exceptions::place(image, m) {
+                let what = What::Clauses(m.functions.start);
+                b.add(u64::from(at), u64::from(size), what);
+            }
+        }
         if let Some(s) = header.section(r2r::section::RUNTIME_FUNCTIONS)
             && let Some(size) = u64::from(s.size).checked_div(functions.len() as u64)
         {
@@ -196,6 +203,10 @@ impl<'a, 'd> Native<'a, 'd> {
         match what {
             What::Native(i) => of(i, SymbolKind::NativeCode),
             What::Unwind(i) => of(i, SymbolKind::Unwind),
+            What::Clauses(i) => {
+                let (owner, kind, name) = of(i, SymbolKind::Unwind)?;
+                Some((owner, kind, format!("{name} [exception clauses]")))
+            }
             What::Entry(i) => of(i, SymbolKind::Pdata),
             What::Cell(i) => {
                 let (_, name) = self.code.cells(Some(self.metadata)).get(i as usize)?;

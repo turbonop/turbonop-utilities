@@ -109,7 +109,7 @@ the command line; 3, it couldn't be done).
 - `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
   metadata, each row of its tables with what it names; methods' IL; resources,
   with the values in `.resources` files; the native code of one compiled ahead
-  of time, method by method; and a portable PDB. `hexcavator info --json` has
+  of time, method by method, with its exception handlers; and a portable PDB. `hexcavator info --json` has
   what an assembly says of itself as fields, not only as text, and says what a
   portable PDB is.
 - What a portable PDB has besides lines: `hexcavator sourcefiles --text` writes

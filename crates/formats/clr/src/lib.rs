@@ -31,8 +31,8 @@
 //!
 //! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
 //! and the image-level parts above. Leaves out: decoding MSIL (turbonop-msil's),
-//! ReadyToRun's garbage collection information, exception clauses, inlining
-//! lists, and profile data; and Windows PDBs (turbonop-pdb's).
+//! ReadyToRun's garbage collection information, inlining lists, and profile
+//! data; and Windows PDBs (turbonop-pdb's).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -66,6 +66,12 @@
 //!   and, where there's a .NET runtime, that its images' tables agree with
 //!   each other (every function is one method's; every signature, fixup list,
 //!   and bound reads, and is within what it is of).
+//! - ReadyToRun's exception clauses: `exception_clauses` (CI), against what
+//!   tools/clr/Handlers.cs has. (By hand: System.Private.CoreLib of .NET 8,
+//!   10, and 11, and .NET 11's System.Net.Http: each clause's handler, and
+//!   filter, begins where the function table says that a function of the
+//!   method does; and each type caught is one that a clause of the IL
+//!   catches.)
 //! - ReadyToRun, of each machine and system, and a composite image: .NET's
 //!   ahead-of-time compiler, crossgen2. `tests/it/crossgen.rs` (CI): where
 //!   each method's native code is in testdata/clr/crossgen's images, its

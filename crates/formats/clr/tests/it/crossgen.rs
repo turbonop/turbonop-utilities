@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use turbonop_clr::r2r::ReadyToRun;
 use turbonop_clr::r2r::debug;
+use turbonop_clr::r2r::exceptions::{Kind, clauses};
 use turbonop_clr::r2r::names::Namer;
 use turbonop_clr::{CliImage, Metadata};
 
@@ -136,4 +137,54 @@ fn a_composite_image() {
     let theirs = map("composite/composite.map");
     assert_eq!(theirs.len(), 10);
     assert_eq!(methods(&image, cli.metadata()), theirs);
+}
+
+/// Each method's exception handlers, as its C# (tools/clr/Handlers.cs) has
+/// them. A handler, and a filter, is a function of its own, which begins
+/// where the function table says that one of the method's does.
+#[test]
+fn exception_clauses() {
+    for name in ["x64-windows", "x86-windows", "arm64-osx"] {
+        let data = std::fs::read(testdata(&format!("handlers/{name}.dll"))).unwrap();
+        let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
+        let image = cli.native_image().unwrap().unwrap();
+        let namer = Namer::new(&image, Some(cli.metadata()));
+        let mut found = Vec::new();
+        for m in image.methods() {
+            let functions: Vec<_> = image.functions_of(m).collect();
+            let start = functions[0].start;
+            let starts: Vec<u32> = functions.iter().map(|f| f.start - start).collect();
+            let end = functions.last().unwrap().end.unwrap() - start;
+            for c in clauses(&image, m).unwrap() {
+                assert!(starts[1..].contains(&c.handler.start), "{name}: {c:?}");
+                assert!(c.block.start < c.block.end && c.block.end <= end);
+                assert!(c.handler.start < c.handler.end && c.handler.end <= end);
+                let handled = match c.kind {
+                    Kind::Filter(at) => {
+                        assert!(starts[1..].contains(&at), "{name}: {c:?}");
+                        "filter".into()
+                    }
+                    kind => namer.handled(&m.method, kind),
+                };
+                if !c.repeated {
+                    let method = namer.method_parts(&m.method).unwrap().name;
+                    found.push(format!("{method}: {handled}"));
+                }
+            }
+        }
+        assert_eq!(
+            found,
+            [
+                "Caught: catch [System.Runtime]System.FormatException",
+                "Caught: catch Handlers.Refused",
+                "Filtered: filter",
+                // (The compiler gave the way on without an exception a copy of
+                // the handler, and left it for one alone.)
+                "Finished: fault",
+                "Nested: finally",
+                "Nested: catch Handlers.Refused",
+            ],
+            "{name}"
+        );
+    }
 }

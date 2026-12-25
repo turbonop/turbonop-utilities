@@ -66,7 +66,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`, `dotnet`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command but `dump` (`about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (`about`, `annotations`, `at`, `batch`, `budget`, `contents` (`dump --json`), `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -336,7 +336,7 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Noticed, not done
 
-- `dump` has no JSON for a static library.
+- `dump dwarf`, `pdb`, `ltcg`, and `dotnet` have no JSON.
 - An archive found beside an image isn't matched with its objects.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.

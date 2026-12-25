@@ -18,6 +18,8 @@ crate's tests (`crates/formats/llvm-bitcode/tests`) compare against those.
 | `rare.bc` | `rare.ll`, assembled by `opt`: allocations in the data layout's address space, scalable vectors of one number, AVR's calling conventions, module-level assembly for several targets, types only debug records name, one source location in two functions, and a number LLVM cuts short. |
 | `constructors.bc` | `constructors.ll`, assembled by `opt`: functions that run before `main`, by priority, listed in another order. |
 | `linked.bc` | `kinds.bc` and `shapes-linux.bc` linked into one module (`llvm-link`), as a ThinLTO object (`opt --thinlto-bc`): two compile units, and a summary beside debug information. |
+| `summary.bc` | `summary.ll` as a ThinLTO object (`opt --thinlto-bc`): what a summary says of calls a profile counted, of variables only read or written, and of each linkage and visibility. |
+| `vtables.bc`, `vtables-full.bc` | `vtables.cpp` for ThinLTO (`-flto=thin -fwhole-program-vtables`) and full LTO (`-flto`): the summary has virtual calls by the type of their vtable; full LTO's says nothing can be imported. |
 | `embed-darwin.bc` | `embed.c` at `-O1 -flto` for macOS: bitcode in Darwin's wrapper. |
 | `embed-elf.o`, `embed-macho.o`, `embed-coff.obj`, `embed-wasm.o` | `embed.c` with `-fembed-bitcode`: bitcode and the command line in each object format's sections. |
 | `multi.bc` | `llvm-cat -b kinds-thin.bc every.bc`: two modules, each with its string table. |

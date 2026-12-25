@@ -58,6 +58,7 @@ impl ModuleText<'_, '_> {
         }
         sink(&core::mem::take(&mut w.out.text));
         self.nodes(sink);
+        self.summary(name, sink);
     }
 
     /// The numbered metadata nodes.

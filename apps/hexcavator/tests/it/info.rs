@@ -104,9 +104,15 @@ fn bitcode() {
     );
     let thin = info("llvm-bitcode/kinds-thin.bc");
     assert!(
-        thin.contains("\n  ThinLTO summary\n  symbol table: 23 symbols\n"),
+        thin.contains(
+            "\n  ThinLTO summary: 17 functions (173 instructions), 8 variables, 1 alias; \
+             other modules can't import 2 of them\n  symbol table: 23 symbols\n"
+        ),
         "{thin}"
     );
+    let vtables = info("llvm-bitcode/vtables.bc");
+    let summary = "\n  ThinLTO summary: 2 functions (14 instructions), 3 variables, 0 aliases\n";
+    assert!(vtables.contains(summary), "{vtables}");
     let library = info("llvm-bitcode/libbitcode.a");
     assert!(
         library.contains("\n  LLVM bitcode: 2 members of it, 22,612 bytes"),

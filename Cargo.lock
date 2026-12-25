@@ -1745,6 +1745,7 @@ dependencies = [
 name = "turbonop-llvm-ir"
 version = "0.0.7"
 dependencies = [
+ "md-5",
  "turbonop-global-alloc",
  "turbonop-isa",
  "turbonop-llvm-bitcode",

@@ -864,6 +864,7 @@ fn clr(data: &[u8], s: &Scratch) {
         let f = s.file("input-clr.bin", data);
         hexcavator(&["info", &f]);
         hexcavator(&["dump", "dotnet", "--all", &f]);
+        hexcavator(&["recommend", &f]);
     }
 }
 

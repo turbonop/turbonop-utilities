@@ -33,6 +33,10 @@ const MACOS: &str = concat!(
 );
 /// A C++/CLI program, native code and IL together (tools/clr/Mixed.cpp).
 const MIXED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Mixed.exe");
+/// One of which some is used and some isn't (tools/clr/Trim.cs).
+const UNUSED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Trim.dll");
+/// Programs and libraries that use each other.
+const NET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/deps/dotnet");
 /// One of no code, whose Windows PDB so has no lines.
 const WINDOWS_PDB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -650,6 +654,41 @@ fn a_windows_pdb_has_lines_and_locals() {
     assert_eq!(windows["sources"], portable["sources"]);
     assert_eq!(windows["variables"], portable["variables"]);
     assert!(windows["variables"].is_array(), "{windows}");
+}
+
+#[test]
+fn recommend_says_what_nothing_uses() {
+    let trim = |args: &[&str]| {
+        let v = json("recommend", args);
+        let all = v["recommendations"].as_array().unwrap().iter();
+        let mut found = all.filter(|r| r["kind"] == "trimming");
+        (found.next().cloned(), v["importerCount"].clone())
+    };
+    let (found, importers) = trim(&[UNUSED, "--limit", "0"]);
+    let found = found.unwrap();
+    assert_eq!(importers, Value::Null);
+    let examples = found["examples"].as_array().unwrap();
+    let has = |name: &str| examples.iter().any(|e| e["name"] == name);
+    assert!(
+        has("UnusedSquare") && has("Program::get_UnusedProperty()"),
+        "{found}"
+    );
+    assert!(!has("Circle::Area()"));
+    let sum: u64 = examples.iter().map(|e| e["size"].as_u64().unwrap()).sum();
+    assert_eq!(found["saving"], sum);
+    assert!(found["advice"].as_str().unwrap().contains("PublishTrimmed"));
+    // A library, by what others can name, and by what one that uses it does.
+    let (library, user) = (format!("{NET}/Lib-2.dll"), format!("{NET}/app.dll"));
+    let (_, importers) = trim(&[&library]);
+    assert_eq!(importers, Value::Null);
+    let (found, importers) = trim(&[&library, "--importers", &user]);
+    assert_eq!(importers, 1);
+    assert!(
+        found.unwrap()["advice"]
+            .as_str()
+            .unwrap()
+            .contains("the assemblies given")
+    );
 }
 
 #[test]

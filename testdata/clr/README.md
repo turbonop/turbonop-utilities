@@ -56,6 +56,10 @@ they record are `R:\...`):
   where, which `crates/formats/clr/tests/it/crossgen.rs` compares.
   `tools/clr/crossgen.cmd` builds them, given the compiler: it is a NuGet
   package of Microsoft's, and not in this repository.
+- `Trim.dll` (`Trim.cs`): a program of which some is used and some isn't, by
+  its names; and `Trim.ran.txt`, which of its methods the runtime ran, as
+  `tools/clr/Ran.cs` lists them. `crates/analysis/references/tests/trimming.rs`
+  compares both with what `recommend` says nothing uses.
 - `bundle/`: .NET applications in one file each (what `dotnet publish
   /p:PublishSingleFile=true` makes): as .NET 6 and later have it (`app.exe`),
   with its files compressed, as .NET 5 and .NET Core 3 had it, and in a Linux

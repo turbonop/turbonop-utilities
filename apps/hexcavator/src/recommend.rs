@@ -41,6 +41,11 @@ Of a Rust program, first the settings of the Cargo profile it was built
 with, as far as the image shows them (each with what shows it): opt-level,
 debug, strip, overflow-checks, lto, panic, incremental, codegen-units.
 
+Of a .NET assembly, the methods, types, and field data that nothing is seen to
+use: what trimming (PublishTrimmed) would take away. What a library's users can
+name of it is used; or, given them (--importers), only what they do name. What
+finds members by their names, as a program runs (reflection), isn't always seen.
+
 Without debug information (none given, and none found), only what the
 image's own structure and code show: its exports, relative relocations as
 RELR and a .hash beside .gnu.hash (ELF), or custom sections (WebAssembly);

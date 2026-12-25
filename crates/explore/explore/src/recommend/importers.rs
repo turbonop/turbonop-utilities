@@ -4,7 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use turbonop_advice::exports::{self, Imports};
+use turbonop_clr::CliImage;
 use turbonop_image::{AnyImage, ImageView};
+use turbonop_references::trimming::Users;
 
 use super::gather::Gathered;
 use crate::{Error, Session};
@@ -68,6 +70,24 @@ impl Files {
             Ok(m) if m.is_file() => self.found.push(path.to_path_buf()),
             _ => {}
         }
+    }
+
+    /// What they name of the .NET assembly called `name`, read in parallel.
+    pub(super) fn users_of(&self, name: &str) -> Users {
+        let found = turbonop_par::map(&self.found, 1, |path| {
+            let mut own = Users::default();
+            if let Ok(data) = turbonop_member::open(path)
+                && let Ok(Some(image)) = CliImage::parse_bytes(&data)
+            {
+                own.add(&image, name);
+            }
+            own
+        });
+        let mut all = Users::default();
+        for own in found {
+            all.join(own);
+        }
+        all
     }
 
     /// What they import of the image named `name`, which exports `exports`,

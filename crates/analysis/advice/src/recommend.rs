@@ -97,6 +97,33 @@ pub fn duplicate_field_data(
     })
 }
 
+/// What a .NET assembly has that nothing is seen to use recommends;
+/// `is_program`: whether it is one, not a library; `users`: whether the
+/// assemblies that use it are known.
+pub fn trimming(
+    unused: turbonop_references::trimming::Unused,
+    is_program: bool,
+    users: bool,
+) -> Option<Recommendation> {
+    let advice = match (users, is_program) {
+        (true, _) => {
+            "remove these, or publish the program trimmed (PublishTrimmed): neither the assemblies given nor this one's own code is seen to use them (what finds a member by its name, as a program runs, isn't always seen)"
+        }
+        (false, true) => {
+            "remove these, or publish the program trimmed (PublishTrimmed): nothing it does is seen to use them (what finds a member by its name, as a program runs, isn't always seen; nor are other assemblies that use this one, unless given)"
+        }
+        (false, false) => {
+            "remove these: no other assembly can name them, and nothing in this one is seen to use them (what finds a member by its name, as a program runs, isn't always seen)"
+        }
+    };
+    (unused.size != 0).then(|| Recommendation {
+        kind: "trimming",
+        advice: advice.into(),
+        saving: unused.size,
+        examples: unused.parts,
+    })
+}
+
 /// Advice to collect what nothing reaches; `sections`: whether the
 /// objects are known to have been compiled with their functions in
 /// sections of their own (else the advice says to).

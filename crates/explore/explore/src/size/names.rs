@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
-use turbonop_program::maps::Files;
+use turbonop_program::maps::{Counting, Files};
 use turbonop_program_model::linkage::LinkageNames;
 use turbonop_size::rangemap::Label;
 use turbonop_size::sources::Source;
@@ -63,7 +63,7 @@ pub fn mangled_names(session: &Session, images: &Images<'_>) -> Result<Noted<Man
     } else {
         // (The names of what a strip would remove too.)
         let whole = Images {
-            stripped: false,
+            counting: Counting::default(),
             ..*images
         };
         let mut reader = Reader::new(session, &whole);

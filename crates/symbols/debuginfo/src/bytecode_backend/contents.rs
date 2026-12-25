@@ -175,6 +175,9 @@ pub struct Contents {
     pub parts: Vec<Part>,
     /// What couldn't be read, and why.
     pub unread: Vec<String>,
+    /// Of what users can't be known, to be charged with what they use (see
+    /// [`super::Charge::ToUsers`]), and why.
+    pub uncharged: Vec<String>,
     /// Those of `others` that aren't files, by their names.
     unnamed: HashMap<(&'static str, String), u32>,
 }

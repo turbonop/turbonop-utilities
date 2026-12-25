@@ -4,23 +4,24 @@ use turbonop_java::attributes::{Attribute, AttributeValue, AttributesExt as _, C
 use turbonop_java::bytecode::{self, Operand, array_type_name};
 use turbonop_java::constant_pool::Constant;
 use turbonop_java::types::java_name;
+use turbonop_java::users::{User, constant_users};
 use turbonop_java::{ClassFile, ConstantPool};
 
 use super::contents::{Class, Contents, Field, Method, Other, Owner};
 use super::units::{Found, Place, Stored, Unit};
 use super::{
-    At, Body, Control, Handler, Instruction, Line, Local, Named, Reference, index, java_type,
-    method_name, package_of, source_path,
+    At, Body, Charge, Control, Handler, Instruction, Line, Local, Named, Reference, index,
+    java_type, method_name, package_of, source_path,
 };
 
 /// What the class file `data` holds.
-pub(super) fn found(data: &[u8]) -> Found {
+pub(super) fn found(data: &[u8], charge: Charge) -> Found {
     let mut found = Found::default();
     let c = &mut found.contents;
     let len = data.len() as u64;
     match ClassFile::parse(data) {
         Ok(file) => {
-            add_class(c, &file, &Place::whole(len), None);
+            add_class(c, &file, &Place::whole(len), None, charge);
             found.units.push(Unit {
                 stored: Stored {
                     blob: 0,
@@ -52,6 +53,7 @@ pub(super) fn add_class(
     file: &ClassFile<'_>,
     place: &Place,
     release: Option<u32>,
+    charge: Charge,
 ) {
     let cp = &file.constant_pool;
     let internal = file
@@ -86,12 +88,23 @@ pub(super) fn add_class(
         c.part(at, size, owner);
     };
     own(c, l.header.start, l.header.end);
-    own(c, l.constant_pool.start, l.constant_pool.end);
     own(c, l.declaration.start, l.declaration.end);
     // (The counts before the fields and the methods.)
     own(c, l.fields.start, l.fields.start + 2);
     own(c, l.methods.start, l.methods.start + 2);
     own(c, l.attributes.start, l.attributes.end);
+    let users = match charge {
+        Charge::ToTables => None,
+        Charge::ToUsers => constant_users(file),
+    };
+    if charge == Charge::ToUsers && users.is_none() {
+        c.uncharged
+            .push(format!("{name}: code or an attribute that isn't known"));
+    }
+    match users {
+        Some(users) => constants(c, file, place, id, &users),
+        None => own(c, l.constant_pool.start, l.constant_pool.end),
+    }
     let text = |s: turbonop_core::Result<std::borrow::Cow<'_, str>>| {
         s.map_or_else(|_| "?".into(), std::borrow::Cow::into_owned)
     };
@@ -137,6 +150,37 @@ pub(super) fn add_class(
         };
         c.part(addr, size, owner);
     }
+}
+
+/// The parts of `file`'s constant pool: each constant its user's, of which
+/// `users` has the members' own indices (they're added after).
+fn constants(c: &mut Contents, file: &ClassFile<'_>, place: &Place, class: u32, users: &[User]) {
+    let pool = file.layout().constant_pool.clone();
+    let (fields, methods) = (index(c.fields.len()), index(c.methods.len()));
+    let owner = |user: User| match user {
+        User::Field(f) => Owner::Field(fields.saturating_add(u32::from(f))),
+        User::Method(m) => Owner::Method(methods.saturating_add(u32::from(m))),
+        User::Class | User::None => Owner::Class(class),
+    };
+    // (Side by side, those of one owner are one part.)
+    let mut run = (pool.start, Owner::Class(class));
+    for (i, user) in (0u16..).zip(users) {
+        let owner = owner(*user);
+        // (No constant: what a long or double takes besides its own index.)
+        if file.constant_pool.get(i).is_none() {
+            continue;
+        }
+        let Some(at) = file.constant_pool.offset(i) else {
+            continue;
+        };
+        if owner != run.1 {
+            let (addr, size) = place.run(run.0, at.saturating_sub(run.0));
+            c.part(addr, size, run.1);
+            run = (at, owner);
+        }
+    }
+    let (addr, size) = place.run(run.0, pool.end.saturating_sub(run.0));
+    c.part(addr, size, run.1);
 }
 
 /// How control goes on from `i`.
@@ -350,9 +394,9 @@ fn locals(cp: &ConstantPool<'_>, code: &Code<'_>, descriptor: &str, is_static: b
 }
 
 /// What `methods`, all of the class file `data`, refer to.
-pub(super) fn references(
+pub(super) fn references<'m>(
     data: &[u8],
-    methods: &[&Method],
+    methods: impl IntoIterator<Item = &'m Method>,
     address: &At<'_>,
     resolve: &dyn Fn(&Method, &Named<'_>) -> Option<u64>,
 ) -> Vec<Reference> {
@@ -365,7 +409,7 @@ pub(super) fn references(
         _ => None,
     });
     let mut out = Vec::new();
-    for &m in methods {
+    for m in methods {
         let Some(code) = file
             .methods
             .get(m.index as usize)

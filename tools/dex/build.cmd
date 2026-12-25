@@ -12,6 +12,9 @@ rem                   sites (invoke-custom), method handles
 rem                   (const-method-handle), const-method-type;
 rem   Sample-041.dex  the same at --min-api 36 in d8's container format:
 rem                   DEX 041;
+rem   Program-035.dex (..\java\program) --release, --min-api 21: classes that
+rem                   override each other's methods, and that load native
+rem                   libraries;
 rem   *.dex.txt       dexdump -a -d -f -h of each (annotations, code,
 rem                   headers, class headers).
 rem
@@ -48,7 +51,14 @@ cd /d "%WORK%" || exit /b 1
 javac -g -parameters --release 11 -encoding US-ASCII -Werror -Xlint:-options -d classes ^
     "%~dp0Sample.java" "%~dp0Bootstraps.java" || exit /b 1
 java "%~dp0MakeIndy.java" classes || exit /b 1
+javac --release 11 -encoding US-ASCII -Werror -Xlint:-options -d program ^
+    "%~dp0..\java\program\shapes\*.java" "%~dp0..\java\program\other\*.java" || exit /b 1
 
+set PROGRAM=
+for /r program %%f in (*.class) do set "PROGRAM=!PROGRAM! %%f"
+set D8=java -cp "%BT%\lib\d8.jar" com.android.tools.r8.D8 --release --lib "%LIB%"
+call :d8 035 "--min-api 21" "%PROGRAM%" Program || exit /b 1
+rmdir /s /q out035 || exit /b 1
 set D8=java -cp "%BT%\lib\d8.jar" com.android.tools.r8.D8 --debug --lib "%LIB%"
 set SAMPLE=
 for %%f in (classes\dex\sample\*.class) do (
@@ -65,12 +75,15 @@ set "D8=java -Dcom.android.tools.r8.dexContainerExperiment=true -cp "%BT%\lib\d8
 call :d8 041 "--min-api 36" "%ALL%" || exit /b 1
 exit /b 0
 
-rem :d8 <version> <options> <classes>: Sample-<version>.dex and its dump.
+rem :d8 <version> <options> <classes> [<name>]: Sample-<version>.dex (or
+rem <name>-<version>.dex) and its dump.
 :d8
+set "NAME=%~4"
+if "%NAME%"=="" set NAME=Sample
 mkdir out%1 || exit /b 1
 %D8% %~2 --output out%1 %~3 2>d8-%1.log || (type d8-%1.log 1>&2 & exit /b 1)
-copy /y out%1\classes.dex Sample-%1.dex >nul || exit /b 1
-"%BT%\dexdump.exe" -a -d -f -h Sample-%1.dex > Sample-%1.dex.txt 2>dexdump-%1.log || (type dexdump-%1.log 1>&2 & exit /b 1)
-copy /y Sample-%1.dex "%OUT%\Sample-%1.dex" >nul || exit /b 1
-copy /y Sample-%1.dex.txt "%OUT%\Sample-%1.dex.txt" >nul || exit /b 1
+copy /y out%1\classes.dex %NAME%-%1.dex >nul || exit /b 1
+"%BT%\dexdump.exe" -a -d -f -h %NAME%-%1.dex > %NAME%-%1.dex.txt 2>dexdump-%1.log || (type dexdump-%1.log 1>&2 & exit /b 1)
+copy /y %NAME%-%1.dex "%OUT%\%NAME%-%1.dex" >nul || exit /b 1
+copy /y %NAME%-%1.dex.txt "%OUT%\%NAME%-%1.dex.txt" >nul || exit /b 1
 exit /b 0

@@ -62,6 +62,11 @@ fn dex_041_matches_dexdump() {
     check("Sample-041.dex");
 }
 
+#[test]
+fn a_whole_program_matches_dexdump() {
+    check("Program-035.dex");
+}
+
 /// Without its options, dexdump leaves out more than headers: where the
 /// parts are, and the instructions.
 #[test]

@@ -58,6 +58,20 @@ pub enum BytecodeKind {
 const JMOD_MAGIC: &[u8] = b"JM\x01\0";
 
 impl BytecodeKind {
+    /// Every kind.
+    pub const ALL: [Self; 10] = [
+        Self::Dex,
+        Self::Class,
+        Self::Jar,
+        Self::War,
+        Self::Ear,
+        Self::Jmod,
+        Self::Apk,
+        Self::ApkSet,
+        Self::AppBundle,
+        Self::Aar,
+    ];
+
     /// What `data` is, by its first bytes (and a ZIP archive's entries), if
     /// it is one of these.
     pub fn of(data: &[u8]) -> Option<Self> {

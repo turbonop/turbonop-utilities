@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_macho::SliceChoice;
 use turbonop_program::Opened;
-use turbonop_program::maps::{Files, libraries_note, maps_of};
+use turbonop_program::maps::{Counting, Files, libraries_note, maps_of};
 use turbonop_program_model::libraries::Known;
 use turbonop_size::sources::Source;
 
@@ -37,7 +37,13 @@ fn note(image: &Path) -> Option<String> {
 /// The labels of the `libraries` source, in the file.
 fn labels(image: &Path) -> Vec<String> {
     let sources = [Source::Libraries];
-    let maps = maps_of(&Files::of(image), &sources, false, SliceChoice::Host).unwrap();
+    let maps = maps_of(
+        &Files::of(image),
+        &sources,
+        Counting::default(),
+        SliceChoice::Host,
+    )
+    .unwrap();
     let mut out: Vec<String> = maps.sources[0]
         .1
         .file

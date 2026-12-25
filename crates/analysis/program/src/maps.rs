@@ -5,8 +5,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use turbonop_debuginfo::bytecode_backend::Shares;
-use turbonop_image::{AnyImage, ImageView as _};
+use turbonop_debuginfo::DebugInfo;
+pub use turbonop_debuginfo::bytecode_backend::Charge;
+use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Shares};
+use turbonop_image::{AnyImage, BytecodeKind, ImageView as _};
 use turbonop_linkmap::LinkMap;
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
@@ -44,8 +46,18 @@ impl<'a> Files<'a> {
     }
 }
 
+/// What of an image is counted, and as whose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counting {
+    /// Whether it is to be as if stripped (see [`turbonop_size::strip`]).
+    pub stripped: bool,
+    /// Whose the constants, strings, and ids of a file of bytecode are (of
+    /// any other file, nothing).
+    pub constants: Charge,
+}
+
 /// What each of `sources` says of every byte of an image (or an object or
-/// library), as if stripped if `stripped`: kept in memory, if what is built
+/// library), counted as `counting` says: kept in memory, if what is built
 /// is (see [`cache`]), until the files change. (A PDB found, not given, is
 /// the image's: the image changes when it is relinked.)
 ///
@@ -56,7 +68,7 @@ impl<'a> Files<'a> {
 pub fn maps_of(
     files: &Files<'_>,
     sources: &[Source],
-    stripped: bool,
+    counting: Counting,
     slice: SliceChoice,
 ) -> Result<Arc<Maps>, Error> {
     let path = files.image;
@@ -65,22 +77,74 @@ pub fn maps_of(
         .flatten()
         .collect();
     let what = format!(
-        "size maps {sources:?} pdb={} map={} debug={}",
+        "size maps {sources:?} {:?} pdb={} map={} debug={}",
+        counting.constants,
         files.debug.is_some(),
         files.map.is_some(),
         files.debug_file.is_some()
     );
-    if stripped {
+    if counting.stripped {
         // (The whole file's maps, kept too, less what a strip removes.)
         return cache::remember(&all, slice, &format!("{what} stripped"), || {
-            let whole = maps_of(files, sources, false, slice)?;
+            let whole = Counting {
+                stripped: false,
+                ..counting
+            };
+            let whole = maps_of(files, sources, whole, slice)?;
             let data = turbonop_member::open(path).map_err(Error::io(path))?;
             let mut maps = Arc::unwrap_or_clone(whole);
             maps.strip(&turbonop_size::strip::ranges(&data));
             Ok(maps)
         });
     }
-    cache::remember(&all, slice, &what, || build(files, sources, slice))
+    cache::remember(&all, slice, &what, || match counting.constants {
+        Charge::ToTables => build(files, sources, slice),
+        Charge::ToUsers => by_use(files, sources, slice),
+    })
+}
+
+/// [`build`], of a file of bytecode whose constants, strings, and ids are
+/// charged to what uses them.
+fn by_use(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Maps, Error> {
+    let path = files.image;
+    let data = turbonop_member::open(path).map_err(Error::io(path))?;
+    if BytecodeKind::of(&data).is_none() {
+        return build(files, sources, slice);
+    }
+    let info = BytecodeInfo::parse(&data).map_err(Error::format(path))?;
+    let info = info.charging(Charge::ToUsers);
+    let mut note = format!(
+        "{}: a constant, string, or id that one class, method, or field alone uses is counted as \
+         its, not as its table's",
+        path.display()
+    );
+    let unknown = &info.contents().uncharged;
+    if let Some(first) = unknown.first() {
+        let more = match unknown.len() - 1 {
+            0 => String::new(),
+            more => format!(", and {more} more"),
+        };
+        note += &format!("; but what uses each isn't known of {first}{more}");
+    }
+    let image = AnyImage::parse_with(&data, slice).map_err(Error::format(path))?;
+    let debug = DebugInfo::Bytecode(Box::new(info));
+    let model =
+        turbonop_program_model::model::model(&image, &debug).map_err(Error::format(path))?;
+    let symbols = turbonop_program_model::symbols::build(&image, &debug, &model);
+    let symbols = symbols.map_err(Error::format(path))?;
+    let lines = debug.source_lines().map_err(Error::format(path))?;
+    let file_name = path.display().to_string();
+    let inputs = sources::Inputs {
+        model: Some(&model),
+        symbols: Some(&symbols),
+        file_name: &file_name,
+        lines: Some(&lines),
+        crates: None,
+        linkage: None,
+    };
+    let mut maps = sources::maps(&image, inputs, sources);
+    maps.notes.push(note);
+    Ok(maps)
 }
 
 /// The crates of the image at `path`, for the sources that ask for them.

@@ -240,7 +240,7 @@ function toolsOf(info) {
   const debug = linked && !!info.debug && info.debug.kind !== "unreadable";
   const has = ([command, only]) => info.commands.includes(command) && (only === "debug" ? debug : only !== "linked" || linked);
   const some = Object.keys(NEEDS).filter((id) => has(NEEDS[id]));
-  return ["report", "compare", "info", ...(info.strippable ? ["stripped"] : []), ...some];
+  return ["report", "compare", "info", ...(info.strippable ? ["stripped"] : []), ...(info.constantsByUse ? ["constantsByUse"] : []), ...some];
 }
 
 /**
@@ -622,7 +622,7 @@ function linkTo(kind, what) {
   const table = () => what.link || (what.tool ? { tool: what.tool } : what.query && queryOf(what.file, what.query) ? { query: what.query } : null);
   const page = () => ({ page: kind, name: what.name, sources: what.sources, more: what.more, moreBases: what.moreBases, ...what.given, ...shownBy(what.view) });
   // (How a Symbols page shows its report: see reports.report.)
-  const shownBy = (view) => (view ? { by: view.sources, filter: view.filter, stripped: view.stripped ? "1" : undefined } : {});
+  const shownBy = (view) => (view ? { by: view.sources, filter: view.filter, stripped: view.stripped ? "1" : undefined, constantsbyuse: view.constantsByUse ? "1" : undefined } : {});
   const of = kind === "table" ? table() : Object.prototype.hasOwnProperty.call(LINKED, kind) ? page() : null;
   if (!of || !what.file) {
     return null;
@@ -683,7 +683,7 @@ function linked(path, query, platform = process.platform) {
   if (LINKED[page] && !name) {
     throw new Error(`a link to a page (${page}) that needs a name`);
   }
-  const shown = page === "report" && (given.by || given.filter || given.stripped) ? { view: { sources: given.by, filter: given.filter, stripped: given.stripped === "1" } } : {};
+  const shown = page === "report" && (given.by || given.filter || given.stripped || given.constantsbyuse) ? { view: { sources: given.by, filter: given.filter, stripped: given.stripped === "1", constantsByUse: given.constantsbyuse === "1" } } : {};
   return { kind: page, what: { file, ...(LINKED[page] ? { name } : {}), ...(base ? { base } : {}), ...(page === "report" && given.sources ? { sources: true } : {}), ...files, ...shown } };
 }
 

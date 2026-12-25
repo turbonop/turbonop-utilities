@@ -6,7 +6,8 @@
 // A report is of `what`: { file, base, more, moreBases, given }: more files
 // (and more base files) are summed with the first, and `given` has the debug
 // information and maps picked for them, by GIVEN's names. How it is shown is
-// its `view`: { sources, filter, stripped, custom, config }: `sources` the
+// its `view`: { sources, filter, stripped, constantsByUse,
+// custom, config }: `sources` the
 // levels, in order; `custom` the custom sources there are (as hexcavator size
 // --list-sources --json gives them); `config` the file some are from.
 "use strict";
@@ -69,7 +70,7 @@ function defined(levels, custom) {
 /** The options `what` and `view` give, besides the levels. */
 function options(what, view) {
   const given = Object.keys(GIVEN).filter((k) => isName((what.given || {})[k]) && (what.base || !k.startsWith("base-")));
-  return [...(view.stripped ? ["--stripped"] : []), ...(isName(view.filter) ? [`--source-filter=${view.filter}`] : []), ...given.map((k) => `--${k}=${what.given[k]}`)];
+  return [...(view.stripped ? ["--stripped"] : []), ...(view.constantsByUse ? ["--constants-by-use"] : []), ...(isName(view.filter) ? [`--source-filter=${view.filter}`] : []), ...given.map((k) => `--${k}=${what.given[k]}`)];
 }
 
 /** The files of `what`, as a command line names them. */
@@ -156,11 +157,11 @@ function report(what) {
   };
 }
 
-/** How a link says a report is shown: its levels (undefined: those it would have), its filter, and whether as if stripped. */
+/** How a link says a report is shown: its levels (undefined: those it would have), its filter, whether as if stripped, and whose its constants are. */
 function viewOf(view) {
   const v = view || {};
   const sources = (Array.isArray(v.sources) ? v.sources : []).filter(isName);
-  return { sources: sources.length ? sources : undefined, filter: isText(v.filter) ? v.filter : "", stripped: v.stripped === true };
+  return { sources: sources.length ? sources : undefined, filter: isText(v.filter) ? v.filter : "", stripped: v.stripped === true, constantsByUse: v.constantsByUse === true };
 }
 
 module.exports = { viewOf, USUAL, PLAIN, GIVEN, configText, customSource, kept, reportArgs, tableArgs, namesArgs, addressesArgs, commandArgs, listArgs, previewArgs, known, report };

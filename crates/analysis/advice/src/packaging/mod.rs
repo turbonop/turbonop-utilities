@@ -1,6 +1,7 @@
 //! What wastes space in a file of Java's or Android's bytecode, and in the
 //! archive it is shipped in: files that are there more than once, classes
-//! defined more than once, debug information, files stored uncompressed,
+//! defined more than once, debug information, constants no code or
+//! declaration refers to, files stored uncompressed,
 //! native libraries for processors a device doesn't have, or not stripped;
 //! and, though it wastes nothing, native libraries that aren't aligned for
 //! devices whose pages are 16 KB.
@@ -42,6 +43,8 @@ pub enum Kind {
     DuplicateClasses,
     /// Line numbers, local variables' names, and source files' names.
     DebugInformation,
+    /// Constants of class files that nothing in the class refers to.
+    UnusedConstants,
     /// Files stored uncompressed that compress, or that compressing made
     /// larger.
     Compression,
@@ -55,10 +58,11 @@ pub enum Kind {
 
 impl Kind {
     /// Every kind, in the order they are shown.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::IdenticalFiles,
         Self::DuplicateClasses,
         Self::DebugInformation,
+        Self::UnusedConstants,
         Self::Compression,
         Self::ExtraProcessors,
         Self::UnstrippedLibraries,
@@ -71,6 +75,7 @@ impl Kind {
             Self::IdenticalFiles => "identical-files",
             Self::DuplicateClasses => "duplicate-classes",
             Self::DebugInformation => "debug-information",
+            Self::UnusedConstants => "unused-constants",
             Self::Compression => "compression",
             Self::ExtraProcessors => "extra-processors",
             Self::UnstrippedLibraries => "unstripped-libraries",
@@ -84,6 +89,7 @@ impl Kind {
             Self::IdenticalFiles => "Identical files",
             Self::DuplicateClasses => "Classes defined more than once",
             Self::DebugInformation => "Debug information",
+            Self::UnusedConstants => "Constants nothing refers to",
             Self::Compression => "Compression",
             Self::ExtraProcessors => "Native libraries for other processors",
             Self::UnstrippedLibraries => "Native libraries not stripped",
@@ -102,6 +108,9 @@ impl Kind {
             }
             Self::DebugInformation => {
                 "compile releases without debug information (javac -g:none; or shrink them with R8 or ProGuard): stack traces then have no line numbers, unless a mapping file is kept"
+            }
+            Self::UnusedConstants => {
+                "write these class files again without the constants nothing in them refers to (javac writes none; a tool that edits class files may leave them, and ProGuard drops them)"
             }
             Self::Compression => {
                 "compress files that shrink by it, and store those that grow (what is saved is at least this)"
@@ -169,6 +178,7 @@ pub fn find(data: &[u8]) -> Vec<Group> {
             Kind::IdenticalFiles => identical_files(files, &scan.distinct(&same)),
             Kind::DuplicateClasses => duplicate_classes(files, &same),
             Kind::DebugInformation => debug_information(files),
+            Kind::UnusedConstants => unused_constants(files),
             Kind::Compression => compression(files, is_android),
             // (A store splits a bundle by itself.)
             Kind::ExtraProcessors if kind == Some(BytecodeKind::Apk) => processors(files),
@@ -319,6 +329,27 @@ fn debug_information(files: &[File]) -> Vec<Item> {
                 is_share: f.is_share || f.is_packed(),
                 places: vec![f.path.clone()],
                 detail,
+            })
+        })
+        .collect()
+}
+
+fn unused_constants(files: &[File]) -> Vec<Item> {
+    files
+        .iter()
+        .filter_map(|f| {
+            let What::Class { unused, .. } = &f.what else {
+                return None;
+            };
+            (unused.size > 0).then(|| Item {
+                name: f.path.clone(),
+                size: f.scaled(unused.size),
+                is_share: f.is_share || f.is_packed(),
+                places: vec![f.path.clone()],
+                detail: match unused.count {
+                    1 => "1 constant".to_string(),
+                    n => format!("{} constants", num(n)),
+                },
             })
         })
         .collect()

@@ -900,6 +900,7 @@ pub(crate) fn maps(
     Maps {
         inferred: b.inferred,
         refused: None,
+        notes: Vec::new(),
         labels: b.labels,
         base: b.base,
         sources,

@@ -10,7 +10,7 @@ use super::contents::{
     RESOURCES_GROUP, ZIP_GROUP,
 };
 use super::units::{Found, Holder, Place, Stored, Unit};
-use super::{class, dex};
+use super::{Charge, class, dex};
 
 /// The largest class file read: far more than a compiler writes (a method's
 /// code is at most 64 KB), and little enough for every core to hold one.
@@ -96,13 +96,13 @@ fn not_read(
 
 /// What the archive `data` holds: its classes, its DEX files' and its
 /// archives', and its other files.
-pub(super) fn found(data: &[u8]) -> Found {
-    read(data, 0, most_kept(data.len() as u64))
+pub(super) fn found(data: &[u8], charge: Charge) -> Found {
+    read(data, 0, most_kept(data.len() as u64), charge)
 }
 
 /// [`contents`], of an archive `depth` deep in others, of which `most` bytes
 /// at most are unpacked and kept.
-fn read(data: &[u8], depth: u32, most: u64) -> Found {
+fn read(data: &[u8], depth: u32, most: u64, charge: Charge) -> Found {
     let mut all = Found::default();
     let archive = match Archive::parse(data) {
         Ok(archive) => archive,
@@ -141,6 +141,7 @@ fn read(data: &[u8], depth: u32, most: u64) -> Found {
             kind: kinds[i],
             depth,
             most: most.min(most_kept(0)),
+            charge,
         };
         reader.read(why_not[i])
     };
@@ -205,6 +206,7 @@ struct EntryReader<'a, 'd> {
     depth: u32,
     /// How much of what is in it may be unpacked and kept.
     most: u64,
+    charge: Charge,
 }
 
 impl EntryReader<'_, '_> {
@@ -307,12 +309,12 @@ impl EntryReader<'_, '_> {
                     packed: place.packed,
                     whole: place.whole,
                 });
-                class::add_class(&mut own.contents, &file, place, release);
+                class::add_class(&mut own.contents, &file, place, release, self.charge);
                 Ok(None)
             }
             Read::Dex => {
                 let data = archive.read(entry).map_err(said)?;
-                let found = dex::found(&data).map_err(said)?;
+                let found = dex::found(&data, self.charge).map_err(said)?;
                 whole(found, data)
             }
             Read::Archive if self.depth >= DEEPEST => {
@@ -324,7 +326,7 @@ impl EntryReader<'_, '_> {
                 if !turbonop_zip::is_zip(&data) {
                     return Ok(None);
                 }
-                let found = read(&data, self.depth + 1, self.most);
+                let found = read(&data, self.depth + 1, self.most, self.charge);
                 whole(found, data)
             }
             Read::Native => {

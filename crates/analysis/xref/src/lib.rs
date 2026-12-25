@@ -53,6 +53,8 @@ pub enum Edge {
     /// It holds a pointer to the other (a vtable's slot, a table of
     /// functions, an initializer list).
     Pointer,
+    /// The other overrides it: a virtual call of it may come to the other.
+    Overridden,
     /// The other belongs to it (a function's unwind data, exception
     /// handling tables, a vtable's RTTI).
     Attached,
@@ -66,6 +68,7 @@ impl Edge {
             Edge::Jump => "jumps to",
             Edge::Address => "refers to",
             Edge::Pointer => "points to",
+            Edge::Overridden => "is overridden by",
             Edge::Attached => "owns",
         }
     }

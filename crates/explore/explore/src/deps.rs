@@ -124,10 +124,46 @@ impl Response {
         }
     }
 
+    /// What a file of bytecode loads, in a sentence: nothing with it, but
+    /// native libraries as it runs.
+    fn of_bytecode(&self) -> String {
+        let g = &self.graph;
+        let root = &g.modules[0];
+        let calls = root.run_time.iter().flat_map(|r| &r.calls);
+        let unknown = calls.filter(|c| c.name.is_none()).count();
+        let mut libraries: Vec<usize> = root.deps.iter().map(|d| d.module).collect();
+        libraries.sort_unstable();
+        libraries.dedup();
+        let found = libraries.iter();
+        let found = found.filter(|&&m| g.modules[m].status.path().is_some());
+        let mut out = match (libraries.len(), found.count()) {
+            (0, _) if unknown == 0 => "No call that loads a native library was found.".to_string(),
+            (0, _) => "It loads native libraries, by names that aren't known.".to_string(),
+            (1, 1) => "It names 1 native library to load, which is here.".to_string(),
+            (1, _) => "It names 1 native library to load, which isn't here.".to_string(),
+            (n, 0) => format!("It names {n} native libraries to load: none is here."),
+            (n, found) if n == found => {
+                format!("It names {n} native libraries to load: all are here.")
+            }
+            (n, found) => format!("It names {n} native libraries to load: {found} of them here."),
+        };
+        if unknown > 0 && !libraries.is_empty() {
+            let (calls, s) = match unknown {
+                1 => ("1 call".to_string(), "s"),
+                n => (format!("{n} calls"), ""),
+            };
+            out.push_str(&format!(" {calls} load{s} one whose name isn't known."));
+        }
+        out
+    }
+
     /// Whether it loads, in a sentence.
     pub fn conclusion(&self) -> String {
         let g = &self.graph;
         let format = g.modules[0].format;
+        if matches!(format, Some(turbonop_image::Format::Bytecode(_))) {
+            return self.of_bytecode();
+        }
         let what = if format == Some(turbonop_image::Format::Wasm) {
             "The module"
         } else if g.process.place == Place::Kernel {
@@ -223,9 +259,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         return Ok(found);
     }
-    if let Ok(data) = turbonop_member::open(request.image)
-        && AnyImage::parse_with(&data, session.slice()).is_ok_and(|i| i.kind() != FileType::Linked)
-    {
+    let data = turbonop_member::open(request.image).ok();
+    let image = data.as_ref();
+    let image = image.and_then(|d| AnyImage::parse_with(d, session.slice()).ok());
+    let is_bytecode = image.as_ref().is_some_and(|i| i.bytecode().is_some());
+    if image.is_some_and(|i| !is_bytecode && i.kind() != FileType::Linked) {
         return Err(Error::NotFound(format!(
             "{}: not an executable or a shared library: no loader loads it",
             request.image.display()
@@ -236,6 +274,16 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             "a program runs on this system, not on --sysroot's".into(),
         ));
     }
+    if request.run.is_some() && is_bytecode {
+        return Err(Error::Request(
+            "a file of bytecode is no program to run: its virtual machine runs it".into(),
+        ));
+    }
+    // (All that bytecode loads, it loads by name.)
+    let request = &Request {
+        run_time: request.run_time || is_bytecode,
+        ..request.clone()
+    };
     let graph = analyze(session, request, &options(session, request)?)?;
     let run = match &request.run {
         Some(launching) => {

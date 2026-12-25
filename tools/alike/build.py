@@ -51,14 +51,18 @@ TARGETS = [
     ("loongarch64-fixed", "loongarch64-linux-gnu", FIXED, []),
 ]
 
-# Objects of formats whose programs aren't built (COFF's, Mach-O's).
+# Objects of formats whose programs aren't built (COFF's, Mach-O's,
+# WebAssembly's), and more of clang's options.
 OBJECTS = [
-    ("coff-x64", "x86_64-pc-windows-msvc"),
-    ("coff-x86", "i686-pc-windows-msvc"),
-    ("coff-arm64", "aarch64-pc-windows-msvc"),
-    ("coff-t32", "thumbv7-pc-windows-msvc"),
-    ("macho-x64", "x86_64-apple-macos11"),
-    ("macho-arm64", "arm64-apple-macos11"),
+    ("coff-x64", "x86_64-pc-windows-msvc", []),
+    ("coff-x86", "i686-pc-windows-msvc", []),
+    ("coff-arm64", "aarch64-pc-windows-msvc", []),
+    ("coff-t32", "thumbv7-pc-windows-msvc", []),
+    ("macho-x64", "x86_64-apple-macos11", []),
+    ("macho-arm64", "arm64-apple-macos11", []),
+    ("wasm32", "wasm32-unknown-unknown", []),
+    ("wasm32-pic", "wasm32-unknown-emscripten", ["-fPIC"]),
+    ("wasm64", "wasm64-unknown-unknown", []),
 ]
 
 LIBRARY = """int outside(const char *text, unsigned long size) { return 0; }
@@ -131,9 +135,9 @@ def main(work):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return path
 
-    for name, target in OBJECTS:
+    for name, target, more in OBJECTS:
         tool("clang", f"--target={target}", "-ffreestanding", "-fno-ident", "-fno-stack-protector", "-O2",
-             "-c", "alike.c", "-o", objects(f"{name}.o"))
+             *more, "-c", "alike.c", "-o", objects(f"{name}.o"))
 
     for name, target, (code, kind), more in TARGETS:
         def compile(source, to, *flags):

@@ -383,12 +383,11 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
   specification, tested against clang's own MIPS16 output (`-mips16 -S`
   against `-c`).
 
-- **Object files' references.** WebAssembly objects' relocations aren't read
-  as references yet (their code's calls are). A thread-local variable an
-  object defines isn't one of its symbols, so nothing is said to refer to
-  it. Placed objects are compared with a linker's output byte for byte
-  for ELF only (`turbonop-object-placed`); COFF's and Mach-O's
-  relocations are checked against `llvm-objdump -r`.
+- **Object files' references.** A thread-local variable an object defines
+  isn't one of its symbols, so nothing is said to refer to it. Placed objects
+  are compared with a linker's output byte for byte for ELF only
+  (`turbonop-object-placed`); COFF's and Mach-O's relocations are checked
+  against `llvm-objdump -r`.
 
 ## Instruction sets alike
 

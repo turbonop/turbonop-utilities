@@ -1165,7 +1165,7 @@ llvm-bitcode/embed-wasm.o sections 3 0x56 0x56 a98459e9044a3039
 llvm-bitcode/embed-wasm.o groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/embed-wasm.o compilands 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/embed-wasm.o pieces 0 0x0 0x0 cbf29ce484222325
-llvm-bitcode/embed-wasm.o symbols 0 0x0 0x0 cbf29ce484222325
+llvm-bitcode/embed-wasm.o symbols 4 0x53 0x53 f6535b4d222fd82a
 llvm-bitcode/enums.bc sections 19 0x2620 0x2620 96f112b69b46bcde
 llvm-bitcode/enums.bc groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/enums.bc compilands 17 0x0 0x0 7b834ab451263cf5
@@ -2529,6 +2529,11 @@ wasm/data.wasm groups 0 0x0 0x0 cbf29ce484222325
 wasm/data.wasm compilands 1 0x0 0x0 cab88599c3b231c3
 wasm/data.wasm pieces 7 0x126 0x166 6ac2a1b034925313
 wasm/data.wasm symbols 7 0x126 0x166 80988d70399fbd6b
+wasm/library.a sections 4 0x34 0x34 80714110b21d2fc0
+wasm/library.a groups 0 0x0 0x0 cbf29ce484222325
+wasm/library.a compilands 2 0x0 0x0 62cd03ec62ebeafd
+wasm/library.a pieces 2 0x8 0x8 a8b657ae0079bf30
+wasm/library.a symbols 4 0x30 0x30 7f8f16f4dbeba4b7
 wasm/module.wasm sections 3 0x31 0x31 3834a1b3fee8db03
 wasm/module.wasm groups 0 0x0 0x0 cbf29ce484222325
 wasm/module.wasm compilands 0 0x0 0x0 cbf29ce484222325
@@ -2548,7 +2553,7 @@ wasm/sample.o sections 2 0x381 0x381 59ed0f776892cbfb
 wasm/sample.o groups 0 0x0 0x0 cbf29ce484222325
 wasm/sample.o compilands 0 0x0 0x0 cbf29ce484222325
 wasm/sample.o pieces 0 0x0 0x0 cbf29ce484222325
-wasm/sample.o symbols 0 0x0 0x0 cbf29ce484222325
+wasm/sample.o symbols 18 0x36d 0x36d 9949b7bc0e30bd06
 wasm/sample.wasm sections 2 0x291 0x291 e95404908d11177e
 wasm/sample.wasm groups 0 0x0 0x0 cbf29ce484222325
 wasm/sample.wasm compilands 0 0x0 0x0 cbf29ce484222325

@@ -625,14 +625,7 @@ fn wasm(
 ) -> Result<Disassembly, Error> {
     let path = request.image;
     let f = turbonop_size::wasm::function(data, request.function).map_err(of_file(path))?;
-    let labels = match labels {
-        Labels::Bloaty => Labels::Structured,
-        other => other,
-    };
-    let listing = f.decode(labels).map_err(of_file(path))?;
-    let name = listing.name.clone();
-    let code = Code::of(listing, f.address, f.body.len());
-    let mut found = Disassembly::plain(name, "wasm", Body::Code(Box::new(code)));
+    let mut found = wasm_decoded(&f, labels).map_err(of_file(path))?;
     if sources
         && let Ok(opened) = session.open(path, request.debug)
         && let Ok(program) = opened.program()
@@ -640,6 +633,20 @@ fn wasm(
         add_sources(&mut found, &program, program.image.arch(), None)?;
     }
     Ok(found)
+}
+
+fn wasm_decoded(
+    f: &turbonop_size::wasm::Function<'_>,
+    labels: Labels,
+) -> Result<Disassembly, String> {
+    let labels = match labels {
+        Labels::Bloaty => Labels::Structured,
+        other => other,
+    };
+    let listing = f.decode(labels)?;
+    let name = listing.name.clone();
+    let code = Code::of(listing, f.address, f.body.len());
+    Ok(Disassembly::plain(name, "wasm", Body::Code(Box::new(code))))
 }
 
 fn decoded(f: &Function<'_>, labels: Labels) -> Disassembly {

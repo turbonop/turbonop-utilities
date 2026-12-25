@@ -482,7 +482,12 @@ impl<'d> Builder<'_, 'd> {
                 self.unmapped_into(source, &mut map);
                 return map;
             }
-            Source::Sections => self.part_into(Part::Sections, &mut map),
+            Source::Sections => {
+                if self.attached.as_ref().is_some_and(|a| a.in_image) {
+                    self.attached_into(source, &mut map);
+                }
+                self.part_into(Part::Sections, &mut map);
+            }
             Source::ArMembers if self.stated_into(source, &mut map) => {}
             Source::ArMembers => {
                 for i in &self.inputs {
@@ -501,6 +506,9 @@ impl<'d> Builder<'_, 'd> {
                 return map;
             }
             _ => {
+                if self.attached.as_ref().is_some_and(|a| a.in_image) {
+                    self.attached_into(source, &mut map);
+                }
                 self.part_into(Part::Headers, &mut map);
                 self.contents_into(source, &mut map);
             }
@@ -510,13 +518,18 @@ impl<'d> Builder<'_, 'd> {
         map
     }
 
-    fn unmapped_into(&mut self, source: Source, map: &mut DualMap) {
+    /// The files after the image, as `source` calls them.
+    fn attached_into(&mut self, source: Source, map: &mut DualMap) {
         if let Some(attached) = &self.attached {
             attached.parts(Some(source), &mut |name, bytes| {
                 let l = self.labels.intern(name);
                 add_file(map, bytes, l, Some(&self.base), self.len);
             });
         }
+    }
+
+    fn unmapped_into(&mut self, source: Source, map: &mut DualMap) {
+        self.attached_into(source, map);
         let l = self.labels.intern(UNMAPPED);
         add_file(map, (0, self.len), l, Some(&self.base), self.len);
     }
@@ -627,6 +640,9 @@ impl<'d> Builder<'_, 'd> {
     /// What names each byte of the base that `source`'s map has nothing for.
     fn fallback(&mut self) -> DualMap {
         let mut map = DualMap::default();
+        // (What an image says is its own, but isn't, first.)
+        let attached = self.attached.as_ref().filter(|a| a.in_image);
+        attached_into(attached, &mut self.labels, &mut map, self.len);
         for part in [Part::Fallback, Part::Unsegmented] {
             part_into(
                 self.format,

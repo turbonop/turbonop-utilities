@@ -44,6 +44,7 @@ fn files_are_where_the_bundler_put_them() {
         ("net5.exe", 2),
         ("core3.exe", 1),
         ("app-linux", 6),
+        ("app-macos", 6),
     ] {
         let data = testdata(&format!("clr/bundle/{name}"));
         let bundle = read(&data);
@@ -54,8 +55,15 @@ fn files_are_where_the_bundler_put_them() {
         let said: Vec<&str> = said.lines().map(str::trim_end).collect();
         let lines: Vec<String> = bundle.files.iter().map(line).collect();
         assert_eq!(lines, said, "{name}");
-        // It is all of the file after its host.
-        assert_eq!(bundle.range().end, data.len() as u64, "{name}");
+        // It is all of the file after its host, but for a Mach-O file's code
+        // signature (at a multiple of 16: 0xfade0cc0).
+        let end = usize::try_from(bundle.range().end).unwrap();
+        if name == "app-macos" {
+            let signature = &data[end.next_multiple_of(16)..];
+            assert!(signature.starts_with(&[0xfa, 0xde, 0x0c, 0xc0]));
+        } else {
+            assert_eq!(end, data.len(), "{name}");
+        }
         for f in &bundle.files {
             let stored = f.stored(&data).unwrap();
             let fixture = match f.path.as_str() {

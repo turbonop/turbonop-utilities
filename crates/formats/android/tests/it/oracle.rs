@@ -54,6 +54,72 @@ fn resource_tables_as_aapt2_dumps_them() {
     }
 }
 
+/// Each value in a line of its own, as `aapt2` has it.
+#[test]
+fn values_listed_as_aapt2_dumps_them() {
+    for apk in ["debug.apk", "qualifiers.apk", "sparse.apk", "compact.apk"] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let table = entry(&archive, "resources.arsc");
+        let table = Table::parse(&table).unwrap();
+        let mut ours = Vec::new();
+        for p in &table.packages {
+            for of in p.type_ids() {
+                for l in table.listed(p, of) {
+                    let kind = p.type_name(of).unwrap();
+                    ours.push(format!("{:#010x} {kind}/{}", l.id, l.name));
+                    // (What is in several lines there: the first.)
+                    let first = match l.value.split_once(": ") {
+                        Some((first, _)) if l.value.starts_with('(') => first,
+                        _ => &l.value,
+                    };
+                    ours.push(format!("({}) {first}", l.config));
+                }
+            }
+        }
+        let mut theirs = Vec::new();
+        let mut resource = String::new();
+        for line in text(&format!("{apk}.resources.txt")).lines().map(corrected) {
+            if let Some(of) = line.strip_prefix("    resource ") {
+                resource = of.trim_end_matches(" PUBLIC").to_string();
+            } else if line.starts_with("      (") {
+                theirs.push(resource.clone());
+                theirs.push(line.trim().to_string());
+            }
+        }
+        assert_eq!(ours, theirs, "{apk}");
+        assert!(!ours.is_empty());
+    }
+}
+
+/// The sizes are those `aapt2 dump chunks` gives.
+#[test]
+fn what_each_byte_of_a_table_is_for() {
+    let data = std::fs::read(testdata("debug.apk")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    let data = entry(&archive, "resources.arsc");
+    let table = Table::parse(&data).unwrap();
+    let size = |name: &str| -> u64 {
+        let of = table.spans().iter().filter(|s| s.name == name);
+        of.map(|s| s.size).sum()
+    };
+    for (name, expected) in [
+        ("[strings]", 356),
+        ("[names]", 292 + 416),
+        ("string", 184),
+        ("string (de)", 120),
+        ("string [flags]", 36),
+        ("color (v31)", 108),
+        ("style", 184),
+    ] {
+        assert_eq!(size(name), expected, "{name}");
+    }
+    // The rest is the table's own header, and its package's.
+    let all: u64 = table.spans().iter().map(|s| s.size).sum();
+    assert_eq!(data.len(), 4092);
+    assert_eq!(all, 4092 - 12 - 288);
+}
+
 /// The value of `name:'...'` or `name='...'` in a badging.
 fn badge<'t>(badging: &'t str, name: &str) -> Option<&'t str> {
     let at = [":'", "='"]
@@ -141,4 +207,44 @@ fn signatures_as_apksigner_prints_them() {
     let archive = Archive::parse(&data).unwrap();
     let start = archive.central_directory().start;
     assert_eq!(SigningBlock::find(&data, start), Ok(None));
+}
+
+/// A bundle's table is made of the same sources as the APK's, and
+/// qualifiers.pb by `aapt2 convert` of qualifiers.apk's: they say the same,
+/// but that a bundle has the names of Android's own resources.
+#[test]
+fn a_bundle_s_table_is_the_apk_s() {
+    let bundle = std::fs::read(testdata("app.aab")).unwrap();
+    let bundle = entry(&Archive::parse(&bundle).unwrap(), "base/resources.pb");
+    let qualifiers = std::fs::read(testdata("qualifiers.pb")).unwrap();
+    for (ours, apk) in [(bundle, "debug.apk"), (qualifiers, "qualifiers.apk")] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let data = entry(&Archive::parse(&data).unwrap(), "resources.arsc");
+        let table = Table::parse(&data).unwrap();
+        let package = &table.packages[0];
+        let ours = turbonop_android::proto_table::listed(&ours).unwrap();
+        let ids = package.type_ids();
+        assert_eq!(ids.len(), ours.len());
+        for (of, ours) in ids.into_iter().zip(ours) {
+            assert_eq!(ours.package, package.name);
+            assert_eq!(Some(&ours.name), package.type_name(of).as_ref());
+            let mut theirs: Vec<_> = table.listed(package, of).collect();
+            let mut values = ours.values;
+            for all in [&mut theirs, &mut values] {
+                all.sort_by(|a, b| (a.id, &a.config).cmp(&(b.id, &b.config)));
+            }
+            if ours.name == "style" {
+                assert_eq!(
+                    values[0].value,
+                    "(style) size=4 parent=android:style/Theme.Material.Light (0x01030237): \
+                     shade(0x7f020001)=2; edges(0x7f020000)=0x00000003; \
+                     size(0x7f020002)=?android:attr/actionBarSize; \
+                     colorAccent(0x01010435)=@color/accent"
+                );
+                values.remove(0);
+                theirs.remove(0);
+            }
+            assert_eq!(values, theirs);
+        }
+    }
 }

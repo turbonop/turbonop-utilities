@@ -13,6 +13,8 @@ certificates and signatures change with a rebuild.
   be cut within a character.
 - pss.jar: signed by jarsigner with RSASSA-PSS.
 - v1.apk: signed by apksigner with every scheme, the first too.
+- v1-only.apk: signed by apksigner with the first scheme alone, which Android 11
+  and later don't take of a package made for them: apksigner says so.
 - rotated.apk: signed by apksigner with a new key that takes an older one's
   place: scheme v3.1 for newer systems, and v3 and v2 by the old key.
 - *.apk.txt: what apksigner says of them.
@@ -60,10 +62,13 @@ if not JAVA:
     sys.exit("no JDK: set JAVA_HOME")
 
 
-def run(tool, *arguments):
+def run(tool, *arguments, fails=False):
+    """What a tool writes; `fails`: it is to fail, and say why."""
     command = [os.path.join(JAVA, "bin", tool), *map(str, arguments)]
     done = subprocess.run(command, cwd=WORK, capture_output=True)
-    if done.returncode != 0:
+    if fails and done.returncode == 1:
+        return done.stdout + done.stderr
+    if done.returncode != 0 or fails:
         sys.stderr.write((done.stdout + done.stderr).decode("utf-8", "replace"))
         sys.exit(f"failed: {' '.join(command)}")
     return done.stdout
@@ -104,7 +109,8 @@ def apk(name, *options):
     pack(name, [("AndroidManifest.xml", manifest), ("assets/notes.txt", b"Notes.\n" * 9)])
     run("java", "-jar", APKSIGNER, "sign", "--v4-signing-enabled", "false", *options, name)
     shutil.copy(os.path.join(WORK, name), OUT)
-    text = run("java", "-jar", APKSIGNER, "verify", "-v", "--print-certs", "--min-sdk-version", "21", name)
+    text = run("java", "-jar", APKSIGNER, "verify", "-v", "--print-certs", "--min-sdk-version", "21", name,
+               fails=name == "v1-only.apk")
     with open(os.path.join(OUT, f"{name}.txt"), "wb") as f:
         f.write(text.replace(b"\r\n", b"\n"))
 
@@ -120,6 +126,8 @@ def main():
     jar("two-signers.jar", ("rsa", ["-sigalg", "SHA256withRSA"]), ("ec", []))
     jar("pss.jar", ("rsa", ["-sigalg", "RSASSA-PSS"]))
     apk("v1.apk", "--min-sdk-version", "21", *signer("rsa"))
+    apk("v1-only.apk", "--min-sdk-version", "21", "--v2-signing-enabled", "false", "--v3-signing-enabled", "false",
+        *signer("rsa"))
     run("java", "-jar", APKSIGNER, "rotate", "--out", "lineage", "--old-signer", *signer("old"),
         "--new-signer", *signer("new"))
     apk("rotated.apk", "--min-sdk-version", "28", "--rotation-min-sdk-version", "33", *signer("old"),

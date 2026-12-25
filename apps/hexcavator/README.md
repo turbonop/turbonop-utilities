@@ -393,6 +393,8 @@ hexcavator resources --show VERSION/#1/1033 app.exe             # one decoded: v
 hexcavator resources --show GROUP_ICON/#1/1033 --save app.ico app.exe # an icon group as an .ico file (a cursor's as .cur, a bitmap as .bmp)
 hexcavator resources --show Entitlements App.app/Contents/MacOS/App # a Mach-O image's entitlements (or Info.plist, Versions)
 hexcavator resources --all --json libfoo.so                     # everything, decoded, as JSON: an ELF image's notes and .comment
+hexcavator resources --show AndroidManifest.xml app.apk          # an APK's manifest, or a layout, as XML
+hexcavator resources --show resources.arsc/string app.apk        # its strings, in each language
 ```
 
 What a binary holds besides its code, and what it says of itself. A PE
@@ -406,7 +408,15 @@ versions (platform, minimum OS, SDK, UUID, the bundle's). An ELF image's
 notes (build ID, ABI tag, package metadata, GNU properties: IBT, SHSTK, BTI,
 PAC, ...), `.comment`, and `.gnu_debuglink`. A WebAssembly module's
 `producers`, `target_features`, and other custom sections. A 16-bit
-image's resources. `tools/resources` builds the test's images.
+image's resources. A package's (a JAR's, a WAR's, a JMOD's, an APK's, an app
+bundle's, an AAR's) manifest; an APK's resource table, each type's values
+(strings, colors, styles, ...) by configuration; and each of its files that
+isn't code or a package of its own: compiled XML as XML, with the names of the
+resources it refers to where the table has them (the names of flags and
+enumerations are not kept in it: their numbers are shown), text, pictures, and
+the rest as bytes. An app bundle's resource table, a protocol buffer, is
+read as an APK's is. `tools/resources` builds the test's images, and `tools/android` its
+packages.
 
 ### Type layouts
 

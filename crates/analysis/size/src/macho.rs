@@ -55,6 +55,7 @@ use turbonop_macho::{
 };
 use turbonop_macho::{MachO, SliceChoice, fat_archs, fat_header_size, fat_slice, is_fat};
 
+use crate::attached::Attached;
 use crate::bitcode_member::{self, BitcodeMember};
 use crate::builder::{
     self, Architecture, At, Entry, Extent, Format, Image, Input, Loaded, Name, Part, Place, Symbol,
@@ -492,6 +493,29 @@ impl<'d> Format<'d> for MachInput<'d> {
             Part::Headers => self.commands(By::HeadersOnly, add),
             Part::Fallback => self.fallback(add),
         }
+    }
+
+    fn attached(&self) -> Option<Attached> {
+        let [image] = self.images.as_slice() else {
+            return None;
+        };
+        if image.member.is_some() || image.offset != 0 {
+            return None;
+        }
+        let m = &image.m;
+        let data = m.sections().iter().filter(|s| s.sectname == b"__data");
+        let places = data.map(|s| {
+            let start = u64::from(s.offset);
+            start..start.saturating_add(s.file_size())
+        });
+        let attached = Attached::find(m.data(), places)?;
+        // (The string table's own end: its last name's, and the zeros linkers
+        // put after it for a size that is a multiple of 8.)
+        let strings = m.symtab().map_or(0, |t| u64::from(t.stroff));
+        let names = m.symbols().into_iter();
+        let names = names.map(|s| u64::from(s.strx) + s.name.len() as u64 + 1);
+        let end = strings.saturating_add(names.max().unwrap_or(0).div_ceil(8) * 8);
+        Some(attached.in_image(end))
     }
 
     fn inputs(&self) -> Vec<Input<'_, 'd>> {

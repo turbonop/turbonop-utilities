@@ -134,6 +134,8 @@ const ASKED: &[(&str, &[&str])] = &[
     ("info", &["dex/Handmade-container.dex"]),
     ("info", &["android/debug.apk"]),
     ("info", &["android/app.aab"]),
+    ("resources", &["android/debug.apk"]),
+    ("resources", &["android/app.aab", "--all"]),
     ("findings", &["android/debug.apk"]),
     (
         "findings",

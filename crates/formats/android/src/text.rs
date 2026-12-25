@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use crate::table::{Content, Entry, Package, Table, names};
+use crate::table::{Content, Entry, Listed, Package, Table, Type, names};
 use crate::value::Value;
 
 /// The types an attribute may have, by their bits.
@@ -33,6 +33,58 @@ impl Table<'_> {
             }
         }
         out
+    }
+
+    /// The values of `p`'s resources of the type `of`, each in a line, by
+    /// the resources' ids. (They are read as they are asked for.)
+    pub fn listed<'t>(&'t self, p: &'t Package<'_>, of: u8) -> impl Iterator<Item = Listed> + 't {
+        let types: Vec<(&Type<'_>, String)> = p
+            .types
+            .iter()
+            .filter(|t| t.id == of)
+            .map(|t| (t, t.config.to_string()))
+            .collect();
+        let mut all: Vec<(u16, usize, usize)> = Vec::new();
+        for (k, (t, _)) in types.iter().enumerate() {
+            let places = (0..t.listed_count()).filter_map(|i| t.listed(i));
+            all.extend(places.map(|(index, at)| (index, k, at)));
+        }
+        all.sort_by_key(|e| e.0);
+        let type_name = p.type_name(of).unwrap_or_else(|| "?".into());
+        all.into_iter().map(move |(index, k, at)| {
+            let (t, config) = &types[k];
+            let (name, value) = match t.read(index, at) {
+                Ok(e) => (p.keys.get(e.key), self.line(&type_name, &e.content)),
+                Err(e) => (None, format!("(unreadable: {e})")),
+            };
+            Listed {
+                id: u32::from_be_bytes([p.id, of, 0, 0]) | u32::from(index),
+                name: name.unwrap_or_else(|| "?".into()),
+                config: config.clone(),
+                value,
+            }
+        })
+    }
+
+    /// What a resource of the type `of` is, in a line.
+    fn line(&self, of: &str, content: &Content) -> String {
+        match content {
+            Content::Simple(Value::Boolean(false)) if of == "id" => "(id)".into(),
+            Content::Simple(v) => self.shown(*v),
+            Content::Bag { parent, values } => {
+                let mut text = String::new();
+                self.render_bag(&mut text, of, *parent, values);
+                let mut lines = text.lines().map(str::trim);
+                let first = lines.next().unwrap_or_default();
+                // (An array's are in brackets, with commas.)
+                let between = if of == "array" { " " } else { "; " };
+                let rest: Vec<&str> = lines.collect();
+                match rest.is_empty() {
+                    true => first.into(),
+                    false => format!("{first}: {}", rest.join(between)),
+                }
+            }
+        }
     }
 
     fn render_type(&self, out: &mut String, p: &Package<'_>, of: u8) {
@@ -131,16 +183,7 @@ impl Table<'_> {
                     found.map(|(_, v)| v.integer().unwrap_or(0))
                 };
                 let mask = find(names::ATTRIBUTE_TYPE).unwrap_or(0);
-                let mut kinds: Vec<&str> = Vec::new();
-                if mask & 0xFFFF == 0xFFFF {
-                    kinds.push("any");
-                } else {
-                    let each = ATTRIBUTE_TYPES.iter().enumerate();
-                    kinds.extend(each.filter(|(i, _)| mask >> i & 1 != 0).map(|(_, n)| *n));
-                }
-                kinds.extend((mask & ENUM != 0).then_some("enum"));
-                kinds.extend((mask & FLAGS != 0).then_some("flags"));
-                let _ = write!(out, "(attr) type={}", kinds.join("|"));
+                let _ = write!(out, "(attr) type={}", attribute_types(mask));
                 let own: Vec<&(u32, Value)> = values
                     .iter()
                     .filter(|v| v.0 >> 16 != names::ATTRIBUTE_TYPE >> 16)
@@ -199,6 +242,20 @@ impl Table<'_> {
             }
         }
     }
+}
+
+/// The types an attribute may have, of its `mask`: `reference|color`.
+pub(crate) fn attribute_types(mask: u32) -> String {
+    let mut kinds: Vec<&str> = Vec::new();
+    if mask & 0xFFFF == 0xFFFF {
+        kinds.push("any");
+    } else {
+        let each = ATTRIBUTE_TYPES.iter().enumerate();
+        kinds.extend(each.filter(|(i, _)| mask >> i & 1 != 0).map(|(_, n)| *n));
+    }
+    kinds.extend((mask & ENUM != 0).then_some("enum"));
+    kinds.extend((mask & FLAGS != 0).then_some("flags"));
+    kinds.join("|")
 }
 
 /// Text whose lines after the first, but empty ones, are `by` further in.

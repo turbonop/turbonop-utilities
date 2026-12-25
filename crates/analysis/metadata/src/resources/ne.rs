@@ -35,5 +35,8 @@ pub(super) fn ne_items<'d>(ne: &turbonop_ne::NeFile<'d>, size: usize) -> Resourc
         })
         .collect();
     let cut = items.len() < all.len();
-    Resources { items, cut }
+    Resources {
+        cut,
+        ..items.into()
+    }
 }

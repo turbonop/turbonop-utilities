@@ -5,10 +5,14 @@
 //!   layouts, drawables): elements, attributes with their resource ids and
 //!   typed values, namespaces, text; [`proto`] reads the same out of the
 //!   protocol buffers an Android App Bundle has instead. Both are an
-//!   [`xml::Document`].
+//!   [`xml::Document`], which writes itself as `aapt2` dumps it, or as XML
+//!   again.
 //! - [`table`]: `resources.arsc`: packages, types, configurations
 //!   ([`config`]), and every resource's values ([`value`]), also in the
 //!   compact and sparse encodings; what a reference comes to by default.
+//!   [`proto_table`] lists the values of a bundle's, `resources.pb`.
+//!   An Android library's manifest is XML as it is written
+//!   ([`Document::parse_text`]).
 //! - [`manifest`]: what an application says of itself, out of its manifest:
 //!   its package, version, SDK levels, permissions, and how its native
 //!   libraries are installed.
@@ -22,7 +26,7 @@
 //!
 //! Written from the structures AOSP publishes (`ResourceTypes.h`,
 //! `Resources.proto`, and the documents of the signature schemes). Leaves
-//! out: a bundle's `resources.pb` and `BundleConfig.pb`, the table's
+//! out: a bundle's `BundleConfig.pb`, the table's
 //! overlayable policies, and v4 signatures (which are in a file of their
 //! own).
 //!
@@ -33,9 +37,19 @@
 //!   tools/android/build.py) as `aapt2 dump xmltree` and `aapt2 dump
 //!   resources` do, line for line; and compares the manifest's facts with
 //!   `aapt2 dump badging`'s.
+//!   The values in a line each ([`Table::listed`]) are compared with the same
+//!   text, and what each byte is for ([`Table::spans`]) with the sizes `aapt2
+//!   dump chunks` gives. XML written again ([`Document::to_xml`]) has no
+//!   oracle: it is compared with the sources tools/android builds from, by
+//!   eye, and a few lines of it in hexcavator's tests.
 //!   Once by hand too, of the resource table of Android 16's platform
 //!   (291,700 lines) and a sample of its compiled XML: the same.
 //! - `apksigner`: the same, for the schemes and the certificates' digests.
+//! - A bundle's table: `tests/it/oracle.rs` compares the bundle's with that of
+//!   the APK of the same sources, and every qualifier with those of the table
+//!   that `aapt2 convert` made it of. (The messages' fields are written from
+//!   memory of `Resources.proto` and `Configuration.proto`; what these two
+//!   tables don't have isn't checked.)
 //! - What `aapt2` doesn't write by default (sparse and compact entries,
 //!   every value type, every qualifier): built in the tests a byte at a
 //!   time.
@@ -50,11 +64,14 @@ mod chunk;
 pub mod config;
 pub mod manifest;
 pub mod proto;
+pub mod proto_table;
 pub mod signing;
+mod source;
 pub mod strings;
 pub mod table;
 mod text;
 pub mod value;
+mod written;
 pub mod xml;
 
 pub use manifest::Manifest;

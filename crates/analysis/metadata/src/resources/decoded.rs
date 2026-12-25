@@ -5,6 +5,7 @@ use serde::{Serialize, Serializer};
 use turbonop_pe_image::resource_data::{self as rd, MenuItem, NameOrId};
 use turbonop_pe_image::version::{VersionInfo, dotted};
 
+use super::package::picture;
 use super::{Item, Resources, View, language, single_image, text_of};
 
 /// What an item holds, by its [`View`].
@@ -56,7 +57,7 @@ pub enum Decoded {
         #[serde(flatten)]
         group: Option<Group>,
     },
-    /// An icon's or cursor's one image, or a bitmap.
+    /// An icon's or cursor's one image, a bitmap, or a picture.
     Image {
         /// It, as a file (`None`: it isn't one).
         #[serde(flatten)]
@@ -67,6 +68,11 @@ pub enum Decoded {
         /// Them.
         #[serde(serialize_with = "names_and_values")]
         pairs: Vec<(String, String)>,
+    },
+    /// What can't be read.
+    Damaged {
+        /// Why.
+        damaged: String,
     },
     /// What isn't decoded.
     Hex {
@@ -254,8 +260,25 @@ impl<'d> Resources<'d> {
     /// What `item` holds, decoded; `most` bytes of it, if it isn't.
     #[must_use]
     pub fn decode(&self, item: &Item<'d>, most: usize) -> Decoded {
-        let data = item.data;
+        let damaged = |e: turbonop_core::Error| Decoded::Damaged {
+            damaged: e.to_string(),
+        };
+        let data = match self.bytes(item) {
+            Ok(data) => data,
+            Err(e) => return damaged(e),
+        };
+        let data = &*data;
         match item.view {
+            View::Xml => match self.xml(item) {
+                Ok(text) => Decoded::Text { text },
+                Err(e) => damaged(e),
+            },
+            View::Picture => Decoded::Image {
+                file: picture(data).map(|(_, mime)| ImageFile {
+                    file: data.to_vec(),
+                    mime,
+                }),
+            },
             View::Version => Decoded::Version {
                 version: VersionInfo::parse(data).map(version),
             },

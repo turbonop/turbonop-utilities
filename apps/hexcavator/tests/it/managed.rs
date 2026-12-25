@@ -669,7 +669,7 @@ fn a_mixed_images_two_kinds_of_code() {
     let about = json("about", &[MIXED, "Counter::get_Total"]);
     assert_eq!(about["kind"], "il-code", "{about}");
     assert_eq!(about["line"], 55, "{about}");
-    let object = about["compiland"].as_str().unwrap();
+    let object = about["placement"]["compiland"].as_str().unwrap();
     assert!(object.ends_with("Mixed.obj"), "{about}");
     // (The types are the PDB's.)
     let types = json("types", &[MIXED]);

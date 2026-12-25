@@ -2227,10 +2227,14 @@ dependencies = [
  "rsa",
  "sha1",
  "sha2",
+ "turbonop-android",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-java",
  "turbonop-macho",
+ "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-zip",
 ]
 
 [[package]]

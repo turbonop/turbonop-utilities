@@ -105,6 +105,7 @@ impl Tables for PeFile {
             v
         };
         let mut out = vec![Row {
+            holds: None,
             name: "file header".into(),
             values: FILE_HEADER
                 .iter()
@@ -112,6 +113,7 @@ impl Tables for PeFile {
                 .collect(),
         }];
         out.push(Row {
+            holds: None,
             name: "optional header".into(),
             values: OPTIONAL
                 .iter()
@@ -130,6 +132,7 @@ impl Tables for PeFile {
         for (i, name) in DIRECTORIES.iter().enumerate() {
             let at = h.directories + 8 * i as u64;
             out.push(Row {
+                holds: None,
                 name: format!("data directory {name}"),
                 values: vec![
                     field("RVA", at, 4).aside(),
@@ -146,6 +149,7 @@ impl Tables for PeFile {
             .iter()
             .enumerate()
             .map(|(i, x)| Row {
+                holds: None,
                 name: x.name.clone(),
                 values: SECTION_FIELDS
                     .iter()

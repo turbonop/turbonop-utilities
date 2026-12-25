@@ -37,6 +37,7 @@ testdata/macho/model/* -text
 testdata/fuzz/** -text
 # Compared line for line with what aapt2 and apksigner wrote.
 testdata/android/*.txt text eol=lf
+testdata/signature/*.txt text eol=lf
 # Compared byte for byte with what the deltas make.
 testdata/msdelta/*.source -text
 testdata/msdelta/*.target -text

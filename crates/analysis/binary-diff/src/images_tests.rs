@@ -335,3 +335,47 @@ fn damaged_images() {
         }
     }
 }
+
+/// Sections of one name (an object's, one for each function) are told apart
+/// by what they hold, whatever their order: two objects of one source, one
+/// `/bigobj`, and one with a section fewer.
+#[test]
+fn sections_of_one_name() {
+    use crate::layout::{order, paired};
+    use crate::tables::Row;
+    let row = |name: &str, holds: Option<&str>| Row {
+        name: name.into(),
+        holds: holds.map(Into::into),
+        values: Vec::new(),
+    };
+    let x = [
+        row(".data", Some("a")),
+        row(".text", Some("f")),
+        row(".text", Some("g")),
+        row(".debug", None),
+        row(".debug", None),
+    ];
+    let y = [
+        row(".text", Some("g")),
+        row(".text", Some("h")),
+        row(".debug", None),
+        row(".data", Some("b")),
+        row(".text", Some("f")),
+        row(".text", Some("f")),
+        row(".debug", None),
+    ];
+    // (Alone of its name, a section is itself, whatever it holds.)
+    let same = [(0, 3), (1, 4), (2, 0), (3, 2), (4, 6)];
+    assert_eq!(paired(&x, &y, false), same);
+    // What only one holds: of a linked image, still its section.
+    assert_eq!(paired(&x[1..3], &y[1..2], false), []);
+    assert_eq!(paired(&x[1..3], &y[1..2], true), [(0, 0)]);
+    assert_eq!(order(&x, &x), None);
+    assert_eq!(
+        order(&x[..2], &y[..1]).as_deref(),
+        Some("order: .data .text | .text")
+    );
+    let many: Vec<Row> = (0..100).map(|_| row("s", None)).collect();
+    let told = order(&many, &many[..99]).unwrap();
+    assert_eq!(told, "order, from number 100 on: s | ");
+}

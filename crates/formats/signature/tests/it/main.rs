@@ -1,6 +1,7 @@
 //! What must not be called valid: signatures altered, cut short, of the
 //! wrong hash, with chains that prove nothing, and with tables that
-//! overlap; for Authenticode and Apple's.
+//! overlap; for Authenticode, Apple's, and those of JARs and Android
+//! packages.
 
 use turbonop_global_alloc as _;
 
@@ -8,6 +9,7 @@ mod apple;
 mod authenticode;
 mod built;
 mod maker;
+mod package;
 
 /// The file `path` of testdata.
 fn testdata(path: &str) -> Vec<u8> {

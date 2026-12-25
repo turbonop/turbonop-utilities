@@ -73,11 +73,21 @@ impl Manifest {
     pub fn parse(data: &[u8]) -> Result<Self> {
         let mut sections: Vec<Section> = Vec::new();
         let mut current: Option<Section> = None;
+        // The attribute being read. (A line is cut at 72 bytes, in the
+        // middle of a character too: a value is text only once it's whole.)
+        let mut attribute: Option<(String, Vec<u8>)> = None;
+        let finish = |section: Option<&mut Section>, a: Option<(String, Vec<u8>)>| {
+            if let (Some(section), Some((name, value))) = (section, a) {
+                let value = String::from_utf8_lossy(&value).into_owned();
+                section.attributes.push((name, value));
+            }
+        };
         // The main section exists even when it's empty (a manifest that
         // starts with a blank line).
         let mut seen_main = false;
         for (at, line) in lines(data) {
             if line.is_empty() {
+                finish(current.as_mut(), attribute.take());
                 if let Some(s) = current.take() {
                     sections.push(s);
                 } else if !seen_main {
@@ -95,14 +105,14 @@ impl Manifest {
             });
             seen_main = true;
             if let Some(rest) = line.strip_prefix(b" ") {
-                let Some((_, v)) = s.attributes.last_mut() else {
+                let Some((_, value)) = &mut attribute else {
                     return Err(Error::new(
                         ErrorKind::Malformed,
                         at as u64,
                         "continuation line with no attribute before it",
                     ));
                 };
-                v.push_str(&String::from_utf8_lossy(rest));
+                value.extend_from_slice(rest);
                 continue;
             }
             let colon = line.iter().position(|&b| b == b':').ok_or(Error::new(
@@ -125,11 +135,10 @@ impl Manifest {
             let value = line[colon + 1..]
                 .strip_prefix(b" ")
                 .unwrap_or(&line[colon + 1..]);
-            s.attributes.push((
-                String::from_utf8_lossy(name).into_owned(),
-                String::from_utf8_lossy(value).into_owned(),
-            ));
+            let next = (String::from_utf8_lossy(name).into_owned(), value.to_vec());
+            finish(Some(s), attribute.replace(next));
         }
+        finish(current.as_mut(), attribute.take());
         if let Some(s) = current.take() {
             sections.push(s);
         }
@@ -207,6 +216,12 @@ mod tests {
         assert_eq!(e.get("X"), Some(""));
         assert_eq!(e.offset, 172);
         assert_eq!(m.created_by(), None);
+    }
+
+    #[test]
+    fn a_character_cut_by_a_line() {
+        let m = Manifest::parse(b"A: 1\r\n\r\nName: d\xC3\r\n \xBC.txt\r\n").unwrap();
+        assert_eq!(m.entries[0].name(), Some("d\u{FC}.txt"));
     }
 
     #[test]

@@ -54,6 +54,7 @@
     "onWebviewPanel:hexcTypes",
     "onWebviewPanel:hexcLayout",
     "onWebviewPanel:hexcBuildInfo",
+    "onWebviewPanel:hexcSignature",
     "onWebviewPanel:hexcDeps",
     "onWebviewPanel:hexcInit",
     "onWebviewPanel:hexcRelocations",

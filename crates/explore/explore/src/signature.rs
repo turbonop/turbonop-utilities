@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Serialize, Serializer};
+use turbonop_image::BytecodeKind;
+use turbonop_signature::package::Files;
 use turbonop_signature::{
     CertInfo, Chain, Check, CodeSignature, Link, Report, Roots, Signature, Signer, Status,
     Timestamp, roots,
@@ -14,7 +16,8 @@ use crate::{Error, Session};
 /// Which binary, and whom to trust.
 #[derive(Clone, Copy, Debug)]
 pub struct Request<'a> {
-    /// The binary: a PE or Mach-O image, or a universal file.
+    /// The binary: a PE or Mach-O image, a universal file, a JAR, or an
+    /// Android package.
     pub image: &'a Path,
     /// Root certificates (DER or PEM) to trust for this answer, beside
     /// those that always are.
@@ -44,7 +47,10 @@ impl Response {
 
     fn statuses(&self) -> impl Iterator<Item = Status> {
         let authenticode = self.report.authenticode.iter().map(|s| s.status);
-        authenticode.chain(self.report.apple.iter().map(|s| s.status))
+        let packages = self.report.packages.iter().map(|s| s.status);
+        authenticode
+            .chain(self.report.apple.iter().map(|s| s.status))
+            .chain(packages)
     }
 
     /// How the worst signature came out; `unsigned`, if there is none.
@@ -78,8 +84,14 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     let path = request.image;
     let data = turbonop_member::open(path).map_err(turbonop_program::Error::io(path))?;
-    let report = turbonop_signature::of_file(&data, &roots)
+    let mut report = turbonop_signature::of_file(&data, &roots)
         .map_err(|why| Error::NotFound(format!("{}: {why}", path.display())))?;
+    // (An archive's format is its kind's; the crate knows of two.)
+    if matches!(report.format, "jar" | "apk")
+        && let Some(kind) = BytecodeKind::of(&data)
+    {
+        report.format = kind.word();
+    }
     Ok(Response {
         path: path.display().to_string(),
         report,
@@ -100,6 +112,7 @@ impl Serialize for Response {
                 .collect(),
             authenticode: r.authenticode.iter().map(signature).collect(),
             apple: r.apple.iter().map(apple).collect(),
+            packages: r.packages.iter().map(signature).collect(),
             root_count: roots::bundled_names().count(),
         }
         .serialize(serializer)
@@ -117,6 +130,7 @@ struct ReportForm<'r> {
     info: Vec<Detail<'r>>,
     authenticode: Vec<SignatureForm<'r>>,
     apple: Vec<AppleForm<'r>>,
+    packages: Vec<SignatureForm<'r>>,
     root_count: usize,
 }
 
@@ -135,6 +149,7 @@ struct SignatureForm<'r> {
     program: Option<&'r str>,
     url: Option<&'r str>,
     file_digest: Option<DigestForm<'r>>,
+    signed_contents: Option<ContentsForm<'r>>,
     checks: Vec<CheckForm<'r>>,
     signer: Option<SignerForm<'r>>,
     timestamps: Vec<TimestampForm<'r>>,
@@ -146,6 +161,16 @@ struct DigestForm<'r> {
     algorithm: &'r str,
     signed: &'r str,
     computed: Option<&'r str>,
+}
+
+/// What a signature says of an archive's files.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentsForm<'r> {
+    unchanged_count: usize,
+    changed_files: &'r [String],
+    unsigned_files: &'r [String],
+    missing_files: &'r [String],
 }
 
 #[derive(Serialize)]
@@ -268,10 +293,20 @@ fn signature(s: &Signature) -> SignatureForm<'_> {
                 signed,
                 computed: file.as_deref(),
             }),
+        signed_contents: s.files.as_ref().map(contents),
         checks: checks(&s.checks),
         signer: s.signer.as_ref().map(signer),
         timestamps: s.timestamps.iter().map(timestamp).collect(),
         certificates: s.certificates.iter().map(certificate).collect(),
+    }
+}
+
+fn contents(f: &Files) -> ContentsForm<'_> {
+    ContentsForm {
+        unchanged_count: f.signed,
+        changed_files: &f.changed,
+        unsigned_files: &f.unsigned,
+        missing_files: &f.missing,
     }
 }
 

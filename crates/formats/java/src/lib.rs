@@ -26,8 +26,8 @@
 //! # Evidence
 //!
 //! Covers class files of every version, and JARs. Leaves out: checking a
-//! signed JAR's digests, JMODs' own sections, and the runtime image
-//! (jimage).
+//! signed JAR's digests (turbonop-signature does), JMODs' own sections, and
+//! the runtime image (jimage).
 //!
 //! Its oracles, and how they're checked:
 //!

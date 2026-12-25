@@ -25,6 +25,8 @@ Mach-O file with DWARF gets what a PE image with its PDB does):
 - **Dependencies**: the Dependencies page (below).
 - **Resources**: the Resources page (below).
 - **Build Information**: the Build Information page (below).
+- **Signature**, of a JAR or an Android package: that page's section of the
+  name, alone.
 - **Debug Information** (its PDB's summary, or its DWARF's units, lines,
   and frames; a Mach-O image without a dSYM, each object's of its debug
   map): `hexcavator`'s output, as text.
@@ -228,8 +230,9 @@ security --audit --json`):
 - **Signature**: what the file says it is (a PE image's version resource:
   company, description, product, versions, copyright, original name; a
   Mach-O image's versions and Info.plist), then its signatures (`hexcavator
-  signature --json`), verified by hexcavator the same on any platform: Authenticode's (and those nested in it), or
-  each architecture's Apple code signature. The verdict; the signer, when
+  signature --json`), verified by hexcavator the same on any platform: Authenticode's (and those nested in it),
+  each architecture's Apple code signature, or a JAR's or an Android
+  package's (with the files changed, missing, or not signed). The verdict; the signer, when
   it was timestamped, the program, the algorithms, and the signed hash;
   each check (the file's hash, the signature, the chain, validity, usage,
   trust; for Mach-O, every page of code, the special slots, and the

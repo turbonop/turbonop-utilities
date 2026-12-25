@@ -344,7 +344,7 @@ static COMMANDS: &[Command] = &[
         name: "signature",
         group: Group::Look,
         operands: &[IMAGE.many()],
-        summary: "its code signatures (Authenticode, Apple), verified anywhere",
+        summary: "its code signatures, verified anywhere",
         about: crate::signature::ABOUT,
         options: crate::signature::OPTIONS,
         compares: false,

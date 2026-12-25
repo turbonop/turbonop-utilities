@@ -7,7 +7,7 @@
 //! one module or unit cost about one read of it.
 
 use crate::static_library_backend::LibraryLocator;
-use crate::{DebugInfo, bytecode_backend, clr_backend, dwarf_backend, pdb_locate};
+use crate::{DebugInfo, bitcode_backend, bytecode_backend, clr_backend, dwarf_backend, pdb_locate};
 
 /// One function the code at an address is part of: the function itself,
 /// or a copy of a function inlined there.
@@ -43,6 +43,7 @@ enum Inner<'a, 'data> {
     Dwarf(dwarf_backend::frames::DwarfLocator<'a, 'data>),
     Clr(&'a clr_backend::ClrInfo<'data>),
     Bytecode(&'a bytecode_backend::BytecodeInfo<'data>),
+    Bitcode(&'a bitcode_backend::BitcodeInfo<'data>),
     StaticLibrary(LibraryLocator<'a, 'data>),
 }
 
@@ -53,6 +54,7 @@ impl<'a, 'data> Locator<'a, 'data> {
             DebugInfo::Dwarf(d) => Inner::Dwarf(dwarf_backend::frames::DwarfLocator::new(d)),
             DebugInfo::Clr(c) => Inner::Clr(c),
             DebugInfo::Bytecode(b) => Inner::Bytecode(b),
+            DebugInfo::Bitcode(b) => Inner::Bitcode(b),
             DebugInfo::StaticLibrary(l) => Inner::StaticLibrary(LibraryLocator::new(l)),
         };
         Self { inner }
@@ -68,6 +70,7 @@ impl<'a, 'data> Locator<'a, 'data> {
             Inner::Dwarf(d) => d.frames(addr),
             Inner::Clr(c) => c.frames(addr),
             Inner::Bytecode(b) => b.frames(addr),
+            Inner::Bitcode(b) => b.frames(addr),
             Inner::StaticLibrary(l) => l.frames(addr),
         }
     }

@@ -1,7 +1,7 @@
 //! LLVM bitcode: LLVM IR in its binary form, as `clang -flto` and
 //! `-emit-llvm` write it, and as objects embed it (`.llvmbc`,
 //! `__LLVM,__bitcode`) and archives of LTO objects hold it; this crate is
-//! its container, and the IR in it is turbonop-llvm-ir's.
+//! its container, and the IR in it is turbonop-llvm-module's.
 //!
 //! - [`bitstream`]: a generic reader of any LLVM bitstream (IR, clang's
 //!   serialized diagnostics, optimization remarks): the bitcode wrapper,
@@ -12,7 +12,7 @@
 //!   [`Identification`], and the string and symbol tables (the
 //!   [`Symtab`], `irsymtab`, LTO links with: [`read_symtab`]).
 //! - [`tables`]: LLVM's block IDs and record codes, every one (the
-//!   format's definitions: the dump names them, and turbonop-llvm-ir reads
+//!   format's definitions: the dump names them, and turbonop-llvm-module reads
 //!   by them).
 //!
 //! [`ObjectFile`] is bitcode as an object (its symbol table on
@@ -28,7 +28,7 @@
 //!
 //! Covers any LLVM bitstream (IR, serialized diagnostics, optimization
 //! remarks), its wrapper, and bitcode's top-level tables. Leaves out: the
-//! IR itself (`turbonop-llvm-ir`'s), finding bitcode embedded elsewhere
+//! IR itself (`turbonop-llvm-module`'s), finding bitcode embedded elsewhere
 //! (`turbonop-llvm-bitcode-embedded`'s), and IR as text (llvm-dis's).
 //!
 //! Its oracles, and how they're checked:

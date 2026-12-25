@@ -13,6 +13,7 @@ use turbonop_pe_image::exception::RuntimeFunction;
 use turbonop_program_model::Model;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
+use crate::attached::Attached;
 use crate::builder::{
     self, Architecture, Extent, Format, Image, Input, Loaded, Name, Part, Piece, Place,
 };
@@ -33,7 +34,9 @@ pub const DEBUG_DATA: &str = "[PE Debug Data]";
 pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
     let Some(pe) = image.pe() else {
         return match image {
-            AnyImage::Bytecode(file) => crate::bytecode::maps(file, inputs, sources),
+            AnyImage::Bytecode(_) | AnyImage::Bitcode(_) => {
+                crate::bytecode::maps(image, inputs, sources)
+            }
             _ => Maps::default(),
         };
     };
@@ -161,6 +164,16 @@ impl<'d> Format<'d> for PeFile<'_, 'd> {
             Part::Fallback => self.parts(&mut |name, extent| add(&fallback(name), extent)),
             Part::Archive | Part::Unsegmented | Part::Headers => {}
         }
+    }
+
+    fn attached(&self) -> Option<Attached> {
+        let sections = self.pe.sections().iter();
+        let data = sections.filter(|s| self.pe.section_name(s) == b".data");
+        let places = data.map(|s| {
+            let start = u64::from(s.pointer_to_raw_data.get());
+            start..start + u64::from(s.size_of_raw_data.get())
+        });
+        Attached::find(self.pe.data(), places)
     }
 
     fn inputs(&self) -> Vec<Input<'_, 'd>> {

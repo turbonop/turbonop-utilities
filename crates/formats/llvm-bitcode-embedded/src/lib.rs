@@ -17,7 +17,7 @@
 //! # Evidence
 //!
 //! Covers finding bitcode in each place above. Leaves out: reading it (the
-//! bitstream is `turbonop-llvm-bitcode`'s, the IR `turbonop-llvm-ir`'s), and
+//! bitstream is `turbonop-llvm-bitcode`'s, the IR `turbonop-llvm-module`'s), and
 //! PE images' sections (the object view reads COFF objects alone).
 //!
 //! No oracle test: `tests/embedded.rs` (CI) finds the bitcode that

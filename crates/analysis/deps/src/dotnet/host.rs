@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::bundled::{Bundled, CONFIGURATION};
 use super::versions::{FrameworkVersion, Range, Wanted, roll_forward};
 use crate::Found;
 use crate::manifest::{Version, version};
@@ -82,6 +83,8 @@ pub(crate) struct Host {
 pub(crate) struct Program<'a> {
     /// Its directory.
     pub directory: &'a Path,
+    /// Its files that are in its host's own.
+    pub bundled: Option<&'a Bundled>,
     /// Its assembly's file name, without extension.
     pub name: &'a str,
     /// The runtime identifiers of the system, the nearest first.
@@ -95,12 +98,20 @@ pub(crate) struct Program<'a> {
 /// The JSON in the file at `path`: with comments, as the host reads it.
 fn json(path: &Path) -> Option<Value> {
     use std::io::Read as _;
-    if !turbonop_mmap::is_local_path(path) || !path.is_file() {
+    if !turbonop_mmap::is_local_path(path) {
         return None;
     }
     let mut text = Vec::new();
-    let file = std::fs::File::open(path).ok()?;
-    file.take(MAX_JSON).read_to_end(&mut text).ok()?;
+    if turbonop_member::split(path).is_some() {
+        let map = turbonop_member::open(path).ok()?;
+        (&*map).take(MAX_JSON).read_to_end(&mut text).ok()?;
+    } else {
+        if !path.is_file() {
+            return None;
+        }
+        let file = std::fs::File::open(path).ok()?;
+        file.take(MAX_JSON).read_to_end(&mut text).ok()?;
+    }
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
     serde_json::from_slice(text)
         .or_else(|_| serde_json::from_slice(&without_comments(text)))
@@ -400,6 +411,8 @@ fn assets(all: &Value, runtimes: &[String]) -> (Vec<Asset>, Vec<Asset>) {
 
 /// Where the files of one `.deps.json` are looked for.
 struct Places<'a> {
+    /// The program's own file, which is looked in before its directory.
+    bundled: Option<&'a Bundled>,
     directory: &'a Path,
     how: Found,
     packages: &'a [PathBuf],
@@ -416,6 +429,10 @@ impl Places<'_> {
             (None, true) => path.clone(),
             (None, false) => PathBuf::from(path.file_name()?),
         };
+        let in_program = |b: &Bundled| Some((b.path(own.to_str()?)?, Found::Bundle));
+        if let Some(found) = self.bundled.and_then(in_program) {
+            return Some(found);
+        }
         let package = inside(&asset.package);
         let elsewhere = self
             .packages
@@ -429,8 +446,12 @@ impl Places<'_> {
 
 impl Host {
     pub fn new(program: &Program<'_>) -> Self {
-        let beside = |suffix: &str| program.directory.join(format!("{}{suffix}", program.name));
-        let own = configuration(&beside(".runtimeconfig.json"));
+        let beside = |suffix: &str| {
+            let name = format!("{}{suffix}", program.name);
+            let bundled = program.bundled.and_then(|b| b.path(&name));
+            bundled.unwrap_or_else(|| program.directory.join(name))
+        };
+        let own = configuration(&beside(CONFIGURATION));
         let development = configuration(&beside(".runtimeconfig.dev.json"));
         let brings_host = ["hostpolicy.dll", "libhostpolicy.so", "libhostpolicy.dylib"]
             .iter()
@@ -460,10 +481,12 @@ impl Host {
         (host.frameworks, host.conflict) = frameworks(program.dotnet, &wanted);
 
         let manifest = beside(".deps.json");
-        host.manifest = manifest.is_file().then(|| manifest.clone());
+        let is_bundled = turbonop_member::split(&manifest).is_some();
+        host.manifest = (is_bundled || manifest.is_file()).then(|| manifest.clone());
         host.add(
             &manifest,
             &Places {
+                bundled: program.bundled,
                 directory: program.directory,
                 how: Found::AppDir,
                 packages: &packages,
@@ -478,6 +501,7 @@ impl Host {
             host.add(
                 &directory.join(format!("{name}.deps.json")),
                 &Places {
+                    bundled: None,
                     directory: &directory,
                     how: Found::SharedFramework,
                     packages: &[],
@@ -493,9 +517,18 @@ impl Host {
     /// one, all that is there.
     fn add(&mut self, manifest: &Path, places: &Places<'_>, runtimes: &[String]) {
         let Some(all) = json(manifest) else {
-            let names = directory(places.directory);
+            let bundled = places.bundled.into_iter();
+            let bundled = bundled.flat_map(|b| b.names().filter_map(|n| Some((n, b.path(n)?))));
+            let mut names: Vec<(String, PathBuf, Found)> = bundled
+                .map(|(name, path)| (name.to_string(), path, Found::Bundle))
+                .collect();
+            let beside = directory(places.directory).into_iter();
+            names.extend(beside.map(|name| {
+                let path = places.directory.join(&name);
+                (name, path, places.how)
+            }));
             for extension in [".ni.dll", ".dll", ".ni.exe", ".exe"] {
-                for name in &names {
+                for (name, path, how) in &names {
                     let Some(stem) = name
                         .to_lowercase()
                         .strip_suffix(extension)
@@ -504,11 +537,14 @@ impl Host {
                         continue;
                     };
                     self.assemblies.entry(stem).or_insert_with(|| Trusted {
-                        path: places.directory.join(name),
-                        how: places.how,
+                        path: path.clone(),
+                        how: *how,
                         versions: (None, None),
                     });
                 }
+            }
+            if let Some(b) = places.bundled {
+                self.look_in(b.directory(), Found::Bundle);
             }
             self.look_in(places.directory.to_path_buf(), places.how);
             return;

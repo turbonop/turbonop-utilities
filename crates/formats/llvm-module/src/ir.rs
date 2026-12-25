@@ -197,6 +197,16 @@ fn alignment(e: u64) -> Option<u64> {
         .then(|| 1u64.wrapping_shl(low32(e - 1)))
 }
 
+/// Module-level inline assembly, assembled for one target.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AssemblyFragment {
+    /// What it's assembled for, where it isn't the module's target: names
+    /// (`target_features`, `target_cpu`) and values.
+    pub properties: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Its text: every line ends with a newline.
+    pub text: Vec<u8>,
+}
+
 /// A comdat.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comdat<'d> {
@@ -222,6 +232,8 @@ impl Comdat<'_> {
 /// A global variable.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobalVar<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Its name.
     pub name: Name<'d>,
     /// Its value ID.
@@ -275,6 +287,8 @@ impl GlobalVar<'_> {
 /// A function: declared or defined.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Its name.
     pub name: Name<'d>,
     /// Its value ID.
@@ -334,6 +348,8 @@ pub enum AliasKind {
 /// An alias or an ifunc.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alias<'d> {
+    /// Where its record starts, in bits from the stream's start.
+    pub bit_offset: u64,
     /// Which.
     pub kind: AliasKind,
     /// Its name.
@@ -436,6 +452,9 @@ pub enum ConstantKind {
         source_type: Option<u32>,
         /// Its flags (`GEP_*` bits).
         flags: u64,
+        /// The offsets it stays in range between (`inrange`): their bit
+        /// width, and the record's words.
+        in_range: Option<(u64, Vec<u64>)>,
         /// The base and indices' value IDs.
         operands: Vec<u32>,
     },
@@ -579,7 +598,7 @@ pub struct Module<'d> {
     /// The source file's name.
     pub source_filename: Vec<u8>,
     /// Module-level inline assembly.
-    pub asm: Vec<u8>,
+    pub asm: Vec<AssemblyFragment>,
     /// Section names (globals' `section` indexes them).
     pub section_names: Vec<Vec<u8>>,
     /// Garbage collector names.
@@ -616,6 +635,8 @@ pub struct Module<'d> {
     pub sync_scope_names: Vec<Vec<u8>>,
     /// Function bodies.
     pub bodies: Vec<FunctionBody<'d>>,
+    /// The abbreviations its functions' blocks start with.
+    pub function_info: Option<Arc<BlockInfo>>,
     /// Whether it has a summary (ThinLTO's, or full LTO's): the block ID.
     pub summary: Option<u32>,
     /// What went wrong reading it, where reading went on past it.
@@ -745,6 +766,22 @@ pub struct Bitcode<'d> {
     /// The symbol table (the first `SYMTAB` block), with the string table
     /// it refers to (the first `STRTAB`).
     pub symtab: Option<Symtab<'d>>,
+    /// Why what follows the last block isn't one more, if it isn't just
+    /// padding: the file was cut short, or something else was added to it.
+    pub rest: Option<Error>,
+}
+
+/// Why what follows the last of `blocks` is neither a block nor padding.
+fn rest(stream: &[u8], blocks: &[TopBlock]) -> Option<Error> {
+    let end = blocks.last()?.end / 8;
+    let rest = stream.get(usize::try_from(end).ok()?..)?;
+    // (Fewer bytes than eight are padding to LLVM too, whatever they are:
+    // some archivers' newlines.)
+    if rest.len() < 8 || rest.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let what = "what follows the last block: neither a whole block nor padding";
+    Some(Error::new(ErrorKind::Malformed, end, what))
 }
 
 fn malformed(bit: u64, what: &'static str) -> Error {
@@ -805,6 +842,7 @@ impl<'d> Bitcode<'d> {
         Ok(Self {
             data,
             stream: bytes,
+            rest: rest(bytes, &blocks),
             stream_offset: stream.offset,
             wrapper: stream.wrapper,
             blocks,
@@ -837,6 +875,8 @@ struct ModuleReader<'a, 'd> {
     strtab: &'d [u8],
     m: &'a mut Module<'d>,
     pending: Pending,
+    /// What the next module-level assembly is assembled for.
+    assembly_properties: Vec<(Vec<u8>, Vec<u8>)>,
     /// Whether types are typed pointers (old bitcode).
     typed_pointers: bool,
     /// The types' IDs, for interning (made when first needed).
@@ -867,6 +907,7 @@ fn read_module<'d>(
             width: c.abbrev_width(),
             info: Arc::clone(c.block_info()),
         },
+        assembly_properties: Vec::new(),
         typed_pointers: false,
         type_index: None,
     };
@@ -1109,6 +1150,20 @@ impl<'d> ModuleReader<'_, 'd> {
         )
     }
 
+    /// Adds module-level assembly: to the fragment before, if it's for the
+    /// same target.
+    fn assembly(&mut self, mut text: Vec<u8>, properties: Vec<(Vec<u8>, Vec<u8>)>) {
+        match text.last() {
+            None => return,
+            Some(b'\n') => {}
+            Some(_) => text.push(b'\n'),
+        }
+        match self.m.asm.last_mut() {
+            Some(last) if last.properties == properties => last.text.extend(text),
+            _ => self.m.asm.push(AssemblyFragment { properties, text }),
+        }
+    }
+
     fn strtab_slice(&self, off: u64, size: u64) -> Option<Name<'d>> {
         let len = self.strtab.len() as u64;
         (off <= len && size <= len - off)
@@ -1145,11 +1200,17 @@ impl<'d> ModuleReader<'_, 'd> {
             MODULE_CODE_VERSION => self.m.version = op(0),
             MODULE_CODE_TRIPLE => self.m.triple = chars(ops),
             MODULE_CODE_DATALAYOUT => self.m.datalayout = chars(ops),
-            MODULE_CODE_ASM => {
-                if !self.m.asm.is_empty() {
-                    self.m.asm.push(b'\n');
+            MODULE_CODE_ASM_PROPERTY => {
+                let property = chars(ops);
+                let mut parts = property.splitn(2, |&c| c == 0);
+                if let (Some(name), Some(value)) = (parts.next(), parts.next()) {
+                    self.assembly_properties
+                        .push((name.to_vec(), value.to_vec()));
                 }
-                self.m.asm.extend(chars(ops));
+            }
+            MODULE_CODE_ASM => {
+                let properties = core::mem::take(&mut self.assembly_properties);
+                self.assembly(chars(ops), properties);
             }
             MODULE_CODE_SECTIONNAME => self.m.section_names.push(chars(ops)),
             MODULE_CODE_DEPLIB => self.m.dependent_libraries.push(chars(ops)),
@@ -1219,6 +1280,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let linkage = Linkage::from_code(r[3]);
         let value = low32(self.m.values.len() as u64);
         let g = GlobalVar {
+            bit_offset: at,
             name,
             value,
             value_type,
@@ -1280,6 +1342,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let value = low32(self.m.values.len() as u64);
         let ptr = self.pointer_to(fty, address_space);
         let f = Function {
+            bit_offset: at,
             name,
             value,
             function_type: fty,
@@ -1351,6 +1414,7 @@ impl<'d> ModuleReader<'_, 'd> {
         let target = low32(next().unwrap_or(0));
         let linkage = Linkage::from_code(next().unwrap_or(0));
         let mut a = Alias {
+            bit_offset: at,
             kind: if code == MODULE_CODE_IFUNC {
                 AliasKind::IFunc
             } else {
@@ -1447,6 +1511,7 @@ impl<'d> ModuleReader<'_, 'd> {
             .collect();
         let data = self.data;
         let info = Arc::clone(&self.pending.info);
+        let shared = Arc::clone(&info);
         // Bodies' sizes vary widely (one can be most of the module): the
         // largest are taken first, a core each. Below a few hundred
         // kilobytes, threads cost more than they save.
@@ -1466,6 +1531,7 @@ impl<'d> ModuleReader<'_, 'd> {
                 read,
             )
         };
+        self.m.function_info = Some(shared);
         for (i, b) in bodies.into_iter().enumerate() {
             if let Some(f) = b.function_index()
                 && let Some(func) = self.m.functions.get_mut(f)
@@ -1644,6 +1710,7 @@ pub(crate) fn read_constants(
                     i = 1;
                 }
                 let mut flags = 0;
+                let mut in_range = None;
                 if code == CST_CODE_CE_GEP_WITH_INRANGE_INDEX_OLD {
                     flags = op(i) & 1;
                     i += 1;
@@ -1651,7 +1718,9 @@ pub(crate) fn read_constants(
                     flags = op(i);
                     let width = op(i + 1);
                     i += 2;
-                    i += range_words(&ops, i, width);
+                    let words = range_words(&ops, i, width);
+                    in_range = Some((width, ops.get(i..i + words).unwrap_or(&[]).to_vec()));
+                    i += words;
                 } else if code == CST_CODE_CE_GEP {
                     flags = op(i);
                     i += 1;
@@ -1668,6 +1737,7 @@ pub(crate) fn read_constants(
                 K::GetElementPtr {
                     source_type,
                     flags,
+                    in_range,
                     operands,
                 }
             }

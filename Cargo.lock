@@ -1029,6 +1029,7 @@ dependencies = [
 name = "turbonop-clr"
 version = "0.0.7"
 dependencies = [
+ "memchr",
  "sha1",
  "turbonop-coff",
  "turbonop-core",
@@ -1110,6 +1111,8 @@ dependencies = [
  "turbonop-hash",
  "turbonop-image",
  "turbonop-java",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-par",
@@ -1310,8 +1313,11 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa",
  "turbonop-isa-code",
+ "turbonop-java",
  "turbonop-linkerlog",
  "turbonop-listing",
+ "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-member",
@@ -1434,6 +1440,7 @@ dependencies = [
  "turbonop-llvm-bitcode",
  "turbonop-llvm-bitcode-embedded",
  "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-loongarch",
  "turbonop-lx",
  "turbonop-macho",
@@ -1525,6 +1532,8 @@ dependencies = [
  "turbonop-elf-object",
  "turbonop-global-alloc",
  "turbonop-java",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-macho-object",
@@ -1719,7 +1728,7 @@ dependencies = [
  "turbonop-elf",
  "turbonop-global-alloc",
  "turbonop-llvm-bitcode",
- "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-object",
  "turbonop-object-any",
@@ -1730,9 +1739,19 @@ dependencies = [
 name = "turbonop-llvm-ir"
 version = "0.0.7"
 dependencies = [
- "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-isa",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-module",
+]
+
+[[package]]
+name = "turbonop-llvm-module"
+version = "0.0.7"
+dependencies = [
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
  "turbonop-llvm-bitcode",
  "turbonop-par",
 ]
@@ -1799,6 +1818,7 @@ name = "turbonop-member"
 version = "0.0.7"
 dependencies = [
  "turbonop-archive",
+ "turbonop-clr",
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-java",
@@ -1826,7 +1846,7 @@ dependencies = [
  "turbonop-java",
  "turbonop-llvm-bitcode",
  "turbonop-llvm-bitcode-embedded",
- "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-lx",
  "turbonop-macho",
  "turbonop-macho-image",
@@ -2143,6 +2163,8 @@ dependencies = [
  "turbonop-isa-any",
  "turbonop-isa-code",
  "turbonop-listing",
+ "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-loongarch",
  "turbonop-macho",
  "turbonop-macho-image",

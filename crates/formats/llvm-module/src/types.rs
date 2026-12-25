@@ -127,11 +127,11 @@ fn is_bare(name: &[u8]) -> bool {
         && !name[0].is_ascii_digit()
         && name
             .iter()
-            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'$' | b'.' | b'_'))
+            .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
 }
 
 /// A name as LLVM's assembly writes it after `prefix` (`%`, `@`, `$`):
-/// bare, or quoted with `\XX` escapes.
+/// bare, or quoted with `\XX` and `\\` escapes.
 pub fn llvm_name(prefix: char, name: &[u8]) -> String {
     let mut s = String::new();
     s.push(prefix);
@@ -141,7 +141,9 @@ pub fn llvm_name(prefix: char, name: &[u8]) -> String {
     }
     s.push('"');
     for &c in name {
-        if (0x20..=0x7E).contains(&c) && c != b'"' && c != b'\\' {
+        if c == b'\\' {
+            s.push_str("\\\\");
+        } else if (0x20..=0x7E).contains(&c) && c != b'"' {
             s.push(char::from(c));
         } else {
             s.push_str(&format!("\\{c:02X}"));

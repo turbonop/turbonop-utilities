@@ -573,7 +573,6 @@ numbers:
      WebAssembly, A32 and T32: decoding and encoding, not the other
      capabilities. An image's `Arch` doesn't say MSIL: a managed image's
      CLI header does.)
-   - hexcavator prints no LLVM IR as text (llvm-dis's).
 9. **Names.**
    - turbonop-image's `SymbolKind` (function, data, other) beside
      turbonop-object's (with sections, files, TLS, debug entries): one
@@ -624,13 +623,16 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
   - **What an assembly loads** (`deps` has its assemblies, framework, and
-    P/Invokes' libraries). Not yet: an application in one file (its bundle's
-    directory, and the assemblies in it); satellite assemblies and
-    netmodules; .NET's environment variables (`DOTNET_ROLL_FORWARD`,
+    P/Invokes' libraries). Not yet: satellite assemblies and netmodules;
+    .NET's environment variables (`DOTNET_ROLL_FORWARD`,
     `DOTNET_ROOT`, startup hooks); names that IL loads (`Assembly.Load`,
     `NativeLibrary.Load`) for `--dynamic`; .NET's native libraries on Linux
     and macOS (its names there, `lib<name>.so`, are said not to be known);
     WinRT components' metadata (`.winmd`).
+  - **Applications in one file** (`dotnet publish /p:PublishSingleFile=true`):
+    in a Mach-O host, `size` has no parts for them (PE and ELF hosts' files
+    are named), and `deps` follows only Windows' hosts. The sizes stop at
+    each file: `hexcavator size app.exe!/app.dll` has what is in one.
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
@@ -661,11 +663,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Java and Android alike.** Class files, JARs, DEX files, and packages (APKs,
   app bundles, AARs, WARs, EARs, JMODs) are a kind of
   `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
-  command that opens a program answers of them, or says why it can't. Left,
-  of them all:
-  - **Native methods by library**: which library of a package defines a
-    method declared `native` (by JNI's names, `Java_a_b_C_name`, where a
-    library exports them; `RegisterNatives`' aren't known).
+  command that opens a program answers of them, or says why it can't.
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
@@ -764,38 +762,36 @@ remarks; its dump is llvm-bcanalyzer's, byte for byte) and LLVM IR
 modules, every instruction of every body, debug information's compile
 units, files, and subprograms, and the `irsymtab`, in bitcode files and
 embedded in objects and archives. `hexcavator info` describes a bitcode
-file and an object's embedded bitcode. What's left:
+file and an object's embedded bitcode, and every other command but `dump`
+answers of a bitcode file. What's left:
 
-- **`hexcavator size` weighing LTO objects.** Each function's block
-  size in bits (`FunctionBody::bits`) is there, with its subprogram's
-  source file and line: a bitcode file, an archive of LTO objects, or an
-  object's `.llvmbc`, weighed by function, source file, and archive
-  member, as `size` weighs machine code.
-- **`hexcavator symbols` of bitcode.** The `irsymtab`'s symbols (as
-  llvm-nm lists an LTO object's), and for bitcode without one, symbols
-  made from the module as `irsymtab::build` makes them (name mangling by
-  the data layout, and module-level inline assembly's symbols, which
-  need an assembler's view of the asm).
+- **Bitcode in archives and objects.** Every command reads a bitcode file.
+  An archive of LTO objects, or an object's `.llvmbc`, is only described
+  (`info`): `size` could weigh its members' IR as it does a file's.
+- **Symbols of inline assembly.** `irsymtab` has those that module-level
+  assembly defines; without an assembler's view of it, `symbols` doesn't.
+- **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
+  is only pointed at.
 - **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
-  (`turbonop_llvm_bitcode::dump`): a command for it, and IR as text
-  (instructions with their operands, constants, types), llvm-dis's way.
+  (`turbonop_llvm_bitcode::dump`), and IR as llvm-dis writes it
+  (`turbonop_llvm_ir::text`): commands for them.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges
   with hotness, references, and type tests; and combined index files
   (`MODULE_STRTAB_BLOCK`).
 - **The rest of the debug information.** Every metadata record is kept
-  with its operands; only compile units, files, and subprograms are
-  interpreted. Types, variables, scopes, and locations' inlining chains
-  as `DebugInfo` gives them for DWARF and PDBs would let `query`,
-  `types`, and `layout` read an LTO object.
+  with its operands; compile units, files, functions, lines, and inlining
+  are interpreted. Types and variables as `DebugInfo` gives them for DWARF
+  and PDBs would let `types`, `layout`, and `query` read an LTO object.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer
   has expanded into instructions, intrinsics' new signatures and
-  attributes) isn't applied. Over LLVM's own test inputs (bitcode from
-  3.2 on: `llvm_test_inputs` in the crate's tests, run by hand), those
-  are the only differences from llvm-dis.
+  attributes) isn't applied, so an old file's text isn't llvm-dis's, and
+  nothing checks it. Once LLVM has upgraded them, its own test inputs' text
+  is the same, but for one label's name in one of them (`llvm_test_inputs` in turbonop-llvm-ir's
+  tests, run by hand; its Evidence section has the counts).
 - **The module hash.** `MODULE_CODE_HASH` is read, not checked
   (llvm-bcanalyzer's `--check-hash`: SHA-1 of the string table and the
   module block).

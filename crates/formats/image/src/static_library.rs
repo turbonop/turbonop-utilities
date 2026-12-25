@@ -10,7 +10,8 @@
 //! A library's objects are normally all of one format and instruction set.
 //! Of one whose aren't, those like the first are read, and the others are
 //! [`StaticLibrary::unread`], with what isn't an object that is read here
-//! (an import object, a compiler's intermediate language, a text).
+//! (an import object, a compiler's intermediate language, LLVM bitcode, a
+//! text).
 
 use alloc::borrow::Cow;
 use alloc::string::String;
@@ -109,7 +110,10 @@ impl<'data> StaticLibrary<'data> {
             } else {
                 AnyImage::parse(file.data).ok()
             };
-            let image = image.filter(|image| image.kind() == FileType::Object);
+            // (Nor is LLVM bitcode, whose sizes and addresses are its IR's.)
+            let image = image.filter(|image| {
+                image.kind() == FileType::Object && image.format() != Format::Bitcode
+            });
             let kind = image.as_ref().map(|i| (i.format(), i.arch()));
             let image = image.filter(|_| {
                 let first = members.first().map(|m| (m.image.format(), m.image.arch()));

@@ -20,6 +20,7 @@ pub mod elf;
 pub mod rust_builds;
 pub mod rust_names;
 
+pub mod attached;
 mod builder;
 mod bytecode;
 mod charging;

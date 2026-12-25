@@ -136,7 +136,11 @@
     if (!root) {
       const { strings } = data();
       const why = data().kind === "unnamed" ? "Nothing names what is here: its bytes, and what is recognized in them." : null;
-      box.append(el("p", { class: "note" }, why || "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
+      if (data().ir) {
+        box.append(el("p", { class: "note" }, "Its definition, as LLVM IR. (Its bytes are its value's records in the bitcode.)"), el("pre", {}, data().ir));
+      } else {
+        box.append(el("p", { class: "note" }, why || "No type for this datum in the debug information (a public, a string, or a compiler's table): its bytes only."));
+      }
       if (data().referrers) {
         referrers(box, data());
       }

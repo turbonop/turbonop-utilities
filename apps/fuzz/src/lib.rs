@@ -100,10 +100,17 @@ fn is_core(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\x7fELF") && (d.get(16..18) == Some(&[4, 0]) || d.get(16..18) == Some(&[0, 4]))
 }
 fn is_clr(_: &Path, d: &[u8]) -> bool {
-    // Managed PE images (a CLI header) and portable PDBs.
+    // Managed PE images (a CLI header), portable PDBs, and applications in
+    // one file.
     starts(d, b"BSJB")
+        || bundle_of(d).is_some()
         || (starts(d, b"MZ")
             && turbonop_pe_image::ImageFile::parse(d).is_ok_and(|pe| pe.clr().is_some()))
+}
+/// The .NET application in the file of its host that `d` is.
+fn bundle_of(d: &[u8]) -> Option<turbonop_clr::bundle::Bundle> {
+    let everywhere = 0..d.len() as u64;
+    turbonop_clr::bundle::find(d, Some(everywhere))
 }
 fn is_dex(_: &Path, d: &[u8]) -> bool {
     turbonop_dex::header::is_dex(d)
@@ -642,6 +649,7 @@ fn zip(data: &[u8], s: &Scratch) {
 
 fn bitcode(data: &[u8], s: &Scratch) {
     use turbonop_llvm_bitcode::dump::{DumpOptions, analyze};
+    use turbonop_llvm_ir::text::{ModuleText, Style};
     let mut out = Vec::new();
     let _ = analyze(data, &DumpOptions::default(), Some("input"), &mut out);
     let opts = DumpOptions {
@@ -652,7 +660,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
     };
     let _ = analyze(data, &opts, None, &mut out);
     let module = |data: &[u8]| {
-        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
+        let Ok(bc) = turbonop_llvm_module::Bitcode::parse(data) else {
             return;
         };
         for m in &bc.modules {
@@ -667,7 +675,15 @@ fn bitcode(data: &[u8], s: &Scratch) {
                 let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
                 for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
-                    let _ = (b.flow(n), b.successors(n).count());
+                    let _ = (turbonop_llvm_ir::flow(b, n), b.successors(n).count());
+                }
+            }
+        }
+        let _ = turbonop_llvm_module::layout::regions(&bc);
+        for module in 0..bc.modules.len().min(2) {
+            for style in [Style::Assembly, Style::Names, Style::Shapes] {
+                if let Some(text) = ModuleText::new(&bc, module, style) {
+                    text.write("input", &mut |_| ());
                 }
             }
         }
@@ -676,6 +692,14 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
+    if let Ok(info) = turbonop_debuginfo::bitcode_backend::BitcodeInfo::parse(data) {
+        let total: u64 = info.contents().parts.iter().map(|p| p.size).sum();
+        assert_eq!(total, data.len() as u64);
+        let _ = (info.references(), info.has_debug_information());
+        if let Ok(debug) = turbonop_debuginfo::DebugInfo::parse(data) {
+            let _ = (debug.source_lines(), debug.inline_sites());
+        }
+    }
     for e in turbonop_llvm_bitcode_embedded::find(data) {
         module(e.data);
     }
@@ -713,9 +737,26 @@ fn portable_pdb(md: &turbonop_clr::Metadata<'_>) {
     }
 }
 
+/// Unpacks each file of the application in one file that `data` may be.
+fn bundled(data: &[u8]) {
+    let Some(bundle) = bundle_of(data) else {
+        return;
+    };
+    let _ = (bundle.range(), bundle.find("app.dll").is_some());
+    for file in bundle.files.iter().take(16) {
+        let _ = file.range();
+        if let Some(stored) = file.stored(data)
+            && file.compressed.is_some()
+        {
+            let _ = turbonop_zip::inflate(stored, file.size, file.offset);
+        }
+    }
+}
+
 fn clr(data: &[u8], s: &Scratch) {
     use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, pdb, signature};
     use turbonop_isa::{Format, Isa};
+    bundled(data);
     fn metadata(md: &Metadata<'_>) {
         let enums = attributes::EnumTypes::of(md);
         let _ = (md.strings().iter().count(), md.blobs().iter().count());

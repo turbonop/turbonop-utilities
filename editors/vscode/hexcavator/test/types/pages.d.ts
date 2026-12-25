@@ -86,3 +86,4 @@ declare const annotate: typeof import("../../media/disasm.js").annotate;
 declare const isSymbolLevel: typeof import("../../media/disasm.js").isSymbolLevel;
 declare const isSymbolName: typeof import("../../media/disasm.js").isSymbolName;
 declare const registerFamily: typeof import("../../media/disasm.js").registerFamily;
+declare const irParts: typeof import("../../media/disasm.js").irParts;

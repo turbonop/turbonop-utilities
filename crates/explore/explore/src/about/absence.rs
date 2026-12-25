@@ -2,17 +2,20 @@
 //! have of it instead, and what they can't say.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde::Serialize;
 use turbonop_debuginfo::InlineSites;
 use turbonop_image::{ExportTarget, ImageView as _, Imported};
 use turbonop_program::Program;
+use turbonop_program_model::bytecode::method_named;
 use turbonop_program_model::lookup::Lookup;
 use turbonop_program_model::members;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
 
 use super::{Declared, is_code, method_of};
+use crate::bodiless::{NativeDefinition, explained};
 use crate::inlines::{Copies, Inlined};
 use crate::{Address, Error, Session, types};
 
@@ -34,6 +37,9 @@ pub enum Why {
     Elsewhere,
     /// A class declares it, and no code of it is in the image.
     Declared,
+    /// It is a method of Java's or Android's that has no bytecode: abstract,
+    /// or native.
+    NoBytecode,
     /// It is a type.
     Type,
     /// Nothing the debug information records has the name.
@@ -56,6 +62,10 @@ pub struct Absent {
     /// Its copies inlined into other functions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inlined_copies: Option<Copies>,
+    /// The native libraries that define it, if it is a native method of
+    /// Java's or Android's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub native_definitions: Vec<NativeDefinition>,
     /// The type of the name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
@@ -261,6 +271,22 @@ pub(crate) fn explain(
     Ok((absent, None))
 }
 
+/// The method of a file of bytecode at `path` that `name` is, if it has no
+/// bytecode: its name, why it has none, and the class that declares it.
+pub(super) fn bodiless(
+    path: &Path,
+    program: &Program<'_>,
+    name: &str,
+) -> Option<(String, Absent, String)> {
+    let info = program.debug.bytecode()?;
+    let method = method_named(info, name).ok().filter(|m| !m.has_code)?;
+    let found = explained(path, info, method);
+    let mut absent = Absent::new(Why::NoBytecode, found.reason);
+    absent.native_definitions = found.definitions;
+    let class = info.contents().classes[method.class as usize].name.clone();
+    Some((method.name.clone(), absent, class))
+}
+
 /// What debug information without functions (lines alone) can't tell.
 const NO_FUNCTIONS: &str = "whether it was inlined: the debug information describes no functions";
 
@@ -275,6 +301,7 @@ impl Absent {
             reason,
             not_recorded: Vec::new(),
             inlined_copies: None,
+            native_definitions: Vec::new(),
             type_name: None,
             match_count: 0,
             matches: Vec::new(),

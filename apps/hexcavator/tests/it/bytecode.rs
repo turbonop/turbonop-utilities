@@ -306,6 +306,36 @@ fn a_runtime_image() {
     }
 }
 
+/// A method without bytecode is there, abstract or native; and which of the
+/// package's libraries define a native one.
+#[test]
+fn methods_without_bytecode() {
+    let native = "org.turbonop.sample.Main.triple";
+    for name in [native, "org.turbonop.sample.Main.triple(int)"] {
+        let about = json("about", &[APK, name]);
+        assert_eq!(about["why"], "no-bytecode", "{about}");
+        assert_eq!(about["memberOf"], "org.turbonop.sample.Main");
+        let definitions = about["nativeDefinitions"].as_array().unwrap();
+        assert!(definitions.len() > 1, "{about}");
+        for d in definitions {
+            assert_eq!(d["symbol"], "Java_org_turbonop_sample_Main_triple");
+            // (Each is there to look at.)
+            let library = format!("{APK}!/{}", d["library"].as_str().unwrap());
+            let there = json("about", &[&library, d["symbol"].as_str().unwrap()]);
+            assert_eq!(there["found"], true, "{library}: {there}");
+        }
+    }
+    let (ok, code, _) = run(&["disasm", APK, native]);
+    assert!(ok && code.contains("defined by lib/"), "{code}");
+
+    let interface = json("about", &[NEWER_DEX, "dex.sample.Shape.area"]);
+    let reason = interface["reason"].as_str().unwrap();
+    assert_eq!(
+        reason, "declared abstract, which needs no code",
+        "{interface}"
+    );
+}
+
 /// A package's signatures, verified: `jarsigner`'s and `apksigner`'s.
 #[test]
 fn signatures_verified() {

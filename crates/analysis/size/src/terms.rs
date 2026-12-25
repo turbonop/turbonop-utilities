@@ -8,7 +8,7 @@ use crate::sources::Source;
 
 /// The formats told apart (a COFF object's sources are a PE image's; the
 /// other archives of bytecode's, a JAR's or an APK's).
-pub const FORMATS: [Format; 9] = [
+pub const FORMATS: [Format; 10] = [
     Format::Pe,
     Format::Elf,
     Format::MachO,
@@ -17,6 +17,7 @@ pub const FORMATS: [Format; 9] = [
     Format::Bytecode(BytecodeKind::Class),
     Format::Bytecode(BytecodeKind::Jar),
     Format::Bytecode(BytecodeKind::Apk),
+    Format::Bitcode,
     Format::Bytecode(BytecodeKind::RuntimeImage),
 ];
 
@@ -28,6 +29,7 @@ pub fn format_name(format: Format) -> &'static str {
         Format::MachO => "Mach-O",
         Format::Wasm => "WebAssembly",
         Format::Bytecode(kind) => kind.name(),
+        Format::Bitcode => "LLVM bitcode",
     }
 }
 
@@ -38,9 +40,10 @@ pub fn format_name(format: Format) -> &'static str {
 /// Why such a file has none (its bytes are labeled by section then), if it
 /// can't have any.
 pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'static str> {
-    use Format::{Bytecode, Coff, Elf, MachO, Pe, Wasm};
+    use Format::{Bitcode, Bytecode, Coff, Elf, MachO, Pe, Wasm};
     Ok(match (source, format) {
         (_, Bytecode(kind)) => return in_bytecode(source, kind),
+        (_, Bitcode) => return in_bitcode(source),
 
         (Source::Sections, Pe | Coff) => "sections (.text, .rdata)",
         (Source::Sections, Elf) => "sections (.text, .rodata), if it has section headers",
@@ -127,6 +130,33 @@ pub fn in_format(source: Source, format: Format) -> Result<&'static str, &'stati
              namespace"
         }
         (Source::CrateOrigins, _) => "where a Rust symbol's crate is from, by its sources' path",
+    })
+}
+
+/// [`in_format`], of LLVM bitcode.
+fn in_bitcode(source: Source) -> Result<&'static str, &'static str> {
+    Ok(match source {
+        Source::Sections => "its blocks (FUNCTION_BLOCK, METADATA_BLOCK)",
+        Source::Segments => return Err("no segments: its sections"),
+        Source::Groups => return Err("none: a compiler of bitcode records no such groups"),
+        Source::Symbols => {
+            "functions and variables, and the metadata of each; the size of its IR, not of the \
+             machine code it becomes"
+        }
+        Source::RawSymbols | Source::FullSymbols => "the same as symbols",
+        Source::CompileUnits | Source::ArMembers => {
+            "its modules, by their source files; of one that several were linked into, its \
+             compile units"
+        }
+        Source::Libraries => "its modules",
+        Source::Crates => {
+            "a Rust symbol's crate, from its name; a C++ symbol's top-level namespace"
+        }
+        Source::CrateOrigins => "where a Rust symbol's crate is from, by its sources' path",
+        Source::InputFiles => "the file's name: which of several it is",
+        Source::Archs => "llvm-ir: its triple says what it will be compiled for",
+        Source::Inlines => "file:line of each span of IR, from its debug metadata (-g)",
+        Source::SourceFiles => "the file each span of IR is from, from its debug metadata (-g)",
     })
 }
 

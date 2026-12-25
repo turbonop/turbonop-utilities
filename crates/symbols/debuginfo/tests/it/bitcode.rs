@@ -350,3 +350,102 @@ fn damaged_files() {
         }
     }
 }
+
+/// A static library of `members`, and where each one's data is.
+fn library(members: &[(&str, &[u8])]) -> (Vec<u8>, Vec<u64>) {
+    let mut out = b"!<arch>\n".to_vec();
+    let mut places = Vec::new();
+    for (name, data) in members {
+        let title = format!("{name}/");
+        let header = format!("{title:<16}{:<32}{:<10}`\n", "0", data.len());
+        out.extend(header.into_bytes());
+        places.push(out.len() as u64);
+        out.extend(*data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    (out, places)
+}
+
+/// A static library of bitcode is its objects, one after another: each has
+/// what it has as a file, and every byte of the library is in one part.
+#[test]
+fn a_library_is_its_objects() {
+    let names = ["shapes-linux.bc", "rare.bc", "multi.bc", "embed-darwin.bc"];
+    let files: Vec<Vec<u8>> = names.iter().map(|n| read(n)).collect();
+    let mut members: Vec<(&str, &[u8])> = names
+        .into_iter()
+        .zip(files.iter().map(|f| &f[..]))
+        .collect();
+    // (What isn't an object is no one's, and one cut short is what it is.)
+    members.insert(1, ("notes.txt", b"odd"));
+    members.push(("cut.bc", &files[0][..files[0].len() / 2]));
+    let (data, places) = library(&members);
+    let info = BitcodeInfo::parse(&data).unwrap();
+    let mut at = 0;
+    for p in &info.contents().parts {
+        assert_eq!(p.addr, at);
+        assert!(p.size > 0);
+        at += p.size;
+    }
+    assert_eq!(at, data.len() as u64);
+    let unread = &info.contents().unread;
+    assert!(
+        unread.iter().all(|e| e.starts_with("cut.bc: ")),
+        "{unread:?}"
+    );
+    assert!(!unread.is_empty());
+
+    let debug = DebugInfo::parse(&data).unwrap();
+    let compilands = debug.compilands().unwrap();
+    let mut modules = 0;
+    let mut compared = 0;
+    for ((name, own), &place) in members.iter().zip(&places) {
+        if !turbonop_image::is_bitcode(own) {
+            continue;
+        }
+        let alone = BitcodeInfo::parse(own).unwrap();
+        let count = u32::try_from(alone.bitcode().modules.len()).unwrap();
+        let here = info.contents().objects.iter();
+        let here: Vec<_> = here
+            .filter(|o| (modules..modules + count).contains(&o.module))
+            .collect();
+        assert_eq!(here.len(), alone.contents().objects.len(), "{name}");
+        for (o, a) in here.iter().zip(&alone.contents().objects) {
+            assert_eq!((o.addr, o.size), (place + a.addr, a.size), "{name}");
+            assert_eq!((&o.name, o.module), (&a.name, modules + a.module));
+            let compiland = &compilands[o.compiland as usize];
+            if count == 1 {
+                assert_eq!(compiland.name, *name);
+            }
+            // (Its instructions are where they are in the file.)
+            let ranges = |i: &BitcodeInfo<'_>, o, by: u64| {
+                let (_, body) = i.body(o)?;
+                let all = i.instruction_ranges(o, body).into_iter();
+                Some(all.map(|r| r.start + by..r.end + by).collect::<Vec<_>>())
+            };
+            assert_eq!(ranges(&info, o, 0), ranges(&alone, a, place), "{name}");
+            compared += 1;
+        }
+        let end = place + own.len() as u64;
+        let lines = |debug: &DebugInfo<'_>, by: u64| {
+            let lines = debug.source_lines().unwrap();
+            let spans = lines.spans.iter().map(|s| (s.addr + by, s.size, s.line));
+            let spans = spans.filter(|s| (place..end).contains(&s.0));
+            spans.collect::<Vec<_>>()
+        };
+        let alone = DebugInfo::parse(own).unwrap();
+        assert_eq!(lines(&debug, 0), lines(&alone, place), "{name}");
+        modules += count;
+    }
+    assert!(compared > 50, "{compared}");
+
+    // With an object of machine code, it isn't one of bitcode.
+    let native = read("embed-elf.o");
+    let (mixed, _) = library(&[("a.bc", &files[0]), ("b.o", &native)]);
+    assert!(!turbonop_image::is_bitcode(&mixed));
+    assert!(!turbonop_image::is_bitcode(
+        &library(&[("a.txt", b"text")]).0
+    ));
+}

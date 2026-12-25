@@ -127,7 +127,7 @@ the command line; 3, it couldn't be done).
   the archive spends on each entry is apart, and the sizes of a compressed class's
   methods are said to be shares of its size, not measurements.
 - LLVM bitcode (`.bc`: clang's `-emit-llvm` and `-flto` objects, wrapped or of
-  several modules) in every command and page: functions, variables,
+  several modules, and static libraries of those) in every command and page: functions, variables,
   and aliases, with every byte of the file charged once (the size of the IR,
   which is not that of the machine code it becomes); source lines, inlined
   functions, and types with their layouts from `-g`'s metadata; references,

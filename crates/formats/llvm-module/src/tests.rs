@@ -829,7 +829,7 @@ fn exercise_bitcode(data: &[u8]) {
             }
         }
     }
-    if let Some(st) = bc.symtab {
+    if let Some(st) = bc.files[0].symtab {
         let _ = (st.symbols(), st.comdats(), st.dependent_libraries());
     }
 }

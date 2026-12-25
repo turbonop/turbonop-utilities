@@ -16,7 +16,8 @@
 //! A module is one compiland, named as its source file is; one that several
 //! were linked into (LTO's, llvm-link's) has several compile units if it has
 //! debug information, each of which is one, with its functions, and the
-//! module another, with the rest.
+//! module another, with the rest. Of a static library, a module is named as
+//! the library's object is.
 //!
 //! `tests/it/bitcode.rs` checks that each function refers to what llvm-dis's
 //! text of it names, and that each instruction's line is its location's
@@ -39,7 +40,7 @@ use turbonop_core::Result;
 use turbonop_hash::Map as HashMap;
 use turbonop_llvm_module::layout::{self, Table, What};
 use turbonop_llvm_module::{
-    AliasKind, Bitcode, ConstantKind, FunctionBody, Linkage, Module, ValueRef,
+    AliasKind, Bitcode, ConstantKind, File, FunctionBody, Linkage, Module, ValueRef,
 };
 
 use crate::{
@@ -140,14 +141,15 @@ pub struct BitcodeInfo<'data> {
 }
 
 impl<'data> BitcodeInfo<'data> {
-    /// Reads `data`, if it is a bitcode file.
+    /// Reads `data`, if it is a bitcode file, or a static library whose
+    /// objects all are.
     ///
     /// # Errors
     ///
     /// If it isn't, or is damaged past reading.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Ok(Self {
-            bitcode: Bitcode::parse(data)?,
+            bitcode: turbonop_image::BitcodeFile::read(data)?,
             contents: OnceLock::new(),
             by_value: OnceLock::new(),
             spaces: OnceLock::new(),
@@ -288,22 +290,25 @@ impl<'data> BitcodeInfo<'data> {
             .collect()
     }
 
-    /// The bytes that bits `start` to `end` of `body`'s block are.
-    fn range(&self, body: &FunctionBody<'_>, start: u64, end: u64) -> core::ops::Range<u64> {
+    /// Where each instruction of `body`, which is `object`'s, is: its
+    /// record, and what follows it up to the next's (its source location,
+    /// its debug records).
+    pub fn instruction_ranges(
+        &self,
+        object: &Object,
+        body: &FunctionBody<'_>,
+    ) -> Vec<core::ops::Range<u64>> {
+        let Some(file) = self.bitcode.file_of(object.module as usize) else {
+            return Vec::new();
+        };
         let of = |bit: u64| body.bit_offset.saturating_add(bit);
-        layout::bytes(&self.bitcode, of(start), of(end))
-    }
-
-    /// Where each of `body`'s instructions is: its record, and what follows
-    /// it up to the next's (its source location, its debug records).
-    pub fn instruction_ranges(&self, body: &FunctionBody<'_>) -> Vec<core::ops::Range<u64>> {
         let all = &body.instructions;
         all.iter()
             .enumerate()
             .map(|(i, instruction)| {
                 let own = u64::from(instruction.offset) + u64::from(instruction.bits);
                 let end = all.get(i + 1).map_or(own, |n| u64::from(n.offset));
-                self.range(body, u64::from(instruction.offset), end)
+                file.bytes(of(u64::from(instruction.offset)), of(end))
             })
             .collect()
     }
@@ -361,11 +366,14 @@ struct Units {
 
 impl Units {
     /// The compilands of `m`, added to `all`.
-    fn new(m: &Module<'_>, number: usize, all: &mut Vec<Compiland>) -> Self {
-        let name = if m.source_filename.is_empty() {
-            format!("[module {number}]")
-        } else {
-            text(&m.source_filename)
+    fn new(bitcode: &Bitcode<'_>, module: usize, all: &mut Vec<Compiland>) -> Self {
+        let m = &bitcode.modules[module];
+        let file = bitcode.file_of(module);
+        let member = file.and_then(|f| f.name.as_deref().filter(|_| f.modules.len() == 1));
+        let name = match member {
+            Some(member) => text(member),
+            None if m.source_filename.is_empty() => format!("[module {}]", module + 1),
+            None => text(&m.source_filename),
         };
         let units = m.metadata.compile_units();
         let mut of = HashMap::default();
@@ -395,9 +403,8 @@ fn contents(bitcode: &Bitcode<'_>) -> Contents {
     let is_start = |at: u64| all_starts.binary_search(&at).is_ok();
     let mut starts = &all_starts[..];
     let mut out = Contents::default();
-    let units: Vec<Units> = (1..)
-        .zip(&bitcode.modules)
-        .map(|(number, m)| Units::new(m, number, &mut out.units))
+    let units: Vec<Units> = (0..bitcode.modules.len())
+        .map(|module| Units::new(bitcode, module, &mut out.units))
         .collect();
     let mut namer = Namer::new();
     // Each object, and the part that is it.
@@ -470,16 +477,30 @@ fn contents(bitcode: &Bitcode<'_>) -> Contents {
         }
     }
     out.tables.sort_unstable();
-    out.unread
-        .extend(bitcode.rest.iter().map(ToString::to_string));
+    out.unread = unread(bitcode);
+    out
+}
+
+/// What of `bitcode` didn't read, and why.
+fn unread(bitcode: &Bitcode<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    // (Of a library: in which of its objects.)
+    let within = |f: &File<'_>, e: String| match &f.name {
+        Some(name) => format!("{}: {e}", text(name)),
+        None => e,
+    };
+    for f in &bitcode.files {
+        out.extend(f.rest.iter().map(|e| within(f, e.to_string())));
+    }
     for (number, m) in (1..).zip(&bitcode.modules) {
+        let file = bitcode.file_of(number - 1);
         let of = m.errors.iter().map(ToString::to_string);
         let bodies = m.bodies.iter().filter_map(|b| b.error.as_ref());
         for e in of.chain(bodies.map(|e| format!("a function: {e}"))) {
-            out.unread.push(if bitcode.modules.len() > 1 {
-                format!("module {number}: {e}")
-            } else {
-                e
+            out.push(match file {
+                Some(f) if f.name.is_some() => within(f, e),
+                _ if bitcode.modules.len() > 1 => format!("module {number}: {e}"),
+                _ => e,
             });
         }
     }

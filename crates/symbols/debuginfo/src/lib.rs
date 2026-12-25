@@ -1297,7 +1297,7 @@ impl<'data> DebugInfo<'data> {
             let read = bytecode_backend::BytecodeInfo::parse(data);
             return read.map(|b| DebugInfo::Bytecode(Box::new(b)));
         }
-        if turbonop_llvm_bitcode::is_bitcode(data) {
+        if turbonop_image::is_bitcode(data) {
             let read = bitcode_backend::BitcodeInfo::parse(data);
             return read.map(|b| DebugInfo::Bitcode(Box::new(b)));
         }

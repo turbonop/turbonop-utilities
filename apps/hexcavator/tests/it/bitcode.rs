@@ -52,9 +52,82 @@ fn notes(v: &Value) -> String {
     all.join("\n")
 }
 
+/// A static library of bitcode alone, written for a test, which removes it.
+struct Library(std::path::PathBuf);
+
+impl Library {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut out = b"!<arch>\n".to_vec();
+        for (name, path) in [
+            ("shapes.o", LINUX),
+            ("kinds.o", KINDS),
+            ("types.o", LAYOUTS),
+        ] {
+            let data = std::fs::read(path).unwrap();
+            let title = format!("{name}/");
+            let header = format!("{title:<16}{:<32}{:<10}`\n", "0", data.len());
+            out.extend(header.into_bytes());
+            out.extend(&data);
+        }
+        let name = format!("hexc-bitcode-{}-{number}.a", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, out).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A static library whose objects are all bitcode answers as a file of
+/// several modules does.
+#[test]
+fn a_library_of_bitcode_answers_as_a_file_does() {
+    let library = Library::new();
+    let image = library.path();
+    let all = json("symbols", &["--limit", "0", image]).to_string();
+    for name in ["kinds_main", "Circle::area() const"] {
+        assert!(all.contains(name), "{name}");
+    }
+    let (ok, ours, err) = run(&["disasm", image, "dispatch"]);
+    assert!(ok, "{err}");
+    assert_eq!(ours, run(&["disasm", KINDS, "dispatch"]).1);
+    let refs = json("refs", &[image, "kinds_main"]).to_string();
+    assert!(refs.contains("\"dispatch\""), "{refs}");
+    let (ok, ours, err) = run(&["dump", "/symbols", image]);
+    assert!(ok, "{err}");
+    let each = [LINUX, KINDS, LAYOUTS].map(|file| run(&["dump", "/symbols", file]).1);
+    assert_eq!(ours, each.concat());
+    let about = json("about", &[image, "Circle::area"]);
+    let at = json("at", &[image, about["address"].as_str().unwrap()]);
+    assert!(at.to_string().contains("shapes.o"), "{at}");
+    let all = json("types", &[image]);
+    let all = all["types"].as_array().unwrap();
+    let types = json("types", &[LAYOUTS]);
+    for of_file in types["types"].as_array().unwrap() {
+        // (A nameless namespace's has its number in its linkage name.)
+        let is_same = |t: &Value| ["name", "size", "waste"].iter().all(|k| t[k] == of_file[k]);
+        assert!(all.iter().any(is_same), "{of_file}");
+    }
+    assert_eq!(
+        json("init", &[image])["phases"][0]["entries"][0]["name"],
+        "_GLOBAL__sub_I_shapes.cpp"
+    );
+}
+
 #[test]
 fn every_command_answers_of_every_file_of_bitcode() {
-    for image in ALL {
+    let library = Library::new();
+    for image in ALL.into_iter().chain([library.path()]) {
         for command in [
             "info",
             "size",
@@ -257,17 +330,17 @@ fn a_file_cut_short_is_said_to_be() {
 /// are said to be the IR's.
 #[test]
 fn every_byte_is_an_object_s_or_a_table_s() {
-    for image in ALL {
+    let library = Library::new();
+    for image in ALL.into_iter().chain([library.path()]) {
         let size = std::fs::metadata(image).unwrap().len();
         // (All of it is something's, by name.)
         for source in ["symbols", "compileunits", "libraries", "sections"] {
             let (ok, out, err) = run(&["size", image, "-d", source, "-n", "0", "--csv"]);
             assert!(ok, "{image} {source}: {err}");
-            let sizes = out.lines().skip(1).filter_map(|l| {
-                let mut from_end = l.rsplit(',');
-                from_end.next()?;
-                from_end.next()?.parse::<u64>().ok()
-            });
+            let sizes = out
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.rsplit(',').next()?.parse::<u64>().ok());
             let total: u64 = sizes.sum();
             assert_eq!(total, size, "{image} {source}:\n{out}");
             if source != "sections" {

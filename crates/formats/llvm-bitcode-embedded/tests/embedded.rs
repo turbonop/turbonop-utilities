@@ -95,13 +95,13 @@ fn wrapped_bitcode() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].container, Container::File);
     let bc = Bitcode::parse(found[0].data).unwrap();
-    let w = bc.wrapper.unwrap();
+    let w = bc.files[0].wrapper.unwrap();
     assert_eq!(w.magic, 0x0B17_C0DE);
     assert_eq!(w.offset, 20);
     // CPU_TYPE_X86_64.
     assert_eq!(w.cpu_type, turbonop_macho::CpuType::X86_64.0);
-    assert_eq!(bc.stream_offset, 20);
-    assert_eq!(bc.stream.len(), w.size as usize);
+    assert_eq!(bc.files[0].stream_offset, 20);
+    assert_eq!(bc.files[0].stream.len(), w.size as usize);
     assert!(defines(&bc, b"embedded_entry"));
 }
 

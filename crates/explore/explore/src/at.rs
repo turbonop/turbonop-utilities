@@ -98,9 +98,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let object = image.as_ref().is_none_or(|i| i.kind() != FileType::Linked);
     let pe = image.as_ref().is_some_and(|i| i.format() == Format::Pe);
     let base = image.as_ref().map_or(0, ImageView::image_base);
-    // (A module's sections aren't where its addresses are.)
-    let wasm = image.as_ref().filter(|i| i.format() == Format::Wasm);
-    let offset = match wasm {
+    // (A WebAssembly module's sections aren't where its addresses are; those
+    // of bitcode, in a library too, are offsets.)
+    let by_offset = |i: &&AnyImage<'_>| matches!(i.format(), Format::Wasm | Format::Bitcode);
+    let offset = match image.as_ref().filter(by_offset) {
         _ if in_file => Some(address),
         Some(i) => i.address_to_offset(address),
         None => None,

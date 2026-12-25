@@ -26,6 +26,8 @@
 //!   be unused, and what is, is what its names say. (By hand: of the C#
 //!   compiler, as it compiled that program, none of the 8,492 methods that ran
 //!   of its three assemblies.)
+//! - .NET's ahead-of-time compiler, crossgen2: the native code of what is
+//!   unused is as long as the map it wrote says (CI).
 //! - .NET's own libraries, which its build has trimmed by ILLink: little of
 //!   them is said to be unused (by hand: 940 of the 144,980 methods of .NET
 //!   11's; 709 of them in System.Private.CoreLib, parts of which only the
@@ -34,6 +36,7 @@
 mod index;
 mod reach;
 
+use turbonop_clr::r2r::signature::Module;
 use turbonop_clr::tables::{FieldRVARow, MethodDefRow, TableId, TypeDefRow};
 use turbonop_clr::{CliImage, Metadata, Token};
 use turbonop_debuginfo::clr_backend::{ClrInfo, field_data_size};
@@ -65,8 +68,11 @@ pub struct Unused {
     /// What they take, the largest first: a type of which nothing is used, or
     /// a method or field of one that is.
     pub parts: Vec<(String, u64)>,
-    /// What they take in all: IL and data, each byte once.
+    /// What they take in all: IL, native code (of an image compiled ahead of
+    /// time), and data, each byte once.
     pub size: u64,
+    /// The native code in that.
+    pub native_size: u64,
 }
 
 /// What is used from outside of an assembly.
@@ -128,6 +134,22 @@ pub fn unused(info: &ClrInfo<'_>, roots: Roots<'_>) -> Option<Unused> {
     Some(sizes(info, md, &used))
 }
 
+/// The native code there is of the image's own methods (their instantiations'
+/// too): each function's method, by row, and its size. (Not a composite
+/// image's, which is several assemblies'.)
+fn native(info: &ClrInfo<'_>) -> Vec<(u32, u64)> {
+    let Some(code) = info.native().filter(|c| !c.image().is_composite()) else {
+        return Vec::new();
+    };
+    let own = |i: usize| {
+        let token = code.method_of(i)?.method.token;
+        let is_own = token.module == Module(0) && token.token.table() == Some(TableId::MethodDef);
+        let range = code.range(i);
+        is_own.then(|| (token.token.rid(), range.end - range.start))
+    };
+    (0..code.functions().len()).filter_map(own).collect()
+}
+
 /// The bytes of what isn't `used`.
 fn sizes(info: &ClrInfo<'_>, md: &Metadata<'_>, used: &reach::Used) -> Unused {
     let names = info.names();
@@ -163,6 +185,13 @@ fn sizes(info: &ClrInfo<'_>, md: &Metadata<'_>, used: &reach::Used) -> Unused {
             out.size += part(own, md.method_owner(rid), *size);
         }
     }
+    for (rid, size) in native(info) {
+        if !used.method(rid) {
+            let own = Token::new(TableId::MethodDef, rid);
+            out.native_size += part(own, md.method_owner(rid), size);
+        }
+    }
+    out.size += out.native_size;
     let data = || md.tables().iter::<FieldRVARow>();
     let mut counted: Set<u32> = data()
         .filter(|(_, r)| used.field(r.field))

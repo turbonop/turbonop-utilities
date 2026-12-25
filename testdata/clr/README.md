@@ -58,7 +58,8 @@ they record are `R:\...`):
   package of Microsoft's, and not in this repository.
 - `Trim.dll` (`Trim.cs`): a program of which some is used and some isn't, by
   its names; and `Trim.ran.txt`, which of its methods the runtime ran, as
-  `tools/clr/Ran.cs` lists them. `crates/analysis/references/tests/trimming.rs`
+  `tools/clr/Ran.cs` lists them. `crossgen/Trim.dll` is it compiled ahead of
+  time for x64 Windows, and `.map` its compiler's map. `crates/analysis/references/tests/trimming.rs`
   compares both with what `recommend` says nothing uses.
 - `bundle/`: .NET applications in one file each (what `dotnet publish
   /p:PublishSingleFile=true` makes): as .NET 6 and later have it (`app.exe`),

@@ -848,6 +848,33 @@ fn dwarf_layouts_match_llvm_dwarfdump() {
     assert!(checked >= 20, "{checked}");
 }
 
+/// A pointer to a data member is an offset; one to a member function is two
+/// pointers, its function's and what's added to `this` (the Itanium C++ ABI:
+/// a class's layout by clang's -fdump-record-layouts has 16 bytes for it).
+/// DWARF gives neither's size.
+#[test]
+fn pointers_to_member_functions_are_two_pointers() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testdata/llvm-bitcode/layouts.o"
+    );
+    let data = std::fs::read(file).unwrap();
+    let d = DebugInfo::parse(&data).unwrap();
+    let layouts = d.layouts().unwrap();
+    let book = layouts.iter().find(|l| l.name == "shop::Book").unwrap();
+    let at = |name: &str| {
+        let i = book.parts.iter().position(|p| p.name == name).unwrap();
+        (i, &book.parts[i])
+    };
+    let (field, method, sold) = (at("field"), at("method"), at("sold"));
+    assert_eq!(d.type_size(field.1.ty), Some(8));
+    assert_eq!(d.type_size(method.1.ty), Some(16));
+    assert_eq!((field.1.size, method.1.size), (8, 16));
+    // Nothing is between them, padding either.
+    assert_eq!((method.0, sold.0), (field.0 + 1, method.0 + 1));
+    assert_eq!(sold.1.offset, method.1.offset + 16);
+}
+
 /// A name index (.debug_names, clang's -gpubnames): every name and its
 /// entries' DIEs as llvm-dwarfdump --debug-names has them; hashes the DJB
 /// hash; each entry's DIE has its tag.

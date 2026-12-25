@@ -49,6 +49,12 @@ for %%t in (x64-windows x86-windows arm64-windows x64-linux arm-linux arm64-osx)
 
 rem (Each component's IL is beside the composite image, as its name is
 rem there.)
+copy /y "%~dp0..\..\testdata\clr\Trim.dll" il\Trim.dll >nul || exit /b 1
+mkdir trim || exit /b 1
+"%CROSSGEN%" il\Trim.dll -o trim\Trim.dll -r "%FRAMEWORK%\*.dll" --targetarch x64 --targetos windows --perfmap >nul || exit /b 1
+copy /y trim\Trim.dll "%OUT%\Trim.dll" >nul || exit /b 1
+for %%m in (trim\*.map) do copy /y "%%m" "%OUT%\Trim.map" >nul || exit /b 1
+
 mkdir composite || exit /b 1
 "%CROSSGEN%" il\Compiled.dll il\Extra.dll --composite --inputbubble -o composite\composite.r2r.dll -r "%FRAMEWORK%\*.dll" --targetarch x64 --targetos windows --perfmap >nul || exit /b 1
 if not exist "%OUT%\composite" mkdir "%OUT%\composite"

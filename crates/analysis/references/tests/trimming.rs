@@ -71,6 +71,26 @@ fn what_has_unused_in_its_name_is_unused() {
     assert_eq!(square.count(), 1, "{:?}", found.parts);
 }
 
+/// Of an image compiled ahead of time, the native code too, by the map its
+/// compiler wrote.
+#[test]
+fn native_code_of_what_is_unused() {
+    let (il, _) = of(&testdata("Trim.dll"), None);
+    let (compiled, _) = of(&testdata("crossgen/Trim.dll"), None);
+    assert_eq!(compiled.methods, il.methods);
+    assert_eq!(il.native_size, 0);
+    assert_eq!(compiled.size, il.size + compiled.native_size);
+    let map = std::fs::read_to_string(testdata("crossgen/Trim.map")).unwrap();
+    let sizes = map.lines().filter_map(|l| {
+        let mut parts = l.splitn(3, ' ');
+        let (_, size, name) = (parts.next()?, parts.next()?, parts.next()?);
+        let is_unused = ["Unused", "Made::.ctor(System.String)", "::remove_Changed("];
+        let is_unused = is_unused.iter().any(|n| name.contains(n));
+        is_unused.then(|| u64::from_str_radix(size, 16).unwrap())
+    });
+    assert_eq!(compiled.native_size, sizes.sum::<u64>());
+}
+
 #[test]
 fn what_ran_is_used() {
     let ran = std::fs::read_to_string(testdata("Trim.ran.txt")).unwrap();

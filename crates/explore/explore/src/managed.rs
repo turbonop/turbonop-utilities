@@ -78,10 +78,12 @@ pub(crate) const INITIALIZERS: Why = Why {
 pub(crate) const FINDINGS: Why = Why {
     dotnet: "generic types' and methods' instances, and virtual function tables, are made as a .NET assembly runs: neither takes any of its bytes",
     bytecode: "bytecode has no templates' instances, virtual function tables, or data the size of a variable: there is none of these to find",
-    bitcode: Some("only template families are looked for in LLVM bitcode, by the size of their IR"),
+    bitcode: Some(
+        "duplicate data isn't looked for in LLVM bitcode; and a template family's size is that of its IR",
+    ),
 };
 pub(crate) const RECOMMENDATIONS: Why = Why {
-    dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: what nothing is seen to use, by its IL, and duplicate field data are looked for (only their IL and data are counted, not their metadata, or their native code)",
+    dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: what nothing is seen to use, by its IL, and duplicate field data are looked for (their IL, native code, and data are counted, not their metadata)",
     bytecode: "of bytecode, only how it is packaged is looked at (what R8 or ProGuard would remove isn't measured); one file may be in several recommendations, whose savings then overlap",
     bitcode: Some(
         "nothing is recommended for LLVM bitcode: the recommendations are from machine code, and from what a linker did with it",
@@ -105,7 +107,7 @@ pub(crate) const TEMPLATES: Why = Why {
 pub(crate) const LAYOUTS: Why = Why {
     dotnet: "the runtime decides where a .NET type's fields are, and so its size, unless its layout is explicit: only what is declared is known of the others",
     bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
-    bitcode: Some("the types that LLVM bitcode's debug metadata describes aren't read"),
+    bitcode: None,
 };
 /// (Of a mixed image, C++/CLI's, with its PDB.)
 pub(crate) const NATIVE_TYPES: &str = "native and managed (.NET) code together (C++/CLI's): these are its native code's types; the .NET types it defines aren't listed, for the runtime decides where their fields are";

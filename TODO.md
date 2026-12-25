@@ -621,9 +621,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `types` (its list is the PDB's); without the PDB, the functions that the
     `.pdata` and exports of the native code have.
   - **What trimming would remove** (`recommend`, by what an assembly's IL,
-    signatures, and attributes name). Not yet: the native code of a
-    ReadyToRun image's unused methods in the saving; the metadata rows and
-    names; several assemblies followed together (each is by what the others
+    signatures, and attributes name). Not yet: the metadata rows and
+    names in the saving, nor a composite image's native code; several assemblies followed together (each is by what the others
     name, used or not); names in XAML and descriptor files; and what of a
     program's types another assembly's interface has (every public virtual
     method of a type with one is taken to be used).
@@ -786,9 +785,9 @@ answers of a bitcode file. What's left:
   with hotness, references, and type tests; and combined index files
   (`MODULE_STRTAB_BLOCK`).
 - **The rest of the debug information.** Every metadata record is kept
-  with its operands; compile units, files, functions, lines, and inlining
-  are interpreted. Types and variables as `DebugInfo` gives them for DWARF
-  and PDBs would let `types`, `layout`, and `query` read an LTO object.
+  with its operands; compile units, files, functions, lines, inlining, and
+  types are interpreted. Functions' parameters and locals (`#dbg_value` and
+  `#dbg_declare`) aren't: `about` could name them.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer

@@ -123,7 +123,7 @@ fn keep<T>(
     path: &Path,
     check: impl Fn(&[u8]) -> Result<T, String>,
 ) -> Result<(Mmap, T), Missed> {
-    let open = |path: &Path| Mmap::open_named(path).map_err(failed(path.display()));
+    let open = |path: &Path| open_kept(path).map_err(failed(path.display()));
     // (Not mapped while it is renamed, which Windows refuses.)
     let (data, made) = checked(open(&part.0)?, &check)?;
     drop(data);
@@ -134,6 +134,27 @@ fn keep<T>(
         Err(e) => open(path)
             .and_then(|data| checked(data, &check))
             .map_err(|_| failed(path.display())(e)),
+    }
+}
+
+/// Opens a file of the cache. (Windows refuses for the moment that another
+/// fetch of it puts its own there: asked again, for up to a second.)
+fn open_kept(path: &Path) -> std::io::Result<Mmap> {
+    const SHARING_VIOLATION: i32 = 32;
+    let mut tries = 0;
+    loop {
+        match Mmap::open_named(path) {
+            Err(e)
+                if cfg!(windows)
+                    && tries < 100
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(SHARING_VIOLATION)) =>
+            {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
     }
 }
 
@@ -418,6 +439,27 @@ impl Drop for RemoveOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file that can't be opened for a moment, as while another fetch puts
+    /// its own there, is waited for.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_being_replaced_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let name = format!("turbonop-symbol-server-busy-{}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, b"right").unwrap();
+        let mut alone = std::fs::OpenOptions::new();
+        let held = alone.read(true).share_mode(0).open(&path).unwrap();
+        assert!(Mmap::open_named(&path).is_err());
+        std::thread::scope(|s| {
+            let opened = s.spawn(|| open_kept(&path).map(|data| data.len()));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(held);
+            assert_eq!(opened.join().unwrap().unwrap(), 5);
+        });
+        std::fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn only_web_addresses_are_fetched() {

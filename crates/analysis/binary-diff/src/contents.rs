@@ -536,7 +536,10 @@ impl Images<'_, '_, '_, '_, '_> {
         if sa != sb && sa != 0 && sb != 0 && !padded_longer {
             return (Same::Different(0), size, None);
         }
-        let n = sa.min(sb);
+        // (Past what either file has are zeros in both, a large variable's or
+        // a damaged section's: the same, and nothing to decode.)
+        let in_files = a.bytes_in_file(ra, sa).max(b.bytes_in_file(rb, sb));
+        let n = sa.min(sb).min(in_files);
         let (x, y) = (a.bytes(ra, n), b.bytes(rb, n));
         let (x, y) = (&x[..], &y[..]);
         if equivalent {

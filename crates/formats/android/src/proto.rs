@@ -30,6 +30,11 @@ impl<'d> Fields<'d> {
         Self { data, at: 0, base }
     }
 
+    /// Where the next field starts in the file.
+    pub fn place(&self) -> usize {
+        self.base + self.at
+    }
+
     fn error(&self, kind: ErrorKind) -> Error {
         Error::new(kind, (self.base + self.at) as u64, "protocol buffer")
     }

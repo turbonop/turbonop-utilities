@@ -423,6 +423,22 @@ fn a_jar_s_shares_are_said_to_be_shares() {
     }
 }
 
+/// A resource table's parts are told apart, an app bundle's as an APK's.
+#[test]
+fn the_parts_of_a_resource_table() {
+    for (image, table, others) in [
+        (APK, "resources.arsc", ["[strings]", "string [flags]"]),
+        (BUNDLE, "base/resources.pb", ["[sources]", "color (v31)"]),
+    ] {
+        let (ok, text, err) = run(&["size", image, "-d", "symbols", "-n", "0"]);
+        assert!(ok, "{err}");
+        for part in ["string", "string (de)", "style"].iter().chain(&others) {
+            let name = format!("{table}!/{part}");
+            assert!(text.contains(&name), "{name} in {text}");
+        }
+    }
+}
+
 /// Class files, DEX files, and JARs say of themselves what their lines do;
 /// and have no DWARF to dump.
 #[test]

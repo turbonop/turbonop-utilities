@@ -218,7 +218,7 @@ impl<'d> Resources<'d> {
         let data = self.bytes(item)?;
         match &self.package {
             Some(package) => package.xml(&data),
-            None => Ok(package::document(&data)?.to_xml(|_| None)),
+            None => Ok(package::document(&data)?.to_xml(&turbonop_android::Names::default())),
         }
     }
 

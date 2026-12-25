@@ -49,7 +49,7 @@ TOOLS = newest(os.path.join(SDK, "build-tools", "*"))
 PLATFORM = os.path.join(newest(os.path.join(SDK, "platforms", "android-*")), "android.jar")
 JAVA = os.environ.get("JAVA_HOME") or newest(os.path.join(os.environ.get("ProgramFiles", ""), "Android", "openjdk", "jdk-*"))
 JAVA_BIN = os.path.join(JAVA, "bin") if JAVA else sys.exit("no JDK: set JAVA_HOME")
-LLVM = os.environ.get("LLVM_BIN") or sys.exit("set LLVM_BIN to the directory of clang and lld")
+LLVM = os.environ.get("LLVM_BIN")
 
 
 def run(*command, **more):
@@ -98,6 +98,8 @@ def pack(path, entries, stored=lambda name: False):
 
 def native():
     """The native library: for each ABI, as built, and stripped."""
+    if not LLVM:
+        sys.exit("set LLVM_BIN to the directory of clang and lld")
     clang = os.path.join(LLVM, "clang")
     for abi, target, page in [("arm64-v8a", "aarch64-linux-android24", 4096),
                               ("x86_64", "x86_64-linux-android24", 16384),
@@ -286,4 +288,5 @@ def main():
     nested()
 
 
-main()
+if __name__ == "__main__":
+    main()

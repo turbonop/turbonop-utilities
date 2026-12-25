@@ -617,8 +617,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     metadata beside (kind `il-code`). Not yet: the .NET types they define in
     `types` (its list is the PDB's); without the PDB, the functions that the
     `.pdata` and exports of the native code have.
-  - **What trimming would remove**, for `recommend`: reachability, with
-    reflection's and overrides' uses.
+  - **What trimming would remove** (`recommend`, by what an assembly's IL,
+    signatures, and attributes name). Not yet: the metadata rows and
+    names in the saving, nor a composite image's native code; several assemblies followed together (each is by what the others
+    name, used or not); names in XAML and descriptor files; and what of a
+    program's types another assembly's interface has (every public virtual
+    method of a type with one is taken to be used).
   - **What an assembly loads** (`deps` has its assemblies, framework, and
     P/Invokes' libraries). Not yet: satellite assemblies and netmodules;
     .NET's environment variables (`DOTNET_ROLL_FORWARD`,

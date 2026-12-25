@@ -185,6 +185,11 @@ impl Names {
         list.get((rid as usize).checked_sub(1)?).map(String::as_str)
     }
 
+    /// Type `rid`'s.
+    pub fn ty(&self, rid: u32) -> Option<&str> {
+        Self::name(&self.types, rid)
+    }
+
     /// Method `rid`'s.
     pub fn method(&self, rid: u32) -> Option<&str> {
         Self::name(&self.methods, rid)

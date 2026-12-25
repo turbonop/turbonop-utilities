@@ -94,6 +94,10 @@ the command line; 3, it couldn't be done).
   the methods and the metadata are named beside them (kind `il-code`). `disasm`
   lists each as what it is, and `why` and `refs` follow a call from managed code
   to native code and back.
+- `hexcavator recommend` of a .NET assembly: the methods, types, and field data
+  that nothing is seen to use, and what they take: what trimming
+  (`PublishTrimmed`) would take away. Of a library, `--importers` gives the
+  assemblies that use it.
 - .NET applications in one file (`PublishSingleFile`): `info` lists the files in
   the program, `size` charges each its bytes, as stored, and `deps` follows the
   assemblies among them as .NET's host does. Each opens in every command by the

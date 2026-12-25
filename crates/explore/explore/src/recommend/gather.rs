@@ -7,11 +7,14 @@ use std::sync::Arc;
 use turbonop_advice::cargo_profile::{Settings, is_rust_program};
 use turbonop_advice::recommend::{Link, Recommendation, recommend};
 use turbonop_advice::{findings, packaging};
+use turbonop_clr::EntryPoint;
+use turbonop_debuginfo::clr_backend::ClrInfo;
 use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_par::join;
 use turbonop_program::{Program, cache};
 use turbonop_program_model::toolchain::Toolchain;
+use turbonop_references::trimming::{self, Roots, Users};
 use turbonop_references::xref::Unknown;
 
 use super::{ExceptionCost, Exceptions};
@@ -133,12 +136,15 @@ pub(super) fn by_its_code(
     Ok(out)
 }
 
-/// The recommendations for `program`, a .NET assembly: its field data that
-/// is there more than once; or a file of bytecode: what its packaging wastes. (No linker made it, and its methods are IL: what
-/// a native link or compiler could do better says nothing of it.)
+/// The recommendations for `program`, a .NET assembly: what nothing uses of it
+/// (nor `users`, if given), and its field data that is there more than once; or
+/// a file of bytecode: what its packaging wastes. (No linker made it, and its
+/// methods are IL: what a native link or compiler could do better says nothing
+/// of it.)
 pub(super) fn of_a_managed_program(
     session: &Session,
     program: &Program<'_>,
+    users: Option<&Users>,
 ) -> Result<Gathered, Error> {
     let (image, debug) = (&program.image, &program.debug);
     let symbols = program.symbols()?;
@@ -147,8 +153,10 @@ pub(super) fn of_a_managed_program(
         Some(_) => packaging::recommendations(&packaging::find(image.data())),
         None => {
             let duplicates = findings::duplicate_data(image, debug, symbols);
-            let one = turbonop_advice::recommend::duplicate_field_data(&duplicates);
-            one.into_iter().collect()
+            let once = turbonop_advice::recommend::duplicate_field_data(&duplicates);
+            session.check()?;
+            let trimmed = debug.clr().and_then(|c| trimming(c, users));
+            once.into_iter().chain(trimmed).collect()
         }
     };
     Ok(Gathered {
@@ -160,9 +168,18 @@ pub(super) fn of_a_managed_program(
         unknown: None,
         debug: true,
         profile: None,
-        importers: None,
+        importers: users.map(|u| u.count),
         exceptions: None,
     })
+}
+
+/// What nothing uses of the assembly `info` is, nor `users`.
+fn trimming(info: &ClrInfo<'_>, users: Option<&Users>) -> Option<Recommendation> {
+    let entry = info.image()?.entry_point();
+    let roots = users.map_or(Roots::Own, Roots::Users);
+    let unused = trimming::unused(info, roots)?;
+    let is_program = !matches!(entry, EntryPoint::None);
+    turbonop_advice::recommend::trimming(unused, is_program, users.is_some())
 }
 
 /// The recommendations for `program`, by its debug information: kept (see

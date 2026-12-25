@@ -687,7 +687,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
                 }
             }
         }
-        if let Some(st) = bc.symtab {
+        if let Some(st) = bc.files.first().and_then(|f| f.symtab) {
             let _ = (st.symbols(), st.comdats(), st.dependent_libraries());
         }
     };

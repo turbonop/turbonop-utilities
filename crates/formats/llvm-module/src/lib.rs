@@ -84,11 +84,14 @@ mod metadata;
 mod records;
 pub mod types;
 
-pub use function::{Call, Callee, DebugLoc, FunctionBody, Instruction, Local, Opcode, Operand};
+pub use function::{
+    Call, Callee, DebugLoc, DebugRecord, DebugRecordKind, DebugValue, FunctionBody, Instruction,
+    Local, LocalNames, Opcode, Operand,
+};
 pub use ir::{
     Alias, AliasKind, AssemblyFragment, Attribute, AttributeGroup, Bitcode, Comdat, Constant,
-    ConstantKind, DllStorage, Function, GlobalVar, Linkage, Module, ThreadLocal, UnnamedAddr,
-    ValueRef, Visibility,
+    ConstantKind, DllStorage, File, Function, GlobalVar, LibraryPart, Linkage, Module, ThreadLocal,
+    UnnamedAddr, ValueRef, Visibility,
 };
 pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
 pub use records::{FunctionRecords, Record};

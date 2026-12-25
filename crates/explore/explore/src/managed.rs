@@ -72,7 +72,7 @@ pub(crate) const INITIALIZERS: Why = Why {
     dotnet: "a .NET assembly's type initializers (its .cctor methods) run when the runtime first needs their types: nothing in it says in what order, or whether they do",
     bytecode: "a class's initializer (its <clinit>) runs when the virtual machine first needs the class: nothing in the file says in what order, or whether they do",
     bitcode: Some(
-        "LLVM bitcode's initializers are what @llvm.global_ctors lists: a linker decides their order among other files'",
+        "LLVM bitcode's initializers are what @llvm.global_ctors lists: a linker decides their order among other files' of the same priority",
     ),
 };
 pub(crate) const FINDINGS: Why = Why {

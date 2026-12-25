@@ -236,9 +236,15 @@ impl<'data> ImageView<'data> for StaticLibrary<'data> {
             let mut out: Vec<Section<'data>> = Vec::new();
             for m in &self.members {
                 for s in m.image.sections() {
+                    // (A WebAssembly object's code is at 0 and is laid out.)
+                    let address = if m.image.is_laid_out(s) {
+                        m.base.saturating_add(s.address)
+                    } else {
+                        m.in_library(s.address)
+                    };
                     out.push(Section {
                         index: out.len(),
-                        address: m.in_library(s.address),
+                        address,
                         file_offset: m.offset.saturating_add(s.file_offset),
                         ..*s
                     });

@@ -517,7 +517,9 @@ pub fn build(
     if debug.bitcode().is_some() {
         return bitcode(image, debug, symbols);
     }
-    let mut x = if image.placement().is_some() {
+    let mut x = if image.representative().wasm().is_some() {
+        wasm(image, debug, model, symbols, unnamed)?
+    } else if image.placement().is_some() {
         object(image, debug, model, symbols, unnamed)?
     } else if image.coff().is_some() {
         pe(image, debug, model, symbols, unnamed)?
@@ -525,8 +527,6 @@ pub fn build(
         elf(image, debug, model, symbols, unnamed)?
     } else if image.macho().is_some() {
         macho(image, debug, model, symbols, unnamed)?
-    } else if image.wasm().is_some() {
-        wasm(image, debug, model, symbols, unnamed)?
     } else {
         return Err(Error::Format);
     };

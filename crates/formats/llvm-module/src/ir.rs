@@ -747,12 +747,38 @@ fn layout_address_space(layout: &[u8], key: u8) -> u32 {
         .unwrap_or(0)
 }
 
-/// A bitcode file: its modules, and the symbol table (`irsymtab`) LTO links
-/// with, if it has one.
+/// Bitcode: a file's, or a static library's, whose objects are all bitcode.
 #[derive(Clone, Debug)]
 pub struct Bitcode<'d> {
     /// The input.
     pub data: &'d [u8],
+    /// The bitcode files in it, in order: one, or a library's objects.
+    pub files: Vec<File<'d>>,
+    /// The modules of all of them, in order.
+    pub modules: Vec<Module<'d>>,
+    /// What of a library isn't one of the files, in order.
+    pub between: Vec<(core::ops::Range<u64>, LibraryPart)>,
+}
+
+/// What bytes of a library are that aren't bitcode's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LibraryPart {
+    /// Its magic, its members' headers and long names, and padding.
+    Headers,
+    /// Its symbol table.
+    Symbols,
+    /// A member that isn't bitcode.
+    Other,
+}
+
+/// A bitcode file: where its modules are, and the symbol table (`irsymtab`)
+/// LTO links with, if it has one.
+#[derive(Clone, Debug)]
+pub struct File<'d> {
+    /// Its name, if it is a library's object.
+    pub name: Option<Cow<'d, [u8]>>,
+    /// Where it is in the input.
+    pub range: core::ops::Range<u64>,
     /// The bitstream (after the wrapper, if any).
     pub stream: &'d [u8],
     /// Where the stream starts in the input.
@@ -761,13 +787,14 @@ pub struct Bitcode<'d> {
     pub wrapper: Option<Wrapper>,
     /// The top-level blocks.
     pub blocks: Vec<TopBlock>,
-    /// The modules.
-    pub modules: Vec<Module<'d>>,
+    /// Its modules: indices into [`Bitcode::modules`].
+    pub modules: core::ops::Range<usize>,
     /// The symbol table (the first `SYMTAB` block), with the string table
     /// it refers to (the first `STRTAB`).
     pub symtab: Option<Symtab<'d>>,
     /// Why what follows the last block isn't one more, if it isn't just
     /// padding: the file was cut short, or something else was added to it.
+    /// (Of a library's object with no blocks, why it can't be read.)
     pub rest: Option<Error>,
 }
 
@@ -792,6 +819,79 @@ impl<'d> Bitcode<'d> {
     /// Reads a bitcode file (bare or wrapped): every module, with every
     /// function body (on every core).
     pub fn parse(data: &'d [u8]) -> Result<Self> {
+        let (file, modules) = File::parse(data)?;
+        Ok(Self {
+            data,
+            files: alloc::vec![file],
+            modules,
+            between: Vec::new(),
+        })
+    }
+
+    /// Reads the bitcode among the members of a static library, `data`: the
+    /// files `members` (their names, and where they are, in order), with
+    /// `between` the rest of it. One that can't be read has no modules.
+    pub fn of_library(
+        data: &'d [u8],
+        members: &[(Cow<'d, [u8]>, core::ops::Range<u64>)],
+        between: Vec<(core::ops::Range<u64>, LibraryPart)>,
+    ) -> Self {
+        let read = |(_, range): &(Cow<'d, [u8]>, core::ops::Range<u64>)| {
+            let bytes = usize::try_from(range.start)
+                .ok()
+                .zip(usize::try_from(range.end).ok());
+            File::parse(
+                bytes
+                    .and_then(|(start, end)| data.get(start..end))
+                    .unwrap_or_default(),
+            )
+        };
+        let mut files = Vec::with_capacity(members.len());
+        let mut modules = Vec::new();
+        for (read, (name, range)) in turbonop_par::map_balanced(members, 1, read)
+            .into_iter()
+            .zip(members)
+        {
+            let first = modules.len();
+            let (mut file, own) = read.unwrap_or_else(|e| (File::unread(e), Vec::new()));
+            modules.extend(own);
+            file.name = Some(name.clone());
+            file.range = range.clone();
+            file.stream_offset = file.stream_offset.saturating_add(range.start);
+            file.modules = first..modules.len();
+            files.push(file);
+        }
+        Self {
+            data,
+            files,
+            modules,
+            between,
+        }
+    }
+
+    /// The file that module `module` is in.
+    pub fn file_of(&self, module: usize) -> Option<&File<'d>> {
+        let i = self.files.partition_point(|f| f.modules.end <= module);
+        self.files.get(i)
+    }
+}
+
+impl<'d> File<'d> {
+    fn unread(why: Error) -> Self {
+        Self {
+            name: None,
+            range: 0..0,
+            stream: &[],
+            stream_offset: 0,
+            wrapper: None,
+            blocks: Vec::new(),
+            modules: 0..0,
+            symtab: None,
+            rest: Some(why),
+        }
+    }
+
+    fn parse(data: &'d [u8]) -> Result<(Self, Vec<Module<'d>>)> {
         let stream = Stream::new(data)?;
         if stream.kind != StreamKind::LlvmIr {
             return Err(Error::new(
@@ -839,16 +939,18 @@ impl<'d> Bitcode<'d> {
                 _ => {}
             }
         }
-        Ok(Self {
-            data,
+        let file = Self {
+            name: None,
+            range: 0..data.len() as u64,
             stream: bytes,
             rest: rest(bytes, &blocks),
             stream_offset: stream.offset,
             wrapper: stream.wrapper,
             blocks,
-            modules,
+            modules: 0..modules.len(),
             symtab,
-        })
+        };
+        Ok((file, modules))
     }
 }
 

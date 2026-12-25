@@ -237,6 +237,16 @@ test("hexcavator serve's options from the settings", () => {
   assert.deepStrictEqual(l.env, { TURBONOP_SYMBOL_PATH: "C:\\syms;D:\\more" });
 });
 
+test("the archives a setting has for a binary", () => {
+  const set = { "C:\\out\\app.exe": ["C:\\libs\\a.lib", " "], app: "libfoo.a" };
+  assert.deepStrictEqual(h.withArchives(["size", "-n", "0", "c:/out/app.exe"], set), ["size", "--archive", "C:\\libs\\a.lib", "-n", "0", "c:/out/app.exe"]);
+  assert.deepStrictEqual(h.withArchives(["part", "/build/app", "main.o"], set), ["part", "--archive", "libfoo.a", "/build/app", "main.o"]);
+  for (const args of [["size", "/build/other"], ["disasm", "/build/app", "main"], ["size", "--archive", "b.a", "/build/app"]]) {
+    assert.deepStrictEqual(h.withArchives(args, set), args);
+  }
+  assert.deepStrictEqual(h.withArchives(["size", "/build/app"], undefined), ["size", "/build/app"]);
+});
+
 test("source paths from another machine", () => {
   const maps = [["R:\\", "C:\\repo\\"], ["/build/", "/home/me/"]];
   assert.strictEqual(h.mapSource("r:/tools/a.cpp", maps), "C:\\repo\\tools/a.cpp");

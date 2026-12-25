@@ -77,6 +77,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         };
         let files = Files {
             debug_file: files.debug_file.or(source_map.as_deref()),
+            archives: session.archives(),
             ..*files
         };
         // (One source at least, for the total.)

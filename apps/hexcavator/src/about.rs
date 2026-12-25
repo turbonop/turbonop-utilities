@@ -47,6 +47,7 @@ has another name); or a datum's bytes and pointers that differ.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::BASE_DEBUG,
     options::LIMIT,
     options::JSON,

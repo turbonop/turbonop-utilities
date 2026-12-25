@@ -52,6 +52,8 @@ pub enum DebugSource {
     /// A Mach-O image's own debug map: what each object has of it. (The
     /// objects themselves, which have its debug information, aren't found.)
     DebugMap(PathBuf),
+    /// None: the image's own symbols, compared with the archives given.
+    Archives(PathBuf),
 }
 
 /// A section, or one of its COFF groups.
@@ -83,6 +85,9 @@ pub struct Named {
     /// Whether that some of it is a library's is only likely.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub likely: bool,
+    /// Whether it is less than that: only possible.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub possible: bool,
 }
 
 /// How much of an image is known to be some compiland's. (The rest are the
@@ -187,9 +192,12 @@ fn with_model<T>(
         Err(e @ Error::Program(_)) if debug.is_some() && image.format() == Format::Wasm => {
             return without(NoModel::NotDebug(e));
         }
-        // (No debug information; but the linker's record of its objects.)
+        // (No debug information; but the linker's record of its objects, or
+        // archives to find them in.)
         Err(Error::Program(e @ turbonop_program::Error::NoDebug { .. }))
-            if debug.is_none() && !image.macho_image().is_none_or(|m| m.debug_map().is_empty()) =>
+            if debug.is_none()
+                && (!image.macho_image().is_none_or(|m| m.debug_map().is_empty())
+                    || !session.archives().is_empty()) =>
         {
             session.open_or_infer(path, None).map_err(|_| e)?
         }
@@ -199,7 +207,10 @@ fn with_model<T>(
     let model = program.model()?;
     session.check()?;
     let debug = opened.debug_path().to_path_buf();
-    let debug = if opened.missing_debug().is_some() {
+    let has_map = !image.macho_image().is_none_or(|m| m.debug_map().is_empty());
+    let debug = if opened.missing_debug().is_some() && !has_map {
+        DebugSource::Archives(debug)
+    } else if opened.missing_debug().is_some() {
         DebugSource::DebugMap(debug)
     } else if program.debug.pdb().is_some() {
         DebugSource::Pdb(debug)
@@ -323,6 +334,7 @@ pub(crate) fn named<'m>(
             name: name(i).unwrap_or_default().to_string(),
             size,
             likely: false,
+            possible: false,
         })
         .collect()
 }

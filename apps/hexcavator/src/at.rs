@@ -23,6 +23,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "it is an offset in the file, not an address (of any file: an object or a library too)",
     ),
     options::DEBUG,
+    options::ARCHIVE,
     options::JSON,
 ];
 

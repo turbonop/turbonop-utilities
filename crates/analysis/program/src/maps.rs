@@ -32,6 +32,9 @@ pub struct Files<'a> {
     /// A separate debug file, or a source map, if given (before `debug`,
     /// for an image that isn't PE).
     pub debug_file: Option<&'a Path>,
+    /// Static libraries it may have been linked with, if given (see
+    /// [`Opened::with_archives`]).
+    pub archives: &'a [PathBuf],
 }
 
 impl<'a> Files<'a> {
@@ -42,6 +45,7 @@ impl<'a> Files<'a> {
             debug: None,
             map: None,
             debug_file: None,
+            archives: &[],
         }
     }
 }
@@ -75,13 +79,15 @@ pub fn maps_of(
     let all: Vec<&Path> = [Some(path), files.debug, files.map, files.debug_file]
         .into_iter()
         .flatten()
+        .chain(files.archives.iter().map(PathBuf::as_path))
         .collect();
     let what = format!(
-        "size maps {sources:?} {:?} pdb={} map={} debug={}",
+        "size maps {sources:?} {:?} pdb={} map={} debug={} archives={}",
         counting.constants,
         files.debug.is_some(),
         files.map.is_some(),
-        files.debug_file.is_some()
+        files.debug_file.is_some(),
+        files.archives.len()
     );
     if counting.stripped {
         // (The whole file's maps, kept too, less what a strip removes.)
@@ -182,6 +188,8 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
     let debug = files.debug_file.or(files.debug);
     let opened = Opened::open_or_infer(files.image, debug, slice)
         .or_else(|_| Opened::open_or_infer(files.image, None, slice))
+        .ok()?
+        .with_archives(files.archives)
         .ok()?;
     let program = opened.program().ok()?;
     let linked = program.image.kind() == turbonop_image::FileType::Linked;
@@ -232,13 +240,22 @@ pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) ->
 /// its linker's map: an archive's bytes are its own, an object's in none, and
 /// an image's as it and its debug information say (see
 /// [`turbonop_program_model::libraries`]).
-fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice: SliceChoice) {
+///
+/// # Errors
+///
+/// If the archives given aren't ones it can have been linked with.
+fn label_libraries(
+    maps: &mut Maps,
+    files: &Files<'_>,
+    sources: &[Source],
+    slice: SliceChoice,
+) -> Result<(), Error> {
     if files.map.is_some() || !sources.contains(&Source::Libraries) {
-        return;
+        return Ok(());
     }
     let path = files.image;
     let Ok(data) = turbonop_member::open(path) else {
-        return;
+        return Ok(());
     };
     let whole = if turbonop_archive::Archive::is_archive(&data) {
         path.display().to_string()
@@ -248,10 +265,11 @@ fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice
         let Ok(opened) = Opened::open_or_infer(path, debug, slice)
             .or_else(|_| Opened::open_or_infer(path, None, slice))
         else {
-            return;
+            return Ok(());
         };
+        let opened = opened.with_archives(files.archives)?;
         let Ok(program) = opened.program() else {
-            return;
+            return Ok(());
         };
         if program.image.kind() == turbonop_image::FileType::Linked {
             if let Ok(model) = program.model() {
@@ -259,7 +277,7 @@ fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice
                 let module = program.image.wasm().is_some();
                 sources::apply_libraries(maps, model, module.then_some(&offset));
             }
-            return;
+            return Ok(());
         }
         turbonop_program_model::libraries::NO_LIBRARY.to_string()
     };
@@ -271,6 +289,7 @@ fn label_libraries(maps: &mut Maps, files: &Files<'_>, sources: &[Source], slice
             *map = all;
         }
     }
+    Ok(())
 }
 
 fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Maps, Error> {
@@ -279,6 +298,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         debug,
         map,
         debug_file,
+        archives,
     } = *files;
     let image_map = turbonop_member::open(path).map_err(Error::io(path))?;
     // (-pdb and -debug name an ELF, Mach-O, or WebAssembly file's DWARF
@@ -305,7 +325,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
-        label_libraries(&mut maps, files, sources, slice);
+        label_libraries(&mut maps, files, sources, slice)?;
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -324,7 +344,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             slice,
         )
         .map_err(Error::format(path))?;
-        label_libraries(&mut maps, files, sources, slice);
+        label_libraries(&mut maps, files, sources, slice)?;
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -342,7 +362,7 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
             &crates_of(path, debug_file, sources, slice),
         )
         .map_err(Error::format(path))?;
-        label_libraries(&mut maps, files, sources, slice);
+        label_libraries(&mut maps, files, sources, slice)?;
         unix_map(&mut maps, map)?;
         return Ok(maps);
     }
@@ -403,11 +423,13 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         let symbols = sources
             .iter()
             .all(|s| s.is_symbols() || !s.needs_debug_info());
-        let opened = if symbols {
+        // (Nor can the libraries, unless archives show them.)
+        let opened = if symbols || !archives.is_empty() {
             Opened::open_or_infer(path, debug, slice)?
         } else {
             Opened::open_with(path, debug, slice)?
-        };
+        }
+        .with_archives(archives)?;
         let program = opened.program()?;
         let model = program.model()?;
         let of_crates = sources.iter().any(|s| s.is_crates());

@@ -375,7 +375,15 @@ fn archive(data: &[u8], s: &Scratch) {
     hexcavator(&["dump", "/all", &f]);
     hexcavator(&["dump", "--json", &f]);
     hexcavator(&["size", "-d", "armembers,sections,symbols", "-n", "0", &f]);
+    // (As one an image's libraries may have come from.)
+    let program = s.file("archives-program", ARCHIVES_PROGRAM);
+    hexcavator(&["size", "-d", "libraries", "--archive", &f, &program]);
 }
+
+/// An image and a library in it, of testdata/archives: one of them
+/// stands still while the other is an input.
+const ARCHIVES_PROGRAM: &[u8] = include_bytes!("../../../testdata/archives/elf-x64/program");
+const ARCHIVES_LIBRARY: &[u8] = include_bytes!("../../../testdata/archives/elf-x64/libwords.a");
 
 fn unix(name: &str, data: &[u8], s: &Scratch) {
     image(data);
@@ -383,6 +391,8 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     let f = s.file(name, data);
     hexcavator(&["size", "-d", SIZE_SOURCES, "-n", "0", &f]);
     hexcavator(&["size", "-d", "symbols", "-n", "0", "-csv", &f]);
+    let library = s.file("archives-library.a", ARCHIVES_LIBRARY);
+    hexcavator(&["size", "-d", "libraries", "--archive", &library, &f]);
     hexcavator(&["info", &f]);
     hexcavator(&["info", "-json", &f]);
     hexcavator(&["security", "-audit", &f]);

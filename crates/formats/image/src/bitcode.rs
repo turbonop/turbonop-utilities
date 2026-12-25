@@ -281,6 +281,7 @@ impl<'data> ImageView<'data> for BitcodeFile<'data> {
                 kind,
                 source: SymbolSource::SymbolTable,
                 global,
+                weak: false,
             })
         })
         .collect()

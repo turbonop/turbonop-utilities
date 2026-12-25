@@ -27,6 +27,7 @@ sizes), sort by <column> [desc], select <columns>, limit <n> (as --limit).";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::value(
         &["limit", "n"],
         "<n>",

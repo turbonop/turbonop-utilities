@@ -77,7 +77,7 @@ test("tools: by the commands that read a file, and what it is", () => {
   assert.ok(all.includes("pdb") && all.includes("audit") && !all.includes("stripped") && !all.includes("constantsByUse") && !all.includes("generics") && !all.includes("dwarf"));
   // Without debug information, what only that says is left out.
   const bare = h.toolsOf({ ...ANSWER, debug: null, strippable: true, commands: ANSWER.commands.filter((c) => !["dump pdb", "types", "inlines", "sourcefiles", "annotations"].includes(c)) });
-  assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "relocations", "init"]);
+  assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "signature", "relocations", "init"]);
   assert.ok(h.toolsOf({ ...ANSWER, format: "dex", constantsByUse: true }).includes("constantsByUse"));
   assert.deepStrictEqual(h.toolsOf({ format: "elf", kind: "object", debug: null, commands: ["info", "dump", "size", "diff", "symbols", "refs", "disasm"] }), ["report", "compare", "info", "dump"]);
 });

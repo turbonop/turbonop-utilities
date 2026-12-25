@@ -404,7 +404,7 @@ elf/program-aarch64-linux-gnu.o sections 5 0xd0 0x10d4 237cbaf8972c5a4a
 elf/program-aarch64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-aarch64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-aarch64-linux-gnu.o pieces 5 0xcc 0x10d0 cb385996ddc783e7
-elf/program-aarch64-linux-gnu.o symbols 7 0xcc 0x10d0 e37c50d0c10fbbb7
+elf/program-aarch64-linux-gnu.o symbols 8 0xd0 0x10d4 0cb522478fd2094c
 elf/program-aarch64_be-linux-gnu sections 7 0xf4 0x1dd0 b18ec61f56933774
 elf/program-aarch64_be-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-aarch64_be-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -414,7 +414,7 @@ elf/program-aarch64_be-linux-gnu.o sections 5 0xd0 0x10d4 237cbaf8972c5a4a
 elf/program-aarch64_be-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-aarch64_be-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-aarch64_be-linux-gnu.o pieces 5 0xcc 0x10d0 cb385996ddc783e7
-elf/program-aarch64_be-linux-gnu.o symbols 7 0xcc 0x10d0 e37c50d0c10fbbb7
+elf/program-aarch64_be-linux-gnu.o symbols 8 0xd0 0x10d4 0cb522478fd2094c
 elf/program-arm-linux-gnueabihf sections 8 0x120 0x1e94 f2234b602fdb9c94
 elf/program-arm-linux-gnueabihf groups 0 0x0 0x0 cbf29ce484222325
 elf/program-arm-linux-gnueabihf compilands 1 0x0 0x0 47ac955ba609c3be
@@ -424,7 +424,7 @@ elf/program-arm-linux-gnueabihf.o sections 6 0xf4 0x10f8 885aed23c07ea475
 elf/program-arm-linux-gnueabihf.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-arm-linux-gnueabihf.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-arm-linux-gnueabihf.o pieces 5 0xd8 0x10dc 79ea9dbb85233ec1
-elf/program-arm-linux-gnueabihf.o symbols 7 0xd8 0x10dc 9e9006253c921006
+elf/program-arm-linux-gnueabihf.o symbols 8 0xdc 0x10e0 6f4001ac524066cd
 elf/program-armeb-linux-gnueabi sections 8 0x120 0x1e94 f2234b602fdb9c94
 elf/program-armeb-linux-gnueabi groups 0 0x0 0x0 cbf29ce484222325
 elf/program-armeb-linux-gnueabi compilands 1 0x0 0x0 47ac955ba609c3be
@@ -434,7 +434,7 @@ elf/program-armeb-linux-gnueabi.o sections 6 0xf4 0x10f8 885aed23c07ea475
 elf/program-armeb-linux-gnueabi.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-armeb-linux-gnueabi.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-armeb-linux-gnueabi.o pieces 5 0xd8 0x10dc 79ea9dbb85233ec1
-elf/program-armeb-linux-gnueabi.o symbols 7 0xd8 0x10dc 9e9006253c921006
+elf/program-armeb-linux-gnueabi.o symbols 8 0xdc 0x10e0 6f4001ac524066cd
 elf/program-i386-linux-gnu sections 8 0x11a 0x1eb6 deb14b0faccf5429
 elf/program-i386-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-i386-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -444,7 +444,7 @@ elf/program-i386-linux-gnu.o sections 5 0xea 0x10ee 744f03e6c9a71fcd
 elf/program-i386-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-i386-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-i386-linux-gnu.o pieces 5 0xe6 0x10ea fabf5e1b462a04df
-elf/program-i386-linux-gnu.o symbols 7 0xe1 0x10e5 14820ab02842b250
+elf/program-i386-linux-gnu.o symbols 8 0xe5 0x10e9 378341044e8bed2e
 elf/program-linked sections 7 0xee 0x1dca a425d6c516f8631c
 elf/program-linked groups 0 0x0 0x0 cbf29ce484222325
 elf/program-linked compilands 1 0x0 0x0 47ac955ba609c3be
@@ -459,7 +459,7 @@ elf/program-loongarch32-linux-gnu.o sections 5 0xfc 0x1100 51bc828ba87d3205
 elf/program-loongarch32-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-loongarch32-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-loongarch32-linux-gnu.o pieces 5 0xf8 0x10fc acd0936baa236962
-elf/program-loongarch32-linux-gnu.o symbols 7 0xe0 0x10e4 31e51235c68bcb8c
+elf/program-loongarch32-linux-gnu.o symbols 8 0xe4 0x10e8 be45979b361144a5
 elf/program-loongarch64-linux-gnu sections 7 0x110 0x4dbc 4347f187af95aad4
 elf/program-loongarch64-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-loongarch64-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -469,7 +469,7 @@ elf/program-loongarch64-linux-gnu.o sections 5 0x108 0x110c 0784b4898464a763
 elf/program-loongarch64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-loongarch64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-loongarch64-linux-gnu.o pieces 4 0x14 0x1018 24ab72674d52cc32
-elf/program-loongarch64-linux-gnu.o symbols 7 0xf8 0x10fc 9ff3eee9fd74f111
+elf/program-loongarch64-linux-gnu.o symbols 8 0xfc 0x1100 5cb539b0e3f03185
 elf/program-minidebug sections 7 0xee 0x1dca a425d6c516f8631c
 elf/program-minidebug groups 0 0x0 0x0 cbf29ce484222325
 elf/program-minidebug compilands 0 0x0 0x0 cbf29ce484222325
@@ -484,7 +484,7 @@ elf/program-mips-linux-gnu.o sections 7 0x11c 0x1120 0ebd2c602bf9a3b8
 elf/program-mips-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mips-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-mips-linux-gnu.o pieces 5 0xe8 0x10ec 5701abe124b86f9e
-elf/program-mips-linux-gnu.o symbols 7 0xe8 0x10ec 48e978903e1ed7e8
+elf/program-mips-linux-gnu.o symbols 8 0xec 0x10f0 136869ced1ee8365
 elf/program-mips-micromips-linux-gnu sections 10 0x11c 0x1e74 06376705838097cc
 elf/program-mips-micromips-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mips-micromips-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -499,7 +499,7 @@ elf/program-mips64el-linux-gnu.o sections 7 0x1a8 0x11ac 137c2fd8ffafabb1
 elf/program-mips64el-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mips64el-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-mips64el-linux-gnu.o pieces 5 0x164 0x1168 0cc753f703267fbc
-elf/program-mips64el-linux-gnu.o symbols 7 0x164 0x1168 3004c597de38c6ff
+elf/program-mips64el-linux-gnu.o symbols 8 0x168 0x116c a988559d985e7ecb
 elf/program-mipsel-linux-gnu sections 10 0x148 0x1e74 703491b1802ceba9
 elf/program-mipsel-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mipsel-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -509,7 +509,7 @@ elf/program-mipsel-linux-gnu.o sections 7 0x11c 0x1120 0ebd2c602bf9a3b8
 elf/program-mipsel-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mipsel-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-mipsel-linux-gnu.o pieces 5 0xe8 0x10ec 5701abe124b86f9e
-elf/program-mipsel-linux-gnu.o symbols 7 0xe8 0x10ec 48e978903e1ed7e8
+elf/program-mipsel-linux-gnu.o symbols 8 0xec 0x10f0 136869ced1ee8365
 elf/program-mipsel-micromips-linux-gnu sections 10 0x11c 0x1e74 06376705838097cc
 elf/program-mipsel-micromips-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mipsel-micromips-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -529,7 +529,7 @@ elf/program-mipsel-sdata-linux-gnu.o sections 8 0x110 0x1114 74f0ae44d9f542b3
 elf/program-mipsel-sdata-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-mipsel-sdata-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-mipsel-sdata-linux-gnu.o pieces 5 0xdc 0x10e0 8945ca43d4b834b7
-elf/program-mipsel-sdata-linux-gnu.o symbols 7 0xdc 0x10e0 1029a6109d0f8ee5
+elf/program-mipsel-sdata-linux-gnu.o symbols 8 0xe0 0x10e4 905560f3eea06179
 elf/program-powerpc-linux-gnu sections 7 0xe8 0x1eb4 97f2792b883d9d28
 elf/program-powerpc-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -539,7 +539,7 @@ elf/program-powerpc-linux-gnu.o sections 5 0xc4 0x10c8 bf855b98a6fe94dd
 elf/program-powerpc-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-powerpc-linux-gnu.o pieces 5 0xc0 0x10c4 55e4cf9e0bc943ca
-elf/program-powerpc-linux-gnu.o symbols 7 0xc0 0x10c4 dd0faf626ef80fad
+elf/program-powerpc-linux-gnu.o symbols 8 0xc4 0x10c8 1aee7d3590f38619
 elf/program-powerpc-pic-linux-gnu sections 9 0x16c 0x1ec4 7fc7fcfd3e4f6b6f
 elf/program-powerpc-pic-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc-pic-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -554,7 +554,7 @@ elf/program-powerpc64-linux-gnu.o sections 5 0x11c 0x1120 56b8969d7236b591
 elf/program-powerpc64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-powerpc64-linux-gnu.o pieces 5 0x118 0x111c 3ece458b7f86915c
-elf/program-powerpc64-linux-gnu.o symbols 7 0x118 0x111c b06849e9d4f9e94b
+elf/program-powerpc64-linux-gnu.o symbols 8 0x11c 0x1120 398c902138e08590
 elf/program-powerpc64le-linux-gnu sections 8 0x174 0x1dc8 f49838e2ffc02f4a
 elf/program-powerpc64le-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc64le-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -564,7 +564,7 @@ elf/program-powerpc64le-linux-gnu.o sections 5 0x148 0x114c 501456cda555205d
 elf/program-powerpc64le-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-powerpc64le-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-powerpc64le-linux-gnu.o pieces 5 0x144 0x1148 4d7f7f4d87358f1c
-elf/program-powerpc64le-linux-gnu.o symbols 7 0x12c 0x1130 abf856942acd5108
+elf/program-powerpc64le-linux-gnu.o symbols 8 0x130 0x1134 205370317dae6fb6
 elf/program-riscv32-linux-gnu sections 7 0xc0 0x1e94 0ee6a04eaefa660d
 elf/program-riscv32-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-riscv32-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -574,7 +574,7 @@ elf/program-riscv32-linux-gnu.o sections 5 0xb0 0x10b4 ea09380b9f586586
 elf/program-riscv32-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-riscv32-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-riscv32-linux-gnu.o pieces 4 0x14 0x1018 fb6288645cac96ea
-elf/program-riscv32-linux-gnu.o symbols 7 0xac 0x10b0 ae6850f065360954
+elf/program-riscv32-linux-gnu.o symbols 8 0xb0 0x10b4 718146f0b9da258a
 elf/program-riscv64-linux-gnu sections 7 0xdc 0x1d98 416a6e0f90f4dcee
 elf/program-riscv64-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-riscv64-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -584,7 +584,7 @@ elf/program-riscv64-linux-gnu.o sections 5 0xc8 0x10cc f1cb6e0ec62a908f
 elf/program-riscv64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-riscv64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-riscv64-linux-gnu.o pieces 4 0x14 0x1018 2f90d010ef2d7c1e
-elf/program-riscv64-linux-gnu.o symbols 7 0xc4 0x10c8 73febfd0953cd563
+elf/program-riscv64-linux-gnu.o symbols 8 0xc8 0x10cc a023dc0c45970d57
 elf/program-split sections 7 0xee 0x1dca a425d6c516f8631c
 elf/program-split groups 0 0x0 0x0 cbf29ce484222325
 elf/program-split compilands 1 0x0 0x0 47ac955ba609c3be
@@ -609,7 +609,7 @@ elf/program-thumb-linux-gnueabihf.o sections 6 0xb8 0x10bc ea07bfa1f96b93b4
 elf/program-thumb-linux-gnueabihf.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-thumb-linux-gnueabihf.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-thumb-linux-gnueabihf.o pieces 5 0x9c 0x10a0 0892c6170125b1dc
-elf/program-thumb-linux-gnueabihf.o symbols 7 0x9c 0x10a0 21d68bc3cfba839a
+elf/program-thumb-linux-gnueabihf.o symbols 8 0xa0 0x10a4 7d3c6192d6103259
 elf/program-x86_64-linux-gnu sections 7 0xee 0x1dca a425d6c516f8631c
 elf/program-x86_64-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/program-x86_64-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -619,12 +619,12 @@ elf/program-x86_64-linux-gnu.o sections 5 0xca 0x10ce 4bad13ca0bf719f5
 elf/program-x86_64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/program-x86_64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/program-x86_64-linux-gnu.o pieces 5 0xc6 0x10ca 2c7ee2bd126e263d
-elf/program-x86_64-linux-gnu.o symbols 7 0xb9 0x10bd 20da11dda506e782
+elf/program-x86_64-linux-gnu.o symbols 8 0xbd 0x10c1 c69cfb51b6e41a4a
 elf/program.a sections 5 0xca 0x10ce 1d2f81cfacb17e52
 elf/program.a groups 0 0x0 0x0 cbf29ce484222325
 elf/program.a compilands 1 0x0 0x0 48f510ac1b6c52ea
 elf/program.a pieces 5 0xca 0x10ce af8453daca450825
-elf/program.a symbols 7 0xb9 0x10bd c339e683a31a6225
+elf/program.a symbols 8 0xbd 0x10c1 57b520adc806b262
 elf/program.so sections 17 0x4a1 0x1dad b86894637bf02ff5
 elf/program.so groups 0 0x0 0x0 cbf29ce484222325
 elf/program.so compilands 1 0x0 0x0 47ac955ba609c3be
@@ -739,7 +739,7 @@ elf/unwind-aarch64_be-linux-gnu.o sections 6 0x128 0x112c 5ea7443cb32159d9
 elf/unwind-aarch64_be-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/unwind-aarch64_be-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/unwind-aarch64_be-linux-gnu.o pieces 5 0xcc 0x10d0 cb385996ddc783e7
-elf/unwind-aarch64_be-linux-gnu.o symbols 7 0xcc 0x10d0 e37c50d0c10fbbb7
+elf/unwind-aarch64_be-linux-gnu.o symbols 8 0xd0 0x10d4 0cb522478fd2094c
 elf/unwind-i386-linux-gnu sections 9 0x1aa 0x1eb6 9666df3182c056c1
 elf/unwind-i386-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/unwind-i386-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -749,7 +749,7 @@ elf/unwind-i386-linux-gnu.o sections 6 0x176 0x117a d567bff1c9ec0d22
 elf/unwind-i386-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/unwind-i386-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/unwind-i386-linux-gnu.o pieces 5 0xe6 0x10ea fabf5e1b462a04df
-elf/unwind-i386-linux-gnu.o symbols 7 0xe1 0x10e5 14820ab02842b250
+elf/unwind-i386-linux-gnu.o symbols 8 0xe5 0x10e9 378341044e8bed2e
 elf/unwind-loongarch64-linux-gnu sections 8 0x16c 0x4db8 79c44180994bca09
 elf/unwind-loongarch64-linux-gnu groups 0 0x0 0x0 cbf29ce484222325
 elf/unwind-loongarch64-linux-gnu compilands 1 0x0 0x0 47ac955ba609c3be
@@ -779,7 +779,7 @@ elf/unwind-x86_64-linux-gnu.o sections 6 0x122 0x1126 71dc60d1ce4eab3c
 elf/unwind-x86_64-linux-gnu.o groups 0 0x0 0x0 cbf29ce484222325
 elf/unwind-x86_64-linux-gnu.o compilands 1 0x0 0x0 47ac955ba609c3be
 elf/unwind-x86_64-linux-gnu.o pieces 5 0xc6 0x10ca 2c7ee2bd126e263d
-elf/unwind-x86_64-linux-gnu.o symbols 7 0xb9 0x10bd 20da11dda506e782
+elf/unwind-x86_64-linux-gnu.o symbols 8 0xbd 0x10c1 c69cfb51b6e41a4a
 four-formats/shop-lines.elf sections 14 0x1173 0x2ec7 7d3c912833f2fcf8
 four-formats/shop-lines.elf groups 0 0x0 0x0 cbf29ce484222325
 four-formats/shop-lines.elf compilands 2 0x0 0x0 0e807d8af9fabfbf

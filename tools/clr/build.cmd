@@ -11,6 +11,9 @@ rem   Sample.Extra.netmodule (Extra.cs) a module;
 rem   Hello.exe             (Hello.cs) a 32-bit program;
 rem   ReadyToRun.dll        (ReadyToRun.cs) a 64-bit program that readytorun.py
 rem                         gives native code, as a ReadyToRun image has it;
+rem   Debugging.dll, .pdb   (Debugging.cs, Debugging.Linked.cs) what a portable
+rem                         PDB says besides lines, not optimized;
+rem   Legacy.dll            (Legacy.vb) Visual Basic's, its PDB embedded;
 rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata's
 rem                         view of a file, which the tests run on the machine's
 rem                         framework assemblies when there is a dotnet to run it;
@@ -31,6 +34,7 @@ if "%DOTNET%"=="" (echo dotnet is not on PATH 1>&2 & exit /b 1)
 for /f "tokens=1" %%v in ('dotnet --list-sdks') do set SDK=%%v
 set "CSC=%DOTNET%sdk\%SDK%\Roslyn\bincore\csc.dll"
 if not exist "%CSC%" (echo no compiler at %CSC% 1>&2 & exit /b 1)
+set "VBC=%DOTNET%sdk\%SDK%\Roslyn\bincore\vbc.dll"
 set REFS=
 for /d %%d in ("%DOTNET%packs\Microsoft.NETCore.App.Ref\8.0.*") do set "REFS=%%d\ref\net8.0"
 if "%REFS%"=="" (echo no .NET 8 reference assemblies 1>&2 & exit /b 1)
@@ -56,10 +60,21 @@ mkdir il || exit /b 1
 %CS% /target:exe /platform:x64 /debug- /out:il\ReadyToRun.dll "%~dp0ReadyToRun.cs" || exit /b 1
 python "%~dp0readytorun.py" il\ReadyToRun.dll ReadyToRun.dll || exit /b 1
 
+%CS% /target:exe /optimize- /debug:portable /pdb:Debugging.pdb /out:Debugging.dll ^
+    /reference:core="%REFS%\System.Runtime.dll" /embed:"%~dp0Debugging.cs" ^
+    /sourcelink:"%~dp0Debugging.sourcelink.json" ^
+    "%~dp0Debugging.cs" "%~dp0Debugging.Linked.cs" || exit /b 1
+rem (No My namespace: its types aren't in the reference assemblies.)
+dotnet "%VBC%" /nologo /noconfig /nostdlib /nosdkpath /vbruntime- /deterministic ^
+    /warnaserror+ @refs.rsp /define:_MyType=\"Empty\" /rootnamespace:Old ^
+    /imports:System,Txt=System.Text /target:library /debug:embedded ^
+    /out:Legacy.dll "%~dp0Legacy.vb" || exit /b 1
+
 %CS% /target:exe /debug- /out:ClrDump.dll "%~dp0ClrDump.cs" || exit /b 1
 echo %RUNTIMECONFIG%> ClrDump.runtimeconfig.json
 
-for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe ReadyToRun.dll) do (
+for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe ReadyToRun.dll Debugging.dll
+         Debugging.pdb Legacy.dll) do (
     copy /y %%f "%OUT%\%%f" >nul || exit /b 1
     dotnet ClrDump.dll %%f > "%OUT%\%%f.dump.txt" || exit /b 1
 )

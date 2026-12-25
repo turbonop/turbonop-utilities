@@ -2,11 +2,9 @@
 //! of, with each one's functions, what the runtime must resolve before it
 //! runs, and which IL its code is of; and the cells the runtime fills in.
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::Range;
-use std::path::Path;
 
 use turbonop_clr::r2r::names::Namer;
 use turbonop_clr::r2r::{self, Cell, NativeMethod, ReadyToRun, debug};
@@ -82,14 +80,9 @@ pub(super) fn dump(
 /// The files of a composite image's assemblies, which are beside it: they
 /// have their metadata, which names what its code is of.
 fn components(path: &str, image: &ReadyToRun<'_>) -> Vec<Option<Mmap>> {
-    let beside = Path::new(path).parent();
     let find = |name: String| {
-        // (Only beside it, whatever its name is.)
-        let is_name = Path::new(&name).file_name() == Some(OsStr::new(&name));
-        let directory = beside.filter(|_| is_name)?;
-        [".dll", ".exe"].iter().find_map(|extension| {
-            Mmap::open_named(directory.join(format!("{name}{extension}"))).ok()
-        })
+        let mut files = [".dll", ".exe"].iter();
+        files.find_map(|extension| super::beside::open(path, &format!("{name}{extension}")))
     };
     image.component_names().into_iter().map(find).collect()
 }

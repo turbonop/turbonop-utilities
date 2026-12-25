@@ -52,6 +52,10 @@
 //! - What the oracle checks only as bytes (resources, marshalling
 //!   descriptors, permission sets) and the image-level readers:
 //!   `tests/image.rs` (CI), against what the fixtures' sources say.
+//! - What portable PDBs say besides lines: `tests/it/debugging.rs` (CI).
+//!   Imports, against System.Reflection.Metadata's; constants, state
+//!   machines, and custom debug information, which it leaves as bytes,
+//!   against tools/clr/Debugging.cs, which the C# compiler wrote them of.
 //! - ReadyToRun: the runtime itself. tools/clr/NativeEntries.cs runs some of
 //!   the framework and prints each entry point the runtime took from an
 //!   image; at each, [`r2r`] names the same type and method, with as many
@@ -91,6 +95,7 @@ pub mod r2r;
 pub mod reader;
 pub mod resources;
 pub mod signature;
+pub mod state_machine;
 pub mod tables;
 #[cfg(test)]
 mod testutil;

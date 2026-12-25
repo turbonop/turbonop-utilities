@@ -684,6 +684,35 @@ fn bitcode(data: &[u8], s: &Scratch) {
 
 /// .NET metadata: every table, heap, name, signature, method body and its
 /// IL, custom attribute, resource, and portable PDB record.
+/// What a portable PDB says besides documents and lines.
+fn portable_pdb(md: &turbonop_clr::Metadata<'_>) {
+    use turbonop_clr::pdb::constants::Constant;
+    use turbonop_clr::pdb::custom::{Custom, Value};
+    use turbonop_clr::pdb::imports::imports;
+    use turbonop_clr::tables::{ImportScopeRow, LocalConstantRow};
+    for (_, row) in md.tables().iter::<LocalConstantRow>() {
+        // (Of itself, whose types it may name: any will do.)
+        if let Ok(c) = Constant::parse(md, Some(md), row.signature) {
+            let _ = (c.type_name(Some(md)), c.value.to_string());
+        }
+    }
+    for (_, row) in md.tables().iter::<ImportScopeRow>() {
+        for import in md.blob(row.imports).and_then(imports).into_iter().flatten() {
+            let _ = import.text(md, Some(md));
+        }
+    }
+    for rid in 1..=md
+        .tables()
+        .rows(turbonop_clr::TableId::CustomDebugInformation)
+    {
+        if let Some(custom) = Custom::of_row(md, rid)
+            && let Some(kind) = custom.kind
+        {
+            let _ = Value::parse(kind, custom.blob);
+        }
+    }
+}
+
 fn clr(data: &[u8], s: &Scratch) {
     use turbonop_clr::{CliImage, Metadata, TableId, Token, attributes, pdb, signature};
     use turbonop_isa::{Format, Isa};
@@ -744,6 +773,10 @@ fn clr(data: &[u8], s: &Scratch) {
         for rid in 1..=rows(TableId::MethodDebugInformation) {
             let _ = pdb::method_sequence_points(md, rid);
         }
+        for rid in 1..=rows(TableId::MethodDef) {
+            let _ = (md.state_machine_of(rid), md.state_machine_in(rid));
+        }
+        portable_pdb(md);
     }
     if starts(data, b"BSJB") {
         if let Ok(md) = Metadata::parse(data) {

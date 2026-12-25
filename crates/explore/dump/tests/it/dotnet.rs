@@ -30,10 +30,18 @@ fn dump(options: &Options, data: &[u8]) -> Result<String, String> {
 fn as_the_oracle(data: &[u8]) -> String {
     let options = Options {
         native: false,
+        pdb: false,
         ..Options::all()
     };
     let all = dump(&options, data).unwrap();
     let lines = all.lines().filter(|l| !l.starts_with(dotnet::MORE));
+    lines.collect::<Vec<_>>().join("\n")
+}
+
+/// The oracle's `dump` without a PDB's imports as it decodes them: they are
+/// written otherwise here (and turbonop-clr's tests compare them).
+fn without_imports(dump: &str) -> String {
+    let lines = dump.lines().filter(|l| !l.starts_with("  using "));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -74,7 +82,7 @@ fn check(name: &str) {
         .unwrap()
         .replace("\r\n", "\n");
     let ours = as_the_oracle(&data);
-    if let Some(d) = first_difference(&ours, &theirs) {
+    if let Some(d) = first_difference(&ours, &without_imports(&theirs)) {
         panic!("{name} differs from the oracle at {d}");
     }
 }
@@ -87,6 +95,82 @@ fn sample_dll_matches_the_oracle() {
 #[test]
 fn sample_pdb_matches_the_oracle() {
     check("Sample.pdb");
+}
+
+#[test]
+fn debugging_matches_the_oracle() {
+    check("Debugging.dll");
+    check("Debugging.pdb");
+    check("Legacy.dll");
+}
+
+/// Dumps the file at `path`, with what is beside it.
+fn dump_file(options: &Options, path: &Path) -> String {
+    let mut out = Vec::new();
+    let data = std::fs::read(path).unwrap();
+    let done = dotnet::dump(&mut out, options, path.to_str().unwrap(), &data);
+    done.unwrap().unwrap();
+    String::from_utf8(out).unwrap()
+}
+
+/// What a PDB says, with its assembly's names: a file's own, its assembly
+/// beside it; an assembly's, beside it, or embedded in it.
+#[test]
+fn a_pdb_and_its_assembly() {
+    let constants = Options {
+        only: vec![turbonop_clr::TableId::LocalConstant],
+        ..Options::default()
+    };
+    let named = "    = [System.Runtime]System.Decimal -12345.678\n";
+    let of_pdb = dump_file(&constants, &testdata("Debugging.pdb"));
+    assert!(of_pdb.contains(named), "{of_pdb}");
+    // (Nothing is beside this one: its types are tokens.)
+    let alone = dump(
+        &constants,
+        &std::fs::read(testdata("Debugging.pdb")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        alone.contains("    = 0x01000008 0x834e61bc000000000000000000\n"),
+        "{alone}"
+    );
+
+    let with_pdb = Options {
+        pdb: true,
+        ..Options::default()
+    };
+    let of_dll = dump_file(&with_pdb, &testdata("Debugging.dll"));
+    assert!(
+        of_dll.starts_with("    = the PDB beside it:\nDocument[1] "),
+        "{of_dll}"
+    );
+    for said in [
+        named,
+        "    = using static [System.Runtime]System.Math\n",
+        "    = async method stepping: await at IL_0071, to IL_008f\n",
+        "    =   await at IL_00e6, to IL_0105\n",
+        "    = embedded source: 3634 bytes, deflated to ",
+        "    =   language=C#\n",
+    ] {
+        assert!(of_dll.contains(said), "{said:?} in {of_dll}");
+    }
+    let of_dll = dump_file(&with_pdb, &testdata("Legacy.dll"));
+    assert!(
+        of_dll.starts_with("    = the PDB embedded in it:\n"),
+        "{of_dll}"
+    );
+    for said in [
+        "default namespace: Old",
+        r#"xmlns:book="urn:books""#,
+        "using Txt = System.Text",
+    ] {
+        assert!(
+            of_dll.contains(&format!("    = {said}\n")),
+            "{said:?} in {of_dll}"
+        );
+    }
+    let of_exe = dump_file(&with_pdb, &testdata("Hello.exe"));
+    assert_eq!(of_exe, "    = no PDB is embedded in it, or beside it\n");
 }
 
 #[test]
@@ -128,7 +212,7 @@ fn compare_with_oracle(path: &Path) -> Result<(), String> {
     };
     let data = std::fs::read(path).unwrap();
     let ours = as_the_oracle(&data);
-    match first_difference(&ours, &theirs) {
+    match first_difference(&ours, &without_imports(&theirs)) {
         Some(d) => Err(format!("{} differs from the oracle at {d}", path.display())),
         None => Ok(()),
     }
@@ -293,7 +377,13 @@ fn what_is_neither() {
 /// A damaged file is dumped as far as it goes, or is an error.
 #[test]
 fn damage() {
-    for name in ["Sample.dll", "Sample.pdb", "ReadyToRun.dll"] {
+    for name in [
+        "Sample.dll",
+        "Sample.pdb",
+        "ReadyToRun.dll",
+        "Debugging.pdb",
+        "Legacy.dll",
+    ] {
         let data = std::fs::read(testdata(name)).unwrap();
         let places: Vec<usize> = (0..data.len()).step_by(61).collect();
         turbonop_par::map(&places, 1, |&at| {

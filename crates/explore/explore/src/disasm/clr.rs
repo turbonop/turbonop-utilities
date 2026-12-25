@@ -52,19 +52,22 @@ pub(super) fn disassembly(
             .ok_or_else(|| wrong(format!("no method's IL is at {address:#x}")))?,
         None => clr::method_named(names, request.function).map_err(|why| wrong(why.to_string()))?,
     };
-    let text = clr::listing_of(cli, method, &name).map_err(|why| wrong(why.to_string()))?;
     let body = cli.method_body(method).map_err(|e| wrong(e.to_string()))?;
     let row: Option<turbonop_clr::tables::MethodDefRow> = cli.metadata().row(method);
+    let text = |said: &[String]| {
+        clr::listing_of(cli, method, &name, said).map_err(|why| wrong(why.to_string()))
+    };
     let mut found = match body.zip(row) {
-        None => Disassembly::plain(name, "msil", Body::Text { text }),
+        None => {
+            let text = text(&[])?;
+            Disassembly::plain(name, "msil", Body::Text { text })
+        }
         Some((body, row)) => {
             let address = image.shown_address(u64::from(row.rva));
             let start = address.saturating_add(u64::from(body.header_size));
             let listing = listing(cli, &body, name.clone(), start);
             let mut code = Code {
-                heading: clr::heading(cli, method, &body),
-                // (By block, it is as any other's.)
-                text: (labels != Labels::Blocks).then_some(text),
+                heading: clr::heading(cli, names, method, &body),
                 ..Code::of(listing, address, body.size as usize)
             };
             if sources {
@@ -73,6 +76,17 @@ pub(super) fn disassembly(
                 place_sources(&mut code, &program)?;
                 let at = u64::from(row.rva);
                 code.variables = Some(program.variables(None, at, image.arch()));
+                if let Some(pdb) = program.debug.clr().and_then(ClrInfo::pdb) {
+                    // (Before the clauses, which are last.)
+                    let clause = code.heading.iter().position(|l| l.starts_with(clr::CLAUSE));
+                    let at = clause.unwrap_or(code.heading.len());
+                    let said = clr::lexical(cli.metadata(), pdb, method);
+                    code.heading.splice(at..at, said);
+                }
+            }
+            // (By block, it is as any other's.)
+            if labels != Labels::Blocks {
+                code.text = Some(text(&code.heading)?);
             }
             Disassembly::plain(name, "msil", Body::Code(Box::new(code)))
         }

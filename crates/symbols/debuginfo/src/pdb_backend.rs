@@ -116,6 +116,21 @@ impl<'data> PdbInfo<'data> {
         &self.pdb
     }
 
+    /// The source links given to the linker, each a stream (`sourcelink$1`
+    /// and so on, and an empty one after them; `sourcelink`, of a converted
+    /// portable PDB).
+    pub(crate) fn source_links(&self) -> Vec<Vec<u8>> {
+        let info = self.pdb.info();
+        let links = info.named_streams().iter().filter(|(name, _)| {
+            let rest = name.strip_prefix(b"sourcelink");
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"$"))
+        });
+        let read = links.filter_map(|&(_, index)| self.pdb.msf().stream(index).ok());
+        read.map(|data| data.to_vec())
+            .filter(|link| !link.is_empty())
+            .collect()
+    }
+
     /// The sections' (virtual address, virtual size); section `n` is at
     /// index `n - 1`.
     pub(crate) fn section_table(&self) -> &[(u32, u32)] {

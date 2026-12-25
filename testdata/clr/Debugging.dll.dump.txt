@@ -1,0 +1,1048 @@
+cor20 runtime=2.5 flags=0x00000001 entrypoint=0x06000007
+cor20 metadata=0x2710+0x15e4 resources=0x0+0x0 strongname=0x0+0x0
+cor20 codemanager=0x0+0x0 vtablefixups=0x0+0x0 eatjumps=0x0+0x0 managednative=0x0+0x0
+metadata version=v4.0.30319
+heap String offset=0x900 size=0x8b7
+heap UserString offset=0x11b8 size=0x38
+heap Guid offset=0x11f0 size=0x10
+heap Blob offset=0x1200 size=0x3e4
+table Module rows=1 rowsize=10 offset=0xd4
+table TypeRef rows=54 rowsize=6 offset=0xde
+table TypeDef rows=9 rowsize=14 offset=0x222
+table Field rows=29 rowsize=6 offset=0x2a0
+table MethodDef rows=27 rowsize=14 offset=0x34e
+table Param rows=14 rowsize=6 offset=0x4c8
+table InterfaceImpl rows=7 rowsize=4 offset=0x51c
+table MemberRef rows=76 rowsize=6 offset=0x538
+table Constant rows=2 rowsize=6 offset=0x700
+table CustomAttribute rows=30 rowsize=6 offset=0x70c
+table StandAloneSig rows=10 rowsize=2 offset=0x7c0
+table PropertyMap rows=2 rowsize=4 offset=0x7d4
+table Property rows=3 rowsize=6 offset=0x7dc
+table MethodSemantics rows=3 rowsize=6 offset=0x7ee
+table MethodImpl rows=11 rowsize=6 offset=0x800
+table TypeSpec rows=13 rowsize=2 offset=0x842
+table Assembly rows=1 rowsize=22 offset=0x85c
+table AssemblyRef rows=5 rowsize=20 offset=0x872
+table NestedClass rows=5 rowsize=4 offset=0x8d6
+table MethodSpec rows=5 rowsize=4 offset=0x8ea
+Module[1] generation=0 name=Debugging.dll mvid=9cdd2181-2b97-4c14-b96a-6e57fb25b94f encid=null encbaseid=null
+TypeRef[1] scope=0x23000001 ns=System.Runtime.CompilerServices name=CompilationRelaxationsAttribute full=[System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+TypeRef[2] scope=0x23000001 ns=System.Runtime.CompilerServices name=RuntimeCompatibilityAttribute full=[System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+TypeRef[3] scope=0x23000001 ns=System.Diagnostics name=DebuggableAttribute full=[System.Runtime]System.Diagnostics.DebuggableAttribute
+TypeRef[4] scope=0x01000003 ns= name=DebuggingModes full=[System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes
+TypeRef[5] scope=0x23000001 ns=System.Runtime.CompilerServices name=RefSafetyRulesAttribute full=[System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute
+TypeRef[6] scope=0x23000001 ns=System name=Enum full=[System.Runtime]System.Enum
+TypeRef[7] scope=0x23000001 ns=System name=Object full=[System.Runtime]System.Object
+TypeRef[8] scope=0x23000001 ns=System name=Decimal full=[System.Runtime]System.Decimal
+TypeRef[9] scope=0x23000001 ns=System name=Type full=[System.Runtime]System.Type
+TypeRef[10] scope=0x23000001 ns=System name=Math full=[System.Runtime]System.Math
+TypeRef[11] scope=0x23000001 ns=System.Collections.Generic name=KeyValuePair`2 full=[System.Runtime]System.Collections.Generic.KeyValuePair`2
+TypeRef[12] scope=0x23000002 ns=System.Collections.Generic name=List`1 full=[System.Collections]System.Collections.Generic.List`1
+TypeRef[13] scope=0x23000001 ns=System name=ValueTuple`2 full=[System.Runtime]System.ValueTuple`2
+TypeRef[14] scope=0x23000001 ns=System.Text name=StringBuilder full=[System.Runtime]System.Text.StringBuilder
+TypeRef[15] scope=0x23000001 ns=System.Runtime.CompilerServices name=AsyncStateMachineAttribute full=[System.Runtime]System.Runtime.CompilerServices.AsyncStateMachineAttribute
+TypeRef[16] scope=0x23000001 ns=System.Diagnostics name=DebuggerStepThroughAttribute full=[System.Runtime]System.Diagnostics.DebuggerStepThroughAttribute
+TypeRef[17] scope=0x23000001 ns=System.Threading.Tasks name=Task`1 full=[System.Runtime]System.Threading.Tasks.Task`1
+TypeRef[18] scope=0x23000001 ns=System.Collections.Generic name=IEnumerable`1 full=[System.Runtime]System.Collections.Generic.IEnumerable`1
+TypeRef[19] scope=0x23000001 ns=System.Runtime.CompilerServices name=IteratorStateMachineAttribute full=[System.Runtime]System.Runtime.CompilerServices.IteratorStateMachineAttribute
+TypeRef[20] scope=0x23000001 ns=System name=Func`2 full=[System.Runtime]System.Func`2
+TypeRef[21] scope=0x23000001 ns=System.Runtime.CompilerServices name=CompilerGeneratedAttribute full=[System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute
+TypeRef[22] scope=0x23000003 ns=System.Runtime.CompilerServices name=CallSite`1 full=[System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1
+TypeRef[23] scope=0x23000001 ns=System name=Action`3 full=[System.Runtime]System.Action`3
+TypeRef[24] scope=0x23000003 ns=System.Runtime.CompilerServices name=CallSite full=[System.Linq.Expressions]System.Runtime.CompilerServices.CallSite
+TypeRef[25] scope=0x23000001 ns=System.Runtime.CompilerServices name=IAsyncStateMachine full=[System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine
+TypeRef[26] scope=0x23000001 ns=System.Runtime.CompilerServices name=TaskAwaiter full=[System.Runtime]System.Runtime.CompilerServices.TaskAwaiter
+TypeRef[27] scope=0x23000001 ns=System name=Exception full=[System.Runtime]System.Exception
+TypeRef[28] scope=0x23000001 ns=System.Runtime.CompilerServices name=NullableAttribute full=[System.Runtime]System.Runtime.CompilerServices.NullableAttribute
+TypeRef[29] scope=0x23000001 ns=System.Runtime.CompilerServices name=AsyncVoidMethodBuilder full=[System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder
+TypeRef[30] scope=0x23000001 ns=System.Diagnostics name=DebuggerHiddenAttribute full=[System.Runtime]System.Diagnostics.DebuggerHiddenAttribute
+TypeRef[31] scope=0x23000001 ns=System.Runtime.CompilerServices name=TaskAwaiter`1 full=[System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1
+TypeRef[32] scope=0x23000001 ns=System.Runtime.CompilerServices name=YieldAwaitable full=[System.Runtime]System.Runtime.CompilerServices.YieldAwaitable
+TypeRef[33] scope=0x01000020 ns= name=YieldAwaiter full=[System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter
+TypeRef[34] scope=0x23000001 ns=System.Runtime.CompilerServices name=AsyncTaskMethodBuilder`1 full=[System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1
+TypeRef[35] scope=0x23000001 ns=System.Collections.Generic name=IEnumerator`1 full=[System.Runtime]System.Collections.Generic.IEnumerator`1
+TypeRef[36] scope=0x23000001 ns=System name=IDisposable full=[System.Runtime]System.IDisposable
+TypeRef[37] scope=0x23000001 ns=System.Collections name=IEnumerator full=[System.Runtime]System.Collections.IEnumerator
+TypeRef[38] scope=0x23000001 ns=System.Collections name=IEnumerable full=[System.Runtime]System.Collections.IEnumerable
+TypeRef[39] scope=0x23000001 ns=System.Diagnostics name=DebuggerBrowsableState full=[System.Runtime]System.Diagnostics.DebuggerBrowsableState
+TypeRef[40] scope=0x23000001 ns=System.Diagnostics name=DebuggerBrowsableAttribute full=[System.Runtime]System.Diagnostics.DebuggerBrowsableAttribute
+TypeRef[41] scope=0x23000001 ns=System name=String full=[System.Runtime]System.String
+TypeRef[42] scope=0x23000001 ns=System name=RuntimeTypeHandle full=[System.Runtime]System.RuntimeTypeHandle
+TypeRef[43] scope=0x23000004 ns=Microsoft.CSharp.RuntimeBinder name=CSharpArgumentInfo full=[Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo
+TypeRef[44] scope=0x23000004 ns=Microsoft.CSharp.RuntimeBinder name=CSharpArgumentInfoFlags full=[Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags
+TypeRef[45] scope=0x23000004 ns=Microsoft.CSharp.RuntimeBinder name=Binder full=[Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.Binder
+TypeRef[46] scope=0x23000003 ns=System.Runtime.CompilerServices name=CallSiteBinder full=[System.Linq.Expressions]System.Runtime.CompilerServices.CallSiteBinder
+TypeRef[47] scope=0x23000004 ns=Microsoft.CSharp.RuntimeBinder name=CSharpBinderFlags full=[Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags
+TypeRef[48] scope=0x23000001 ns=System name=Int32 full=[System.Runtime]System.Int32
+TypeRef[49] scope=0x23000001 ns=System.Globalization name=CultureInfo full=[System.Runtime]System.Globalization.CultureInfo
+TypeRef[50] scope=0x23000005 ns=System name=Console full=[System.Console]System.Console
+TypeRef[51] scope=0x23000001 ns=System.Threading.Tasks name=Task full=[System.Runtime]System.Threading.Tasks.Task
+TypeRef[52] scope=0x23000001 ns=System name=Environment full=[System.Runtime]System.Environment
+TypeRef[53] scope=0x23000001 ns=System name=StringSplitOptions full=[System.Runtime]System.StringSplitOptions
+TypeRef[54] scope=0x23000001 ns=System name=NotSupportedException full=[System.Runtime]System.NotSupportedException
+TypeDef[1] flags=0x00000000 ns= name=<Module> full=<Module> extends=-
+  fields -
+  methods -
+  properties -
+  events -
+  nested -
+TypeDef[2] flags=0x00000101 ns=Debugging name=Shade full=Debugging.Shade extends=[System.Runtime]System.Enum
+  fields 1-3
+  methods -
+  properties -
+  events -
+  nested -
+TypeDef[3] flags=0x00100181 ns=Debugging name=Program full=Debugging.Program extends=[System.Runtime]System.Object
+  fields -
+  methods 1-8
+  properties -
+  events -
+  nested 5-9
+TypeDef[4] flags=0x00100101 ns=Debugging name=Money full=Debugging.Money extends=[System.Runtime]System.Object
+  fields 4
+  methods 9-10
+  properties 1
+  events -
+  nested -
+TypeDef[5] flags=0x00100103 ns= name=<>c__DisplayClass4_0 full=Debugging.Program/<>c__DisplayClass4_0 extends=[System.Runtime]System.Object
+  enclosing 0x02000003
+  fields 5-7
+  methods 11-13
+  properties -
+  events -
+  nested -
+TypeDef[6] flags=0x00100183 ns= name=<>o__1 full=Debugging.Program/<>o__1 extends=[System.Runtime]System.Object
+  enclosing 0x02000003
+  fields 8
+  methods -
+  properties -
+  events -
+  nested -
+TypeDef[7] flags=0x00100103 ns= name=<Forget>d__5 full=Debugging.Program/<Forget>d__5 extends=[System.Runtime]System.Object
+  enclosing 0x02000003
+  InterfaceImpl[1] [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine
+  fields 9-11
+  methods 14-16
+  properties -
+  events -
+  nested -
+TypeDef[8] flags=0x00100103 ns= name=<SumAsync>d__2 full=Debugging.Program/<SumAsync>d__2 extends=[System.Runtime]System.Object
+  enclosing 0x02000003
+  InterfaceImpl[2] [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine
+  fields 12-21
+  methods 17-19
+  properties -
+  events -
+  nested -
+TypeDef[9] flags=0x00100103 ns= name=<Words>d__3 full=Debugging.Program/<Words>d__3 extends=[System.Runtime]System.Object
+  enclosing 0x02000003
+  InterfaceImpl[3] class [System.Runtime]System.Collections.Generic.IEnumerable`1<string>
+  InterfaceImpl[4] [System.Runtime]System.Collections.IEnumerable
+  InterfaceImpl[5] class [System.Runtime]System.Collections.Generic.IEnumerator`1<string>
+  InterfaceImpl[6] [System.Runtime]System.Collections.IEnumerator
+  InterfaceImpl[7] [System.Runtime]System.IDisposable
+  fields 22-29
+  methods 20-27
+  properties 2-3
+  events -
+  nested -
+Field[1] flags=0x0606 name=value__ sig=uint8 owner=0x02000002
+Field[2] flags=0x8056 name=Dark sig=valuetype Debugging.Shade owner=0x02000002
+  const Constant[1] type=0x05 value=01
+Field[3] flags=0x8056 name=Light sig=valuetype Debugging.Shade owner=0x02000002
+  const Constant[2] type=0x05 value=c8
+Field[4] flags=0x0001 name=<amount>P sig=valuetype [System.Runtime]System.Decimal owner=0x02000004
+Field[5] flags=0x0006 name=twice sig=int32 owner=0x02000005
+Field[6] flags=0x0006 name=add sig=class [System.Runtime]System.Func`2<int32, int32> owner=0x02000005
+Field[7] flags=0x0006 name=n sig=int32 owner=0x02000005
+Field[8] flags=0x0016 name=<>p__0 sig=class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>> owner=0x02000006
+Field[9] flags=0x0006 name=<>1__state sig=int32 owner=0x02000007
+Field[10] flags=0x0006 name=<>t__builder sig=valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder owner=0x02000007
+Field[11] flags=0x0001 name=<>u__1 sig=valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter owner=0x02000007
+Field[12] flags=0x0006 name=<>1__state sig=int32 owner=0x02000008
+Field[13] flags=0x0006 name=<>t__builder sig=valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> owner=0x02000008
+Field[14] flags=0x0006 name=tasks sig=class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> owner=0x02000008
+Field[15] flags=0x0001 name=<total>5__1 sig=int32 owner=0x02000008
+Field[16] flags=0x0001 name=<>s__2 sig=class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> owner=0x02000008
+Field[17] flags=0x0001 name=<task>5__3 sig=class [System.Runtime]System.Threading.Tasks.Task`1<int32> owner=0x02000008
+Field[18] flags=0x0001 name=<each>5__4 sig=int32 owner=0x02000008
+Field[19] flags=0x0001 name=<>s__5 sig=int32 owner=0x02000008
+Field[20] flags=0x0001 name=<>u__1 sig=valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32> owner=0x02000008
+Field[21] flags=0x0001 name=<>u__2 sig=valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter owner=0x02000008
+Field[22] flags=0x0001 name=<>1__state sig=int32 owner=0x02000009
+Field[23] flags=0x0001 name=<>2__current sig=string owner=0x02000009
+Field[24] flags=0x0001 name=<>l__initialThreadId sig=int32 owner=0x02000009
+Field[25] flags=0x0001 name=text sig=string owner=0x02000009
+Field[26] flags=0x0006 name=<>3__text sig=string owner=0x02000009
+Field[27] flags=0x0001 name=<>s__1 sig=string[] owner=0x02000009
+Field[28] flags=0x0001 name=<>s__2 sig=int32 owner=0x02000009
+Field[29] flags=0x0001 name=<word>5__3 sig=string owner=0x02000009
+MethodDef[1] rva=0x2050 impl=0x0000 flags=0x0096 name=Constants sig=int32 (int32) owner=0x02000003
+  params 1
+  body maxstack=3 size=126 localsig=0x11000001 initlocals=True
+  IL_0000: nop
+  IL_0001: ldarg.0
+  IL_0002: ldc.i4.0
+  IL_0003: cgt
+  IL_0005: stloc.0
+  IL_0006: ldloc.0
+  IL_0007: brfalse.s IL_0010
+  IL_0009: nop
+  IL_000a: ldarg.0
+  IL_000b: ldc.i4.7
+  IL_000c: add
+  IL_000d: starg.s 0
+  IL_000f: nop
+  IL_0010: ldarg.0
+  IL_0011: ldc.i4 8364
+  IL_0016: add
+  IL_0017: ldc.i4 250
+  IL_001c: add
+  IL_001d: ldc.i4 -30000
+  IL_0022: add
+  IL_0023: ldc.i4 60000
+  IL_0028: add
+  IL_0029: ldc.i4 -123456789
+  IL_002e: add
+  IL_002f: ldc.i4 -294967296
+  IL_0034: add
+  IL_0035: ldc.i4 -2112454933
+  IL_003a: add
+  IL_003b: ldc.i4 -989331456
+  IL_0040: add
+  IL_0041: ldc.i4.s -2
+  IL_0043: add
+  IL_0044: ldstr "constant \"text\"\n"
+  IL_0049: call instance int32 [System.Runtime]System.String::get_Length()
+  IL_004e: add
+  IL_004f: ldc.i4.1
+  IL_0050: add
+  IL_0051: ldc.i4.1
+  IL_0052: add
+  IL_0053: ldc.i4 -12345
+  IL_0058: add
+  IL_0059: ldc.i4 200
+  IL_005e: add
+  IL_005f: ldnull
+  IL_0060: ldnull
+  IL_0061: call bool [System.Runtime]System.Type::op_Equality(class [System.Runtime]System.Type, class [System.Runtime]System.Type)
+  IL_0066: brtrue.s IL_006b
+  IL_0068: ldc.i4.0
+  IL_0069: br.s IL_006c
+  IL_006b: ldc.i4.1
+  IL_006c: add
+  IL_006d: stloc.1
+  IL_006e: br.s IL_0070
+  IL_0070: ldloc.1
+  IL_0071: ret
+MethodDef[2] rva=0x20d0 impl=0x0000 flags=0x0096 name=Unspoken sig=string (object) owner=0x02000003
+  params 2
+  body maxstack=9 size=224 localsig=0x11000002 initlocals=True
+  IL_0000: nop
+  IL_0001: ldarg.0
+  IL_0002: stloc.0
+  IL_0003: newobj instance void class [System.Collections]System.Collections.Generic.List`1<object>::.ctor()
+  IL_0008: stloc.s 4
+  IL_000a: ldsfld class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>> Debugging.Program/<>o__1::<>p__0
+  IL_000f: brfalse.s IL_0013
+  IL_0011: br.s IL_0051
+  IL_0013: ldc.i4 256
+  IL_0018: ldstr "Add"
+  IL_001d: ldnull
+  IL_001e: ldtoken Debugging.Program
+  IL_0023: call class [System.Runtime]System.Type [System.Runtime]System.Type::GetTypeFromHandle(valuetype [System.Runtime]System.RuntimeTypeHandle)
+  IL_0028: ldc.i4.2
+  IL_0029: newarr [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo
+  IL_002e: dup
+  IL_002f: ldc.i4.0
+  IL_0030: ldc.i4.1
+  IL_0031: ldnull
+  IL_0032: call class [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo::Create(valuetype [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags, string)
+  IL_0037: stelem.ref
+  IL_0038: dup
+  IL_0039: ldc.i4.1
+  IL_003a: ldc.i4.0
+  IL_003b: ldnull
+  IL_003c: call class [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo::Create(valuetype [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags, string)
+  IL_0041: stelem.ref
+  IL_0042: call class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSiteBinder [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.Binder::InvokeMember(valuetype [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags, string, class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Type>, class [System.Runtime]System.Type, class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo>)
+  IL_0047: call class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<!0> class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>>::Create(class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSiteBinder)
+  IL_004c: stsfld class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>> Debugging.Program/<>o__1::<>p__0
+  IL_0051: ldsfld class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>> Debugging.Program/<>o__1::<>p__0
+  IL_0056: ldfld !0 class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>>::Target
+  IL_005b: ldsfld class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>> Debugging.Program/<>o__1::<>p__0
+  IL_0060: ldloc.s 4
+  IL_0062: ldloc.0
+  IL_0063: callvirt instance void class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>::Invoke(!0, !1, !2)
+  IL_0068: nop
+  IL_0069: ldloc.s 4
+  IL_006b: stloc.1
+  IL_006c: ldc.i4.1
+  IL_006d: ldc.i4.2
+  IL_006e: call int32 [System.Runtime]System.Math::Max(int32, int32)
+  IL_0073: ldstr "two"
+  IL_0078: newobj instance void valuetype [System.Runtime]System.ValueTuple`2<int32, string>::.ctor(!0, !1)
+  IL_007d: stloc.2
+  IL_007e: ldloc.2
+  IL_007f: ldfld !1 valuetype [System.Runtime]System.ValueTuple`2<int32, string>::Item2
+  IL_0084: newobj instance void [System.Runtime]System.Text.StringBuilder::.ctor(string)
+  IL_0089: ldloc.2
+  IL_008a: ldfld !0 valuetype [System.Runtime]System.ValueTuple`2<int32, string>::Item1
+  IL_008f: call instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(int32)
+  IL_0094: stloc.3
+  IL_0095: ldloc.3
+  IL_0096: callvirt instance string [System.Runtime]System.Object::ToString()
+  IL_009b: ldloc.1
+  IL_009c: callvirt instance int32 class [System.Collections]System.Collections.Generic.List`1<object>::get_Count()
+  IL_00a1: stloc.s 5
+  IL_00a3: ldloca.s 5
+  IL_00a5: call instance string [System.Runtime]System.Int32::ToString()
+  IL_00aa: ldc.i4.1
+  IL_00ab: ldstr "x"
+  IL_00b0: newobj instance void valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>::.ctor(!0, !1)
+  IL_00b5: stloc.s 6
+  IL_00b7: ldloca.s 6
+  IL_00b9: call instance !1 valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>::get_Value()
+  IL_00be: call class [System.Runtime]System.Globalization.CultureInfo [System.Runtime]System.Globalization.CultureInfo::get_InvariantCulture()
+  IL_00c3: callvirt instance string [System.Runtime]System.Globalization.CultureInfo::get_Name()
+  IL_00c8: call string [System.Runtime]System.String::Concat(string, string, string, string)
+  IL_00cd: stloc.s 7
+  IL_00cf: br.s IL_00d1
+  IL_00d1: ldloc.s 7
+  IL_00d3: ret
+MethodDef[3] rva=0x21b0 impl=0x0000 flags=0x0096 name=SumAsync sig=class [System.Runtime]System.Threading.Tasks.Task`1<int32> (class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>) owner=0x02000003
+  params 3
+  body maxstack=2 size=68 localsig=0x11000003 initlocals=True
+  IL_0000: newobj instance void Debugging.Program/<SumAsync>d__2::.ctor()
+  IL_0005: stloc.0
+  IL_0006: ldloc.0
+  IL_0007: call valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<!0> valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Create()
+  IL_000c: stfld valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_0011: ldloc.0
+  IL_0012: ldarg.0
+  IL_0013: stfld class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::tasks
+  IL_0018: ldloc.0
+  IL_0019: ldc.i4.m1
+  IL_001a: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_001f: ldloc.0
+  IL_0020: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_0025: ldloca.s 0
+  IL_0027: call instance generic<1> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Start(!!0&)<class Debugging.Program/<SumAsync>d__2>
+  IL_002c: ldloc.0
+  IL_002d: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_0032: call instance class [System.Runtime]System.Threading.Tasks.Task`1<!0> valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::get_Task()
+  IL_0037: ret
+MethodDef[4] rva=0x21f4 impl=0x0000 flags=0x0096 name=Words sig=class [System.Runtime]System.Collections.Generic.IEnumerable`1<string> (string) owner=0x02000003
+  params 4
+  body maxstack=8 size=16 localsig=0x00000000 initlocals=False
+  IL_0000: ldc.i4.s -2
+  IL_0002: newobj instance void Debugging.Program/<Words>d__3::.ctor(int32)
+  IL_0007: dup
+  IL_0008: ldarg.0
+  IL_0009: stfld string Debugging.Program/<Words>d__3::<>3__text
+  IL_000e: ret
+MethodDef[5] rva=0x2204 impl=0x0000 flags=0x0096 name=Adder sig=class [System.Runtime]System.Func`2<int32, int32> (int32) owner=0x02000003
+  params 5
+  body maxstack=3 size=75 localsig=0x11000004 initlocals=True
+  IL_0000: newobj instance void Debugging.Program/<>c__DisplayClass4_0::.ctor()
+  IL_0005: stloc.0
+  IL_0006: ldloc.0
+  IL_0007: ldarg.0
+  IL_0008: stfld int32 Debugging.Program/<>c__DisplayClass4_0::n
+  IL_000d: nop
+  IL_000e: ldloc.0
+  IL_000f: ldc.i4.2
+  IL_0010: ldloc.0
+  IL_0011: ldfld int32 Debugging.Program/<>c__DisplayClass4_0::n
+  IL_0016: mul
+  IL_0017: stfld int32 Debugging.Program/<>c__DisplayClass4_0::twice
+  IL_001c: ldloc.0
+  IL_001d: ldloc.0
+  IL_001e: ldftn instance int32 Debugging.Program/<>c__DisplayClass4_0::<Adder>b__0(int32)
+  IL_0024: newobj instance void class [System.Runtime]System.Func`2<int32, int32>::.ctor(object, native int)
+  IL_0029: stfld class [System.Runtime]System.Func`2<int32, int32> Debugging.Program/<>c__DisplayClass4_0::add
+  IL_002e: ldloc.0
+  IL_002f: ldftn instance int32 Debugging.Program/<>c__DisplayClass4_0::<Adder>b__1(int32)
+  IL_0035: newobj instance void class [System.Runtime]System.Func`2<int32, int32>::.ctor(object, native int)
+  IL_003a: stloc.1
+  IL_003b: br.s IL_003d
+  IL_003d: ldloc.1
+  IL_003e: ret
+MethodDef[6] rva=0x2250 impl=0x0000 flags=0x0096 name=Forget sig=void () owner=0x02000003
+  params -
+  body maxstack=2 size=50 localsig=0x11000005 initlocals=True
+  IL_0000: newobj instance void Debugging.Program/<Forget>d__5::.ctor()
+  IL_0005: stloc.0
+  IL_0006: ldloc.0
+  IL_0007: call valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::Create()
+  IL_000c: stfld valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder Debugging.Program/<Forget>d__5::<>t__builder
+  IL_0011: ldloc.0
+  IL_0012: ldc.i4.m1
+  IL_0013: stfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_0018: ldloc.0
+  IL_0019: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder Debugging.Program/<Forget>d__5::<>t__builder
+  IL_001e: ldloca.s 0
+  IL_0020: call instance generic<1> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::Start(!!0&)<class Debugging.Program/<Forget>d__5>
+  IL_0025: ret
+MethodDef[7] rva=0x2284 impl=0x0000 flags=0x0096 name=Main sig=void () owner=0x02000003
+  params -
+  body maxstack=2 size=44 localsig=0x11000006 initlocals=True
+  IL_0000: ldc.i4.1
+  IL_0001: call int32 Debugging.Program::Constants(int32)
+  IL_0006: stloc.0
+  IL_0007: ldloca.s 0
+  IL_0009: call instance string [System.Runtime]System.Int32::ToString()
+  IL_000e: ldnull
+  IL_000f: call string Debugging.Program::Unspoken(object)
+  IL_0014: call string [System.Runtime]System.String::Concat(string, string)
+  IL_0019: call void [System.Console]System.Console::WriteLine(string)
+  IL_001e: nop
+  IL_001f: ret
+MethodDef[8] rva=0x22b0 impl=0x0000 flags=0x0096 name=Triple sig=int32 (int32) owner=0x02000003
+  params 6
+  body maxstack=2 size=23 localsig=0x11000007 initlocals=True
+  IL_0000: nop
+  IL_0001: ldc.i4.3
+  IL_0002: stloc.0
+  IL_0003: ldloc.0
+  IL_0004: ldarg.0
+  IL_0005: mul
+  IL_0006: stloc.1
+  IL_0007: br.s IL_0009
+  IL_0009: ldloc.1
+  IL_000a: ret
+MethodDef[9] rva=0x22c7 impl=0x0000 flags=0x1886 name=.ctor sig=instance void (valuetype [System.Runtime]System.Decimal) owner=0x02000004
+  params 7
+  body maxstack=8 size=16 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldarg.1
+  IL_0002: stfld valuetype [System.Runtime]System.Decimal Debugging.Money::<amount>P
+  IL_0007: ldarg.0
+  IL_0008: call instance void [System.Runtime]System.Object::.ctor()
+  IL_000d: nop
+  IL_000e: ret
+MethodDef[10] rva=0x22d7 impl=0x0000 flags=0x0886 name=get_Amount sig=instance valuetype [System.Runtime]System.Decimal () owner=0x02000004
+  params -
+  body maxstack=8 size=8 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldfld valuetype [System.Runtime]System.Decimal Debugging.Money::<amount>P
+  IL_0006: ret
+MethodDef[11] rva=0x22df impl=0x0000 flags=0x1886 name=.ctor sig=instance void () owner=0x02000005
+  params -
+  body maxstack=8 size=9 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+  IL_0006: nop
+  IL_0007: ret
+MethodDef[12] rva=0x22e8 impl=0x0000 flags=0x0083 name=<Adder>b__0 sig=instance int32 (int32) owner=0x02000005
+  params 8
+  body maxstack=8 size=10 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.1
+  IL_0001: ldarg.0
+  IL_0002: ldfld int32 Debugging.Program/<>c__DisplayClass4_0::twice
+  IL_0007: add
+  IL_0008: ret
+MethodDef[13] rva=0x22f2 impl=0x0000 flags=0x0083 name=<Adder>b__1 sig=instance int32 (int32) owner=0x02000005
+  params 9
+  body maxstack=8 size=26 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldfld class [System.Runtime]System.Func`2<int32, int32> Debugging.Program/<>c__DisplayClass4_0::add
+  IL_0006: ldarg.1
+  IL_0007: callvirt instance !1 class [System.Runtime]System.Func`2<int32, int32>::Invoke(!0)
+  IL_000c: ldarg.0
+  IL_000d: ldfld int32 Debugging.Program/<>c__DisplayClass4_0::n
+  IL_0012: call int32 Debugging.Program::Triple(int32)
+  IL_0017: add
+  IL_0018: ret
+MethodDef[14] rva=0x230c impl=0x0000 flags=0x1886 name=.ctor sig=instance void () owner=0x02000007
+  params -
+  body maxstack=8 size=9 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+  IL_0006: nop
+  IL_0007: ret
+MethodDef[15] rva=0x2318 impl=0x0000 flags=0x01e1 name=MoveNext sig=instance void () owner=0x02000007
+  params -
+  body maxstack=3 size=184 localsig=0x11000008 initlocals=True
+  .try IL_0007+0x67 handler IL_006e+0x18 catch [System.Runtime]System.Exception
+  IL_0000: ldarg.0
+  IL_0001: ldfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_0006: stloc.0
+  IL_0007: ldloc.0
+  IL_0008: brfalse.s IL_000c
+  IL_000a: br.s IL_000e
+  IL_000c: br.s IL_0048
+  IL_000e: nop
+  IL_000f: ldc.i4.1
+  IL_0010: call class [System.Runtime]System.Threading.Tasks.Task [System.Runtime]System.Threading.Tasks.Task::Delay(int32)
+  IL_0015: callvirt instance valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter [System.Runtime]System.Threading.Tasks.Task::GetAwaiter()
+  IL_001a: stloc.1
+  IL_001b: ldloca.s 1
+  IL_001d: call instance bool [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter::get_IsCompleted()
+  IL_0022: brtrue.s IL_0064
+  IL_0024: ldarg.0
+  IL_0025: ldc.i4.0
+  IL_0026: dup
+  IL_0027: stloc.0
+  IL_0028: stfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_002d: ldarg.0
+  IL_002e: ldloc.1
+  IL_002f: stfld valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter Debugging.Program/<Forget>d__5::<>u__1
+  IL_0034: ldarg.0
+  IL_0035: stloc.2
+  IL_0036: ldarg.0
+  IL_0037: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder Debugging.Program/<Forget>d__5::<>t__builder
+  IL_003c: ldloca.s 1
+  IL_003e: ldloca.s 2
+  IL_0040: call instance generic<2> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter, class Debugging.Program/<Forget>d__5>
+  IL_0045: nop
+  IL_0046: leave.s IL_009a
+  IL_0048: ldarg.0
+  IL_0049: ldfld valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter Debugging.Program/<Forget>d__5::<>u__1
+  IL_004e: stloc.1
+  IL_004f: ldarg.0
+  IL_0050: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter Debugging.Program/<Forget>d__5::<>u__1
+  IL_0055: initobj [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter
+  IL_005b: ldarg.0
+  IL_005c: ldc.i4.m1
+  IL_005d: dup
+  IL_005e: stloc.0
+  IL_005f: stfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_0064: ldloca.s 1
+  IL_0066: call instance void [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter::GetResult()
+  IL_006b: nop
+  IL_006c: leave.s IL_0086
+  IL_006e: stloc.3
+  IL_006f: ldarg.0
+  IL_0070: ldc.i4.s -2
+  IL_0072: stfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_0077: ldarg.0
+  IL_0078: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder Debugging.Program/<Forget>d__5::<>t__builder
+  IL_007d: ldloc.3
+  IL_007e: call instance void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::SetException(class [System.Runtime]System.Exception)
+  IL_0083: nop
+  IL_0084: leave.s IL_009a
+  IL_0086: ldarg.0
+  IL_0087: ldc.i4.s -2
+  IL_0089: stfld int32 Debugging.Program/<Forget>d__5::<>1__state
+  IL_008e: ldarg.0
+  IL_008f: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder Debugging.Program/<Forget>d__5::<>t__builder
+  IL_0094: call instance void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::SetResult()
+  IL_0099: nop
+  IL_009a: ret
+MethodDef[16] rva=0x23d0 impl=0x0000 flags=0x01e1 name=SetStateMachine sig=instance void (class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine) owner=0x02000007
+  params 10
+  body maxstack=8 size=2 localsig=0x00000000 initlocals=False
+  IL_0000: ret
+MethodDef[17] rva=0x23d2 impl=0x0000 flags=0x1886 name=.ctor sig=instance void () owner=0x02000008
+  params -
+  body maxstack=8 size=9 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+  IL_0006: nop
+  IL_0007: ret
+MethodDef[18] rva=0x23dc impl=0x0000 flags=0x01e1 name=MoveNext sig=instance void () owner=0x02000008
+  params -
+  body maxstack=3 size=496 localsig=0x11000009 initlocals=True
+  .try IL_002a+0x12d handler IL_0157+0x19 finally
+  .try IL_0007+0x179 handler IL_0180+0x1a catch [System.Runtime]System.Exception
+  IL_0000: ldarg.0
+  IL_0001: ldfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_0006: stloc.0
+  IL_0007: ldloc.0
+  IL_0008: ldc.i4.1
+  IL_0009: ble.un.s IL_000d
+  IL_000b: br.s IL_000f
+  IL_000d: br.s IL_0029
+  IL_000f: nop
+  IL_0010: ldarg.0
+  IL_0011: ldc.i4.0
+  IL_0012: stfld int32 Debugging.Program/<SumAsync>d__2::<total>5__1
+  IL_0017: nop
+  IL_0018: ldarg.0
+  IL_0019: ldarg.0
+  IL_001a: ldfld class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::tasks
+  IL_001f: callvirt instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<!0> class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>::GetEnumerator()
+  IL_0024: stfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_0029: nop
+  IL_002a: ldloc.0
+  IL_002b: brfalse.s IL_0035
+  IL_002d: br.s IL_002f
+  IL_002f: ldloc.0
+  IL_0030: ldc.i4.1
+  IL_0031: beq.s IL_0037
+  IL_0033: br.s IL_003c
+  IL_0035: br.s IL_008f
+  IL_0037: br IL_0105
+  IL_003c: br IL_0145
+  IL_0041: ldarg.0
+  IL_0042: ldarg.0
+  IL_0043: ldfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_0048: callvirt instance !0 class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>::get_Current()
+  IL_004d: stfld class [System.Runtime]System.Threading.Tasks.Task`1<int32> Debugging.Program/<SumAsync>d__2::<task>5__3
+  IL_0052: nop
+  IL_0053: ldarg.0
+  IL_0054: ldfld class [System.Runtime]System.Threading.Tasks.Task`1<int32> Debugging.Program/<SumAsync>d__2::<task>5__3
+  IL_0059: callvirt instance valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<!0> class [System.Runtime]System.Threading.Tasks.Task`1<int32>::GetAwaiter()
+  IL_005e: stloc.2
+  IL_005f: ldloca.s 2
+  IL_0061: call instance bool valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::get_IsCompleted()
+  IL_0066: brtrue.s IL_00ab
+  IL_0068: ldarg.0
+  IL_0069: ldc.i4.0
+  IL_006a: dup
+  IL_006b: stloc.0
+  IL_006c: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_0071: ldarg.0
+  IL_0072: ldloc.2
+  IL_0073: stfld valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Debugging.Program/<SumAsync>d__2::<>u__1
+  IL_0078: ldarg.0
+  IL_0079: stloc.3
+  IL_007a: ldarg.0
+  IL_007b: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_0080: ldloca.s 2
+  IL_0082: ldloca.s 3
+  IL_0084: call instance generic<2> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, class Debugging.Program/<SumAsync>d__2>
+  IL_0089: nop
+  IL_008a: leave IL_01af
+  IL_008f: ldarg.0
+  IL_0090: ldfld valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Debugging.Program/<SumAsync>d__2::<>u__1
+  IL_0095: stloc.2
+  IL_0096: ldarg.0
+  IL_0097: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32> Debugging.Program/<SumAsync>d__2::<>u__1
+  IL_009c: initobj valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>
+  IL_00a2: ldarg.0
+  IL_00a3: ldc.i4.m1
+  IL_00a4: dup
+  IL_00a5: stloc.0
+  IL_00a6: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_00ab: ldarg.0
+  IL_00ac: ldloca.s 2
+  IL_00ae: call instance !0 valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::GetResult()
+  IL_00b3: stfld int32 Debugging.Program/<SumAsync>d__2::<>s__5
+  IL_00b8: ldarg.0
+  IL_00b9: ldarg.0
+  IL_00ba: ldfld int32 Debugging.Program/<SumAsync>d__2::<>s__5
+  IL_00bf: stfld int32 Debugging.Program/<SumAsync>d__2::<each>5__4
+  IL_00c4: call valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable [System.Runtime]System.Threading.Tasks.Task::Yield()
+  IL_00c9: stloc.s 5
+  IL_00cb: ldloca.s 5
+  IL_00cd: call instance valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable::GetAwaiter()
+  IL_00d2: stloc.s 4
+  IL_00d4: ldloca.s 4
+  IL_00d6: call instance bool [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter::get_IsCompleted()
+  IL_00db: brtrue.s IL_0122
+  IL_00dd: ldarg.0
+  IL_00de: ldc.i4.1
+  IL_00df: dup
+  IL_00e0: stloc.0
+  IL_00e1: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_00e6: ldarg.0
+  IL_00e7: ldloc.s 4
+  IL_00e9: stfld valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter Debugging.Program/<SumAsync>d__2::<>u__2
+  IL_00ee: ldarg.0
+  IL_00ef: stloc.3
+  IL_00f0: ldarg.0
+  IL_00f1: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_00f6: ldloca.s 4
+  IL_00f8: ldloca.s 3
+  IL_00fa: call instance generic<2> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter, class Debugging.Program/<SumAsync>d__2>
+  IL_00ff: nop
+  IL_0100: leave IL_01af
+  IL_0105: ldarg.0
+  IL_0106: ldfld valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter Debugging.Program/<SumAsync>d__2::<>u__2
+  IL_010b: stloc.s 4
+  IL_010d: ldarg.0
+  IL_010e: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter Debugging.Program/<SumAsync>d__2::<>u__2
+  IL_0113: initobj [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter
+  IL_0119: ldarg.0
+  IL_011a: ldc.i4.m1
+  IL_011b: dup
+  IL_011c: stloc.0
+  IL_011d: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_0122: ldloca.s 4
+  IL_0124: call instance void [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter::GetResult()
+  IL_0129: nop
+  IL_012a: ldarg.0
+  IL_012b: ldarg.0
+  IL_012c: ldfld int32 Debugging.Program/<SumAsync>d__2::<total>5__1
+  IL_0131: ldarg.0
+  IL_0132: ldfld int32 Debugging.Program/<SumAsync>d__2::<each>5__4
+  IL_0137: add
+  IL_0138: stfld int32 Debugging.Program/<SumAsync>d__2::<total>5__1
+  IL_013d: nop
+  IL_013e: ldarg.0
+  IL_013f: ldnull
+  IL_0140: stfld class [System.Runtime]System.Threading.Tasks.Task`1<int32> Debugging.Program/<SumAsync>d__2::<task>5__3
+  IL_0145: ldarg.0
+  IL_0146: ldfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_014b: callvirt instance bool [System.Runtime]System.Collections.IEnumerator::MoveNext()
+  IL_0150: brtrue IL_0041
+  IL_0155: leave.s IL_0170
+  IL_0157: ldloc.0
+  IL_0158: ldc.i4.0
+  IL_0159: bge.s IL_016f
+  IL_015b: ldarg.0
+  IL_015c: ldfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_0161: brfalse.s IL_016f
+  IL_0163: ldarg.0
+  IL_0164: ldfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_0169: callvirt instance void [System.Runtime]System.IDisposable::Dispose()
+  IL_016e: nop
+  IL_016f: endfinally
+  IL_0170: ldarg.0
+  IL_0171: ldnull
+  IL_0172: stfld class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>> Debugging.Program/<SumAsync>d__2::<>s__2
+  IL_0177: ldarg.0
+  IL_0178: ldfld int32 Debugging.Program/<SumAsync>d__2::<total>5__1
+  IL_017d: stloc.1
+  IL_017e: leave.s IL_019a
+  IL_0180: stloc.s 6
+  IL_0182: ldarg.0
+  IL_0183: ldc.i4.s -2
+  IL_0185: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_018a: ldarg.0
+  IL_018b: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_0190: ldloc.s 6
+  IL_0192: call instance void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetException(class [System.Runtime]System.Exception)
+  IL_0197: nop
+  IL_0198: leave.s IL_01af
+  IL_019a: ldarg.0
+  IL_019b: ldc.i4.s -2
+  IL_019d: stfld int32 Debugging.Program/<SumAsync>d__2::<>1__state
+  IL_01a2: ldarg.0
+  IL_01a3: ldflda valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32> Debugging.Program/<SumAsync>d__2::<>t__builder
+  IL_01a8: ldloc.1
+  IL_01a9: call instance void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetResult(!0)
+  IL_01ae: nop
+  IL_01af: ret
+MethodDef[19] rva=0x25cc impl=0x0000 flags=0x01e1 name=SetStateMachine sig=instance void (class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine) owner=0x02000008
+  params 11
+  body maxstack=8 size=2 localsig=0x00000000 initlocals=False
+  IL_0000: ret
+MethodDef[20] rva=0x25ce impl=0x0000 flags=0x1886 name=.ctor sig=instance void (int32) owner=0x02000009
+  params 12
+  body maxstack=8 size=27 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call instance void [System.Runtime]System.Object::.ctor()
+  IL_0006: nop
+  IL_0007: ldarg.0
+  IL_0008: ldarg.1
+  IL_0009: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_000e: ldarg.0
+  IL_000f: call int32 [System.Runtime]System.Environment::get_CurrentManagedThreadId()
+  IL_0014: stfld int32 Debugging.Program/<Words>d__3::<>l__initialThreadId
+  IL_0019: ret
+MethodDef[21] rva=0x25e9 impl=0x0000 flags=0x01e1 name=System.IDisposable.Dispose sig=instance void () owner=0x02000009
+  params -
+  body maxstack=8 size=24 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldnull
+  IL_0002: stfld string[] Debugging.Program/<Words>d__3::<>s__1
+  IL_0007: ldarg.0
+  IL_0008: ldnull
+  IL_0009: stfld string Debugging.Program/<Words>d__3::<word>5__3
+  IL_000e: ldarg.0
+  IL_000f: ldc.i4.s -2
+  IL_0011: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_0016: ret
+MethodDef[22] rva=0x2604 impl=0x0000 flags=0x01e1 name=MoveNext sig=instance bool () owner=0x02000009
+  params -
+  body maxstack=4 size=169 localsig=0x11000006 initlocals=True
+  IL_0000: ldarg.0
+  IL_0001: ldfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_0006: stloc.0
+  IL_0007: ldloc.0
+  IL_0008: brfalse.s IL_0012
+  IL_000a: br.s IL_000c
+  IL_000c: ldloc.0
+  IL_000d: ldc.i4.1
+  IL_000e: beq.s IL_0014
+  IL_0010: br.s IL_0016
+  IL_0012: br.s IL_0018
+  IL_0014: br.s IL_0067
+  IL_0016: ldc.i4.0
+  IL_0017: ret
+  IL_0018: ldarg.0
+  IL_0019: ldc.i4.m1
+  IL_001a: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_001f: nop
+  IL_0020: nop
+  IL_0021: ldarg.0
+  IL_0022: ldarg.0
+  IL_0023: ldfld string Debugging.Program/<Words>d__3::text
+  IL_0028: ldc.i4.s 32
+  IL_002a: ldc.i4.0
+  IL_002b: callvirt instance string[] [System.Runtime]System.String::Split(char, valuetype [System.Runtime]System.StringSplitOptions)
+  IL_0030: stfld string[] Debugging.Program/<Words>d__3::<>s__1
+  IL_0035: ldarg.0
+  IL_0036: ldc.i4.0
+  IL_0037: stfld int32 Debugging.Program/<Words>d__3::<>s__2
+  IL_003c: br.s IL_0084
+  IL_003e: ldarg.0
+  IL_003f: ldarg.0
+  IL_0040: ldfld string[] Debugging.Program/<Words>d__3::<>s__1
+  IL_0045: ldarg.0
+  IL_0046: ldfld int32 Debugging.Program/<Words>d__3::<>s__2
+  IL_004b: ldelem.ref
+  IL_004c: stfld string Debugging.Program/<Words>d__3::<word>5__3
+  IL_0051: nop
+  IL_0052: ldarg.0
+  IL_0053: ldarg.0
+  IL_0054: ldfld string Debugging.Program/<Words>d__3::<word>5__3
+  IL_0059: stfld string Debugging.Program/<Words>d__3::<>2__current
+  IL_005e: ldarg.0
+  IL_005f: ldc.i4.1
+  IL_0060: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_0065: ldc.i4.1
+  IL_0066: ret
+  IL_0067: ldarg.0
+  IL_0068: ldc.i4.m1
+  IL_0069: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_006e: nop
+  IL_006f: ldarg.0
+  IL_0070: ldnull
+  IL_0071: stfld string Debugging.Program/<Words>d__3::<word>5__3
+  IL_0076: ldarg.0
+  IL_0077: ldarg.0
+  IL_0078: ldfld int32 Debugging.Program/<Words>d__3::<>s__2
+  IL_007d: ldc.i4.1
+  IL_007e: add
+  IL_007f: stfld int32 Debugging.Program/<Words>d__3::<>s__2
+  IL_0084: ldarg.0
+  IL_0085: ldfld int32 Debugging.Program/<Words>d__3::<>s__2
+  IL_008a: ldarg.0
+  IL_008b: ldfld string[] Debugging.Program/<Words>d__3::<>s__1
+  IL_0090: ldlen
+  IL_0091: conv.i4
+  IL_0092: blt.s IL_003e
+  IL_0094: ldarg.0
+  IL_0095: ldnull
+  IL_0096: stfld string[] Debugging.Program/<Words>d__3::<>s__1
+  IL_009b: ldc.i4.0
+  IL_009c: ret
+MethodDef[23] rva=0x26ad impl=0x0000 flags=0x09e1 name=System.Collections.Generic.IEnumerator<System.String>.get_Current sig=instance string () owner=0x02000009
+  params -
+  body maxstack=8 size=8 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldfld string Debugging.Program/<Words>d__3::<>2__current
+  IL_0006: ret
+MethodDef[24] rva=0x26b5 impl=0x0000 flags=0x01e1 name=System.Collections.IEnumerator.Reset sig=instance void () owner=0x02000009
+  params -
+  body maxstack=8 size=7 localsig=0x00000000 initlocals=False
+  IL_0000: newobj instance void [System.Runtime]System.NotSupportedException::.ctor()
+  IL_0005: throw
+MethodDef[25] rva=0x26bc impl=0x0000 flags=0x09e1 name=System.Collections.IEnumerator.get_Current sig=instance object () owner=0x02000009
+  params -
+  body maxstack=8 size=8 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: ldfld string Debugging.Program/<Words>d__3::<>2__current
+  IL_0006: ret
+MethodDef[26] rva=0x26c4 impl=0x0000 flags=0x01e1 name=System.Collections.Generic.IEnumerable<System.String>.GetEnumerator sig=instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<string> () owner=0x02000009
+  params 13
+  body maxstack=2 size=67 localsig=0x1100000a initlocals=True
+  IL_0000: ldarg.0
+  IL_0001: ldfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_0006: ldc.i4.s -2
+  IL_0008: bne.un.s IL_0022
+  IL_000a: ldarg.0
+  IL_000b: ldfld int32 Debugging.Program/<Words>d__3::<>l__initialThreadId
+  IL_0010: call int32 [System.Runtime]System.Environment::get_CurrentManagedThreadId()
+  IL_0015: bne.un.s IL_0022
+  IL_0017: ldarg.0
+  IL_0018: ldc.i4.0
+  IL_0019: stfld int32 Debugging.Program/<Words>d__3::<>1__state
+  IL_001e: ldarg.0
+  IL_001f: stloc.0
+  IL_0020: br.s IL_0029
+  IL_0022: ldc.i4.0
+  IL_0023: newobj instance void Debugging.Program/<Words>d__3::.ctor(int32)
+  IL_0028: stloc.0
+  IL_0029: ldloc.0
+  IL_002a: ldarg.0
+  IL_002b: ldfld string Debugging.Program/<Words>d__3::<>3__text
+  IL_0030: stfld string Debugging.Program/<Words>d__3::text
+  IL_0035: ldloc.0
+  IL_0036: ret
+MethodDef[27] rva=0x2707 impl=0x0000 flags=0x01e1 name=System.Collections.IEnumerable.GetEnumerator sig=instance class [System.Runtime]System.Collections.IEnumerator () owner=0x02000009
+  params 14
+  body maxstack=8 size=8 localsig=0x00000000 initlocals=False
+  IL_0000: ldarg.0
+  IL_0001: call instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<string> Debugging.Program/<Words>d__3::System.Collections.Generic.IEnumerable<System.String>.GetEnumerator()
+  IL_0006: ret
+Param[1] flags=0x0000 seq=1 name=n
+Param[2] flags=0x0000 seq=1 name=o
+Param[3] flags=0x0000 seq=1 name=tasks
+Param[4] flags=0x0000 seq=1 name=text
+Param[5] flags=0x0000 seq=1 name=n
+Param[6] flags=0x0000 seq=1 name=n
+Param[7] flags=0x0000 seq=1 name=amount
+Param[8] flags=0x0000 seq=1 name=x
+Param[9] flags=0x0000 seq=1 name=y
+Param[10] flags=0x0000 seq=1 name=stateMachine
+Param[11] flags=0x0000 seq=1 name=stateMachine
+Param[12] flags=0x0000 seq=1 name=<>1__state
+Param[13] flags=0x0000 seq=0 name=
+Param[14] flags=0x0000 seq=0 name=
+MemberRef[1] parent=0x01000001 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32)
+MemberRef[2] parent=0x01000002 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor()
+MemberRef[3] parent=0x01000003 name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes)
+MemberRef[4] parent=0x01000005 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor(int32)
+MemberRef[5] parent=0x0100000f name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.AsyncStateMachineAttribute::.ctor(class [System.Runtime]System.Type)
+MemberRef[6] parent=0x01000010 name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggerStepThroughAttribute::.ctor()
+MemberRef[7] parent=0x01000013 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.IteratorStateMachineAttribute::.ctor(class [System.Runtime]System.Type)
+MemberRef[8] parent=0x01000015 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor()
+MemberRef[9] parent=0x01000019 name=MoveNext full=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::MoveNext()
+MemberRef[10] parent=0x01000019 name=SetStateMachine full=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::SetStateMachine(class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine)
+MemberRef[11] parent=0x0100001c name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8)
+MemberRef[12] parent=0x0100001e name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor()
+MemberRef[13] parent=0x01000024 name=Dispose full=instance void [System.Runtime]System.IDisposable::Dispose()
+MemberRef[14] parent=0x01000025 name=MoveNext full=instance bool [System.Runtime]System.Collections.IEnumerator::MoveNext()
+MemberRef[15] parent=0x1b000002 name=get_Current full=instance !0 class [System.Runtime]System.Collections.Generic.IEnumerator`1<string>::get_Current()
+MemberRef[16] parent=0x01000025 name=Reset full=instance void [System.Runtime]System.Collections.IEnumerator::Reset()
+MemberRef[17] parent=0x01000025 name=get_Current full=instance object [System.Runtime]System.Collections.IEnumerator::get_Current()
+MemberRef[18] parent=0x1b000003 name=GetEnumerator full=instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<!0> class [System.Runtime]System.Collections.Generic.IEnumerable`1<string>::GetEnumerator()
+MemberRef[19] parent=0x0100001c name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8[])
+MemberRef[20] parent=0x01000026 name=GetEnumerator full=instance class [System.Runtime]System.Collections.IEnumerator [System.Runtime]System.Collections.IEnumerable::GetEnumerator()
+MemberRef[21] parent=0x01000028 name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggerBrowsableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggerBrowsableState)
+MemberRef[22] parent=0x01000029 name=get_Length full=instance int32 [System.Runtime]System.String::get_Length()
+MemberRef[23] parent=0x01000009 name=op_Equality full=bool [System.Runtime]System.Type::op_Equality(class [System.Runtime]System.Type, class [System.Runtime]System.Type)
+MemberRef[24] parent=0x1b000004 name=.ctor full=instance void class [System.Collections]System.Collections.Generic.List`1<object>::.ctor()
+MemberRef[25] parent=0x01000009 name=GetTypeFromHandle full=class [System.Runtime]System.Type [System.Runtime]System.Type::GetTypeFromHandle(valuetype [System.Runtime]System.RuntimeTypeHandle)
+MemberRef[26] parent=0x0100002b name=Create full=class [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo::Create(valuetype [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfoFlags, string)
+MemberRef[27] parent=0x0100002d name=InvokeMember full=class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSiteBinder [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.Binder::InvokeMember(valuetype [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpBinderFlags, string, class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Type>, class [System.Runtime]System.Type, class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [Microsoft.CSharp]Microsoft.CSharp.RuntimeBinder.CSharpArgumentInfo>)
+MemberRef[28] parent=0x1b000005 name=Create full=class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<!0> class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>>::Create(class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSiteBinder)
+MemberRef[29] parent=0x1b000005 name=Target full=!0 class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>>::Target
+MemberRef[30] parent=0x1b000006 name=Invoke full=instance void class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>::Invoke(!0, !1, !2)
+MemberRef[31] parent=0x0100000a name=Max full=int32 [System.Runtime]System.Math::Max(int32, int32)
+MemberRef[32] parent=0x1b000007 name=.ctor full=instance void valuetype [System.Runtime]System.ValueTuple`2<int32, string>::.ctor(!0, !1)
+MemberRef[33] parent=0x1b000007 name=Item2 full=!1 valuetype [System.Runtime]System.ValueTuple`2<int32, string>::Item2
+MemberRef[34] parent=0x0100000e name=.ctor full=instance void [System.Runtime]System.Text.StringBuilder::.ctor(string)
+MemberRef[35] parent=0x1b000007 name=Item1 full=!0 valuetype [System.Runtime]System.ValueTuple`2<int32, string>::Item1
+MemberRef[36] parent=0x0100000e name=Append full=instance class [System.Runtime]System.Text.StringBuilder [System.Runtime]System.Text.StringBuilder::Append(int32)
+MemberRef[37] parent=0x01000007 name=ToString full=instance string [System.Runtime]System.Object::ToString()
+MemberRef[38] parent=0x1b000004 name=get_Count full=instance int32 class [System.Collections]System.Collections.Generic.List`1<object>::get_Count()
+MemberRef[39] parent=0x01000030 name=ToString full=instance string [System.Runtime]System.Int32::ToString()
+MemberRef[40] parent=0x1b000001 name=.ctor full=instance void valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>::.ctor(!0, !1)
+MemberRef[41] parent=0x1b000001 name=get_Value full=instance !1 valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>::get_Value()
+MemberRef[42] parent=0x01000031 name=get_InvariantCulture full=class [System.Runtime]System.Globalization.CultureInfo [System.Runtime]System.Globalization.CultureInfo::get_InvariantCulture()
+MemberRef[43] parent=0x01000031 name=get_Name full=instance string [System.Runtime]System.Globalization.CultureInfo::get_Name()
+MemberRef[44] parent=0x01000029 name=Concat full=string [System.Runtime]System.String::Concat(string, string, string, string)
+MemberRef[45] parent=0x1b000008 name=Create full=valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<!0> valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Create()
+MemberRef[46] parent=0x1b000008 name=Start full=instance generic<1> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Start(!!0&)
+MemberRef[47] parent=0x1b000008 name=get_Task full=instance class [System.Runtime]System.Threading.Tasks.Task`1<!0> valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::get_Task()
+MemberRef[48] parent=0x1b000009 name=.ctor full=instance void class [System.Runtime]System.Func`2<int32, int32>::.ctor(object, native int)
+MemberRef[49] parent=0x0100001d name=Create full=valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::Create()
+MemberRef[50] parent=0x0100001d name=Start full=instance generic<1> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::Start(!!0&)
+MemberRef[51] parent=0x01000029 name=Concat full=string [System.Runtime]System.String::Concat(string, string)
+MemberRef[52] parent=0x01000032 name=WriteLine full=void [System.Console]System.Console::WriteLine(string)
+MemberRef[53] parent=0x01000007 name=.ctor full=instance void [System.Runtime]System.Object::.ctor()
+MemberRef[54] parent=0x1b000009 name=Invoke full=instance !1 class [System.Runtime]System.Func`2<int32, int32>::Invoke(!0)
+MemberRef[55] parent=0x01000033 name=Delay full=class [System.Runtime]System.Threading.Tasks.Task [System.Runtime]System.Threading.Tasks.Task::Delay(int32)
+MemberRef[56] parent=0x01000033 name=GetAwaiter full=instance valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter [System.Runtime]System.Threading.Tasks.Task::GetAwaiter()
+MemberRef[57] parent=0x0100001a name=get_IsCompleted full=instance bool [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter::get_IsCompleted()
+MemberRef[58] parent=0x0100001d name=AwaitUnsafeOnCompleted full=instance generic<2> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::AwaitUnsafeOnCompleted(!!0&, !!1&)
+MemberRef[59] parent=0x0100001a name=GetResult full=instance void [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter::GetResult()
+MemberRef[60] parent=0x0100001d name=SetException full=instance void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::SetException(class [System.Runtime]System.Exception)
+MemberRef[61] parent=0x0100001d name=SetResult full=instance void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::SetResult()
+MemberRef[62] parent=0x1b00000a name=GetEnumerator full=instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<!0> class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>::GetEnumerator()
+MemberRef[63] parent=0x1b00000b name=get_Current full=instance !0 class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>::get_Current()
+MemberRef[64] parent=0x1b00000c name=GetAwaiter full=instance valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<!0> class [System.Runtime]System.Threading.Tasks.Task`1<int32>::GetAwaiter()
+MemberRef[65] parent=0x1b00000d name=get_IsCompleted full=instance bool valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::get_IsCompleted()
+MemberRef[66] parent=0x1b000008 name=AwaitUnsafeOnCompleted full=instance generic<2> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted(!!0&, !!1&)
+MemberRef[67] parent=0x1b00000d name=GetResult full=instance !0 valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>::GetResult()
+MemberRef[68] parent=0x01000033 name=Yield full=valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable [System.Runtime]System.Threading.Tasks.Task::Yield()
+MemberRef[69] parent=0x01000020 name=GetAwaiter full=instance valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable::GetAwaiter()
+MemberRef[70] parent=0x01000021 name=get_IsCompleted full=instance bool [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter::get_IsCompleted()
+MemberRef[71] parent=0x01000021 name=GetResult full=instance void [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter::GetResult()
+MemberRef[72] parent=0x1b000008 name=SetException full=instance void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetException(class [System.Runtime]System.Exception)
+MemberRef[73] parent=0x1b000008 name=SetResult full=instance void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::SetResult(!0)
+MemberRef[74] parent=0x01000034 name=get_CurrentManagedThreadId full=int32 [System.Runtime]System.Environment::get_CurrentManagedThreadId()
+MemberRef[75] parent=0x01000029 name=Split full=instance string[] [System.Runtime]System.String::Split(char, valuetype [System.Runtime]System.StringSplitOptions)
+MemberRef[76] parent=0x01000036 name=.ctor full=instance void [System.Runtime]System.NotSupportedException::.ctor()
+Constant[1] type=0x05 parent=0x04000002 value=01
+Constant[2] type=0x05 parent=0x04000003 value=c8
+CustomAttribute[1] parent=0x00000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.RefSafetyRulesAttribute::.ctor(int32) value=(int32(11))
+CustomAttribute[2] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32) value=(int32(8))
+CustomAttribute[3] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor() value=() {property WrapNonExceptionThrows=bool(true)}
+CustomAttribute[4] parent=0x20000001 ctor=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes) value=([System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes(263))
+CustomAttribute[5] parent=0x06000003 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.AsyncStateMachineAttribute::.ctor(class [System.Runtime]System.Type) value=([System.Runtime]System.Type("Debugging.Program+<SumAsync>d__2"))
+CustomAttribute[6] parent=0x06000003 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerStepThroughAttribute::.ctor() value=()
+CustomAttribute[7] parent=0x06000004 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.IteratorStateMachineAttribute::.ctor(class [System.Runtime]System.Type) value=([System.Runtime]System.Type("Debugging.Program+<Words>d__3"))
+CustomAttribute[8] parent=0x04000004 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[9] parent=0x04000004 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerBrowsableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggerBrowsableState) value=([System.Runtime]System.Diagnostics.DebuggerBrowsableState(0))
+CustomAttribute[10] parent=0x02000005 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[11] parent=0x06000006 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.AsyncStateMachineAttribute::.ctor(class [System.Runtime]System.Type) value=([System.Runtime]System.Type("Debugging.Program+<Forget>d__5"))
+CustomAttribute[12] parent=0x06000006 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerStepThroughAttribute::.ctor() value=()
+CustomAttribute[13] parent=0x02000006 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[14] parent=0x02000007 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[15] parent=0x02000008 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[16] parent=0x02000009 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilerGeneratedAttribute::.ctor() value=()
+CustomAttribute[17] parent=0x0800000a ctor=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8) value=(uint8(1))
+CustomAttribute[18] parent=0x0800000b ctor=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8) value=(uint8(1))
+CustomAttribute[19] parent=0x0800000d ctor=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8[]) value=(uint8[]([uint8(1), uint8(0)]))
+CustomAttribute[20] parent=0x0800000e ctor=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8) value=(uint8(1))
+CustomAttribute[21] parent=0x06000010 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[22] parent=0x06000013 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[23] parent=0x06000014 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[24] parent=0x06000015 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[25] parent=0x06000017 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[26] parent=0x06000018 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[27] parent=0x06000019 ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[28] parent=0x0600001a ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[29] parent=0x0600001b ctor=instance void [System.Runtime]System.Diagnostics.DebuggerHiddenAttribute::.ctor() value=()
+CustomAttribute[30] parent=0x0400001b ctor=instance void [System.Runtime]System.Runtime.CompilerServices.NullableAttribute::.ctor(uint8[]) value=(uint8[]([uint8(0), uint8(1)]))
+StandAloneSig[1] locals (bool, int32)
+StandAloneSig[2] locals (object, class [System.Collections]System.Collections.Generic.List`1<object>, valuetype [System.Runtime]System.ValueTuple`2<int32, string>, class [System.Runtime]System.Text.StringBuilder, class [System.Collections]System.Collections.Generic.List`1<object>, int32, valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>, string)
+StandAloneSig[3] locals (class Debugging.Program/<SumAsync>d__2)
+StandAloneSig[4] locals (class Debugging.Program/<>c__DisplayClass4_0, class [System.Runtime]System.Func`2<int32, int32>)
+StandAloneSig[5] locals (class Debugging.Program/<Forget>d__5)
+StandAloneSig[6] locals (int32)
+StandAloneSig[7] locals (int32, int32)
+StandAloneSig[8] locals (int32, valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter, class Debugging.Program/<Forget>d__5, class [System.Runtime]System.Exception)
+StandAloneSig[9] locals (int32, int32, valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, class Debugging.Program/<SumAsync>d__2, valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter, valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable, class [System.Runtime]System.Exception)
+StandAloneSig[10] locals (class Debugging.Program/<Words>d__3)
+Property[1] flags=0x0000 name=Amount sig=instance valuetype [System.Runtime]System.Decimal () get=0x0600000a set=0x00000000 others=
+Property[2] flags=0x0000 name=System.Collections.Generic.IEnumerator<System.String>.Current sig=instance string () get=0x06000017 set=0x00000000 others=
+Property[3] flags=0x0000 name=System.Collections.IEnumerator.Current sig=instance object () get=0x06000019 set=0x00000000 others=
+MethodImpl[1] class=0x02000007 body=instance void Debugging.Program/<Forget>d__5::MoveNext() decl=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::MoveNext()
+MethodImpl[2] class=0x02000007 body=instance void Debugging.Program/<Forget>d__5::SetStateMachine(class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine) decl=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::SetStateMachine(class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine)
+MethodImpl[3] class=0x02000008 body=instance void Debugging.Program/<SumAsync>d__2::MoveNext() decl=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::MoveNext()
+MethodImpl[4] class=0x02000008 body=instance void Debugging.Program/<SumAsync>d__2::SetStateMachine(class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine) decl=instance void [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine::SetStateMachine(class [System.Runtime]System.Runtime.CompilerServices.IAsyncStateMachine)
+MethodImpl[5] class=0x02000009 body=instance void Debugging.Program/<Words>d__3::System.IDisposable.Dispose() decl=instance void [System.Runtime]System.IDisposable::Dispose()
+MethodImpl[6] class=0x02000009 body=instance bool Debugging.Program/<Words>d__3::MoveNext() decl=instance bool [System.Runtime]System.Collections.IEnumerator::MoveNext()
+MethodImpl[7] class=0x02000009 body=instance string Debugging.Program/<Words>d__3::System.Collections.Generic.IEnumerator<System.String>.get_Current() decl=instance !0 class [System.Runtime]System.Collections.Generic.IEnumerator`1<string>::get_Current()
+MethodImpl[8] class=0x02000009 body=instance void Debugging.Program/<Words>d__3::System.Collections.IEnumerator.Reset() decl=instance void [System.Runtime]System.Collections.IEnumerator::Reset()
+MethodImpl[9] class=0x02000009 body=instance object Debugging.Program/<Words>d__3::System.Collections.IEnumerator.get_Current() decl=instance object [System.Runtime]System.Collections.IEnumerator::get_Current()
+MethodImpl[10] class=0x02000009 body=instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<string> Debugging.Program/<Words>d__3::System.Collections.Generic.IEnumerable<System.String>.GetEnumerator() decl=instance class [System.Runtime]System.Collections.Generic.IEnumerator`1<!0> class [System.Runtime]System.Collections.Generic.IEnumerable`1<string>::GetEnumerator()
+MethodImpl[11] class=0x02000009 body=instance class [System.Runtime]System.Collections.IEnumerator Debugging.Program/<Words>d__3::System.Collections.IEnumerable.GetEnumerator() decl=instance class [System.Runtime]System.Collections.IEnumerator [System.Runtime]System.Collections.IEnumerable::GetEnumerator()
+TypeSpec[1] valuetype [System.Runtime]System.Collections.Generic.KeyValuePair`2<int32, string>
+TypeSpec[2] class [System.Runtime]System.Collections.Generic.IEnumerator`1<string>
+TypeSpec[3] class [System.Runtime]System.Collections.Generic.IEnumerable`1<string>
+TypeSpec[4] class [System.Collections]System.Collections.Generic.List`1<object>
+TypeSpec[5] class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite`1<class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>>
+TypeSpec[6] class [System.Runtime]System.Action`3<class [System.Linq.Expressions]System.Runtime.CompilerServices.CallSite, class [System.Collections]System.Collections.Generic.List`1<object>, object>
+TypeSpec[7] valuetype [System.Runtime]System.ValueTuple`2<int32, string>
+TypeSpec[8] valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>
+TypeSpec[9] class [System.Runtime]System.Func`2<int32, int32>
+TypeSpec[10] class [System.Runtime]System.Collections.Generic.IEnumerable`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>
+TypeSpec[11] class [System.Runtime]System.Collections.Generic.IEnumerator`1<class [System.Runtime]System.Threading.Tasks.Task`1<int32>>
+TypeSpec[12] class [System.Runtime]System.Threading.Tasks.Task`1<int32>
+TypeSpec[13] valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>
+Assembly[1] hash=0x8004 version=0.0.0.0 flags=0x0 key= name=Debugging culture=
+AssemblyRef[1] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Runtime culture= hash=
+AssemblyRef[2] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Collections culture= hash=
+AssemblyRef[3] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Linq.Expressions culture= hash=
+AssemblyRef[4] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=Microsoft.CSharp culture= hash=
+AssemblyRef[5] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Console culture= hash=
+MethodSpec[1] instance generic<1> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::Start(!!0&)<class Debugging.Program/<SumAsync>d__2>
+MethodSpec[2] instance generic<1> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::Start(!!0&)<class Debugging.Program/<Forget>d__5>
+MethodSpec[3] instance generic<2> void [System.Runtime]System.Runtime.CompilerServices.AsyncVoidMethodBuilder::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter, class Debugging.Program/<Forget>d__5>
+MethodSpec[4] instance generic<2> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.TaskAwaiter`1<int32>, class Debugging.Program/<SumAsync>d__2>
+MethodSpec[5] instance generic<2> void valuetype [System.Runtime]System.Runtime.CompilerServices.AsyncTaskMethodBuilder`1<int32>::AwaitUnsafeOnCompleted(!!0&, !!1&)<valuetype [System.Runtime]System.Runtime.CompilerServices.YieldAwaitable/YieldAwaiter, class Debugging.Program/<SumAsync>d__2>
+US 0x1 "constant \"text\"\n"
+US 0x23 "Add"
+US 0x2b "two"
+US 0x33 "x"
+US 0x37 ""

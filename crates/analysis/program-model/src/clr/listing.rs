@@ -68,17 +68,27 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Unlis
     let cli = CliImage::parse_bytes(data)
         .map_err(Unlisted::Unread)?
         .ok_or(Unlisted::NotManaged)?;
-    let (m, name) = method_named(&Names::of(cli.metadata()), function)?;
-    listing_of(&cli, m, &name)
+    let names = Names::of(cli.metadata());
+    let (m, name) = method_named(&names, function)?;
+    let said = match cli.method_body(m).map_err(Unlisted::Unread)? {
+        Some(body) => heading(&cli, &names, m, &body),
+        None => Vec::new(),
+    };
+    listing_of(&cli, m, &name, &said)
 }
 
 /// The IL of the method whose row is `m`, and whose name `name`, as
-/// [`listing`] has it.
+/// [`listing`] has it, under what is `said` of it ([`heading`]'s lines).
 ///
 /// # Errors
 ///
 /// If its body can't be read.
-pub fn listing_of(cli: &CliImage<'_>, m: u32, name: &str) -> std::result::Result<String, Unlisted> {
+pub fn listing_of(
+    cli: &CliImage<'_>,
+    m: u32,
+    name: &str,
+    said: &[String],
+) -> std::result::Result<String, Unlisted> {
     use std::fmt::Write as _;
     let md = cli.metadata();
     let mut out = format!("{name}:\n");
@@ -86,16 +96,10 @@ pub fn listing_of(cli: &CliImage<'_>, m: u32, name: &str) -> std::result::Result
         let _ = writeln!(out, "  // {NO_BODY}");
         return Ok(out);
     };
-    let mut heading = heading(cli, m, &body).into_iter();
-    // (What isn't a clause is a comment.)
-    for l in heading
-        .by_ref()
-        .take(1 + usize::from(has_locals(md, &body)))
-    {
-        let _ = writeln!(out, "  // {l}");
-    }
-    for l in heading {
-        let _ = writeln!(out, "  {l}");
+    for l in said {
+        // (What isn't a clause is a comment.)
+        let comment = if l.starts_with(CLAUSE) { "" } else { "// " };
+        let _ = writeln!(out, "  {comment}{l}");
     }
     let token_names = MetadataNames(md);
     let context = Msil.context(body.code, 0);
@@ -170,10 +174,6 @@ pub fn method_at(md: &Metadata<'_>, names: &Names, rva: u64) -> Option<(u32, Str
         .map(|(m, name)| (m, name.clone()))
 }
 
-fn has_locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> bool {
-    locals(md, body).is_some()
-}
-
 /// The types of the locals of `body`, as IL names them.
 fn locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> Option<Vec<String>> {
     if body.local_var_sig.table() != Some(TableId::StandAloneSig) {
@@ -185,11 +185,16 @@ fn locals(md: &Metadata<'_>, body: &turbonop_clr::body::MethodBody<'_>) -> Optio
     Some(locals.iter().map(name).collect())
 }
 
+/// How a protected region's line starts.
+pub const CLAUSE: &str = ".try ";
+
 /// What there is to say of the method `m`'s body besides its instructions,
-/// a line each: its size and header, its locals' types if it has any, and
-/// its protected regions with their handlers.
+/// a line each: its size and header, its locals' types if it has any, the
+/// state machine it is of, and its protected regions with their handlers.
+/// (`names`: the image's.)
 pub fn heading(
     cli: &CliImage<'_>,
+    names: &Names,
     m: u32,
     body: &turbonop_clr::body::MethodBody<'_>,
 ) -> Vec<String> {
@@ -210,6 +215,15 @@ pub fn heading(
         }
     )];
     out.extend(locals(md, body).map(|l| format!("locals ({})", l.join(", "))));
+    let named = |rid| names.method(rid).unwrap_or("?");
+    if let Some(machine) = md.state_machine_of(m) {
+        let (kind, code) = (machine.kind.name(), named(machine.move_next));
+        out.push(format!("{kind}: this starts it; its code is in {code}"));
+    }
+    if let Some(machine) = md.state_machine_in(m) {
+        let (kind, of) = (machine.kind.name(), named(machine.kickoff));
+        out.push(format!("the code of the {kind} {of}"));
+    }
     out.extend(body.clauses.iter().map(|c| {
         use turbonop_clr::body::ClauseKind;
         let what = match c.kind {
@@ -220,7 +234,7 @@ pub fn heading(
             ClauseKind::Unknown(f) => format!("flags {f:#x}"),
         };
         format!(
-            ".try IL_{:04x} to IL_{:04x}, handler IL_{:04x} to IL_{:04x}: {what}",
+            "{CLAUSE}IL_{:04x} to IL_{:04x}, handler IL_{:04x} to IL_{:04x}: {what}",
             c.try_offset,
             c.try_offset.saturating_add(c.try_length),
             c.handler_offset,

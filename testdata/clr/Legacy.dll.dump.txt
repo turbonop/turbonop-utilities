@@ -1,0 +1,70 @@
+cor20 runtime=2.5 flags=0x00000001 entrypoint=0x00000000
+cor20 metadata=0x206c+0x398 resources=0x0+0x0 strongname=0x0+0x0
+cor20 codemanager=0x0+0x0 vtablefixups=0x0+0x0 eatjumps=0x0+0x0 managednative=0x0+0x0
+metadata version=v4.0.30319
+heap String offset=0x1a4 size=0x176
+heap UserString offset=0x31c size=0x4
+heap Guid offset=0x320 size=0x10
+heap Blob offset=0x330 size=0x68
+table Module rows=1 rowsize=10 offset=0xb0
+table TypeRef rows=7 rowsize=6 offset=0xba
+table TypeDef rows=2 rowsize=14 offset=0xe4
+table MethodDef rows=1 rowsize=14 offset=0x100
+table Param rows=1 rowsize=6 offset=0x10e
+table MemberRef rows=5 rowsize=6 offset=0x114
+table CustomAttribute rows=4 rowsize=6 offset=0x132
+table StandAloneSig rows=1 rowsize=2 offset=0x14a
+table TypeSpec rows=1 rowsize=2 offset=0x14c
+table Assembly rows=1 rowsize=22 offset=0x14e
+table AssemblyRef rows=3 rowsize=20 offset=0x164
+Module[1] generation=0 name=Legacy.dll mvid=ad65051b-d12a-4081-bf03-a5d518837b31 encid=null encbaseid=null
+TypeRef[1] scope=0x23000001 ns=System.Runtime.CompilerServices name=CompilationRelaxationsAttribute full=[System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute
+TypeRef[2] scope=0x23000001 ns=System.Runtime.CompilerServices name=RuntimeCompatibilityAttribute full=[System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute
+TypeRef[3] scope=0x23000001 ns=System.Diagnostics name=DebuggableAttribute full=[System.Runtime]System.Diagnostics.DebuggableAttribute
+TypeRef[4] scope=0x01000003 ns= name=DebuggingModes full=[System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes
+TypeRef[5] scope=0x23000002 ns=Microsoft.VisualBasic.CompilerServices name=StandardModuleAttribute full=[Microsoft.VisualBasic.Core]Microsoft.VisualBasic.CompilerServices.StandardModuleAttribute
+TypeRef[6] scope=0x23000001 ns=System name=Object full=[System.Runtime]System.Object
+TypeRef[7] scope=0x23000003 ns=System.Collections.Generic name=List`1 full=[System.Collections]System.Collections.Generic.List`1
+TypeDef[1] flags=0x00000000 ns= name=<Module> full=<Module> extends=-
+  fields -
+  methods -
+  properties -
+  events -
+  nested -
+TypeDef[2] flags=0x00000101 ns=Old name=Legacy full=Old.Legacy extends=[System.Runtime]System.Object
+  fields -
+  methods 1
+  properties -
+  events -
+  nested -
+MethodDef[1] rva=0x2050 impl=0x0000 flags=0x0016 name=Count sig=int32 (class [System.Collections]System.Collections.Generic.List`1<int32>) owner=0x02000002
+  params 1
+  body maxstack=2 size=26 localsig=0x11000001 initlocals=True
+  IL_0000: nop
+  IL_0001: ldarg.0
+  IL_0002: callvirt instance int32 class [System.Collections]System.Collections.Generic.List`1<int32>::get_Count()
+  IL_0007: ldc.i4.5
+  IL_0008: add.ovf
+  IL_0009: stloc.0
+  IL_000a: br.s IL_000c
+  IL_000c: ldloc.0
+  IL_000d: ret
+Param[1] flags=0x0000 seq=1 name=items
+MemberRef[1] parent=0x01000001 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32)
+MemberRef[2] parent=0x01000002 name=.ctor full=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor()
+MemberRef[3] parent=0x01000003 name=.ctor full=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes)
+MemberRef[4] parent=0x01000005 name=.ctor full=instance void [Microsoft.VisualBasic.Core]Microsoft.VisualBasic.CompilerServices.StandardModuleAttribute::.ctor()
+MemberRef[5] parent=0x1b000001 name=get_Count full=instance int32 class [System.Collections]System.Collections.Generic.List`1<int32>::get_Count()
+CustomAttribute[1] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.CompilationRelaxationsAttribute::.ctor(int32) value=(int32(8))
+CustomAttribute[2] parent=0x20000001 ctor=instance void [System.Runtime]System.Runtime.CompilerServices.RuntimeCompatibilityAttribute::.ctor() value=() {property WrapNonExceptionThrows=bool(true)}
+CustomAttribute[3] parent=0x20000001 ctor=instance void [System.Runtime]System.Diagnostics.DebuggableAttribute::.ctor(valuetype [System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes) value=([System.Runtime]System.Diagnostics.DebuggableAttribute/DebuggingModes(263))
+CustomAttribute[4] parent=0x02000002 ctor=instance void [Microsoft.VisualBasic.Core]Microsoft.VisualBasic.CompilerServices.StandardModuleAttribute::.ctor() value=()
+StandAloneSig[1] locals (int32)
+TypeSpec[1] class [System.Collections]System.Collections.Generic.List`1<int32>
+Assembly[1] hash=0x8004 version=0.0.0.0 flags=0x0 key= name=Legacy culture=
+AssemblyRef[1] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Runtime culture= hash=
+AssemblyRef[2] version=13.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=Microsoft.VisualBasic.Core culture= hash=
+AssemblyRef[3] version=8.0.0.0 flags=0x0 key=b03f5f7f11d50a3a name=System.Collections culture= hash=
+US 0x1 ""
+US 0x2 ""
+US 0x3 ""

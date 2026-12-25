@@ -32,6 +32,7 @@
 //! instantiation this one uses) is that type's, in a library with that
 //! assembly's name. Its other tables are labeled as wholes.
 
+mod lexical;
 mod listing;
 mod native;
 mod owners;
@@ -56,7 +57,10 @@ use crate::pe::PeImage;
 use crate::symbols::{Symbol, SymbolKind};
 use crate::{Model, Size};
 
-pub use self::listing::{NO_BODY, Unlisted, heading, listing, listing_of, method_at, method_named};
+pub use self::lexical::lexical;
+pub use self::listing::{
+    CLAUSE, NO_BODY, Unlisted, heading, listing, listing_of, method_at, method_named,
+};
 
 /// The library of types in no namespace.
 pub use turbonop_debuginfo::clr_backend::GLOBAL_NAMESPACE;

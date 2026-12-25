@@ -1,5 +1,6 @@
 //! Portable PDBs (the Portable PDB v1.0 specification): the `#Pdb` stream,
-//! document names, and sequence points.
+//! document names, sequence points, local constants, imports, and what else
+//! a compiler says ([`custom`]).
 //!
 //! A portable PDB is metadata like an assembly's ([`Metadata::parse`] reads
 //! it), whose tables are the debug ones (Document, MethodDebugInformation,
@@ -13,6 +14,16 @@ use crate::heaps::BlobIndex;
 use crate::metadata::Metadata;
 use crate::reader::Cursor;
 use crate::tables::{DocumentRow, MethodDebugInformationRow, TableId, Token};
+
+pub mod constants;
+pub mod custom;
+pub mod imports;
+
+/// Type `token`'s name, in an assembly with the metadata `types`; the token,
+/// without that.
+fn type_name(types: Option<&Metadata<'_>>, token: Token) -> String {
+    types.map_or_else(|| token.to_string(), |types| types.type_token_name(token))
+}
 
 /// The `#Pdb` stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +261,11 @@ pub fn document_row_name(md: &Metadata<'_>, rid: u32) -> Result<Option<String>> 
 /// metadata taken out of an image).
 pub fn is_metadata_file(data: &[u8]) -> bool {
     data.starts_with(b"BSJB")
+}
+
+/// Whether `table` is one of a portable PDB's, and not of an assembly's.
+pub fn is_table(table: TableId) -> bool {
+    table as u8 >= TableId::Document as u8
 }
 
 /// Whether `md` is a portable PDB's (it has a `#Pdb` stream or Document

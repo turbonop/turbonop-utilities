@@ -1847,7 +1847,8 @@ impl<'data> DebugInfo<'data> {
     /// The paths of the source files whose text the debug information has
     /// itself: a portable PDB may.
     pub fn embedded_sources(&self) -> Vec<String> {
-        self.clr().map_or_else(Vec::new, |c| c.embedded_sources())
+        self.clr()
+            .map_or_else(Vec::new, clr_backend::ClrInfo::embedded_sources)
     }
 
     /// The text of the source file that the debug information has as `path`,
@@ -1863,7 +1864,7 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Pdb(p) => p.source_links(),
             DebugInfo::Clr(c) => c.source_link().into_iter().collect(),
-            DebugInfo::Dwarf(_) | DebugInfo::Bytecode(_) => Vec::new(),
+            _ => Vec::new(),
         }
     }
 

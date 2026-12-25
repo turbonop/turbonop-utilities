@@ -65,11 +65,8 @@ pub(super) fn dump_pdb(
             None => return writeln!(out, "{MORE}no PDB is embedded in it, or beside it"),
         },
     };
-    let pdb = match Metadata::parse(data) {
-        Ok(pdb) => pdb,
-        Err(_) => {
-            return writeln!(out, "{MORE}the PDB {place} is no portable one");
-        }
+    let Ok(pdb) = Metadata::parse(data) else {
+        return writeln!(out, "{MORE}the PDB {place} is no portable one");
     };
     if embedded.is_none() && !is_of(&pdb, pe) {
         return writeln!(out, "{MORE}the PDB {place} is of another build");

@@ -69,10 +69,12 @@ pub enum Found {
     ProbingPath,
     /// Where a .NET Framework program's configuration says (`codeBase`).
     CodeBase,
+    /// In the package (an APK, an app bundle, a module) that loads it.
+    Package,
 }
 
 impl Found {
-    const ALL: [Found; 28] = [
+    const ALL: [Found; 29] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
@@ -101,6 +103,7 @@ impl Found {
         Found::PackageDir,
         Found::ProbingPath,
         Found::CodeBase,
+        Found::Package,
     ];
 
     /// The one that `text` describes ([`Found::describe`]).
@@ -157,6 +160,7 @@ impl Found {
             Found::PackageDir => "additional probing path",
             Found::ProbingPath => "the program's private path",
             Found::CodeBase => "the program's codeBase",
+            Found::Package => "in the package",
         }
     }
 }
@@ -503,7 +507,8 @@ pub struct Module {
     /// How many symbols it exports.
     pub exports: usize,
     /// The files a processor of a higher level loads in its place (glibc's
-    /// `glibc-hwcaps`): the level, and the file.
+    /// `glibc-hwcaps`): the level, and the file. Of a library in an Android
+    /// package: the ABIs of the others it is there for, and each's file.
     pub by_processor: Vec<(String, PathBuf)>,
     /// How deep it is (the root is 0; its first loader's depth plus one).
     pub depth: usize,

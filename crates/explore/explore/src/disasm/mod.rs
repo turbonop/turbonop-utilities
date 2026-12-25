@@ -179,6 +179,9 @@ pub struct Code {
     /// Of a .NET method's native code: the IL that the code from each line
     /// on is of, if it starts there. (Empty, of other code.)
     pub il: Vec<Vec<String>>,
+    /// The method of the file that each line calls, by its whole name (of
+    /// Java's and Android's bytecode; else empty).
+    pub callees: Vec<Option<String>>,
 }
 
 impl Code {
@@ -193,6 +196,7 @@ impl Code {
             heading: Vec::new(),
             text: None,
             il: Vec::new(),
+            callees: Vec::new(),
         }
     }
 }

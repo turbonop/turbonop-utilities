@@ -7,6 +7,7 @@ use turbonop_elf::{Class, Elf, SegmentType};
 use turbonop_elf_image::ImageFile;
 use turbonop_hash::Map as HashMap;
 use turbonop_java::attributes::{Attribute, AttributeValue};
+use turbonop_java::users::{User, constant_users};
 use turbonop_java::{ClassFile, Jar};
 use turbonop_zip::{Archive, Entry, method};
 
@@ -49,6 +50,7 @@ pub(super) enum What {
         /// Whether it is for a later release than others of its name.
         is_versioned: bool,
         debug: ClassDebug,
+        unused: Unused,
     },
     Dex {
         /// Its classes' internal names, and sizes.
@@ -58,6 +60,13 @@ pub(super) enum What {
     },
     Native(Native),
     Other,
+}
+
+/// The constants of a class file that nothing in it refers to.
+#[derive(Default)]
+pub(super) struct Unused {
+    pub count: usize,
+    pub size: u64,
 }
 
 /// A class file's debug information, in bytes.
@@ -355,6 +364,7 @@ fn what(data: &[u8], entry: Option<(As, bool)>) -> What {
             name: file.name().map_or_else(|_| String::new(), Into::into),
             is_versioned: entry.is_some_and(|(_, versioned)| versioned),
             debug: class_debug(&file),
+            unused: unused(&file),
         };
     }
     if is(As::Dex) && turbonop_dex::header::is_dex(data) {
@@ -364,6 +374,17 @@ fn what(data: &[u8], entry: Option<(As, bool)>) -> What {
         return What::Native(native(data));
     }
     What::Other
+}
+
+/// (None, if what uses each can't be known.)
+fn unused(file: &ClassFile<'_>) -> Unused {
+    let users = constant_users(file).unwrap_or_default();
+    let all = file.constant_pool.entries().iter().zip(users);
+    let unused = all.filter(|(c, user)| *user == User::None && c.size() > 0);
+    unused.fold(Unused::default(), |sum, (c, _)| Unused {
+        count: sum.count + 1,
+        size: sum.size + c.size(),
+    })
 }
 
 fn class_debug(file: &ClassFile<'_>) -> ClassDebug {

@@ -153,6 +153,17 @@
               " Stripped"
             )
           : null,
+        vscode && m.hasConstants
+          ? el(
+              "label",
+              {
+                class: "toggle constants",
+                title: "Count each constant, string, and id as the class's, method's, or field's that alone uses it, not as the constant pool's or the DEX file's table's. The total is the same. (This page only.)",
+              },
+              el("input", { type: "checkbox", checked: m.constantsByUse ? true : undefined, onchange: (e) => post({ command: "constantsByUse", on: e.target.checked }) }),
+              " Constants by Use"
+            )
+          : null,
         vscode ? el("button", { class: "icon", title: "Compare with another build…", "aria-label": "Compare with another build…", onclick: () => post({ command: "compare" }) }, "⇄ Compare") : null,
         vscode ? el("button", { class: "icon", title: "Run hexcavator again", "aria-label": "Run hexcavator again", onclick: () => post({ command: "refresh" }) }, "⟳") : null,
         vscode ? el("button", { class: "icon", title: "Export the report", "aria-label": "Export the report", onclick: () => post({ command: "export" }) }, "⤓") : null

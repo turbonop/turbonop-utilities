@@ -2,6 +2,7 @@
 
 use turbonop_global_alloc as _;
 
+mod archive;
 mod chained;
 mod exports;
 mod findings;

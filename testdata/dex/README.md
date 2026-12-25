@@ -20,6 +20,9 @@ here, so that it names the file bare):
   `Bootstraps.java`: call sites with every kind of static argument,
   method handles of every kind, const-method-handle, const-method-type),
   `Sample-041.dex` (the same in d8's container format, `--min-api 36`).
+- `Program-035.dex` (`tools/java/program`, `--release --min-api 21`):
+  classes that override each other's methods, in two packages, and that
+  load native libraries.
 - `Handmade-039.dex`, `Handmade-040.dex`, `Handmade-container.dex`:
   written by `crates/formats/dex/tests/handmade` (every opcode and
   format, payload, debug opcode, value kind, hidden-API flag; a 041

@@ -3,6 +3,9 @@
 
 use turbonop_global_alloc as _;
 
+#[path = "../../../advice/tests/it/archive.rs"]
+mod archive;
+mod bytecode;
 mod dotnet;
 mod elf;
 mod macho;

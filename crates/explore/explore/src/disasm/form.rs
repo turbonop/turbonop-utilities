@@ -43,6 +43,7 @@ impl Serialize for Code {
                     target: line.target.map(Address),
                     source_index: place(i).map(|p| p.0),
                     line: place(i).map(|p| p.1),
+                    callee: self.callees.get(i).and_then(Option::as_deref),
                     il: self.il.get(i).map_or(&[], Vec::as_slice),
                 })
                 .collect(),
@@ -118,6 +119,9 @@ struct LineForm<'a> {
     label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target: Option<Address>,
+    /// The method it calls, by its whole name, if its text has it otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    callee: Option<&'a str>,
     /// Its source file (its index in `sources`), and its line there.
     #[serde(skip_serializing_if = "Option::is_none")]
     source_index: Option<usize>,

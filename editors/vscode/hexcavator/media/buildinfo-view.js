@@ -225,7 +225,7 @@
       el(
         "p",
         { class: "muted note" },
-        `Verified by hexcavator, the same on every platform. Trust is hexcavator's own list of ${sig.roots} roots (Microsoft's, Apple's, and the public code-signing authorities), not this machine's; revocation isn't checked.`
+        `Verified by hexcavator, the same on every platform. Trust is hexcavator's own list of ${sig.rootCount} roots (Microsoft's, Apple's, and the public code-signing authorities), not this machine's; revocation isn't checked.`
       )
     );
     return card("signature", "Signature", (VERDICT[sig.status] || [null, sig.status])[1], ...body);

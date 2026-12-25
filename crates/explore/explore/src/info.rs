@@ -63,6 +63,9 @@ pub struct Contents {
     /// Whether a strip would take something from it: its debug information,
     /// or its symbols.
     pub strippable: bool,
+    /// Whether it has constants that a report of sizes can count as what
+    /// alone uses each has them.
+    pub constants_by_use: bool,
     /// The commands that read it, by their names.
     pub commands: Vec<&'static str>,
 }
@@ -98,6 +101,7 @@ fn contents(session: &Session, path: &Path, data: &[u8]) -> Contents {
         details,
         bytecode,
         strippable: !turbonop_size::strip::ranges(data).is_empty(),
+        constants_by_use: matches!(facts.format, Format::Bytecode(_)),
         commands: commands(session, path, data, &facts),
         facts,
     }
@@ -143,6 +147,7 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             "batch",
             "sourcefiles",
             "budget",
+            "deps",
         ]);
         return all;
     }

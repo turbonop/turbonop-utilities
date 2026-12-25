@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use turbonop_program::maps::{Files, maps_of};
+use turbonop_program::maps::{Counting, Files, maps_of};
 use turbonop_size::rangemap::RangeMap;
 use turbonop_size::sources::{Maps, Source};
 
@@ -80,9 +80,10 @@ fn every_byte_is_charged_once() {
             // may have no debug information for the sources that need it.)
             let files = Files::of(&path);
             let slice = Default::default();
-            let maps = maps_of(&files, Source::ALL, false, slice);
+            let maps = maps_of(&files, Source::ALL, Counting::default(), slice);
             all += usize::from(maps.is_ok());
-            let maps = maps.or_else(|_| maps_of(&files, &[Source::Sections], false, slice));
+            let maps =
+                maps.or_else(|_| maps_of(&files, &[Source::Sections], Counting::default(), slice));
             if let Ok(maps) = maps {
                 check(&path, &maps);
                 here += 1;
@@ -168,7 +169,13 @@ fn compile_units_are_the_linkers_objects() {
             debug_file: name.ends_with("macho").then_some(dwarf.as_path()),
             ..Files::of(&path)
         };
-        let maps = maps_of(&files, &[Source::CompileUnits], false, Default::default()).unwrap();
+        let maps = maps_of(
+            &files,
+            &[Source::CompileUnits],
+            Counting::default(),
+            Default::default(),
+        )
+        .unwrap();
         let units = maps.counted(0, true);
         let (mut right, mut missed) = (0, 0);
         for (start, end, object) in truth {
@@ -207,7 +214,7 @@ fn exception_data_is_the_linkers_objects() {
     let maps = maps_of(
         &Files::of(&path),
         &[Source::CompileUnits],
-        false,
+        Counting::default(),
         Default::default(),
     )
     .unwrap();

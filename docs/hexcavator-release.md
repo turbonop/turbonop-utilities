@@ -215,7 +215,8 @@ follows; each rule has a test. What's left is under each:
    publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
    loads a library (`--program`) count. Left:
    - dyld's, which rest on Apple's documentation alone: to run on macOS;
-   - Android's linker;
+   - Android's linker (the native libraries an Android package loads are
+     found in it, and Android's own known by the NDK's list);
    - the known DLLs, a list in our source (Windows 11's);
    - compatibility shims (`AcGenral.dll`, `AcLayers.dll`), which Windows
      loads into some programs, and `deps` doesn't know of.

@@ -200,6 +200,22 @@ impl Constant<'_> {
         }
     }
 
+    /// What it takes in the class file, its tag included.
+    pub fn size(&self) -> u64 {
+        match self {
+            Constant::Unusable => 0,
+            Constant::Utf8(bytes) => 3 + bytes.len() as u64,
+            Constant::Class { .. }
+            | Constant::String { .. }
+            | Constant::MethodType { .. }
+            | Constant::Module { .. }
+            | Constant::Package { .. } => 3,
+            Constant::MethodHandle { .. } => 4,
+            Constant::Long(_) | Constant::Double(_) => 9,
+            _ => 5,
+        }
+    }
+
     /// Its tag's name, as javap spells it (`Methodref`, `InvokeDynamic`).
     pub fn tag_name(&self) -> &'static str {
         tag_name(self.tag()).unwrap_or("Unusable")

@@ -16,7 +16,7 @@ use turbonop_deps::{
     Built, Checksum, Dep, DepKind, Facts, Found, Graph, Import, ImportStatus, Module, Problem,
     RunTime, Severity, Status, System,
 };
-use turbonop_image::Format;
+use turbonop_image::{BytecodeKind, Format};
 
 use super::Response;
 use super::form::{
@@ -385,6 +385,7 @@ fn module(
         Format::Wasm,
         Format::Coff,
     ];
+    let bytecode = BytecodeKind::ALL.map(Format::Bytecode);
     let deps = m.deps.len();
     Ok(Module {
         name: m.name.into_owned(),
@@ -393,7 +394,8 @@ fn module(
             .format
             .map(|f| {
                 word(&f, "format", |name| {
-                    formats.into_iter().find(|f| crate::format_word(*f) == name)
+                    let mut all = formats.into_iter().chain(bytecode);
+                    all.find(|f| crate::format_word(*f) == name)
                 })
             })
             .transpose()?,

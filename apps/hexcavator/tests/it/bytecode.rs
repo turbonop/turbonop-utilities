@@ -138,6 +138,99 @@ fn findings_of_a_package() {
     assert!(text.starts_with("Nothing in it is there twice"), "{text}");
 }
 
+/// Constants as what alone uses them has them: the total is the same, and it
+/// is said.
+#[test]
+fn constants_by_use() {
+    for image in [DEX, CLASS, JAR, APK] {
+        let by = ["--by", "compileunits,symbols", "-n", "0"];
+        let plain = json("size", &[&by[..], &[image]].concat());
+        let by_use = json("size", &[&by[..], &["--constants-by-use", image]].concat());
+        assert_eq!(plain["total"]["file"], by_use["total"]["file"], "{image}");
+        assert_ne!(plain["total"]["children"], by_use["total"]["children"]);
+        assert!(notes(&by_use).contains("alone uses"), "{image}");
+        assert!(!notes(&plain).contains("alone uses"), "{image}");
+    }
+    let (_, text, _) = run(&["size", "--constants-by-use", "-n", "0", CLASS]);
+    assert!(text.contains("fixture.Everything"), "{text}");
+    let exe = testdata!("xref/xref-x64.exe");
+    let (ok, _, err) = run(&["size", "--constants-by-use", exe]);
+    assert!(!ok && err.contains("only a file of Java's"), "{err}");
+}
+
+/// What overrides a method refers to it, and a listing says which method of
+/// the file each instruction calls.
+#[test]
+fn overrides_and_calls() {
+    let program = testdata!("java/program.jar");
+    let (ok, text, err) = run(&["refs", program, "other.Pie.area"]);
+    assert!(ok, "{err}");
+    assert!(text.contains("shapes.Round.area()"), "{text}");
+    assert!(text.contains("is overridden by"), "{text}");
+    let code = json("disasm", &[program, "other.Main.more"]);
+    let calls = code["lines"].as_array().unwrap().iter();
+    let calls: Vec<&Value> = calls.filter_map(|i| i.get("callee")).collect();
+    assert_eq!(calls, ["other.Main.load(java.lang.String)"]);
+}
+
+/// The native libraries that bytecode loads: where each is in its package,
+/// and how each name is known.
+#[test]
+fn native_libraries_loaded_by_name() {
+    let g = json("deps", &[APK]);
+    let library = &g["modules"][1];
+    let path = library["path"].as_str().unwrap().replace('\\', "/");
+    assert!(
+        path.ends_with("/debug.apk!/lib/arm64-v8a/libsample.so"),
+        "{path}"
+    );
+    assert_eq!(library["how"], "in the package");
+    assert_eq!(library["byProcessor"].as_array().unwrap().len(), 2);
+    let (ok, text, _) = run(&["deps", APK]);
+    assert!(ok, "{text}");
+    for part in [
+        "It names 1 native library to load, which is here.",
+        "; and for x86_64, armeabi-v7a  [by name, as it runs]",
+        "System.loadLibrary(sample); found",
+        "org.turbonop.sample.Main.<clinit>()",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let program = testdata!("dex/Program-035.dex");
+    for file in [testdata!("java/program.jar"), program] {
+        let g = json("deps", &[file]);
+        let calls = g["modules"][0]["runTime"]["calls"].as_array().unwrap();
+        let mut calls: Vec<String> = calls
+            .iter()
+            .map(|c| {
+                let text = |member: &str| c[member].as_str().unwrap_or("-").to_string();
+                format!(
+                    "{} {} {} {}",
+                    text("name"),
+                    text("certainty"),
+                    text("routine"),
+                    text("through")
+                )
+            })
+            .collect();
+        calls.sort();
+        let expected = [
+            "/opt/shapes/libfast.so certain System.load -",
+            "extra certain Runtime.loadLibrary -",
+            "kept certain System.loadLibrary -",
+            "large possible System.loadLibrary -",
+            "paint certain System.loadLibrary -",
+            "passed certain System.loadLibrary other.Main.load(java.lang.String)",
+            "small possible System.loadLibrary -",
+        ];
+        assert_eq!(calls, expected, "{file}");
+    }
+    let (ok, _, err) = run(&["deps", "--run", APK]);
+    assert!(!ok && err.contains("no program to run"), "{err}");
+    let of = |image| json("info", &[image])["files"][0]["commands"].to_string();
+    assert!(of(APK).contains("\"deps\""));
+}
+
 /// What a question of native code comes to is said, and why.
 #[test]
 fn what_does_not_apply_says_why() {
@@ -153,7 +246,7 @@ fn what_does_not_apply_says_why() {
             assert!(said.contains(why), "{command} {image}: {said}");
         }
     }
-    for command in ["deps", "resources", "signature"] {
+    for command in ["resources", "signature"] {
         let (ok, _, err) = run(&[command, DEX]);
         assert!(!ok && err.contains("image"), "{command}: {err}");
     }

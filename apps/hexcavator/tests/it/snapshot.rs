@@ -161,3 +161,45 @@ fn arm32_unwind_matches_dumpbin_snapshot() {
         assert_eq!(expected.len(), actual.len(), "{option}");
     }
 }
+
+/// A library's: each object, named, and what an import library's import
+/// objects say, as dumpbin shows them (which names no member, nor says what
+/// each is).
+#[test]
+fn a_library_matches_dumpbins_snapshot() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/coff");
+    let dump = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .arg("dump")
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let expected = std::fs::read_to_string(dir.join("imports.lib.dump.txt")).unwrap();
+    let actual = dump(&["-headers", "-exports", "-symbols", "imports.lib"]);
+    let members = actual.lines().filter(|l| l.starts_with("Member: "));
+    assert_eq!(members.count(), 8);
+    let lines = |text: &str| -> Vec<String> {
+        let ours = |l: &String| {
+            !l.trim().is_empty() && !l.starts_with("Member: ") && l != "File Type: COFF OBJECT"
+        };
+        normalize(text).into_iter().filter(ours).collect()
+    };
+    let (expected, actual) = (lines(&expected), lines(&actual));
+    for (i, (e, a)) in expected.iter().zip(&actual).enumerate() {
+        assert_eq!(e, a, "line {}", i + 1);
+    }
+    assert_eq!(expected.len(), actual.len());
+
+    // Whatever is asked, of objects compiled either way.
+    for args in [
+        &["objects.lib"][..],
+        &["-all", "objects.lib"],
+        &["-headers", "ltcg.lib"],
+    ] {
+        assert!(dump(args).contains("Member: "), "{args:?}");
+    }
+}

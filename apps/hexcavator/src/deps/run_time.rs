@@ -80,6 +80,7 @@ fn call(g: &Graph, m: &Module, c: &Call) -> String {
     let says = match c.known {
         Known::Certain => "",
         Known::Likely => "likely",
+        Known::Possible if c.routine.is_some() => "possible: one of those it may be given",
         Known::Possible => "possible: a name near a call whose own isn't known",
         Known::Unknown => "the name isn't known: it is computed, or read from what changes",
     };

@@ -305,6 +305,8 @@ pub struct Maps {
     /// The debug information that was found for it, and why it doesn't do,
     /// if so.
     pub refused: Option<String>,
+    /// What else is to be said of what they count, and as whose.
+    pub notes: Vec<String>,
 }
 
 impl Maps {

@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use turbonop_image::{AnyImage, FileType, Format, ImageView};
 use turbonop_program::Opened;
-use turbonop_program::maps::{Files, maps_of};
+use turbonop_program::maps::{Counting, Files, maps_of};
 use turbonop_size::sources::{Maps, Source};
 
 use crate::{Address, Error, Session};
@@ -133,7 +133,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         debug,
         ..Files::of(path)
     };
-    let maps = maps_of(&files, &sources, false, session.slice())?;
+    let maps = maps_of(&files, &sources, Counting::default(), session.slice())?;
     let nothing = || {
         let place = if in_file { "file" } else { "image" };
         Error::NotFound(format!(

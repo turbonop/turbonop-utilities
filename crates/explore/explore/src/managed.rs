@@ -74,10 +74,8 @@ pub(crate) const LAYOUTS: Why = Why {
     dotnet: "the runtime decides where a .NET type's fields are, and so its size, unless its layout is explicit: only what is declared is known of the others",
     bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
 };
-pub(crate) const LOADS: Why = Why {
-    dotnet: "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for",
-    bytecode: "a file of bytecode: the native libraries it loads by name aren't followed",
-};
+/// (Bytecode's are looked for.)
+pub(crate) const DOTNET_LOADS: &str = "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for";
 pub(crate) const RUST: Why = Why {
     dotnet: "a .NET assembly: it has no Rust",
     bytecode: "a file of bytecode: it has no Rust",

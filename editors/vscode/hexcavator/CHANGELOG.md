@@ -111,6 +111,16 @@ the command line; 3, it couldn't be done).
   what wastes space in one: identical files, classes defined more than once, debug
   information, files that would compress, native libraries for other processors or
   not stripped; and which aren't aligned for 16 KB pages.
+- `hexcavator size --constants-by-use` (**Constants by Use**, on the page):
+  each entry of a class file's constant pool, and each string and id of a DEX
+  file, as the class's, method's, or field's that alone uses it. `findings` has
+  the constants nothing in a class file refers to.
+- `refs` and `at` of a method of a Java class or a DEX file say which methods of the
+  file override it, and which it overrides; in the listing, a call of a method of
+  the file is a link to its listing.
+- `hexcavator deps` of a class file, a JAR, a DEX file, or an Android package: the
+  native libraries its code loads by name (`System.loadLibrary`), which of them the
+  package holds and for which processors, and what those load in turn.
 - A file in a ZIP archive opens by the archive's path, `!/`, and its own, in every
   command: `hexcavator size app.apk!/lib/arm64-v8a/liba.so`.
 - `hexcavator size --list-sources` says what each data source is in each format,

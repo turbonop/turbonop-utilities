@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use turbonop_core::Arch;
 use turbonop_debuginfo::DebugInfo;
-use turbonop_debuginfo::bytecode_backend::{BytecodeInfo, Control, Owner, Part, Shares};
+use turbonop_debuginfo::bytecode_backend::{
+    BytecodeInfo, Callee, Charge, Control, Owner, Part, Shares, Wanted,
+};
 use turbonop_dex::Dex;
 use turbonop_java::ClassFile;
 use turbonop_java::jar::Jar;
@@ -72,6 +74,112 @@ fn every_byte_is_one_part_s() {
         let name = path.display().to_string();
         assert_whole(&info, data.len(), &name);
         assert_eq!(info.contents().unread, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// What each class has, with its members, and what no class has.
+fn by_class(info: &BytecodeInfo<'_>) -> (Vec<u64>, u64) {
+    let contents = info.contents();
+    let mut sizes = vec![0; contents.classes.len()];
+    let mut others = 0;
+    for p in &contents.parts {
+        match contents.class_of(p.owner) {
+            Some(c) => sizes[c as usize] += p.size,
+            None => others += p.size,
+        }
+    }
+    (sizes, others)
+}
+
+/// Charged to what alone uses them, constants, strings, and ids are still
+/// each counted once: a class file's class has as much as before, and a DEX
+/// file's no less.
+#[test]
+fn constants_by_use_are_every_byte_too() {
+    let (mut of_dex, mut of_members) = (0, 0);
+    for path in all() {
+        let data = std::fs::read(&path).unwrap();
+        let name = path.display().to_string();
+        let plain = BytecodeInfo::parse(&data).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let info = info.charging(Charge::ToUsers);
+        assert_whole(&info, data.len(), &name);
+        // (The hand-made files name ids that aren't there.)
+        if !name.contains("Handmade") {
+            assert_eq!(info.contents().uncharged, Vec::<String>::new(), "{name}");
+        }
+        let ((before, others), (after, others_after)) = (by_class(&plain), by_class(&info));
+        assert_eq!(before.len(), after.len(), "{name}");
+        if name.ends_with(".class") {
+            assert_eq!(before, after, "{name}");
+        }
+        let grew = |(b, a): (&u64, &u64)| a >= b;
+        if name.ends_with(".dex") {
+            assert!(before.iter().zip(&after).all(grew), "{name}");
+            of_dex += others - others_after;
+        }
+        let of_member = |info: &BytecodeInfo<'_>| -> u64 {
+            let parts = info.contents().parts.iter();
+            let members = parts.filter(|p| matches!(p.owner, Owner::Method(_) | Owner::Field(_)));
+            members.map(|p| p.size).sum()
+        };
+        of_members += of_member(&info) - of_member(&plain);
+    }
+    assert!(
+        of_dex > 10_000 && of_members > 10_000,
+        "{of_dex} {of_members}"
+    );
+}
+
+/// Whose the byte at `at` is.
+fn owner_at(info: &BytecodeInfo<'_>, at: usize) -> String {
+    let contents = info.contents();
+    let part = contents.parts.iter().rfind(|p| p.addr <= at as u64);
+    match part.unwrap().owner {
+        Owner::Class(c) => contents.classes[c as usize].name.clone(),
+        Owner::Method(m) | Owner::Code(m) => contents.methods[m as usize].name.clone(),
+        Owner::Field(f) => contents.fields[f as usize].name.clone(),
+        Owner::Other(o) => contents.others[o as usize].name.clone(),
+    }
+}
+
+/// Strings that javap's and dexdump's listings show one method alone to
+/// use, several, and none.
+#[test]
+fn a_string_is_its_user_s() {
+    let find = |data: &[u8], text: &str| {
+        let mut all = data.windows(text.len());
+        all.position(|w| w == text.as_bytes()).unwrap()
+    };
+    let class = std::fs::read(testdata("java/main/fixture/Color.class")).unwrap();
+    let dex = std::fs::read(testdata("dex/Sample-039.dex")).unwrap();
+    for (data, text, plain, by_use) in [
+        (
+            &class,
+            "describe",
+            "fixture.Color",
+            "fixture.Color.describe()",
+        ),
+        (&class, "$VALUES", "fixture.Color", "fixture.Color"),
+        (
+            &dex,
+            "shape of area ",
+            "[string data]",
+            "dex.sample.Shape.describe()",
+        ),
+        (&dex, "<init>", "[string data]", "[string data]"),
+        (
+            &dex,
+            "~~D8{",
+            "[string data]",
+            "[string data nothing refers to]",
+        ),
+    ] {
+        let at = find(data, text);
+        let info = BytecodeInfo::parse(data).unwrap();
+        assert_eq!(owner_at(&info, at), plain, "{text}");
+        let info = info.charging(Charge::ToUsers);
+        assert_eq!(owner_at(&info, at), by_use, "{text}");
     }
 }
 
@@ -471,5 +579,115 @@ fn damaged_files_are_no_worse_than_unread() {
                 read(&damaged, &format!("{name} with {value:#x} at {at:#x}"));
             }
         }
+    }
+}
+
+/// Each method overridden and what overrides it, by name.
+fn overrides(name: &str) -> Vec<(String, String)> {
+    let data = std::fs::read(testdata(name)).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    let methods = &info.contents().methods;
+    let name = |m: u32| methods[m as usize].name.clone();
+    let mut all: Vec<(String, String)> = info
+        .overrides()
+        .iter()
+        .map(|o| (name(o.base), name(o.by)))
+        .collect();
+    all.sort();
+    all
+}
+
+/// What the Java language says of tools/java/program: neither private and
+/// static methods nor another package's own are overridden; and a class may
+/// have what an interface asks for from a superclass that doesn't know of it.
+#[test]
+fn what_overrides_what() {
+    let expected = [
+        ("shapes.Round.area()", "other.Pie.area()"),
+        ("shapes.Round.corners()", "shapes.Circle.corners()"),
+        ("shapes.Shape.area()", "other.Pie.area()"),
+        ("shapes.Shape.area()", "shapes.Round.area()"),
+        ("shapes.Shape.name()", "other.Pie.name()"),
+    ];
+    let expected = expected.map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(overrides("java/program.jar"), expected);
+    // (A DEX file alike.)
+    let of_dex = overrides("dex/Sample-039.dex");
+    let area = ("dex.sample.Shape.area()", "dex.sample.Sample.area()");
+    assert!(
+        of_dex.contains(&(area.0.into(), area.1.into())),
+        "{of_dex:#?}"
+    );
+}
+
+/// A listing's calls, by what each instruction calls: of a class file's
+/// instructions, by their offsets as `javap -c` has them.
+#[test]
+fn what_an_instruction_calls() {
+    let data = std::fs::read(testdata("java/program.jar")).unwrap();
+    let info = BytecodeInfo::parse(&data).unwrap();
+    let mut methods = info.contents().methods.iter();
+    let main = methods.find(|m| m.name == "other.Main.main(java.lang.String[])");
+    let calls = info.calls(main.unwrap());
+    let calls: Vec<(u32, &str)> = calls.iter().map(|(at, m)| (*at, &*m.name)).collect();
+    let expected = [
+        (11, "other.Main.more(boolean)"),
+        (25, "shapes.Circle.<init>(double)"),
+        (38, "other.Pie.<init>(double)"),
+        (42, "other.Pie.total(shapes.Shape[])"),
+        (45, "other.Main.draw(double)"),
+    ];
+    assert_eq!(calls, expected);
+}
+
+/// What tools/java/program/other/Main.java passes to what loads a library:
+/// a constant by whichever way it gets there, either of two, or its own
+/// argument; of a class file and a DEX file alike.
+#[test]
+fn what_a_call_passes() {
+    for file in ["java/program.jar", "dex/Program-035.dex"] {
+        let data = std::fs::read(testdata(file)).unwrap();
+        let info = BytecodeInfo::parse(&data).unwrap();
+        let methods = &info.contents().methods;
+        let named = |class: &str, name: &str, argument| Wanted {
+            callee: Callee::Named {
+                class: class.into(),
+                name: name.into(),
+                descriptor: "(Ljava/lang/String;)V".into(),
+            },
+            argument,
+        };
+        let own = methods
+            .iter()
+            .position(|m| m.name == "other.Main.load(java.lang.String)");
+        let wanted = [
+            named("java/lang/System", "loadLibrary", 0),
+            named("java/lang/System", "load", 0),
+            named("java/lang/Runtime", "loadLibrary", 1),
+            Wanted {
+                callee: Callee::Own(u32::try_from(own.unwrap()).unwrap()),
+                argument: 0,
+            },
+        ];
+        let mut found: Vec<String> = info
+            .passed(&wanted)
+            .iter()
+            .map(|p| {
+                let from = &methods[p.method as usize].simple;
+                let (strings, arguments) = (p.strings.join("|"), &p.arguments);
+                format!("{from} {} {strings} {arguments:?} {}", p.wanted, p.others)
+            })
+            .collect();
+        found.sort();
+        let expected = [
+            "<clinit> 0 paint [] false",
+            "load 0  [0] false",
+            "more 0 kept [] false",
+            "more 0 large|small [] false",
+            "more 1 /opt/shapes/libfast.so [] false",
+            "more 2 extra [] false",
+            "more 3 passed [] false",
+        ];
+        assert_eq!(found, expected, "{file}");
     }
 }

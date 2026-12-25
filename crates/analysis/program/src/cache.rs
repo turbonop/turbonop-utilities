@@ -54,9 +54,39 @@ struct Kept {
     program: PathBuf,
     /// The bytes of the files it is built from.
     bytes: u64,
-    /// It, once built. (Locked while it is built: another request for it
-    /// waits for that build.)
-    value: Arc<Mutex<Option<Arc<dyn Any + Send + Sync>>>>,
+    /// It, once built.
+    slot: Arc<Slot>,
+}
+
+/// Where a thing kept is, once it is built.
+#[derive(Default)]
+struct Slot {
+    /// Held while it is built: another request for it waits for that build.
+    building: Mutex<()>,
+    /// It. (Held only to look at it or to put it there.)
+    value: Mutex<Option<Arc<dyn Any + Send + Sync>>>,
+}
+
+impl Slot {
+    /// It, if it is built.
+    fn get<T: Send + Sync + 'static>(&self) -> Option<Arc<T>> {
+        let value = lock(&self.value).clone()?;
+        value.downcast::<T>().ok()
+    }
+
+    /// Keeps `built`, unless another was meanwhile: the one kept, which all
+    /// who asked are to have.
+    fn put<T: Send + Sync + 'static>(&self, built: T) -> Arc<T> {
+        let mut value = lock(&self.value);
+        if let Some(kept) = value.as_ref()
+            && let Ok(kept) = Arc::clone(kept).downcast::<T>()
+        {
+            return kept;
+        }
+        let built = Arc::new(built);
+        *value = Some(Arc::clone(&built) as Arc<dyn Any + Send + Sync>);
+        built
+    }
 }
 
 /// Saves symbols in index files at `path` (see the module), or (`None`)
@@ -181,41 +211,28 @@ pub fn remember<T: Send + Sync + 'static, E>(
                 key: key.clone(),
                 program,
                 bytes,
-                value: Arc::default(),
+                slot: Arc::default(),
             },
         };
         if kept.key != key {
             // Built from other files: built again.
             kept.key = key;
             kept.bytes = bytes;
-            kept.value = Arc::default();
+            kept.slot = Arc::default();
         }
-        let slot = Arc::clone(&kept.value);
+        let slot = Arc::clone(&kept.slot);
         all.push(kept);
         trim(&mut all, KEPT_BYTES);
         slot
     };
     // (One of the pool's threads mustn't wait: see `turbonop_par::once`.)
-    if turbonop_par::on_pool() {
-        let kept = slot.try_lock().ok().and_then(|value| value.clone());
-        if let Some(t) = kept.and_then(|v| v.downcast::<T>().ok()) {
-            return Ok(t);
-        }
-        let t = Arc::new(build()?);
-        if let Ok(mut value) = slot.try_lock() {
-            *value = Some(Arc::clone(&t) as Arc<dyn Any + Send + Sync>);
-        }
-        return Ok(t);
+    let building = (!turbonop_par::on_pool()).then(|| lock(&slot.building));
+    if let Some(kept) = slot.get() {
+        return Ok(kept);
     }
-    let mut value = lock(&slot);
-    if let Some(v) = value.as_ref()
-        && let Ok(t) = Arc::clone(v).downcast::<T>()
-    {
-        return Ok(t);
-    }
-    let t = Arc::new(build()?);
-    *value = Some(Arc::clone(&t) as Arc<dyn Any + Send + Sync>);
-    Ok(t)
+    let kept = slot.put(build()?);
+    drop(building);
+    Ok(kept)
 }
 
 /// The index file for `image`, if index files are on (see the module).
@@ -300,13 +317,25 @@ mod tests {
                 key: Key::default(),
                 program: PathBuf::from(program),
                 bytes,
-                value: Arc::default(),
+                slot: Arc::default(),
             })
             .collect();
         trim(&mut all, max);
         all.iter()
             .map(|k| k.program.display().to_string())
             .collect()
+    }
+
+    /// Two of the pool's threads may build the same thing at once: both have
+    /// the first one's, which is what is kept.
+    #[test]
+    fn what_is_built_first_is_what_all_have() {
+        let slot = Slot::default();
+        assert!(slot.get::<u32>().is_none());
+        let first = slot.put(1);
+        let second = slot.put(2);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &slot.get().unwrap()));
     }
 
     #[test]

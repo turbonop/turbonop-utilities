@@ -23,8 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use regex::Regex;
-use turbonop_image::{AnyImage, Format, ImageView as _};
-use turbonop_program::maps::{Files, libraries_note, maps_of, shares_note, source_map_for};
+use turbonop_image::{AnyImage, BytecodeKind, Format, ImageView as _};
+use turbonop_program::maps::{
+    Charge, Counting, Files, libraries_note, maps_of, shares_note, source_map_for,
+};
 use turbonop_size::custom::CustomSource;
 use turbonop_size::rollup::{Options, Report, Rollup};
 use turbonop_size::sources::{Maps, Source};
@@ -46,9 +48,8 @@ pub struct Images<'a> {
     /// WebAssembly modules' source maps, each by its module's ID (see
     /// [`source_map_for`]).
     pub source_maps: &'a [(String, PathBuf)],
-    /// Whether their sizes are to be what they would be stripped (see
-    /// [`turbonop_size::strip`]).
-    pub stripped: bool,
+    /// What of them is counted, and as whose.
+    pub counting: Counting,
 }
 
 /// What labels bytes in a report.
@@ -193,7 +194,16 @@ impl<'a> Reader<'a> {
             ..*files
         };
         let sources: Vec<Source> = sources.iter().map(|s| s.source).collect();
-        let maps = maps_of(&files, &sources, self.images.stripped, self.session.slice())?;
+        let counting = self.images.counting;
+        if counting.constants == Charge::ToUsers && !is_bytecode(files.image) {
+            return Err(Error::Request(format!(
+                "{}: only a file of Java's or Android's bytecode has constants that can be \
+                 charged to what uses them",
+                files.image.display()
+            )));
+        }
+        let maps = maps_of(&files, &sources, counting, self.session.slice())?;
+        self.notes.extend(maps.notes.iter().cloned());
         if sources.contains(&Source::Libraries)
             && self.of_libraries
             && let Some(note) = libraries_note(&files, self.session.slice())
@@ -234,6 +244,11 @@ pub fn format_of(path: &Path, session: &Session) -> Option<Format> {
     let data = turbonop_member::open(path).ok()?;
     let image = AnyImage::parse_with(&data, session.slice()).ok()?;
     Some(image.format())
+}
+
+/// Whether the file at `path` is one of Java's or Android's bytecode.
+fn is_bytecode(path: &Path) -> bool {
+    turbonop_member::open(path).is_ok_and(|data| BytecodeKind::of(&data).is_some())
 }
 
 /// Whether the file at `path` is a .NET assembly (or netmodule).

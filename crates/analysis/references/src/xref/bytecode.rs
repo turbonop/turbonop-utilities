@@ -14,12 +14,13 @@ const STATIC: u32 = 8;
 /// The cross-reference graph of a file of bytecode, from its symbols (its
 /// methods' code, its fields, and the metadata of each, which belongs to
 /// it) and what its instructions name: the methods they call (a virtual one:
-/// the one named, or that it is inherited from, not what overrides it), and
-/// the fields they read and write. Roots: a `main` that starts a program,
+/// the one named, or that it is inherited from, which refers to what overrides
+/// it), and the fields they read and write. Roots: a `main` that starts a program,
 /// and what is public (or protected) of its public classes.
 ///
 /// What nothing reaches isn't known to be unused: reflection finds methods
-/// by name, and the virtual machine calls class initializers and overrides
+/// by name, and the virtual machine calls class initializers and overrides of
+/// methods the file doesn't have
 /// ([`Unknown::Bytecode`]).
 pub fn bytecode(
     image: &turbonop_image::AnyImage<'_>,
@@ -39,6 +40,11 @@ pub fn bytecode(
         let kind = if r.call { Edge::Call } else { Edge::Address };
         b.edge_at(r.from, r.to, kind);
     }
+    let methods = &info.contents().methods;
+    for o in info.overrides() {
+        let [base, by] = [o.base, o.by].map(|m| methods[m as usize].addr);
+        b.edge_at(base, by, Edge::Overridden);
+    }
     // Each member's metadata is its own.
     let members: HashMap<&str, u64> = symbols
         .iter()
@@ -55,7 +61,7 @@ pub fn bytecode(
         }
     }
     let mut roots: Vec<(u32, Root)> = Vec::new();
-    for m in &info.contents().methods {
+    for m in methods {
         let Some(why) = root(info, m) else { continue };
         if let Some(n) = b.node_starting_at(m.addr) {
             roots.push((n, why));

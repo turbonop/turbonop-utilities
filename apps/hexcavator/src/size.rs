@@ -9,7 +9,7 @@ use turbonop_explore::size::{
     self, Attributed, DataSource, DebugSource, Images, Noted, Overview, ReportRequest, SectionSize,
 };
 use turbonop_explore::{Error, Session};
-use turbonop_program::maps::Files;
+use turbonop_program::maps::{Charge, Counting, Files};
 use turbonop_size::custom::Config;
 use turbonop_size::rollup::{self, Domain, SortBy};
 use turbonop_size::sources::Source;
@@ -69,6 +69,12 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "as if the file were stripped: the bytes of its debug information and symbol tables \
          (ELF: .debug_*, .symtab; Mach-O: the debug map and local symbols; WebAssembly: .debug_* and name) aren't \
          counted, though they still name what is left (a base image's too)",
+    ),
+    options::flag(
+        &["constants-by-use"],
+        "of Java's and Android's bytecode: count each constant, string, and id as the class's, \
+         method's, or field's that alone uses it, not as the constant pool's or the DEX file's \
+         table's (the totals are the same)",
     ),
     options::JSON,
     options::flag(&["csv"], "as CSV"),
@@ -180,6 +186,8 @@ struct Asked {
     source_maps: Vec<(String, PathBuf)>,
     /// `--stripped`: the file as if stripped (see `turbonop_size::strip`).
     stripped: bool,
+    /// `--constants-by-use`: whose a file of bytecode's constants are.
+    constants: Charge,
     /// By what (nothing: the overview).
     sources: Vec<DataSource>,
     /// Whether `--by` gave them.
@@ -229,7 +237,10 @@ impl Asked {
             more: &self.more,
             more_bases: &self.more_bases,
             source_maps: &self.source_maps,
-            stripped: self.stripped,
+            counting: Counting {
+                stripped: self.stripped,
+                constants: self.constants,
+            },
         }
     }
 
@@ -447,6 +458,14 @@ fn choices(
     if (base.is_some() || several || debugging || !overview) && !sizebench && sources.is_empty() {
         sources.push(Source::Sections.into());
     }
+    let constants = match args.has("constants-by-use") {
+        true => Charge::ToUsers,
+        false => Charge::ToTables,
+    };
+    // (Of classes and what they have: the overview has only the first.)
+    if constants == Charge::ToUsers && sources.is_empty() {
+        sources.extend([Source::CompileUnits.into(), Source::Symbols.into()]);
+    }
     let filter = source_filter
         .map(|f| regex::Regex::new(&f).map_err(|e| format!("--source-filter: {e}")))
         .transpose()?;
@@ -467,6 +486,7 @@ fn choices(
         more_bases,
         source_maps,
         stripped: args.has("stripped"),
+        constants,
         sources,
         sources_given,
         filter,

@@ -101,8 +101,9 @@ page again, from a document or a chat; so can a build make one:
 machine; `&`, `%`, and `#` in a value are encoded twice.) A page of the
 sidebar's tools is `&tool=<id>` and a query's `&query=<query>`: a link names
 what to show, never a command line. A Symbols page's says how it is grouped
-(`&by=sections&by=symbols`), its filter (`&filter=`), and whether it is as if
-stripped (`&stripped=1`).
+(`&by=sections&by=symbols`), its filter (`&filter=`), whether it is as if
+stripped (`&stripped=1`), and whether its constants are by use
+(`&constantsbyuse=1`).
 
 **Query Symbols…** and **About a Symbol…** (a name typed: all that is known
 of it, or, if the binary doesn't have it, why not) are also in a binary's
@@ -175,7 +176,9 @@ libraries' own** reads what system libraries load too (by default they're
 leaves). **Explore it** adds a library to the sidebar, to look inside it.
 On Windows, the system searched is this machine's; for other platforms'
 binaries, give `hexcavator deps --sysroot` a copy of their system (or their
-system libraries are listed as not searched).
+system libraries are listed as not searched). Of a class file, a JAR, a DEX
+file, or an Android package, the native libraries its code loads by name, and
+what those the package holds load in turn.
 
 **Search order** has where libraries are looked for, in order. Move a step, leave
 one out, or put a directory first, to see what would load then; the order can be
@@ -315,6 +318,10 @@ sizes:
   file isn't changed, and its debug information and symbol tables still
   name everything, but their own bytes aren't counted. Each page has its
   own box, unchecked when it opens.
+- **Constants by Use** (in the header, for Java's and Android's files): each
+  constant, string, and id counted as the class's, method's, or field's that
+  alone uses it (`hexcavator size --constants-by-use`), not as the constant
+  pool's or the DEX file's table's. The total is the same.
 - **Compare** (⇄ in the header): the difference from a base build, growth
   in red and shrinkage in green, stronger for larger changes. In the tree,
   each row is marked: **+** added, **−** removed, **↗** grew, **↘** shrank

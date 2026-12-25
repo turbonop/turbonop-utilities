@@ -660,18 +660,11 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
   command that opens a program answers of them, or says why it can't. Left,
   of them all:
-  - **A call's operand as a link** to the method's listing in the extension
-    (a listing's instruction doesn't say which method of the file it calls;
-    `refs` does).
-  - **What a method overrides**: `refs` has the method an instruction names,
-    or the one it is inherited from, and not what overrides it.
-  - **The native libraries bytecode loads** (`System.loadLibrary`), in
-    `deps`.
+  - **Native methods by library**: which library of a package defines a
+    method declared `native` (by JNI's names, `Java_a_b_C_name`, where a
+    library exports them; `RegisterNatives`' aren't known).
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
-  - **`size`**: the constant pool's entries charged to the members that use
-    them (it is the class's now); findings: constants nothing in the
-    class refers to.
   - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7
@@ -686,8 +679,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `size`; `resources` (its values, and compiled XML as text); an AAR's
     manifest, which is text; the signatures verified (`signature`), and
     scheme v4's, which is a file beside the APK.
-  - **The strings and ids each class alone uses**, charged to it (they are
-    their tables' now).
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.

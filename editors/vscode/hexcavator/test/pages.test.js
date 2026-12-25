@@ -620,6 +620,7 @@ test("a report's link has how it is shown", async () => {
   await last().says({ command: "regroup", sources: ["sections", "symbols"] });
   await last().says({ command: "filter", filter: "^a & b%" });
   await last().says({ command: "stripped", on: true });
+  await last().says({ command: "constantsByUse", on: true });
   await last().turn(true);
   await made.commands["hexcavator.copyLink"]();
   last().dispose();
@@ -630,13 +631,13 @@ test("a report's link has how it is shown", async () => {
   const u = new URL(made.copied);
   await made.uris.handleUri({ path: u.pathname, query: decodeURIComponent(u.search.slice(1)) });
   const [r] = last().of("report");
-  assert.deepStrictEqual([r.levels, r.filter, r.stripped], [["sections", "symbols"], "^a & b%", true]);
+  assert.deepStrictEqual([r.levels, r.filter, r.stripped, r.constantsByUse], [["sections", "symbols"], "^a & b%", true, true]);
   last().dispose();
   // What makes no sense of it is left out.
   for (const query of ["by=nonesuch&stripped=yes", "by=&filter="]) {
     await made.uris.handleUri({ path: "/open", query: `file=${file}&page=report&${query}` });
     const [plain] = last().of("report");
-    assert.deepStrictEqual([plain.levels, plain.filter, plain.stripped], [["symbols"], "", false]);
+    assert.deepStrictEqual([plain.levels, plain.filter, plain.stripped, plain.constantsByUse], [["symbols"], "", false, false]);
     last().dispose();
   }
   assert.deepStrictEqual(made.errors, []);

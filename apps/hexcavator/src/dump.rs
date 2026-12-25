@@ -102,7 +102,7 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
                 }
                 "summary" => {}
                 other if options.readobj.set(other) => {}
-                _ => ereport!("hexcavator: warning: unknown option '{arg}', skipped"),
+                _ => ereport!("hexcavator dump: warning: unknown option '{arg}', skipped"),
             },
             None => paths.push(arg.as_str()),
         }
@@ -126,7 +126,7 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     }
 
     let mut out = io::BufWriter::new(crate::out::stdout());
-    let mut note = |message: &str| ereport!("hexcavator: {message}");
+    let mut note = |message: &str| ereport!("hexcavator dump: {message}");
     let dumped = turbonop_dump::image::dump(&mut out, &options, &paths, &mut note);
     Ok(crate::out::finished(
         dumped.and_then(|ok| out.flush().map(|()| ok)),

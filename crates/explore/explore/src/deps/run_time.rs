@@ -1,6 +1,8 @@
 //! What a module loads by name as it runs, by its code
 //! ([`turbonop_references::loads`]), as the graph takes it.
 
+use turbonop_debuginfo::DebugInfo;
+use turbonop_debuginfo::bytecode_backend::BytecodeInfo;
 use turbonop_deps::RunTime;
 use turbonop_deps::run_time::{Call, Does, Known, Of, Subject};
 use turbonop_program::Opened;
@@ -28,8 +30,11 @@ pub(super) fn names(session: &Session, subject: &Subject<'_>) -> Result<RunTime,
         Ok(program) => program,
         Err(e) => return Ok(unread(e.to_string())),
     };
-    if let Some(why) = crate::managed::LOADS.of(&program.debug) {
-        return Ok(unread(why.to_string()));
+    if let DebugInfo::Bytecode(file) = &program.debug {
+        return Ok(of_bytecode(file));
+    }
+    if program.debug.clr().is_some() {
+        return Ok(unread(crate::managed::DOTNET_LOADS.to_string()));
     }
     let found = match program.references() {
         Ok(x) => of(&loads::find(&program.image, x), x),
@@ -37,6 +42,45 @@ pub(super) fn names(session: &Session, subject: &Subject<'_>) -> Result<RunTime,
     };
     session.check()?;
     Ok(found)
+}
+
+/// What a file of bytecode loads: a call of one name, whatever path is
+/// taken, or of any of several.
+fn of_bytecode(file: &BytecodeInfo<'_>) -> RunTime {
+    let methods = &file.contents().methods;
+    let name = |method: u32| Some(methods.get(method as usize)?.name.clone());
+    let mut calls = Vec::new();
+    for load in loads::native_loads(file) {
+        let call = |library: Option<String>, known| Call {
+            does: Does::Loads,
+            routine: Some(load.routine.to_string()),
+            address: load.address,
+            function: name(load.method),
+            through: load.through.and_then(name),
+            name: library,
+            ordinal: None,
+            known,
+            flags: None,
+            unknown_flags: false,
+            of: None,
+            dep: None,
+        };
+        let is_one = load.names.len() == 1 && !load.others;
+        let known = if is_one {
+            Known::Certain
+        } else {
+            Known::Possible
+        };
+        let names = load.names.iter().map(|n| call(Some(n.clone()), known));
+        calls.extend(names);
+        if load.others {
+            calls.push(call(None, Known::Unknown));
+        }
+    }
+    RunTime {
+        calls,
+        ..RunTime::default()
+    }
 }
 
 fn of(found: &loads::Loads, x: &Xref) -> RunTime {

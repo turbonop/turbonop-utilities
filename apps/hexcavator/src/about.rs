@@ -17,8 +17,8 @@ use turbonop_explore::inlines::Copies;
 
 pub(crate) const ABOUT: &str = "\
 Everything known about one function or datum (by its name as the symbols
-give it, or without its parameters if just one has that), from the image
-and its debug information (a PDB, or DWARF):
+give it, or without its parameters if just one has that; or by an address
+in it), from the image and its debug information (a PDB, or DWARF):
 
 - where it is: its section and COFF group (and what each holds), its
   compiland and library, and the source line it is defined at;

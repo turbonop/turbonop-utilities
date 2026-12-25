@@ -15,6 +15,38 @@ use super::clr_native::{self, Listed};
 use super::{Body, Code, Disassembly, Request, of_file, place_sources};
 use crate::{Error, Session};
 
+/// All of the name of the method that `function` names, in the file whose
+/// bytes are `data`, if it is a .NET assembly with one such method.
+pub(super) fn method_name(session: &Session, data: &[u8], function: &str) -> Option<String> {
+    let image = AnyImage::parse_with(data, session.slice()).ok()?;
+    let info = ClrInfo::of_image(image.pe()?).ok()?;
+    let (_, name) = clr::method_named(info.names(), function).ok()?;
+    Some(name)
+}
+
+/// Whether `function`, a name or an address in the file whose bytes are
+/// `data`, is a method's of a .NET assembly: of a mixed one, a method with IL
+/// (its native code is any PE image's).
+pub(super) fn is_il(session: &Session, data: &[u8], function: &str) -> bool {
+    let Ok(image) = AnyImage::parse_with(data, session.slice()) else {
+        return false;
+    };
+    let Some(info) = image.pe().and_then(|pe| ClrInfo::of_image(pe).ok()) else {
+        return false;
+    };
+    let Some(cli) = info.image().filter(|cli| cli.is_mixed()) else {
+        return true;
+    };
+    let method = match address_of(function) {
+        Some(at) => {
+            let rva = at.checked_sub(image.image_base());
+            rva.and_then(|rva| clr::method_at(cli.metadata(), info.names(), rva))
+        }
+        None => clr::method_named(info.names(), function).ok(),
+    };
+    method.is_some_and(|(m, _)| matches!(cli.method_body(m), Ok(Some(_))))
+}
+
 /// The method `request` names, by its metadata: its IL, with the native code
 /// compiled from it, if the image has any; or that native code alone, if it
 /// is what is named (`[native] Ns.Type::Name(int32)`).
@@ -72,7 +104,7 @@ pub(super) fn disassembly(
             };
             if sources {
                 let opened = session.open(path, request.debug)?;
-                let program = opened.program()?;
+                let program = opened.managed_program()?;
                 place_sources(&mut code, &program)?;
                 let at = u64::from(row.rva);
                 code.variables = Some(program.variables(None, at, image.arch()));

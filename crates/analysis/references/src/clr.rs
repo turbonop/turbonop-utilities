@@ -68,6 +68,11 @@ impl<'d> Assembly<'d> {
         self.info.image()
     }
 
+    /// Whether it has native code beside its IL (C++/CLI's).
+    pub fn is_mixed(&self) -> bool {
+        self.image().is_some_and(CliImage::is_mixed)
+    }
+
     /// It as debug information.
     pub fn info(&self) -> &ClrInfo<'d> {
         &self.info

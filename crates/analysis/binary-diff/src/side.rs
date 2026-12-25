@@ -220,12 +220,13 @@ impl<'p, 'd> Side<'p, 'd> {
     }
 
     /// What its code is of: a .NET assembly's is IL, whatever machine its
-    /// header is for.
+    /// header is for (a mixed one's methods that are IL, [`Self::assembly`]
+    /// has).
     pub fn arch(&self) -> Arch {
         let managed = self.image.pe().is_some_and(|pe| {
             pe.data_directory(turbonop_pe_image::directory::COM_DESCRIPTOR)
                 .is_some()
-        });
+        }) && !self.assembly.as_ref().is_some_and(Assembly::is_mixed);
         if managed {
             return Arch::Msil;
         }

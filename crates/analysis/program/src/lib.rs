@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 pub use error::Error;
+use turbonop_clr::CliImage;
 use turbonop_debuginfo::bytecode_backend::Shares;
 use turbonop_debuginfo::clr_backend::{self, ClrInfo};
 use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
@@ -264,6 +265,15 @@ pub fn find_debug_file(
         what,
         tried,
     })
+}
+
+/// What of a mixed image (C++/CLI's) is asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Half {
+    /// All of it, as its PDB has it.
+    Whole,
+    /// Its IL, as its metadata has it.
+    Managed,
 }
 
 /// `image`, if it is managed: a PE image with .NET metadata that reads.
@@ -564,8 +574,8 @@ impl Opened {
         self.missing.as_ref()
     }
 
-    /// What of a managed (.NET) image isn't read, if anything isn't: the
-    /// native code of a mixed one (C++/CLI's).
+    /// What of a managed (.NET) image isn't known, if anything isn't: the
+    /// native code of a mixed one (C++/CLI's) whose PDB isn't found.
     pub fn unread(&self) -> Option<String> {
         let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
         if image.bytecode().is_some() {
@@ -577,15 +587,13 @@ impl Opened {
         }
         let metadata = ClrInfo::of_image(managed_pe(&image)?).ok()?;
         let cli = metadata.image()?;
-        let native = cli.header().flags & turbonop_clr::header::flags::ILONLY == 0
-            && !matches!(cli.ready_to_run(), Ok(Some(_)));
-        let path = self.path.display();
-        if native {
-            return Some(format!(
-                "{path}: native and managed (.NET) code together (C++/CLI's): only what its .NET metadata describes is named, not its native code and data"
-            ));
-        }
-        None
+        let has_pdb = matches!(self.debug_info(), Ok(DebugInfo::Pdb(_)));
+        (cli.is_mixed() && !has_pdb).then(|| {
+            format!(
+                "{}: native and managed (.NET) code together (C++/CLI's), without its PDB: only what its .NET metadata describes is named, not its native code and data",
+                self.path.display()
+            )
+        })
     }
 
     /// What is to be known of a file of bytecode's sizes: that a JAR's are
@@ -768,7 +776,28 @@ impl Opened {
     pub fn program(&self) -> Result<Program<'_>, Error> {
         let image =
             AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
-        let debug = self.debug_info_of(&image)?;
+        let debug = self.debug_info_of(&image, Half::Whole)?;
+        self.program_of(image, debug)
+    }
+
+    /// The program as its .NET metadata has it, with its PDB's lines and
+    /// locals: of a mixed image (C++/CLI's), its managed half.
+    ///
+    /// # Errors
+    ///
+    /// As [`Opened::program`].
+    pub fn managed_program(&self) -> Result<Program<'_>, Error> {
+        let image =
+            AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
+        let debug = self.debug_info_of(&image, Half::Managed)?;
+        self.program_of(image, debug)
+    }
+
+    fn program_of<'a>(
+        &'a self,
+        image: AnyImage<'a>,
+        debug: DebugInfo<'a>,
+    ) -> Result<Program<'a>, Error> {
         model::check(&image, &debug).map_err(|why| Error::Unsupported {
             path: self.path.clone(),
             why,
@@ -795,10 +824,14 @@ impl Opened {
     pub fn debug_info(&self) -> Result<DebugInfo<'_>, Error> {
         let image =
             AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
-        self.debug_info_of(&image)
+        self.debug_info_of(&image, Half::Whole)
     }
 
-    fn debug_info_of<'a>(&'a self, image: &AnyImage<'a>) -> Result<DebugInfo<'a>, Error> {
+    fn debug_info_of<'a>(
+        &'a self,
+        image: &AnyImage<'a>,
+        half: Half,
+    ) -> Result<DebugInfo<'a>, Error> {
         if let Some(library) = image.static_library() {
             return Ok(static_library::debug_info(
                 &self.path,
@@ -828,8 +861,14 @@ impl Opened {
                 DebugInfo::Clr(Box::new(joined))
             }
             // (A Windows PDB: the lines and locals of the metadata's methods.)
+            // But of a mixed image it says more than the metadata: what the
+            // native code is too.
             DebugInfo::Pdb(pdb) if is_its => {
                 let metadata = ClrInfo::of_image(pe).map_err(Error::format(&self.path))?;
+                let is_mixed = metadata.image().is_some_and(CliImage::is_mixed);
+                if is_mixed && half == Half::Whole {
+                    return Ok(DebugInfo::Pdb(pdb));
+                }
                 DebugInfo::Clr(Box::new(metadata.with_windows_pdb(pdb)))
             }
             debug => debug,

@@ -767,11 +767,12 @@ bitcode file. What's left:
   section to `size`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
-- **Summaries.** The ThinLTO and full LTO summary blocks
-  (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
-  noted, not read: their per-function instruction counts, call edges
-  with hotness, references, and type tests; and combined index files
-  (`MODULE_STRTAB_BLOCK`).
+- **Summaries.** A module's summary for ThinLTO or full LTO is read and
+  written as llvm-dis does, but for parameters' accesses (`params`) and
+  memory profiles (`callsites`, `allocs`): a comment says how many of its
+  records those are. Records before version 7 aren't read. Combined
+  index files (`MODULE_STRTAB_BLOCK`, ThinLTO's `.thinlto.bc`) have no
+  module, and aren't read.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer

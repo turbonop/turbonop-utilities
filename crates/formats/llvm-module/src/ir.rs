@@ -10,6 +10,7 @@ use turbonop_core::{Error, ErrorKind, Result};
 
 use crate::function::{self, FunctionBody};
 use crate::metadata::Metadata;
+use crate::summary::Summary;
 use crate::types::{Name, Type, TypeTable};
 use turbonop_llvm_bitcode::bitstream::{
     BlockInfo, Cursor, Entry, Stream, StreamKind, TopBlock, Wrapper, chars, low32, to_usize,
@@ -100,7 +101,7 @@ pub enum Visibility {
 }
 
 impl Visibility {
-    fn from_code(v: u64) -> Self {
+    pub(crate) fn from_code(v: u64) -> Self {
         match v {
             1 => Self::Hidden,
             2 => Self::Protected,
@@ -605,6 +606,9 @@ pub struct Module<'d> {
     pub gc_names: Vec<Vec<u8>>,
     /// Dependent libraries (old bitcode's `deplibs`).
     pub dependent_libraries: Vec<Vec<u8>>,
+    /// The number each global value is known by in every module, by value ID
+    /// (`MODULE_CODE_GUIDLIST`); 0: not written, so what its name gives.
+    pub guids: Vec<u64>,
     /// The module hash (`MODULE_CODE_HASH`), if written.
     pub hash: Option<[u32; 5]>,
     /// The types.
@@ -637,8 +641,8 @@ pub struct Module<'d> {
     pub bodies: Vec<FunctionBody<'d>>,
     /// The abbreviations its functions' blocks start with.
     pub function_info: Option<Arc<BlockInfo>>,
-    /// Whether it has a summary (ThinLTO's, or full LTO's): the block ID.
-    pub summary: Option<u32>,
+    /// Its summary, for ThinLTO or full LTO.
+    pub summary: Option<Summary<'d>>,
     /// What went wrong reading it, where reading went on past it.
     pub errors: Vec<Error>,
 }
@@ -1076,10 +1080,9 @@ impl<'d> ModuleReader<'_, 'd> {
                 | VALUE_SYMTAB_BLOCK_ID
                 | OPERAND_BUNDLE_TAGS_BLOCK_ID
                 | SYNC_SCOPE_NAMES_BLOCK_ID
+                | GLOBALVAL_SUMMARY_BLOCK_ID
+                | FULL_LTO_GLOBALVAL_SUMMARY_BLOCK_ID
         );
-        if id == GLOBALVAL_SUMMARY_BLOCK_ID || id == FULL_LTO_GLOBALVAL_SUMMARY_BLOCK_ID {
-            self.m.summary = Some(id);
-        }
         if !known {
             return c.skip_block();
         }
@@ -1117,6 +1120,10 @@ impl<'d> ModuleReader<'_, 'd> {
             METADATA_BLOCK_ID => self.m.metadata.read_block(c),
             METADATA_KIND_BLOCK_ID => self.m.metadata.read_kinds(c),
             VALUE_SYMTAB_BLOCK_ID => self.value_symtab(c),
+            GLOBALVAL_SUMMARY_BLOCK_ID | FULL_LTO_GLOBALVAL_SUMMARY_BLOCK_ID => {
+                self.m.summary = Some(Summary::read(c, id, self.strtab)?);
+                Ok(())
+            }
             OPERAND_BUNDLE_TAGS_BLOCK_ID | SYNC_SCOPE_NAMES_BLOCK_ID => {
                 let mut names = Vec::new();
                 let mut ops = Vec::new();
@@ -1318,6 +1325,12 @@ impl<'d> ModuleReader<'_, 'd> {
             MODULE_CODE_DEPLIB => self.m.dependent_libraries.push(chars(ops)),
             MODULE_CODE_GCNAME => self.m.gc_names.push(chars(ops)),
             MODULE_CODE_SOURCE_FILENAME => self.m.source_filename = chars(ops),
+            // (In halves, the high one first.)
+            MODULE_CODE_GUIDLIST => {
+                let halves = ops.as_chunks::<2>().0.iter();
+                let guids = halves.map(|[high, low]| high << 32 | (low & 0xFFFF_FFFF));
+                self.m.guids.extend(guids);
+            }
             MODULE_CODE_HASH if ops.len() == 5 => {
                 self.m.hash = Some([
                     low32(ops[0]),

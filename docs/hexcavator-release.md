@@ -24,7 +24,9 @@ release, and nothing is published to crates.io until we decide to.
    (done); of .NET assemblies (done), with the
    native code of those compiled ahead of time; and of Java class files, JARs,
    DEX files, and packages (APKs, app bundles, AARs, WARs, EARs, JMODs, the
-   Java runtime's image).
+   Java runtime's image; done). And of objects and static libraries, before
+   they are linked: what their relocations refer to as an image's code does
+   (done).
 
 ## 1. Blockers
 

@@ -27,9 +27,10 @@ What a binary holds besides its code, and what it says of itself:
   ELF: its notes (build ID, ABI tag, package metadata, ...) and .comment.
   WebAssembly: its producers, target features, and custom sections.
   16-bit (NE): its resources.
-  Packages (JARs, APKs, app bundles, AARs, ...): the manifest; an APK's
-      or app bundle's resource table, each type's values by configuration; and every file
-      that isn't code or a package of its own, compiled XML as XML.
+  Packages (JARs, APKs, app bundles, AARs, ...): the manifest; an APK's or
+      app bundle's resource table, each type's values by configuration; and
+      every file that isn't code or a package of its own, compiled XML as
+      XML.
 
 Without options, a list: each with its size and what it says, in a line.";
 

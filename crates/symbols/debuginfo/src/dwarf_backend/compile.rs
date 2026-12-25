@@ -219,7 +219,7 @@ impl<'data> DwarfInfo<'data> {
             .filter(|s| s.kind == crate::SymbolKind::Data && !s.thread_local)
             .filter_map(|s| {
                 let size = s.size.filter(|&n| n > 0)?;
-                (s.addr != 0 && !in_code(s.addr)).then_some(Contribution {
+                ((s.addr != 0 || !self.linked) && !in_code(s.addr)).then_some(Contribution {
                     addr: s.addr,
                     size,
                     compiland: s.compiland?,

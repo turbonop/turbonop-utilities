@@ -4,9 +4,9 @@
 
 use std::collections::HashMap;
 
+use turbonop_clr::identity::public_key_token;
 use turbonop_clr::tables::{
-    AssemblyRefRow, CustomAttributeRow, ExportedTypeRow, ImplMapRow, ModuleRefRow, TypeDefRow,
-    TypeRefRow,
+    AssemblyRefRow, ExportedTypeRow, ImplMapRow, ModuleRefRow, TypeDefRow, TypeRefRow,
 };
 use turbonop_clr::{CliImage, EntryPoint, Metadata, TableId, Token};
 use turbonop_pe_image::ImageFile;
@@ -144,7 +144,7 @@ pub(crate) fn read(pe: &ImageFile<'_>) -> Option<Assembly> {
     let md = image.metadata();
     Some(Assembly {
         identity: identity(md),
-        target: target(md),
+        target: md.target_framework(),
         runtime: md.version().into_owned(),
         starts: image.entry_point() != EntryPoint::None,
         references: references(md),
@@ -174,17 +174,9 @@ fn identity(md: &Metadata<'_>) -> Identity {
             .blob(row.public_key)
             .ok()
             .filter(|key| !key.is_empty())
-            .map(token_of),
+            .map(public_key_token),
         culture: md.string(row.culture).into_owned(),
     }
-}
-
-/// The token of the public key `key`: the last eight bytes of its SHA-1, the
-/// last first.
-fn token_of(key: &[u8]) -> String {
-    use sha1::Digest as _;
-    let digest = sha1::Sha1::digest(key);
-    digest.iter().rev().take(8).map(hexadecimal).collect()
 }
 
 fn hexadecimal(byte: &u8) -> String {
@@ -222,7 +214,7 @@ fn references(md: &Metadata<'_>) -> Vec<Reference> {
                     ],
                     token: match key {
                         [] => None,
-                        key if row.flags & PUBLIC_KEY != 0 => Some(token_of(key)),
+                        key if row.flags & PUBLIC_KEY != 0 => Some(public_key_token(key)),
                         token => Some(token.iter().map(hexadecimal).collect()),
                     },
                     culture: md.string(row.culture).into_owned(),
@@ -298,35 +290,13 @@ fn libraries(md: &Metadata<'_>) -> Vec<NativeLibrary> {
     out
 }
 
-/// The attributes of `of` whose type is `name`: their values.
-fn attributes<'m>(md: &'m Metadata<'_>, of: Token, name: &str) -> impl Iterator<Item = &'m [u8]> {
-    let name = name.to_string();
-    md.custom_attributes(of).into_iter().filter_map(move |rid| {
-        let row = md.row::<CustomAttributeRow>(rid)?;
-        let constructor = md.member_name(row.ty.token()?).ok()?;
-        constructor
-            .contains(&format!("{name}::.ctor"))
-            .then(|| md.blob(row.value).ok())?
-    })
-}
-
 /// The value of `of`'s `DefaultDllImportSearchPathsAttribute`.
 fn search_paths(md: &Metadata<'_>, of: Token) -> Option<u32> {
     let name = "System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute";
-    let value = attributes(md, of, name).next()?;
+    let value = md.attributes_named(of, name).next()?;
     // (Its prolog, then the one argument.)
     let argument = value.get(2..6)?;
     Some(u32::from_le_bytes(argument.try_into().ok()?))
-}
-
-/// What the assembly was made for.
-fn target(md: &Metadata<'_>) -> Option<String> {
-    let name = "System.Runtime.Versioning.TargetFrameworkAttribute";
-    let value = attributes(md, Token::new(TableId::Assembly, 1), name).next()?;
-    let (length, at) = turbonop_clr::reader::decode_compressed_u32(value.get(2..)?)?;
-    let start = at.checked_add(2)?;
-    let text = value.get(start..start.checked_add(length as usize)?)?;
-    Some(String::from_utf8_lossy(text).into_owned())
 }
 
 /// A type an assembly has.

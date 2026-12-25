@@ -94,7 +94,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
     }
 
     fn arch(&self) -> Arch {
-        self.file.machine().arch()
+        self.file.machine().of_dotnet().0.arch()
     }
 
     fn hybrid(&self) -> Option<Hybrid> {
@@ -353,7 +353,7 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
     }
 
     fn extent(&self) -> Option<(u64, u64)> {
-        crate::common::object_extent(self.sections())
+        crate::common::object_extent(self.format(), self.sections())
     }
 
     fn code_id(&self) -> Option<CodeId<'data>> {
@@ -367,7 +367,7 @@ impl<'data> ImageView<'data> for CoffObject<'data> {
 
     fn symbols(&self) -> Vec<ImageSymbol<'data>> {
         let mut out = Vec::new();
-        crate::symbols::coff_symbols(self.file.coff(), &mut out);
+        crate::symbols::coff_symbols(self.file.coff(), Some(&self.addresses), &mut out);
         crate::symbols::finish(self, out)
     }
 

@@ -18,7 +18,16 @@ pub fn describe(data: &[u8]) -> String {
     if data.starts_with(MSF7_MAGIC) {
         return "PDB (MSF 7.00)".to_string();
     }
-    if data.starts_with(b"!<arch>\n") {
+    if turbonop_clr::pdb::is_metadata_file(data) {
+        let is_pdb = turbonop_clr::Metadata::parse(data).is_ok_and(|md| md.pdb().is_some());
+        return if is_pdb {
+            "portable PDB"
+        } else {
+            ".NET metadata"
+        }
+        .to_string();
+    }
+    if turbonop_archive::Archive::is_archive(data) {
         return "ar archive".to_string();
     }
     if turbonop_java::is_class(data) {
@@ -158,7 +167,9 @@ fn describe_mz(data: &[u8]) -> String {
             Some(turbonop_pe_image::magic::PE32_PLUS) => "PE32+",
             _ => "PE (no optional header)",
         };
-        Some(format!("{kind} image, {}", pe_machine(machine)))
+        let (machine, system) = turbonop_coff::Machine(machine).of_dotnet();
+        let system = system.map_or_else(String::new, |s| format!(", of a .NET for {s}"));
+        Some(format!("{kind} image, {}{system}", pe_machine(machine.0)))
     })();
     pe.unwrap_or_else(|| "PE (truncated)".to_string())
 }

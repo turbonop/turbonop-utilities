@@ -60,9 +60,7 @@ pub(crate) fn finish<'data, V: ImageView<'data> + ?Sized>(
     view: &V,
     mut symbols: Vec<ImageSymbol<'data>>,
 ) -> Vec<ImageSymbol<'data>> {
-    if view.kind() == crate::FileType::Linked {
-        complete(view, &mut symbols);
-    }
+    complete(view, &mut symbols);
     sort(&mut symbols);
     symbols
 }
@@ -149,7 +147,7 @@ pub(crate) fn pe_symbols<'data>(
         }
     }
     // A COFF symbol table (MinGW's images keep one).
-    coff_symbols(pe.coff(), &mut out);
+    coff_symbols(pe.coff(), None, &mut out);
     out
 }
 
@@ -157,6 +155,7 @@ pub(crate) fn pe_symbols<'data>(
 /// (an image's RVA; an object's, its header's, normally 0) and value.
 pub(crate) fn coff_symbols<'data>(
     pe: &turbonop_coff::Coff<'data>,
+    laid_out: Option<&[u64]>,
     out: &mut Vec<ImageSymbol<'data>>,
 ) {
     if let Ok(Some(table)) = pe.symbols() {
@@ -164,12 +163,20 @@ pub(crate) fn coff_symbols<'data>(
         let mut i = 0;
         while let Some(s) = table.get(i) {
             i += 1 + s.aux_count();
-            let Some(header) = usize::try_from(s.section - 1)
+            let Some((n, header)) = usize::try_from(s.section - 1)
                 .ok()
-                .and_then(|n| sections.get(n))
+                .and_then(|n| Some((n, sections.get(n)?)))
             else {
                 continue;
             };
+            let start = match laid_out {
+                Some(addresses) => addresses.get(n).copied().unwrap_or(0),
+                None => u64::from(header.virtual_address.get()),
+            };
+            // (In a section that isn't laid out, as debug information's.)
+            if laid_out.is_some() && start == 0 {
+                continue;
+            }
             // External, static, and label symbols; not files, sections,
             // or functions' begin and end markers.
             use turbonop_coff::StorageClass;
@@ -185,7 +192,7 @@ pub(crate) fn coff_symbols<'data>(
             };
             let code = s.kind >> 4 == 2;
             out.push(ImageSymbol {
-                address: u64::from(header.virtual_address.get()) + u64::from(s.value),
+                address: start.saturating_add(u64::from(s.value)),
                 size: None,
                 size_recorded: false,
                 name,
@@ -201,7 +208,10 @@ pub(crate) fn coff_symbols<'data>(
     }
 }
 
-pub(crate) fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSymbol<'data>> {
+pub(crate) fn elf_symbols<'data>(
+    elf: &turbonop_elf::Elf<'data>,
+    laid_out: Option<&[u64]>,
+) -> Vec<ImageSymbol<'data>> {
     let mut out = Vec::new();
     for table in elf
         .sections()
@@ -223,6 +233,12 @@ pub(crate) fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSym
             {
                 continue;
             }
+            // (An object's is an offset in its section, which may not be laid
+            // out, as debug information's isn't.)
+            let start = laid_out.map(|a| a.get(s.shndx as usize).copied().unwrap_or(0));
+            if start == Some(0) {
+                continue;
+            }
             // (ARM's mapping symbols mark code and data, naming nothing.)
             if s.name.starts_with(b"$") {
                 continue;
@@ -236,13 +252,15 @@ pub(crate) fn elf_symbols<'data>(elf: &turbonop_elf::Elf<'data>) -> Vec<ImageSym
             };
             out.push(ImageSymbol {
                 // (Thumb functions' addresses have their low bit set.)
-                address: if kind == SymbolKind::Function
-                    && elf.header().machine == turbonop_elf::Machine::ARM
-                {
-                    s.value & !1
-                } else {
-                    s.value
-                },
+                address: start.unwrap_or(0).saturating_add(
+                    if kind == SymbolKind::Function
+                        && elf.header().machine == turbonop_elf::Machine::ARM
+                    {
+                        s.value & !1
+                    } else {
+                        s.value
+                    },
+                ),
                 size: (s.size > 0).then_some(s.size),
                 size_recorded: s.size > 0,
                 name: s.name,

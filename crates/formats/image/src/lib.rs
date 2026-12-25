@@ -89,6 +89,7 @@ pub mod initializers;
 mod macho;
 mod pe;
 mod section;
+pub mod static_library;
 mod symbols;
 mod thumb;
 mod view;
@@ -113,6 +114,7 @@ pub use macho::{MachOImage, MachOObject};
 pub use pe::coff_section_flags;
 pub use pe::{CoffObject, PeImage};
 pub use section::{Section, SectionFlags};
+pub use static_library::StaticLibrary;
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
 pub use thumb::ThumbCode;
 pub use turbonop_llvm_bitcode::is_bitcode;
@@ -265,6 +267,9 @@ pub enum AnyImage<'data> {
     Bytecode(BytecodeFile<'data>),
     /// A file of LLVM bitcode.
     Bitcode(BitcodeFile<'data>),
+    /// A static library of objects: they are all of one of the kinds above,
+    /// which [`ImageView::format`] says.
+    StaticLibrary(StaticLibrary<'data>),
 }
 
 /// `$body` with `$v` each kind's view.
@@ -280,11 +285,25 @@ macro_rules! dispatch {
             AnyImage::Wasm($v) => $body,
             AnyImage::Bytecode($v) => $body,
             AnyImage::Bitcode($v) => $body,
+            AnyImage::StaticLibrary($v) => $body,
         }
     };
 }
 
 impl<'data> AnyImage<'data> {
+    /// Whether `section` is loaded, and has an address to be loaded at: in
+    /// an object, those laid out (see [`Section::address`]).
+    pub fn is_laid_out(&self, section: &Section<'_>) -> bool {
+        // (Of a library, each object says.)
+        let of = |image: &Self| match image {
+            AnyImage::StaticLibrary(_) => section.address != 0,
+            _ => common::is_laid_out(image.format(), section),
+        };
+        section.vm_size > 0
+            && !section.flags.contains(SectionFlags::NOT_LOADED)
+            && (self.kind() != FileType::Object || of(self))
+    }
+
     /// Whether what `section` holds is never written: as its flags say; or,
     /// in a WebAssembly module, whose memory is all writable, as wasm-ld
     /// names it.
@@ -316,6 +335,9 @@ impl<'data> AnyImage<'data> {
     pub fn is_thumb(&self) -> bool {
         if self.arch() != Arch::Arm {
             return false;
+        }
+        if let AnyImage::StaticLibrary(l) = self {
+            return l.members().iter().any(|m| m.image.is_thumb());
         }
         let Some(elf) = self.elf() else {
             if let Some(m) = self.macho_image() {
@@ -350,6 +372,9 @@ impl<'data> AnyImage<'data> {
     /// Parses `data`, detecting its format; of a universal file, the image
     /// `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: SliceChoice) -> Result<Self> {
+        if turbonop_archive::Archive::is_archive(data) {
+            return StaticLibrary::parse(data).map(AnyImage::StaticLibrary);
+        }
         if data.starts_with(b"MZ") {
             return ImageFile::parse(data).map(|f| AnyImage::Pe(PeImage::new(f)));
         }
@@ -379,6 +404,9 @@ impl<'data> AnyImage<'data> {
                     "a universal file without the architecture asked for",
                 ));
             };
+            if turbonop_archive::Archive::is_archive(slice) {
+                return StaticLibrary::parse(slice).map(AnyImage::StaticLibrary);
+            }
             return Self::macho_file(MachO::parse(slice)?);
         }
         if turbonop_llvm_bitcode::is_bitcode(data) {
@@ -518,6 +546,14 @@ impl<'data> AnyImage<'data> {
     pub fn bitcode(&self) -> Option<&BitcodeFile<'data>> {
         match self {
             AnyImage::Bitcode(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// The static library, if this is one.
+    pub fn static_library(&self) -> Option<&StaticLibrary<'data>> {
+        match self {
+            AnyImage::StaticLibrary(l) => Some(l),
             _ => None,
         }
     }
@@ -662,8 +698,8 @@ impl<'data> ImageView<'data> for AnyImage<'data> {
 }
 
 /// What [`AnyImage::parse`]'s error says was being read, of a file that is no
-/// image or object: a static library.
-pub const STATIC_LIBRARY: &str = "a static library";
+/// image or object: a static library with no object that is read.
+pub const STATIC_LIBRARY: &str = "a static library of no objects that are read";
 /// Of a file that is a PDB.
 pub const PDB: &str = "a PDB";
 /// Of a file that is none of those either.
@@ -671,10 +707,7 @@ pub const UNKNOWN_FORMAT: &str = "file format";
 
 /// Which of those `data` is.
 fn not_an_image(data: &[u8]) -> &'static str {
-    if [&b"!<arch>\n"[..], b"!<thin>\n", b"<bigaf>\n"]
-        .iter()
-        .any(|magic| data.starts_with(magic))
-    {
+    if data.starts_with(b"<bigaf>\n") {
         STATIC_LIBRARY
     } else if data.starts_with(b"Microsoft C/C++ ") {
         PDB

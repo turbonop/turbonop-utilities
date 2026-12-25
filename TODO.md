@@ -631,16 +631,15 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     WinRT components' metadata (`.winmd`).
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
-  - **`dump`**: the tables, and resources; `info --json`'s fields (only
-    the text `info` has the metadata now).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
     import cells, and fixups are read): what was inlined where
     (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
     places, from its debug information; its garbage collection information
     and exception clauses, in a listing; its debug information charged to
-    the methods it is of. Composite images: the library reads one's
-    components as documented (unchecked: none was at hand), but the commands
-    take the image, which has no CLI header, for a native DLL.
+    the methods it is of. A composite image's methods are named by their
+    assembly and token (`[System.Linq]0x06000012`), but by `dump dotnet`,
+    which reads the assemblies beside it for their names: the other commands
+    could.
   - **Native AOT images** (no CLI header: .NET's own metadata, the
     `__ReadyToRunHeader` of the runtime's type manager).
   - **Portable PDBs, the rest**: local constant signatures, import scope
@@ -669,9 +668,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
   - **`size`**: the constant pool's entries charged to the members that use
-    them (it is the class's now); findings (duplicate classes across
-    versions, unused versions, big constant pools, debug attributes a
-    release build could drop).
+    them (it is the class's now); findings: constants nothing in the
+    class refers to.
   - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Signatures verified**: a signed JAR's digests (the manifest's
     against the entries, the `.SF`'s against the manifest) and its PKCS #7

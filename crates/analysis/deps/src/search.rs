@@ -159,7 +159,8 @@ pub(crate) fn identify(
                 | AnyImage::ElfObject(_)
                 | AnyImage::Wasm(_)
                 | AnyImage::Bytecode(_)
-                | AnyImage::Bitcode(_),
+                | AnyImage::Bitcode(_)
+                | AnyImage::StaticLibrary(_),
             )
             | Err(_) => None,
         };
@@ -171,6 +172,8 @@ pub(crate) fn identify(
     }
     let image = AnyImage::parse(data).ok()?;
     match image.format() {
+        // (What is linked, not loaded.)
+        _ if image.static_library().is_some() => return None,
         Format::Pe | Format::Elf | Format::MachO => {}
         // (A module, not a relocatable object, which nothing loads.)
         Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}
@@ -187,7 +190,9 @@ pub(crate) fn identify(
 fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
     match image.format() {
         Format::Pe | Format::Coff => {
-            let machine = image.coff()?.machine();
+            // (A .NET image compiled for another system says its own machine
+            // with the system's number in it.)
+            let (machine, _) = image.coff()?.machine().of_dotnet();
             Some(Arch {
                 name: machine.short_name().to_string(),
                 key: Key::Pe {

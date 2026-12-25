@@ -520,12 +520,12 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
 /// and the functions they don't ([`crate::inferred`]), as
 /// [`SymbolKind::Inferred`], named by their addresses.
 fn undescribed(image: &AnyImage<'_>, model: &Model, structures: Vec<Symbol>) -> Vec<Symbol> {
-    let mut symbols = with_image_symbols(image, model, structures, Sizes::Recorded);
     // (An object's functions are its symbols': it isn't linked, so nothing
-    // in it says where others are.)
+    // in it says where others are, and it is stripped of none.)
     if image.kind() == turbonop_image::FileType::Object {
-        return symbols;
+        return with_image_symbols(image, model, structures, Sizes::Measured);
     }
+    let mut symbols = with_image_symbols(image, model, structures, Sizes::Recorded);
     let covered: Vec<(u64, u64)> = symbols
         .iter()
         .filter(|s| !s.folded)
@@ -935,6 +935,9 @@ where
     // each pushes its names to `out` and says what it covers. Which of them
     // lie within the symbol before them is decided after, in order.
     let mut groups: Vec<(usize, usize)> = Vec::new();
+    // (At 0 is what the linker dropped, but where something is laid out
+    // there: a Mach-O object's first function.)
+    let has_zero = model.pieces.first().is_some_and(|p| p.range.contains(0));
     let mut i = 0;
     while i < symbols.len() {
         let addr = symbols[i].addr;
@@ -942,7 +945,7 @@ where
         while j < symbols.len() && symbols[j].addr == addr {
             j += 1;
         }
-        if addr != 0 {
+        if addr != 0 || has_zero {
             groups.push((i, j));
         }
         i = j;

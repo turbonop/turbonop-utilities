@@ -66,6 +66,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../testdata/ltcg-il/records.lib"),
     ),
     (
+        "Sample.dll",
+        include_bytes!("../../../testdata/clr/Sample.dll"),
+    ),
+    (
         "root.cer",
         include_bytes!("../../../testdata/signature/test-root.cer"),
     ),
@@ -399,6 +403,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "path" if of == "batch" => "@files",
         "image" | "file" | "new" => match of {
             "dump ltcg" => "@records.obj",
+            "dump dotnet" => "@Sample.dll",
             "resources" => "@resources.exe",
             "dump dwarf" => "@shop.elf",
             "dump pdb" => "@shop.pdb",
@@ -414,6 +419,7 @@ fn argument(what: &str, of: &str) -> &'static str {
         "name=value" => "DYLD_FALLBACK_LIBRARY_PATH=lib",
         "name" | "function" | "symbol" | "name|0xaddress" => "run",
         "function|0xaddress" => "0x140001000",
+        "table" => "TypeDef",
         "query" => "kind=function sort by file desc limit 5",
         "address" | "addr" if of == "dump pdb" => "0x1000",
         "address" | "addr" => "0x140001000",

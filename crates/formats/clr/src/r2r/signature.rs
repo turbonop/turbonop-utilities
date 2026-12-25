@@ -118,6 +118,24 @@ pub mod method_flags {
     pub const ASYNC_VARIANT: u32 = 0x100;
 }
 
+impl Type {
+    /// The TypeDef row it is, or is an instantiation of, if it is one.
+    fn definition(&self) -> Option<ModuleToken> {
+        match self {
+            Type::Named { token, .. } if token.token.table() == Some(TableId::TypeDef) => {
+                Some(*token)
+            }
+            Type::Instance { generic, .. } => match &**generic {
+                Type::Named { token, .. } if token.token.table() == Some(TableId::TypeDef) => {
+                    Some(*token)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 /// A method, of any module and instantiation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Method {
@@ -453,6 +471,11 @@ impl<'d> Reader<'d> {
         let owner = (flags & F::OWNER_TYPE != 0)
             .then(|| self.ty(module, 0))
             .transpose()?;
+        // (A type's own row for it: of the module that has the type.)
+        let module = match owner.as_ref().and_then(Type::definition) {
+            Some(ty) if flags & (F::MODULE | F::MEMBER_REF | F::SLOT) == 0 => ty.module,
+            _ => module,
+        };
         let row = self.uint()?;
         let token = if flags & F::SLOT != 0 {
             Token(row)

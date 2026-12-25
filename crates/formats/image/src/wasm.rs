@@ -592,7 +592,7 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
 
     fn extent(&self) -> Option<(u64, u64)> {
         if self.kind() == FileType::Object {
-            return crate::common::object_extent(self.sections());
+            return crate::common::object_extent(self.format(), self.sections());
         }
         let code = self.sections().iter().find(|s| s.vm_size > 0)?;
         Some((0, code.vm_size))

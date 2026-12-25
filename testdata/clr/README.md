@@ -36,6 +36,13 @@ they record are `R:\...`):
   of a generic method, a `finally` that is a function of its own, import
   cells, fixups, and the IL each piece of code is of. Nothing runs it (its
   garbage collection information is a placeholder).
+- `crossgen/*.dll`: `ReadyToRun.cs` again, compiled ahead of time by .NET's
+  own compiler (crossgen2 10.0.15) for x64, x86, and Arm64 Windows, x64 and
+  Arm Linux, and Arm64 macOS; and `crossgen/composite`, a composite image of
+  it and `Extra.cs`. The `.map` files are what the compiler says it put
+  where, which `crates/formats/clr/tests/it/crossgen.rs` compares.
+  `tools/clr/crossgen.cmd` builds them, given the compiler: it is a NuGet
+  package of Microsoft's, and not in this repository.
 - `oracle/ClrDump.dll` (`tools/clr/ClrDump.cs`): the oracle, which
   dumps a file's metadata as System.Reflection.Metadata reads it
   (method bodies decoded with System.Reflection.Emit's opcodes,
@@ -43,7 +50,7 @@ they record are `R:\...`):
   forward to any newer runtime; the tests run it on the machine's
   framework assemblies when there's a `dotnet`.
 - `*.dump.txt`: the oracle's dump of each fixture, which
-  `crates/formats/clr/tests/oracle.rs` reproduces from turbonop-clr (and
+  `crates/explore/dump/tests/it/dotnet.rs` reproduces from turbonop-clr (and
   its IL from turbonop-msil) line for line; `opcodes.txt`, Reflection.Emit's
   CIL opcode table, which `crates/isa/msil/tests/it/reflection.rs` checks.
 

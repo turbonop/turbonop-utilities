@@ -33,6 +33,7 @@ pub mod options;
 pub use options::CompileOptions;
 mod pdb_backend;
 mod pdb_locate;
+pub mod static_library_backend;
 pub mod value;
 
 use turbonop_core::Result;
@@ -1275,6 +1276,8 @@ pub enum DebugInfo<'data> {
     Bytecode(Box<bytecode_backend::BytecodeInfo<'data>>),
     /// A file of LLVM bitcode, with its debug metadata if it has any.
     Bitcode(Box<bitcode_backend::BitcodeInfo<'data>>),
+    /// A static library's objects', each its own.
+    StaticLibrary(Box<static_library_backend::StaticLibraryInfo<'data>>),
 }
 
 impl<'data> DebugInfo<'data> {
@@ -1327,7 +1330,11 @@ impl<'data> DebugInfo<'data> {
 
     /// Whether there is no debug information ([`DebugInfo::none`]).
     pub fn is_none(&self) -> bool {
-        self.dwarf().is_some_and(dwarf_backend::DwarfInfo::is_none)
+        match self {
+            DebugInfo::Dwarf(d) => d.is_none(),
+            DebugInfo::StaticLibrary(l) => l.is_none(),
+            _ => false,
+        }
     }
 
     /// The name of register `n` (by the format's numbering: see
@@ -1335,6 +1342,7 @@ impl<'data> DebugInfo<'data> {
     pub fn register_name(&self, arch: turbonop_core::Arch, n: u16) -> Option<String> {
         match self {
             DebugInfo::Pdb(_) => turbonop_codeview::registers::name(arch, n),
+            DebugInfo::StaticLibrary(l) => l.register_name(arch, n),
             DebugInfo::Dwarf(_) => turbonop_dwarf::registers::name(arch, n),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
@@ -1345,7 +1353,10 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
+            DebugInfo::Clr(_)
+            | DebugInfo::Bytecode(_)
+            | DebugInfo::Bitcode(_)
+            | DebugInfo::StaticLibrary(_) => None,
         }
     }
 
@@ -1354,7 +1365,10 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
+            DebugInfo::Clr(_)
+            | DebugInfo::Bytecode(_)
+            | DebugInfo::Bitcode(_)
+            | DebugInfo::StaticLibrary(_) => None,
         }
     }
 
@@ -1362,6 +1376,7 @@ impl<'data> DebugInfo<'data> {
     pub fn matches(&self, id: &DebugId<'_>) -> bool {
         match self {
             DebugInfo::Pdb(p) => p.matches(id),
+            DebugInfo::StaticLibrary(_) => false,
             DebugInfo::Dwarf(d) => d.matches(id),
             DebugInfo::Clr(c) => c.matches(id),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => false,
@@ -1374,6 +1389,7 @@ impl<'data> DebugInfo<'data> {
     pub fn recorded(&self) -> Recorded {
         match self {
             DebugInfo::Pdb(p) => p.recorded(),
+            DebugInfo::StaticLibrary(l) => l.recorded(),
             DebugInfo::Dwarf(d) => d.recorded(),
             DebugInfo::Clr(c) => c.recorded(),
             DebugInfo::Bytecode(c) => c.recorded(),
@@ -1385,6 +1401,7 @@ impl<'data> DebugInfo<'data> {
     pub fn compilands(&self) -> Result<Vec<Compiland>> {
         match self {
             DebugInfo::Pdb(p) => p.compilands(),
+            DebugInfo::StaticLibrary(l) => Ok(l.compilands()),
             DebugInfo::Dwarf(d) => d.compilands(),
             DebugInfo::Clr(c) => Ok(c.compilands()),
             DebugInfo::Bytecode(c) => Ok(c.compilands()),
@@ -1398,6 +1415,7 @@ impl<'data> DebugInfo<'data> {
     pub fn publics_matching(&self, keep: impl Fn(&[u8]) -> bool + Sync) -> Vec<(u64, &[u8])> {
         match self {
             DebugInfo::Pdb(p) => p.publics_matching(keep),
+            DebugInfo::StaticLibrary(l) => l.publics_matching(&keep),
             DebugInfo::Dwarf(_) => Vec::new(),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Vec::new(),
         }
@@ -1408,6 +1426,7 @@ impl<'data> DebugInfo<'data> {
     pub fn contributions(&self) -> Result<Vec<Contribution>> {
         match self {
             DebugInfo::Pdb(p) => p.contributions(),
+            DebugInfo::StaticLibrary(l) => Ok(l.contributions()),
             DebugInfo::Dwarf(d) => d.contributions(),
             DebugInfo::Clr(c) => Ok(c.contributions()),
             DebugInfo::Bytecode(c) => Ok(c.contributions()),
@@ -1421,6 +1440,7 @@ impl<'data> DebugInfo<'data> {
     pub fn prepare(&self) {
         match self {
             DebugInfo::Pdb(p) => p.prepare(),
+            DebugInfo::StaticLibrary(l) => l.prepare(),
             DebugInfo::Dwarf(d) => d.prepare(),
             DebugInfo::Clr(c) => {
                 c.names();
@@ -1438,6 +1458,7 @@ impl<'data> DebugInfo<'data> {
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {
             DebugInfo::Pdb(p) => p.inline_sites_in(None),
+            DebugInfo::StaticLibrary(l) => l.inline_sites(),
             DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
             DebugInfo::Bitcode(b) => Ok(b.inline_sites(None)),
@@ -1450,6 +1471,7 @@ impl<'data> DebugInfo<'data> {
     pub fn inline_sites_of(&self, compiland: Option<u32>, function: u64) -> Result<InlineSites> {
         let mut found = match self {
             DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
+            DebugInfo::StaticLibrary(l) => l.inline_sites_of(function),
             DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
             DebugInfo::Bitcode(b) => Ok(b.inline_sites(Some(function))),
@@ -1468,6 +1490,7 @@ impl<'data> DebugInfo<'data> {
     pub fn source_lines(&self) -> Result<SourceLines> {
         match self {
             DebugInfo::Pdb(p) => p.source_lines(),
+            DebugInfo::StaticLibrary(l) => l.source_lines(),
             DebugInfo::Dwarf(d) => d.source_lines(),
             DebugInfo::Clr(c) => Ok(c.source_lines()),
             DebugInfo::Bytecode(c) => Ok(c.source_lines()),
@@ -1485,6 +1508,7 @@ impl<'data> DebugInfo<'data> {
     ) -> Result<Option<FunctionVariables>> {
         match self {
             DebugInfo::Pdb(p) => p.variables(compiland, addr),
+            DebugInfo::StaticLibrary(l) => l.variables(addr),
             DebugInfo::Dwarf(d) => d.variables(compiland, addr),
             DebugInfo::Clr(c) => Ok(c.variables(addr)),
             DebugInfo::Bytecode(c) => Ok(c.variables(addr)),
@@ -1497,6 +1521,7 @@ impl<'data> DebugInfo<'data> {
     pub fn frame_base(&self, function: u64) -> Option<Vec<u8>> {
         match self {
             DebugInfo::Pdb(_) => None,
+            DebugInfo::StaticLibrary(l) => l.frame_base(function),
             DebugInfo::Dwarf(d) => d.frame_base_expr(function),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
@@ -1510,6 +1535,7 @@ impl<'data> DebugInfo<'data> {
     pub fn call_site_values(&self, function: u64, return_address: u64) -> Vec<CallSiteValue> {
         match self {
             DebugInfo::Pdb(_) => Vec::new(),
+            DebugInfo::StaticLibrary(l) => l.call_site_values(function, return_address),
             DebugInfo::Dwarf(d) => d.call_site_values(function, return_address),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Vec::new(),
         }
@@ -1520,6 +1546,7 @@ impl<'data> DebugInfo<'data> {
     pub fn annotations(&self) -> Result<Option<Vec<Annotation>>> {
         match self {
             DebugInfo::Pdb(p) => p.annotations().map(Some),
+            DebugInfo::StaticLibrary(l) => l.annotations(),
             DebugInfo::Dwarf(_) => Ok(None),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
@@ -1530,6 +1557,7 @@ impl<'data> DebugInfo<'data> {
     pub fn groups(&self) -> Result<Option<Vec<Group>>> {
         match self {
             DebugInfo::Pdb(p) => p.groups().map(Some),
+            DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
@@ -1544,6 +1572,7 @@ impl<'data> DebugInfo<'data> {
     pub fn symbols(&self) -> Result<Vec<Symbol>> {
         match self {
             DebugInfo::Pdb(p) => p.symbols(),
+            DebugInfo::StaticLibrary(l) => l.symbols(),
             DebugInfo::Dwarf(d) => d.symbols(),
             DebugInfo::Clr(c) => Ok(c.symbols()),
             DebugInfo::Bytecode(c) => Ok(c.symbols()),
@@ -1560,6 +1589,7 @@ impl<'data> DebugInfo<'data> {
     pub fn data_symbols(&self) -> Option<Vec<DataSymbol>> {
         match self {
             DebugInfo::Pdb(_) => None,
+            DebugInfo::StaticLibrary(l) => l.data_symbols(),
             DebugInfo::Dwarf(d) => Some(d.data_symbols()),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
@@ -1571,6 +1601,7 @@ impl<'data> DebugInfo<'data> {
     pub fn compile_options(&self) -> Result<Vec<CompileOptions>> {
         match self {
             DebugInfo::Pdb(p) => p.compile_options(),
+            DebugInfo::StaticLibrary(l) => l.compile_options(),
             DebugInfo::Dwarf(d) => d.compile_options(),
             DebugInfo::Clr(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
             DebugInfo::Bytecode(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
@@ -1586,6 +1617,7 @@ impl<'data> DebugInfo<'data> {
     pub fn has_rust(&self) -> bool {
         match self {
             DebugInfo::Pdb(p) => p.has_rust(),
+            DebugInfo::StaticLibrary(l) => l.has_rust(),
             DebugInfo::Dwarf(d) => d.has_rust(),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => false,
         }
@@ -1596,6 +1628,7 @@ impl<'data> DebugInfo<'data> {
     pub fn rust_compilands(&self) -> Vec<bool> {
         match self {
             DebugInfo::Pdb(p) => p.rust_compilands(),
+            DebugInfo::StaticLibrary(l) => l.rust_compilands(),
             DebugInfo::Dwarf(d) => d.rust_compilands(),
             DebugInfo::Clr(c) => vec![false; c.compilands().len()],
             DebugInfo::Bytecode(c) => vec![false; c.compilands().len()],
@@ -1608,6 +1641,8 @@ impl<'data> DebugInfo<'data> {
     pub fn discarded_functions(&self) -> Result<Option<DiscardedFunctions>> {
         match self {
             DebugInfo::Pdb(_) => Ok(None),
+            // (No linker has read it.)
+            DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(d) => d.discarded_functions().map(Some),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
@@ -1639,6 +1674,7 @@ impl<'data> DebugInfo<'data> {
                 }
                 Ok(out)
             }
+            DebugInfo::StaticLibrary(l) => l.variable_definitions(wanted),
             DebugInfo::Dwarf(d) => d.variable_definitions(wanted),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => {
                 Ok(turbonop_hash::Map::default())
@@ -1672,6 +1708,7 @@ impl<'data> DebugInfo<'data> {
     pub fn classes(&self) -> Result<Vec<Class>> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
+            DebugInfo::StaticLibrary(l) => l.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
         }
@@ -1680,7 +1717,11 @@ impl<'data> DebugInfo<'data> {
     /// Whether [`DebugInfo::layouts`] name their parts' types (a PDB's are
     /// named only in one type's own [`DebugInfo::layout`]).
     pub fn layouts_name_types(&self) -> bool {
-        matches!(self, DebugInfo::Dwarf(_))
+        match self {
+            DebugInfo::Dwarf(_) => true,
+            DebugInfo::StaticLibrary(l) => l.layouts_name_types(),
+            _ => false,
+        }
     }
 
     /// Every class definition of the program, each once, with its direct
@@ -1690,6 +1731,7 @@ impl<'data> DebugInfo<'data> {
     pub fn program_classes(&self) -> Result<Vec<Class>> {
         match self {
             DebugInfo::Pdb(p) => p.classes(),
+            DebugInfo::StaticLibrary(l) => l.program_classes(),
             DebugInfo::Dwarf(d) => d.program_classes(),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
         }
@@ -1699,6 +1741,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_shape(&self, ty: TypeRef) -> TypeShape {
         match self {
             DebugInfo::Pdb(p) => p.type_shape(ty),
+            DebugInfo::StaticLibrary(l) => l.type_shape(ty),
             DebugInfo::Dwarf(d) => d.type_shape(ty),
             DebugInfo::Clr(c) => c.type_shape(ty),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeShape::Unknown,
@@ -1709,6 +1752,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_size(&self, ty: TypeRef) -> Option<u64> {
         match self {
             DebugInfo::Pdb(p) => p.type_size(ty),
+            DebugInfo::StaticLibrary(l) => l.type_size(ty),
             DebugInfo::Dwarf(d) => d.type_size(ty),
             DebugInfo::Clr(c) => c.type_size(ty),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
@@ -1719,6 +1763,7 @@ impl<'data> DebugInfo<'data> {
     pub fn enumerators(&self, ty: TypeRef) -> Option<Enumerators> {
         match self {
             DebugInfo::Pdb(p) => p.enumerators(ty),
+            DebugInfo::StaticLibrary(l) => l.enumerators(ty),
             DebugInfo::Dwarf(d) => d.enumerators(ty),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
@@ -1729,6 +1774,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_name(&self, ty: TypeRef) -> String {
         match self {
             DebugInfo::Pdb(p) => p.type_name_as(ty, p.type_spelling(ty)),
+            DebugInfo::StaticLibrary(l) => l.type_name(ty),
             DebugInfo::Dwarf(d) => d.type_name(ty),
             DebugInfo::Clr(c) => c.type_name(ty),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => String::new(),
@@ -1741,6 +1787,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_name_as(&self, ty: TypeRef, spelling: TypeSpelling) -> String {
         match self {
             DebugInfo::Pdb(p) => p.type_name_as(ty, spelling),
+            DebugInfo::StaticLibrary(l) => l.type_name_as(ty, spelling),
             DebugInfo::Dwarf(d) => d.type_name(ty),
             DebugInfo::Clr(c) => c.type_name(ty),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => String::new(),
@@ -1752,6 +1799,7 @@ impl<'data> DebugInfo<'data> {
     pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
         match self {
             DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
+            DebugInfo::StaticLibrary(l) => l.compiland_spelling(compiland),
             DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeSpelling::Cpp,
         }
@@ -1762,6 +1810,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_spelling(&self, ty: TypeRef) -> TypeSpelling {
         match self {
             DebugInfo::Pdb(p) => p.type_spelling(ty),
+            DebugInfo::StaticLibrary(l) => l.type_spelling(ty),
             DebugInfo::Dwarf(d) => d.type_spelling(ty),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeSpelling::Cpp,
         }
@@ -1772,6 +1821,7 @@ impl<'data> DebugInfo<'data> {
     pub fn layout(&self, ty: TypeRef) -> Option<layout::Layout> {
         match self {
             DebugInfo::Pdb(p) => p.layout(ty),
+            DebugInfo::StaticLibrary(l) => l.layout(ty),
             DebugInfo::Dwarf(d) => d.layout(ty),
             DebugInfo::Clr(c) => c.layout(ty),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
@@ -1784,6 +1834,7 @@ impl<'data> DebugInfo<'data> {
     pub fn layouts(&self) -> Result<Vec<layout::Layout>> {
         match self {
             DebugInfo::Pdb(p) => p.layouts(),
+            DebugInfo::StaticLibrary(l) => l.layouts(),
             DebugInfo::Dwarf(d) => d.layouts(),
             DebugInfo::Clr(c) => Ok(c.layouts()),
             DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
@@ -1796,6 +1847,7 @@ impl<'data> DebugInfo<'data> {
     pub fn type_definition(&self, ty: TypeRef) -> Option<(String, u32)> {
         match self {
             DebugInfo::Pdb(p) => p.type_definition(ty),
+            DebugInfo::StaticLibrary(l) => l.type_definition(ty),
             DebugInfo::Dwarf(d) => d.type_definition(ty),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
@@ -1806,6 +1858,7 @@ impl<'data> DebugInfo<'data> {
     pub fn linker_info(&self) -> Result<Option<LinkerInfo>> {
         match self {
             DebugInfo::Pdb(p) => p.linker_info().map(Some),
+            DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
@@ -1831,10 +1884,7 @@ impl<'data> DebugInfo<'data> {
     pub fn clr(&self) -> Option<&clr_backend::ClrInfo<'data>> {
         match self {
             DebugInfo::Clr(c) => Some(c),
-            DebugInfo::Pdb(_)
-            | DebugInfo::Dwarf(_)
-            | DebugInfo::Bytecode(_)
-            | DebugInfo::Bitcode(_) => None,
+            _ => None,
         }
     }
 
@@ -1842,6 +1892,7 @@ impl<'data> DebugInfo<'data> {
     pub fn pdb(&self) -> Option<&turbonop_pdb::Pdb<'data>> {
         match self {
             DebugInfo::Pdb(p) => Some(p.pdb()),
+            DebugInfo::StaticLibrary(_) => None,
             DebugInfo::Dwarf(_) => None,
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }

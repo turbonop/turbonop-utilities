@@ -10,8 +10,10 @@ and where its bytes go.
   (thin and universal) files and archives; WebAssembly modules; .NET
   assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
   files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
-  executables. A file in any of the archives that are ZIP files opens as
-  `app.apk!/lib/arm64-v8a/liba.so`.
+  executables. A static library is read whole, as the program its objects
+  would make laid out one after another. A file in an archive opens as
+  `app.apk!/lib/arm64-v8a/liba.so`, an object in a static library as
+  `core.lib!/parser.obj`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and
   DWARF (in the file, beside it, in a dSYM, or from a symbol server or
   debuginfod), for any format: a MinGW-built PE image's DWARF too, and a
@@ -78,7 +80,9 @@ and its debug information on the page; nothing leaves your computer (see
 ## Using it
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
-`hexcavator dump pdb`, and `hexcavator dump dwarf` show their contents, and the commands below
+`hexcavator dump pdb`, `hexcavator dump dwarf`, and `hexcavator dump dotnet` (a .NET
+assembly's metadata, IL, resources, and precompiled native code, or a portable
+PDB) show their contents, and the commands below
 analyze them. An option means the same in every command that has it: a base to
 compare with follows `--` (or is `--base`'s), `--limit` is how many of a list
 to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
@@ -155,6 +159,13 @@ JSON's rows do. A diff pairs objects and libraries a build has under
 another directory (another checkout or build machine) by file name.
 `hexcavator findings` leaves out COM classes' wasteful virtuals (interfaces other
 code calls through), unless `--com`.
+Of a JAR, an APK, or another archive of bytecode (or a class or DEX file by
+itself), it says instead which files in it are the same, byte for byte; which
+classes are defined more than once; what debug information takes; which files
+are stored uncompressed and would compress; and which native libraries are for
+other processors, aren't stripped, or aren't aligned for 16 KB pages. `recommend`
+has the same as changes to make. A size with `~` is a share of a compressed
+file's: an estimate.
 
 `hexcavator about` tells everything known about one function or datum:
 its section, COFF group, compiland, library, and source line; the names

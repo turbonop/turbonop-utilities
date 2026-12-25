@@ -220,7 +220,7 @@ impl<'data> ImageView<'data> for ElfImage<'data> {
     }
 
     fn symbols(&self) -> Vec<ImageSymbol<'data>> {
-        crate::symbols::finish(self, crate::symbols::elf_symbols(self.file.elf()))
+        crate::symbols::finish(self, crate::symbols::elf_symbols(self.file.elf(), None))
     }
 
     fn libraries(&self) -> Vec<Library<'data>> {
@@ -326,7 +326,7 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
     }
 
     fn extent(&self) -> Option<(u64, u64)> {
-        crate::common::object_extent(self.sections())
+        crate::common::object_extent(self.format(), self.sections())
     }
 
     fn code_id(&self) -> Option<CodeId<'data>> {
@@ -338,7 +338,10 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
     }
 
     fn symbols(&self) -> Vec<ImageSymbol<'data>> {
-        crate::symbols::finish(self, crate::symbols::elf_symbols(self.file.elf()))
+        crate::symbols::finish(
+            self,
+            crate::symbols::elf_symbols(self.file.elf(), Some(&self.addresses)),
+        )
     }
 
     fn libraries(&self) -> Vec<Library<'data>> {

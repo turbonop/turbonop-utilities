@@ -13,10 +13,10 @@ use turbonop_pe_image::exports::ExportTarget;
 
 use super::native::{Nibbles, SparseArray, hash_entries, unsigned};
 use super::signature::{Fixup, Method, Module, Operand, Reader};
-use super::{ReadyToRunHeader, flags, section};
+use super::{ReadyToRunHeader, section};
 use crate::metadata::Metadata;
 use crate::reader::Cursor;
-use crate::tables::{TableId, Token};
+use crate::tables::{AssemblyRefRow, ModuleRow, TableId, Token};
 
 /// The export that has a composite image's header.
 const COMPOSITE_HEADER: &[u8] = b"RTR_HEADER";
@@ -125,42 +125,9 @@ pub struct ReadyToRun<'d> {
     methods: Vec<NativeMethod>,
     imports: Vec<ImportSection>,
     components: Vec<Component>,
+    /// The components' own metadata, of those whose files were given.
+    component_metadata: Vec<Option<Metadata<'d>>>,
     problems: Vec<Error>,
-}
-
-/// The machine a ReadyToRun image's code is for, and the system, if its
-/// header's machine says that it isn't Windows (it is the machine's, changed
-/// by a number of the system's).
-pub fn target_of(machine: Machine) -> (Machine, Option<&'static str>) {
-    const SYSTEMS: [(u16, &str); 6] = [
-        (0x7B79, "Linux"),
-        (0x4644, "macOS"),
-        (0xADC4, "FreeBSD"),
-        (0xADC5, "OpenBSD"),
-        (0x1993, "NetBSD"),
-        (0x1992, "SunOS"),
-    ];
-    let known = |m: Machine| {
-        matches!(
-            m,
-            Machine::AMD64
-                | Machine::ARM64
-                | Machine::I386
-                | Machine::ARMNT
-                | Machine::LOONGARCH64
-                | Machine::RISCV64
-        )
-    };
-    if known(machine) {
-        return (machine, None);
-    }
-    let of = SYSTEMS
-        .iter()
-        .map(|&(change, name)| (Machine(machine.0 ^ change), name));
-    of.filter(|&(m, _)| known(m))
-        .map(|(m, name)| (m, Some(name)))
-        .next()
-        .unwrap_or((machine, None))
 }
 
 /// The raw data of the section `rva` is in, and `rva`'s place in it.
@@ -241,14 +208,21 @@ impl<'d> ReadyToRun<'d> {
             pe: *pe,
             header: ReadyToRunHeader::parse(&data[at..])?,
             header_rva: rva,
-            assembly_refs: metadata.map_or(0, |md| md.tables().rows(TableId::AssemblyRef)),
+            assembly_refs: 0,
             manifest: None,
             functions: Vec::new(),
             methods: Vec::new(),
             imports: Vec::new(),
             components: Vec::new(),
+            component_metadata: Vec::new(),
             problems: Vec::new(),
         };
+        // (A composite image's own metadata is the manifest.)
+        if let Some(md) = metadata
+            && !image.is_composite()
+        {
+            image.assembly_refs = md.tables().rows(TableId::AssemblyRef);
+        }
         image.read_tables();
         Ok(Some(image))
     }
@@ -270,7 +244,7 @@ impl<'d> ReadyToRun<'d> {
 
     /// The machine its code is for, and the system, if it isn't Windows.
     pub fn target(&self) -> (Machine, Option<&'static str>) {
-        target_of(self.pe.machine())
+        self.pe.machine().of_dotnet()
     }
 
     /// The metadata that names the assemblies its own doesn't.
@@ -298,6 +272,48 @@ impl<'d> ReadyToRun<'d> {
         &self.components
     }
 
+    /// The names of a composite image's assemblies, in the order of
+    /// [`ReadyToRun::components`]: each is a file of its own, beside it.
+    pub fn component_names(&self) -> Vec<String> {
+        let Some(md) = &self.manifest else {
+            return Vec::new();
+        };
+        let rows = md.tables().iter::<AssemblyRefRow>();
+        rows.take(self.components.len())
+            .map(|(_, row)| md.string(row.name).into_owned())
+            .collect()
+    }
+
+    /// Has component `index`'s tokens named by `metadata`, if it is that
+    /// component's: if its module's version ID is the one the image says.
+    pub fn name_component(&mut self, index: usize, metadata: Metadata<'d>) -> bool {
+        let ids = self.table(section::MANIFEST_ASSEMBLY_MVIDS);
+        let ids = ids.ok().flatten().unwrap_or_default().as_chunks::<16>().0;
+        let module = metadata.row::<ModuleRow>(1);
+        let id = module.and_then(|m| metadata.guids().get(m.mvid).ok()?);
+        let is_its = match (ids.get(index), id) {
+            (Some(&known), Some(id)) => known == id.0 && known != [0; 16],
+            _ => false,
+        };
+        if is_its && index < self.components.len() {
+            self.component_metadata
+                .resize_with(self.components.len(), || None);
+            self.component_metadata[index] = Some(metadata);
+        }
+        is_its
+    }
+
+    /// The metadata of the component that `module` is, if it was given.
+    pub fn component_metadata(&self, module: Module) -> Option<&Metadata<'d>> {
+        let index = module.0.checked_sub(self.first_component())?;
+        self.component_metadata.get(index as usize)?.as_ref()
+    }
+
+    /// The first component's module number.
+    fn first_component(&self) -> u32 {
+        1 + u32::from(self.counts_manifest())
+    }
+
     /// What of it couldn't be read, or isn't as it must be.
     pub fn problems(&self) -> &[Error] {
         &self.problems
@@ -305,7 +321,7 @@ impl<'d> ReadyToRun<'d> {
 
     /// Whether it is a composite image: several assemblies' code in one.
     pub fn is_composite(&self) -> bool {
-        self.header.flags & flags::COMPOSITE != 0
+        self.header.section(section::COMPONENT_ASSEMBLIES).is_some()
     }
 
     /// The composite image that has this one's code, by its file's name.
@@ -482,8 +498,7 @@ impl<'d> ReadyToRun<'d> {
             }
             return Ok(());
         }
-        let first = 1 + u32::from(self.counts_manifest());
-        for (module, component) in (first..).zip(self.components.clone()) {
+        for (module, component) in (self.first_component()..).zip(self.components.clone()) {
             let (rva, size) = component.sections;
             let sections = self.pe.bytes_at_rva(Rva(rva), size)?;
             let own = ReadyToRunHeader::parse_component(sections)?;

@@ -11,7 +11,8 @@ use crate::options::{self, Arguments, Outcome};
 pub(crate) const ABOUT: &str = "\
 A file's headers, tables, and code. PE images, objects, and libraries as
 dumpbin shows them, others as llvm-readobj does, with their options. A PDB
-is dumped as `hexcavator dump pdb` does.
+is dumped as `hexcavator dump pdb` does, and a portable one as `hexcavator
+dump dotnet` does.
 
 options (dumpbin-style; write as /name, -name, or --name):
   /all          everything below
@@ -49,7 +50,11 @@ listed; with /symbols or /disasm, the classes in it are dumped, of the archives
 in it too; and with /all, everything, an Android package's compiled XML and
 resource table as aapt2 dump shows them, and its native libraries.
 
-More is in `hexcavator help dump pdb`, `dump dwarf`, and `dump ltcg`.";
+A .NET assembly is dumped as any PE image; `hexcavator dump dotnet` dumps its
+metadata, IL, and resources.
+
+More is in `hexcavator help dump pdb`, `dump dwarf`, `dump dotnet`, and `dump
+ltcg`.";
 
 /// Options that may be written with a leading `/` as well as `-`/`--`.
 const OPTIONS: &[&str] = &[
@@ -108,10 +113,16 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     // A PDB is neither tool's to dump.
     if let [path] = paths[..]
         && args.len() == 1
-        && turbonop_member::open(path).is_ok_and(|data| turbonop_pdb::check(&data).is_ok())
+        && let Ok(data) = turbonop_member::open(path)
     {
-        let args = Arguments::parse(args, crate::pdb::OPTIONS, false)?;
-        return crate::pdb::run(&args, session);
+        if turbonop_pdb::check(&data).is_ok() {
+            let args = Arguments::parse(args, crate::pdb::OPTIONS, false)?;
+            return crate::pdb::run(&args, session);
+        }
+        if turbonop_dump::dotnet::is_metadata_file(&data) {
+            let args = Arguments::parse(args, crate::dotnet::OPTIONS, false)?;
+            return crate::dotnet::run(&args, session);
+        }
     }
 
     let mut out = io::BufWriter::new(crate::out::stdout());

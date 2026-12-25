@@ -50,6 +50,7 @@ mod serve;
 mod signature;
 mod size;
 mod snapshot;
+mod static_libraries;
 mod stripped;
 mod symbol_server;
 mod symbolize;

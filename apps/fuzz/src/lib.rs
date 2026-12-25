@@ -766,6 +766,9 @@ fn clr(data: &[u8], s: &Scratch) {
         if let Ok(md) = Metadata::parse(data) {
             metadata(&md);
         }
+        let f = s.file("input-clr.pdb", data);
+        hexcavator(&["dump", "dotnet", "--all", &f]);
+        hexcavator(&["info", &f]);
         return;
     }
     if let Ok(Some(cli)) = CliImage::parse_bytes(data) {
@@ -803,6 +806,7 @@ fn clr(data: &[u8], s: &Scratch) {
         ready_to_run(&cli);
         let f = s.file("input-clr.bin", data);
         hexcavator(&["info", &f]);
+        hexcavator(&["dump", "dotnet", "--all", &f]);
     }
 }
 

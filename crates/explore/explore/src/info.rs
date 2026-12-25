@@ -116,6 +116,9 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     if facts.has_dwarf {
         all.push("dump dwarf");
     }
+    if turbonop_clr::pdb::is_metadata_file(data) {
+        all.push("dump dotnet");
+    }
     if facts.format == Format::Other {
         return all;
     }
@@ -133,6 +136,8 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             "why",
             "part",
             "at",
+            "findings",
+            "recommend",
             "export",
             "symbolize",
             "batch",
@@ -164,7 +169,8 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     let linked = facts.kind == Kind::Linked;
     // (A debug file is read as an object is.)
     let object = match facts.kind {
-        Kind::Object => facts.format != Format::Archive,
+        // (A library's, if any of it is read.)
+        Kind::Object => facts.format != Format::Archive || facts.arch.is_some(),
         kind => kind == Kind::Debug,
     };
     if linked {
@@ -180,7 +186,7 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     });
     // (A .NET assembly's metadata is what names its members.)
     if managed && linked {
-        all.push("disasm");
+        all.extend(["dump dotnet", "disasm"]);
         let named = Opened::open_with(path, None, session.slice())
             .is_ok_and(|o| o.debug_info().is_ok_and(|d| d.clr().is_some()));
         if named {
@@ -231,6 +237,10 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
         "recommend",
         "export",
     ]);
+    // (What a library's objects refer to in one another isn't read.)
+    if facts.format == Format::Archive {
+        all.retain(|c| !["refs", "why", "recommend"].contains(c));
+    }
     // (An object's is its own.)
     let debug = if linked {
         facts.has_debug()

@@ -16,6 +16,7 @@ mod data;
 mod deps;
 mod diff;
 mod disasm;
+mod dotnet;
 mod dump;
 mod dwarf;
 mod export;

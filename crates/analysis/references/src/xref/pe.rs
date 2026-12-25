@@ -16,7 +16,7 @@ pub fn pe(
     let file = image.pe();
     let bytes_at = |rva: u32, len: u32| file.and_then(|f| f.bytes_at_rva(Rva(rva), len).ok());
     // (A hybrid's, ARM64EC's say, is its native one.)
-    let arch = coff.machine().arch();
+    let arch = coff.machine().of_dotnet().0.arch();
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
         return Err(Error::Machine(coff.machine().short_name().to_string()));
     }

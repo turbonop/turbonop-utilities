@@ -242,6 +242,18 @@ fn damaged_ones_never_panic() {
     for n in start..start + size {
         read_all(&data[..n]);
     }
+    // One that .NET's compiler compiled, and is composite.
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let composite = root.join("../../../testdata/clr/crossgen/composite/composite.r2r.dll");
+    let composite = std::fs::read(composite).unwrap();
+    turbonop_par::map(&seeds, 64, |&seed| {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut d = composite.clone();
+        let at = 0x200 + rng.below(d.len() - 0x200);
+        d[at] ^= rng.next() as u8;
+        read_all(&d);
+        read_all(&composite[..at]);
+    });
     // A version whose bounds are packed otherwise, and one that is composite.
     let header = cli.native_image().unwrap().unwrap().header().clone();
     assert!(header.section(section::DEBUG_INFO).is_some());

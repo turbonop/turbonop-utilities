@@ -49,8 +49,8 @@
 //!   `opcodes_match_reflection_emit`) checks every opcode's value, name,
 //!   and operand type against testdata/clr/opcodes.txt, which
 //!   tools/clr/ClrDump.cs writes.
-//! - System.Reflection.Metadata's disassembly, through ClrDump: turbonop-clr's
-//!   `tests/oracle.rs` (CI) dumps testdata/clr's fixtures, every method's
+//! - System.Reflection.Metadata's disassembly, through ClrDump: turbonop-dump's
+//!   `tests/it/dotnet.rs` (CI) dumps testdata/clr's fixtures, every method's
 //!   IL as this crate writes it, line for line against ClrDump's committed
 //!   output (private: the IL of 4,420 managed files dumped the same before
 //!   and after this crate was split from turbonop-clr; see #141).

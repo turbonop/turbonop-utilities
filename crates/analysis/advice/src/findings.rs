@@ -19,6 +19,7 @@ use turbonop_hash::Map as HashMap;
 
 use turbonop_image::{AnyImage, ImageView};
 
+use crate::packaging;
 use turbonop_program_model::Size;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::{template_family, without_return_type};
@@ -627,6 +628,8 @@ pub struct Findings {
     pub duplicates: Vec<DuplicateData>,
     pub families: Vec<TemplateFamily>,
     pub virtuals: Vec<WastefulVirtual>,
+    /// Of a file of bytecode: what of its packaging does.
+    pub packaging: Vec<packaging::Group>,
     /// Which of them the image could show.
     pub known: Known,
 }
@@ -661,10 +664,15 @@ pub fn find(
         },
         virtuals,
     );
+    let packaging = match debug.bytecode() {
+        Some(_) => packaging::find(image.data()),
+        None => Vec::new(),
+    };
     Findings {
         duplicates,
         families,
         virtuals,
+        packaging,
         known: Known::of(image, debug),
     }
 }
@@ -718,6 +726,8 @@ pub struct Comparison {
     pub families: Compared,
     /// The bytes wasteful virtual functions' slots take.
     pub virtuals: Compared,
+    /// Of files of bytecode: what of their packaging wastes, a kind each.
+    pub packaging: Vec<(packaging::Kind, Compared)>,
 }
 
 /// The items of one finding that changed, by name: largest change first.
@@ -779,7 +789,21 @@ pub fn compare(new: &Findings, base: &Findings, com: bool) -> Comparison {
             })
             .collect()
     };
+    let packaging = |f: &Findings, kind: packaging::Kind| -> Vec<(String, u64, usize)> {
+        let groups = f.packaging.iter().filter(|g| g.kind == kind);
+        let items = groups.flat_map(|g| &g.items);
+        items
+            .map(|i| (i.name.clone(), i.size, i.places.len()))
+            .collect()
+    };
+    let packaging = packaging::Kind::ALL.iter().map(|&k| {
+        let compared = Compared::of(packaging(base, k), packaging(new, k));
+        (k, compared)
+    });
     Comparison {
+        packaging: packaging
+            .filter(|(_, c)| c.new > 0 || c.base > 0 || !c.changes.is_empty())
+            .collect(),
         duplicates: Compared::of(dups(base), dups(new)),
         families: Compared::of(families(base), families(new)),
         virtuals: Compared::of(virtuals(base), virtuals(new)),
@@ -936,6 +960,7 @@ mod tests {
             com,
         };
         let findings = |virtuals: Vec<WastefulVirtual>| Findings {
+            packaging: Vec::new(),
             duplicates: Vec::new(),
             families: Vec::new(),
             virtuals,

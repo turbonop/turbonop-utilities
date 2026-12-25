@@ -24,7 +24,8 @@ pub enum SymbolKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[non_exhaustive]
 pub enum SymbolSource {
-    /// The full symbol table (ELF `.symtab`, Mach-O's, COFF's).
+    /// The full symbol table (ELF `.symtab`, Mach-O's, COFF's, a WebAssembly
+    /// object's).
     SymbolTable,
     /// What the dynamic linker sees (ELF `.dynsym`, PE exports).
     Exported,
@@ -361,7 +362,9 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
     // one, the stack pointer, holds no data's address.)
     /// An export's kind: a global.
     const EXPORT_GLOBAL: u8 = 3;
-    if !m.is_object() {
+    if m.is_object() {
+        out.extend(crate::wasm::object::symbols(m));
+    } else {
         let globals = m.globals();
         for e in m.exports().into_iter().filter(|e| e.kind == EXPORT_GLOBAL) {
             let Some(g) = globals.iter().find(|g| g.index == e.index && !g.mutable) else {

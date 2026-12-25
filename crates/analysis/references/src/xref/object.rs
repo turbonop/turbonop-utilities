@@ -100,24 +100,24 @@ pub fn object(
         turbonop_image::Format::MachO => Linker::MachO,
         _ => Linker::Elf,
     };
-    let undefined: rustc_hash::FxHashSet<u64> = placement
-        .symbols
-        .iter()
-        .filter(|s| !s.common)
-        .map(|s| s.address)
-        .collect();
     let mut x = finish(b, &infos, Vec::new(), debug, arch, linker, |c| {
         linker != Linker::Msvc || c.characteristics & LNK_COMDAT != 0
     })?;
-    x.undefined = x
-        .ids()
-        .filter(|&n| undefined.contains(&x.graph.nodes()[n as usize].start))
-        .collect();
+    x.undefined = undefined(&x, placement);
     Ok(x)
 }
 
+/// The nodes of what the object `x` is of doesn't define.
+pub(super) fn undefined(x: &Xref, placement: &Placement<'_>) -> Vec<u32> {
+    let symbols = placement.symbols.iter().filter(|s| !s.common);
+    let undefined: rustc_hash::FxHashSet<u64> = symbols.map(|s| s.address).collect();
+    x.ids()
+        .filter(|&n| undefined.contains(&x.graph.nodes()[n as usize].start))
+        .collect()
+}
+
 /// The nodes of what an object doesn't define, and of its common symbols.
-fn outside_nodes(image: &AnyImage<'_>, placement: &Placement<'_>) -> Vec<(Node, Info)> {
+pub(super) fn outside_nodes(image: &AnyImage<'_>, placement: &Placement<'_>) -> Vec<(Node, Info)> {
     let prefix = image.symbol_prefix();
     let mut demangler = turbonop_demangle::Demangler::new();
     let mut nodes: Vec<(Node, Info)> = Vec::new();

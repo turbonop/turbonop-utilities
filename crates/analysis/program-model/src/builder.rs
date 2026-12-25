@@ -66,8 +66,21 @@ pub enum Identity {
     AsListed,
     /// Those of one library and name, ignoring case; and only those that
     /// contribute something are shown (SizeBench's rule, for a PDB; and for a
-    /// map and .NET metadata).
+    /// map).
     ByName,
+    /// The same, but names that differ in case differ (.NET's types, which
+    /// obfuscators name `a` and `A`).
+    ByNameInCase,
+}
+
+impl Identity {
+    /// What is alike of the names that are one.
+    fn key(self, name: &str) -> String {
+        match self {
+            Self::AsListed | Self::ByNameInCase => name.to_string(),
+            Self::ByName => name.to_lowercase(),
+        }
+    }
 }
 
 impl Origins {
@@ -118,10 +131,7 @@ impl<'o> Compilands<'o> {
     }
 
     fn library(&mut self, name: &str) -> u32 {
-        let key = match self.origins.identity {
-            Identity::AsListed => name.to_string(),
-            Identity::ByName => name.to_lowercase(),
-        };
+        let key = self.origins.identity.key(name);
         *self.library_index.entry(key).or_insert_with(|| {
             self.libraries.push(Library {
                 name: name.to_string(),
@@ -142,7 +152,7 @@ impl<'o> Compilands<'o> {
         // object came from: see `crate::libraries`.)
         let library_known = match self.origins.identity {
             Identity::AsListed if c.library.is_empty() => Known::No,
-            Identity::AsListed | Identity::ByName => Known::Linker,
+            _ => Known::Linker,
         };
         let mut add = || {
             self.compilands.push(Compiland {
@@ -154,9 +164,9 @@ impl<'o> Compilands<'o> {
         };
         let new = match self.origins.identity {
             Identity::AsListed => add(),
-            Identity::ByName => *self
+            identity => *self
                 .compiland_index
-                .entry((library, c.name.to_lowercase()))
+                .entry((library, identity.key(&c.name)))
                 .or_insert_with(add),
         };
         self.known[index] = Some(new);

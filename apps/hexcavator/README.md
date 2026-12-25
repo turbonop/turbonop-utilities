@@ -326,6 +326,7 @@ which says only what was loaded, and nothing of a protected program.
 hexcavator diff a.exe b.exe                               # every byte that differs and what holds it, then why: each structure, each function
 hexcavator diff --base-map a.map --map b.map a.exe b.exe  # names from the linkers' maps, when there are no PDBs
 hexcavator diff --only imports,functions a.dll b.dll      # only some parts
+hexcavator diff old\foo.lib new\foo.lib                    # objects and static libraries: what each function refers to compared too, by its relocations
 hexcavator diff a.pdb b.pdb                               # whether they say the same (types compared as graphs, not by index)
 ```
 

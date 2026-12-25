@@ -853,7 +853,18 @@ impl<'data> BitcodeInfo<'data> {
             return Some(n.ty(6));
         }
         let (m, body) = self.body(object)?;
-        let id = body.subprogram_id(m)?;
+        self.local_reference(object, body.subprogram_id(m)?)
+    }
+
+    /// The node of metadata `id` of `object`, a function.
+    pub(super) fn local_metadata(&self, object: &Object, id: u32) -> Option<Node<'_, 'data>> {
+        self.type_node(self.local_reference(object, id)?)
+    }
+
+    /// The reference to metadata `id` of `object`, a function: its own, or its
+    /// module's.
+    fn local_reference(&self, object: &Object, id: u32) -> Option<TypeRef> {
+        let m = self.bitcode.modules.get(object.module as usize)?;
         let module = *self.spaces().modules.get(object.module as usize)?;
         let ValueRef::Function(f) = m.value(object.value)? else {
             return None;

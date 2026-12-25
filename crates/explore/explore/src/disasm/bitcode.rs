@@ -52,7 +52,7 @@ pub(super) fn disassembly(
         address: object.addr,
         size: usize::try_from(object.size).unwrap_or(usize::MAX),
         sources: places,
-        variables: None,
+        variables: sources.then(|| program.variables(None, object.addr, program.image.arch())),
         text: Some(whole),
         listing,
         il: Vec::new(),
@@ -116,7 +116,7 @@ fn listing(
     body: &FunctionBody<'_>,
 ) -> (Vec<String>, Listing) {
     let data = info.bitcode().data;
-    let ranges = info.instruction_ranges(body);
+    let ranges = info.instruction_ranges(object, body);
     // Each block's first instruction.
     let mut blocks: Vec<Block> = Vec::new();
     for (n, i) in body.instructions.iter().enumerate() {

@@ -617,6 +617,61 @@ fn an_application_in_one_file() {
     }
 }
 
+/// By its own path: the program is still its host, with what is in it.
+#[test]
+fn an_assembly_in_the_file_of_a_host() {
+    for name in ["app.exe", "compressed.exe", "app-linux", "app-macos"] {
+        let t = windows();
+        install(&t, "8.0.1");
+        let bundle = t.fixture(&format!("../../clr/bundle/{name}"));
+        t.put("nat.dll", &["net/host/fxr/9.0.0/hostfxr.dll"])
+            .put("Lib-1.dll", &["app/Lib.dll"])
+            .write("app/program", &bundle);
+        let g = t.analyze("app/program!/app.dll", &options(&t));
+        for (dependency, file) in [("Lib ", "Lib.dll"), ("nat", "nat.dll")] {
+            let found = module(&g, 0, dependency);
+            let place = t.place(found).replace('\\', "/");
+            assert_eq!(place, format!("app/program!/{file}"), "{name}");
+            assert_eq!(how(found), Found::Bundle, "{name}");
+        }
+        assert!(
+            !g.notes
+                .iter()
+                .any(|n| n.contains("app.runtimeconfig.json") || n.contains("app.deps.json")),
+            "{:?}",
+            g.notes
+        );
+    }
+}
+
+/// A host for another system says that its application isn't followed, and
+/// what to ask instead.
+#[test]
+fn a_host_for_another_system() {
+    for name in ["app-linux", "app-macos"] {
+        let t = Tree::new("dotnet");
+        t.write("app/app", &t.fixture(&format!("../../clr/bundle/{name}")));
+        let asked = Options {
+            symbols: true,
+            ..options(&t)
+        };
+        let g = t.analyze("app/app", &asked);
+        let own = module(&g, 0, "app.dll");
+        let Status::Unknown { why } = &own.status else {
+            panic!("{:?}", own.status);
+        };
+        assert!(why.replace('\\', "/").contains("app/app!/app.dll"), "{why}");
+        // (It is no library of the system's loader, whose symbols are missed.)
+        assert!(
+            !g.notes.iter().any(|n| n.contains("symbols")),
+            "{:?}",
+            g.notes
+        );
+        // (So whether the program has all it needs isn't known either.)
+        assert!(g.process.unread.contains(&g.modules[0].deps[0].module));
+    }
+}
+
 /// One whose list of files is damaged says so.
 #[test]
 fn a_damaged_application_in_one_file() {

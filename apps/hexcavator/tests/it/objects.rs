@@ -90,6 +90,53 @@ fn undefined_functions() {
     }
 }
 
+/// A WebAssembly object's functions and data are its symbol table's, and its
+/// relocations say what refers to what; two objects of a static library, to
+/// each other's too.
+#[test]
+fn webassembly() {
+    for name in ["wasm32", "wasm32-pic", "wasm64"] {
+        let object = testdata(&format!("alike/objects/{name}.o"));
+        let refs = run(&["refs", &object, "greets"]);
+        assert!(
+            refs.contains("calls outside  (undefined)") && refs.contains("refers to greeting"),
+            "{name}: {refs}"
+        );
+        let refs = run(&["refs", &object, "actions"]);
+        assert!(refs.contains("points to leaf"), "{name}: {refs}");
+        let code = run(&["disasm", &object, "leaves"]);
+        assert!(
+            code.contains("<outside>") && code.contains("<counted>"),
+            "{name}: {code}"
+        );
+    }
+    let library = testdata("wasm/library.a");
+    let refs = run(&["refs", &library, "two"]);
+    assert!(
+        refs.contains("one calls it")
+            && refs.contains("pointer points to it")
+            && refs.contains("refers to shared"),
+        "{refs}"
+    );
+    for (function, holds) in [("one", "<two>"), ("two", "i32.load")] {
+        let code = run(&["disasm", &library, function]);
+        assert!(code.contains(holds), "{code}");
+        // (At where every command says it is.)
+        let json: serde_json::Value =
+            serde_json::from_str(&run(&["refs", &library, function, "--json"])).unwrap();
+        let start = json["rva"].as_str().unwrap().trim_start_matches("0x");
+        let size = json["size"].as_u64().unwrap();
+        let start = u64::from_str_radix(start, 16).unwrap();
+        let first = code.lines().nth(1).unwrap();
+        let first = first.split_whitespace().next().unwrap();
+        let first = u64::from_str_radix(first, 16).unwrap();
+        assert!(
+            (start..start + size).contains(&first),
+            "{function}: {start:#x}: {code}"
+        );
+    }
+}
+
 /// `diff --functions` of an object with itself, and with another's: code
 /// whose relocations alone tell it apart.
 #[test]

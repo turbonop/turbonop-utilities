@@ -15,6 +15,8 @@
 
 use alloc::vec::Vec;
 
+pub(crate) mod object;
+
 use turbonop_core::leb128;
 use turbonop_wasm::{
     Init, Module, NAME_DATA_SEGMENT, SECTION_CODE, SECTION_CUSTOM, SECTION_DATA, SegmentOffset,
@@ -483,6 +485,7 @@ fn bytes_at<'data>(m: &Module<'data>, addr: u64, len: u64) -> Option<&'data [u8]
 pub struct WasmModule<'data> {
     module: Module<'data>,
     sections: std::sync::OnceLock<Vec<Section<'data>>>,
+    placement: std::sync::OnceLock<turbonop_object_placed::Placement<'data>>,
 }
 
 impl<'data> WasmModule<'data> {
@@ -490,7 +493,17 @@ impl<'data> WasmModule<'data> {
         Self {
             module,
             sections: std::sync::OnceLock::new(),
+            placement: std::sync::OnceLock::new(),
         }
+    }
+
+    /// What an object's relocations refer to, where it lays its data out (see
+    /// [`crate::AnyImage::placement`]); `None` of a linked module.
+    pub fn placement(&self) -> Option<&turbonop_object_placed::Placement<'data>> {
+        self.module.is_object().then(|| {
+            self.placement
+                .get_or_init(|| object::place([(0, &self.module)]))
+        })
     }
 
     /// The module's reader.
@@ -652,7 +665,9 @@ impl<'data> ImageView<'data> for WasmModule<'data> {
     }
 
     fn pointer_slots(&self) -> Vec<PointerSlot> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(4);
+        self.placement()
+            .map_or_else(Vec::new, |p| crate::placed::pointer_slots(p, width))
     }
 
     fn initializers(&self) -> Vec<InitializerList> {

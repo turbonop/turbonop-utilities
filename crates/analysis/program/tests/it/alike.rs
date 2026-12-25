@@ -126,7 +126,7 @@ fn references_of_objects() {
         assert_eq!(x.unknown, Some(turbonop_references::xref::Unknown::Object));
         assert!(x.unreached().is_empty());
     }
-    assert_eq!(count, 30);
+    assert_eq!(count, 33);
 }
 
 #[test]

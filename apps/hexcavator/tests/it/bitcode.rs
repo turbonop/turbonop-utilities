@@ -26,8 +26,10 @@ const SEVERAL: &str = testdata!("multi.bc");
 const LAYOUTS: &str = testdata!("layouts.bc");
 const ENUMS: &str = testdata!("enums.bc");
 
-const ALL: [&str; 9] = [
-    KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
+const LINKED: &str = testdata!("linked.bc");
+
+const ALL: [&str; 10] = [
+    LINKED, KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
 ];
 
 fn run(args: &[&str]) -> (bool, String, String) {
@@ -52,9 +54,82 @@ fn notes(v: &Value) -> String {
     all.join("\n")
 }
 
+/// A static library of bitcode alone, written for a test, which removes it.
+struct Library(std::path::PathBuf);
+
+impl Library {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut out = b"!<arch>\n".to_vec();
+        for (name, path) in [
+            ("shapes.o", LINUX),
+            ("kinds.o", KINDS),
+            ("types.o", LAYOUTS),
+        ] {
+            let data = std::fs::read(path).unwrap();
+            let title = format!("{name}/");
+            let header = format!("{title:<16}{:<32}{:<10}`\n", "0", data.len());
+            out.extend(header.into_bytes());
+            out.extend(&data);
+        }
+        let name = format!("hexc-bitcode-{}-{number}.a", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, out).unwrap();
+        Self(path)
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for Library {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A static library whose objects are all bitcode answers as a file of
+/// several modules does.
+#[test]
+fn a_library_of_bitcode_answers_as_a_file_does() {
+    let library = Library::new();
+    let image = library.path();
+    let all = json("symbols", &["--limit", "0", image]).to_string();
+    for name in ["kinds_main", "Circle::area() const"] {
+        assert!(all.contains(name), "{name}");
+    }
+    let (ok, ours, err) = run(&["disasm", image, "dispatch"]);
+    assert!(ok, "{err}");
+    assert_eq!(ours, run(&["disasm", KINDS, "dispatch"]).1);
+    let refs = json("refs", &[image, "kinds_main"]).to_string();
+    assert!(refs.contains("\"dispatch\""), "{refs}");
+    let (ok, ours, err) = run(&["dump", "/symbols", image]);
+    assert!(ok, "{err}");
+    let each = [LINUX, KINDS, LAYOUTS].map(|file| run(&["dump", "/symbols", file]).1);
+    assert_eq!(ours, each.concat());
+    let about = json("about", &[image, "Circle::area"]);
+    let at = json("at", &[image, about["address"].as_str().unwrap()]);
+    assert!(at.to_string().contains("shapes.o"), "{at}");
+    let all = json("types", &[image]);
+    let all = all["types"].as_array().unwrap();
+    let types = json("types", &[LAYOUTS]);
+    for of_file in types["types"].as_array().unwrap() {
+        // (A nameless namespace's has its number in its linkage name.)
+        let is_same = |t: &Value| ["name", "size", "waste"].iter().all(|k| t[k] == of_file[k]);
+        assert!(all.iter().any(is_same), "{of_file}");
+    }
+    assert_eq!(
+        json("init", &[image])["phases"][0]["entries"][0]["name"],
+        "_GLOBAL__sub_I_shapes.cpp"
+    );
+}
+
 #[test]
 fn every_command_answers_of_every_file_of_bitcode() {
-    for image in ALL {
+    let library = Library::new();
+    for image in ALL.into_iter().chain([library.path()]) {
         for command in [
             "info",
             "size",
@@ -102,6 +177,44 @@ fn what_does_not_apply_says_why() {
         let (ok, _, err) = run(&[command, KINDS]);
         assert!(!ok && !err.is_empty(), "{command}");
     }
+}
+
+/// What runs before `main` is what `@llvm.global_ctors` lists, with what it
+/// calls.
+#[test]
+fn initializers_are_the_list_s() {
+    let phases = |image: &str| json("init", &["--calls", image])["phases"].clone();
+    let linux = phases(LINUX);
+    assert_eq!(linux.as_array().unwrap().len(), 1, "{linux}");
+    assert_eq!(linux[0]["name"], "@llvm.global_ctors, priority 65535");
+    let entries = linux[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "_GLOBAL__sub_I_shapes.cpp");
+    // (Its list is there, and empty.)
+    assert_eq!(phases(WINDOWS), Value::Array(Vec::new()));
+    // By priority, not as listed.
+    let several = phases(testdata!("constructors.bc"));
+    let all: Vec<(&str, Vec<&str>)> = several
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let entries = p["entries"].as_array().unwrap().iter();
+            let names = entries.map(|e| e["name"].as_str().unwrap());
+            (p["name"].as_str().unwrap(), names.collect())
+        })
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("@llvm.global_ctors, priority 0", vec!["very_first"]),
+            (
+                "@llvm.global_ctors, priority 101",
+                vec!["first", "also_first"]
+            ),
+            ("@llvm.global_ctors, priority 65535", vec!["last"]),
+        ]
+    );
 }
 
 /// The types debug metadata describes, C++'s and Rust's, are those the DWARF
@@ -219,17 +332,17 @@ fn a_file_cut_short_is_said_to_be() {
 /// are said to be the IR's.
 #[test]
 fn every_byte_is_an_object_s_or_a_table_s() {
-    for image in ALL {
+    let library = Library::new();
+    for image in ALL.into_iter().chain([library.path()]) {
         let size = std::fs::metadata(image).unwrap().len();
         // (All of it is something's, by name.)
         for source in ["symbols", "compileunits", "libraries", "sections"] {
             let (ok, out, err) = run(&["size", image, "-d", source, "-n", "0", "--csv"]);
             assert!(ok, "{image} {source}: {err}");
-            let sizes = out.lines().skip(1).filter_map(|l| {
-                let mut from_end = l.rsplit(',');
-                from_end.next()?;
-                from_end.next()?.parse::<u64>().ok()
-            });
+            let sizes = out
+                .lines()
+                .skip(1)
+                .filter_map(|l| l.rsplit(',').next()?.parse::<u64>().ok());
             let total: u64 = sizes.sum();
             assert_eq!(total, size, "{image} {source}:\n{out}");
             if source != "sections" {
@@ -307,6 +420,24 @@ fn a_listing_has_blocks_and_lines() {
         text[at..text[at..].find("\n}").unwrap() + at].to_string()
     };
     assert_eq!(define(&ours), define(&theirs));
+}
+
+/// A listing with its sources says what the function's variables are.
+#[test]
+fn a_listing_has_its_variables() {
+    let listing = json("disasm", &["--blocks", LINUX, "Circle::Circle(double)"]);
+    let all = listing["variables"].as_array().unwrap();
+    let one = |name: &str| all.iter().find(|v| v["name"] == name).unwrap();
+    let this = one("this");
+    assert_eq!(
+        (&this["type"], &this["param"]),
+        (&"Circle *".into(), &true.into())
+    );
+    let place = &this["ranges"][0];
+    assert_eq!(place["base"].as_str().unwrap().chars().next(), Some('%'));
+    let listing = json("disasm", &["--blocks", KINDS, "sum_va"]);
+    let text = listing["variables"].to_string();
+    assert!(text.contains("\"register\":\"%0\""), "{text}");
 }
 
 /// Two builds have the same functions where they do the same, whatever

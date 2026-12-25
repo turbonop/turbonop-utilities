@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use turbonop_image::{AnyImage, BytecodeKind};
 use turbonop_metadata::{Bytecode, DebugKind, Facts, Format, Kind};
+use turbonop_native_aot::NativeAot;
 use turbonop_pe_image::directory;
 use turbonop_program::Opened;
 
@@ -196,6 +197,9 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             .pe()
             .is_some_and(|pe| pe.data_directory(directory::COM_DESCRIPTOR).is_some())
     });
+    if linked && AnyImage::parse(data).is_ok_and(|i| NativeAot::find(&i).is_some()) {
+        all.push("dump dotnet");
+    }
     // (A .NET assembly's metadata is what names its members.)
     if managed && linked {
         all.extend(["dump dotnet", "disasm"]);

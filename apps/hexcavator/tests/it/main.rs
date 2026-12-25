@@ -39,6 +39,7 @@ mod ltcg;
 mod managed;
 mod mcp;
 mod mingw;
+mod native_aot;
 mod objects;
 mod part;
 mod pdb;

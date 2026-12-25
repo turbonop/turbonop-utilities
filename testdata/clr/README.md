@@ -56,6 +56,12 @@ they record are `R:\...`):
   where, which `crates/formats/clr/tests/it/crossgen.rs` compares.
   `tools/clr/crossgen.cmd` builds them, given the compiler: it is a NuGet
   package of Microsoft's, and not in this repository.
+- `aot/`: `Ahead.cs`, a program compiled ahead of time without its IL (Native
+  AOT) for x64 Windows by .NET's own compiler (ILC 9.0.23) and link.exe, and
+  its PDB. `tools/clr/ahead.cmd` builds them, given the compiler: it is a
+  NuGet package of Microsoft's, and not in this repository.
+  `crates/formats/native-aot/tests/it` compares what the image's own tables
+  say with what the PDB does.
 - `crossgen/handlers`: `Handlers.cs`, exception handlers of each kind, compiled
   by the same.
 - `Trim.dll` (`Trim.cs`): a program of which some is used and some isn't, by

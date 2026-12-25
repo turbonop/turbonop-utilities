@@ -17,7 +17,7 @@ pub mod debug;
 pub mod exceptions;
 mod image;
 pub mod names;
-mod native;
+pub mod native;
 pub mod signature;
 
 pub use image::{

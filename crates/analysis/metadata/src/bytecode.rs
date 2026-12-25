@@ -10,6 +10,7 @@ use turbonop_zip::{Archive, method};
 
 use crate::application::Application;
 use crate::managed::{Managed, PortablePdb};
+use crate::native_aot::NativeAot;
 use crate::package::{Package, signing_block_line};
 use crate::summary::count;
 
@@ -40,6 +41,9 @@ pub struct Bytecode {
     /// Of a .NET assembly, or a module of one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed: Option<Managed>,
+    /// Of a program that .NET compiled ahead of time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_aot: Option<NativeAot>,
     /// Of a portable PDB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portable_pdb: Option<PortablePdb>,
@@ -279,6 +283,7 @@ impl Bytecode {
     pub(crate) fn lines(&self, data: &[u8]) -> Vec<String> {
         let mut out: Vec<String> = self.unreadable.iter().cloned().collect();
         out.extend(self.managed.iter().flat_map(Managed::lines));
+        out.extend(self.native_aot.iter().flat_map(NativeAot::lines));
         out.extend(self.portable_pdb.iter().flat_map(PortablePdb::lines));
         out.extend(self.application.iter().flat_map(Application::lines));
         out.extend(self.class_file.iter().flat_map(Class::lines));

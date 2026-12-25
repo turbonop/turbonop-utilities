@@ -1,0 +1,25 @@
+[package]
+name = "turbonop-native-aot"
+description = "What an image compiled ahead of time by .NET (Native AOT) keeps for its runtime: the header and its sections, the metadata, the method tables, and which code is which method's"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-image.workspace = true
+turbonop-clr.workspace = true
+turbonop-hash.workspace = true
+turbonop-par.workspace = true
+memchr.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
+turbonop-pdb.workspace = true
+turbonop-codeview.workspace = true

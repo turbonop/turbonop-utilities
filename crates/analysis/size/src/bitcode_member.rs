@@ -84,10 +84,6 @@ impl<'d> Image<'d> for BitcodeMember<'d> {
         self.image.data()
     }
 
-    fn arch(&self) -> Arch {
-        Arch::LlvmIr
-    }
-
     fn is_wide(&self) -> bool {
         false
     }

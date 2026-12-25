@@ -66,10 +66,10 @@ fn algorithm(number: u32) -> Option<Algorithm> {
         0x0104 => (Digest::Chunks(Sha512), Some(Scheme::RsaPkcs1(Sha512))),
         0x0201 => (Digest::Chunks(Sha256), Some(Scheme::Ecdsa(Sha256))),
         0x0202 => (Digest::Chunks(Sha512), Some(Scheme::Ecdsa(Sha512))),
-        0x0301 => (Digest::Chunks(Sha256), None),
+        0x0301 => (Digest::Chunks(Sha256), Some(Scheme::Dsa(Sha256))),
         0x0421 => (Digest::Tree, Some(Scheme::RsaPkcs1(Sha256))),
         0x0423 => (Digest::Tree, Some(Scheme::Ecdsa(Sha256))),
-        0x0425 => (Digest::Tree, None),
+        0x0425 => (Digest::Tree, Some(Scheme::Dsa(Sha256))),
         _ => return None,
     };
     Some(Algorithm { digest, scheme })

@@ -671,8 +671,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's;
-    source stamps; DSA and P-521
-    keys (a JAR's too).
+    source stamps.
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.
@@ -786,6 +785,19 @@ bitcode file. What's left:
   module block).
 - **Apple's bitcode bundles.** A linked Mach-O image's
   `__LLVM,__bundle` is a xar archive of its objects' bitcode: not read.
+
+## Dependencies' unsafe code
+
+- **An audit of all of it.** Our own crates deny `unsafe` but for a few
+  audited places; what we depend on has more, some of it reached by files
+  nobody vouches for. For each dependency: what `unsafe` is compiled on our
+  targets (not only what is in its source), what it is for, and whether
+  hostile input reaches it. Then keep it with a written reason, turn it off
+  (a feature, a backend), replace it, or drop it. By a rough count in the
+  source, of the cryptography `hybrid-array`, `block-buffer`, `zeroize`, and
+  `crypto-bigint` have the most; `zeroize` wipes secrets, of which checking
+  signatures has none. A check in CI should then keep the list from growing
+  unseen.
 
 ## Speed
 

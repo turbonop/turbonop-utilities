@@ -409,12 +409,12 @@ fn examine(
         Some(Err(missing)) => return Ok(Err(missing)),
     };
     let place_extents = place.as_ref().map(|(p, _)| p.extents());
+    // (As the model has them: see `turbonop_program_model::builder::Identity`.)
+    let any_case = program.image.pe().is_some() && program.debug.clr().is_none();
     part.modules = (0u32..)
         .zip(&compilands)
         .filter(|(_, c)| {
-            let is = |n: &str| {
-                n == name || (program.image.pe().is_some() && n.eq_ignore_ascii_case(&name))
-            };
+            let is = |n: &str| n == name || (any_case && n.eq_ignore_ascii_case(&name));
             match part.kind {
                 Kind::Object => is(&c.name),
                 Kind::Library => is(&c.library),

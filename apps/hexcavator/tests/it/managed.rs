@@ -35,6 +35,8 @@ const MACOS: &str = concat!(
 const MIXED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Mixed.exe");
 /// One of which some is used and some isn't (tools/clr/Trim.cs).
 const UNUSED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Trim.dll");
+/// One with names that differ only in case (tools/clr/Case.cs).
+const CASE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Case.dll");
 /// Programs and libraries that use each other.
 const NET: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/deps/dotnet");
 /// One of no code, whose Windows PDB so has no lines.
@@ -536,6 +538,33 @@ fn info_has_what_an_assembly_says_as_fields() {
     assert_eq!(file["description"], "portable PDB");
     assert_eq!(file["portablePdb"]["documentCount"], 1);
     assert_eq!(file["commands"], serde_json::json!(["info", "dump dotnet"]));
+}
+
+/// .NET tells them apart: each is a type, a namespace, or a method of its own.
+#[test]
+fn names_that_differ_only_in_case_are_several() {
+    let (ok, out, err) = run(&["size", "-d", "compileunits", "-n", "0", "--csv", CASE]);
+    assert!(ok, "{err}");
+    let size = |name: &str| {
+        let row = out
+            .lines()
+            .find_map(|l| l.strip_prefix(name)?.strip_prefix(','));
+        let size = row.and_then(|r| r.rsplit(',').next()?.parse::<u64>().ok());
+        size.unwrap_or_else(|| panic!("{name}: {out}"))
+    };
+    // (The methods' bodies and rows, and the type's row and its fields'.)
+    let sizes = ["Names.Shape", "Names.SHAPE", "NAMES.Shape"].map(size);
+    assert_eq!(sizes, [71, 118, 47], "{out}");
+    for name in ["Names.Shape", "Names.SHAPE", "NAMES.Shape"] {
+        let (ok, out, err) = run(&["part", CASE, name]);
+        assert!(ok && out.starts_with(&format!("{name}\n")), "{err}{out}");
+        let area = format!("{name}::Area");
+        let (ok, out, err) = run(&["disasm", CASE, &area]);
+        assert!(
+            ok && out.starts_with(&format!("{area}(int32):")),
+            "{err}{out}"
+        );
+    }
 }
 
 #[test]

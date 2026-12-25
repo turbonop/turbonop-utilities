@@ -30,20 +30,66 @@
 //!   (but x86-64's, in non-PIE code: see [`Options::absolute`]).
 
 use turbonop_isa::{
-    Assignment, Assignments, Base, BinaryOperator, Delay, Destination, FlowKind, MemoryAccess,
-    Register, RegisterSet, Term, Value,
+    Assignments, Base, ControlFlow, Delay, FlowKind, MemoryAccess, Register, RegisterSet,
 };
 
 use crate::scan::{CodeRef, Part, Via};
 
 mod state;
+mod values;
 
 pub(crate) use state::Options;
-use state::{Keeps, Kind, Known, Parts, Pending, Set, State, Use, read, storage};
+use state::{Control, Kind, Known, Parts, Set, State, read, storage};
+
+/// A function's code, and how it is read.
+struct Reader<'a, I: Assignments> {
+    isa: &'a I,
+    context: I::Context,
+    code: &'a [u8],
+    address: u64,
+    options: &'a Options<'a, I::Register>,
+    /// How many storages there are.
+    count: usize,
+    /// The image's address, if code reaches things from it.
+    base_value: Option<u64>,
+    /// The storages a call clobbers.
+    clobbered: Vec<usize>,
+    /// Whether a function may have a base to keep, in the others.
+    has_base: bool,
+}
+
+/// An instruction, as far as it was read.
+struct Step<I: Assignments> {
+    pc: u64,
+    next: u64,
+    flow: ControlFlow,
+    /// How it refers to where it goes.
+    via: Via,
+    /// Its references, at most a few: no allocation per instruction.
+    found: [Option<(u64, Via)>; 8],
+    /// A GOT entry's pointer it loads, till an assignment has it.
+    loaded: Option<u64>,
+    /// The registers its accesses are relative to; those its assignments
+    /// read, and how.
+    bases: I::RegisterSet,
+    extended: I::RegisterSet,
+    consumed: I::RegisterSet,
+    /// What its assignments set.
+    assigned: [Option<Set<I::Register>>; 4],
+}
+
+impl<I: Assignments> Step<I> {
+    /// It refers to `to`.
+    #[inline]
+    fn found(&mut self, to: u64, via: Via) {
+        if let Some(free) = self.found.iter_mut().find(|f| f.is_none()) {
+            *free = Some((to, via));
+        }
+    }
+}
 
 /// The references of `code`, at `address`, as `isa` decodes it; and how far
 /// it was read: to its end, or the first that doesn't decode.
-#[allow(clippy::too_many_lines)]
 pub(crate) fn sweep<I: Assignments>(
     isa: &I,
     code: &[u8],
@@ -54,922 +100,24 @@ pub(crate) fn sweep<I: Assignments>(
 ) -> u64 {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
-    let mut state = State {
-        known: vec![None; count],
-        pending: vec![None; count],
-        held_base: vec![false; count],
-        parts: vec![Parts::default(); count],
-        found_parts: Vec::new(),
+    let storages = 0..I::Register::STORAGE_COUNT;
+    let clobbers = |&s: &u16| {
+        let r = I::Register::from_storage(s);
+        r.is_some_and(|r| (options.clobbered)(r))
     };
-    let wrap = |v: u64| v & options.mask;
-    let base_value = options.image_base.map(wrap);
-    let holds_base = |k: Option<Known>| {
-        base_value.is_some()
-            && k.is_some_and(|k| {
-                matches!(k.kind, Kind::Address | Kind::Object) && Some(k.value) == base_value
-            })
+    let reader = Reader {
+        isa,
+        context: isa.context(code, address),
+        code,
+        address,
+        options,
+        count,
+        base_value: options.image_base.map(|v| v & options.mask),
+        clobbered: storages.filter(clobbers).map(usize::from).collect(),
+        has_base: !options.bases.is_empty() || options.pc_base.is_some() || options.base_of_link,
     };
-    let set = |state: &mut State, r: I::Register, k: Option<Known>| {
-        if let Some(s) = storage(r, count) {
-            let k = k.map(|k| Known {
-                value: wrap(k.value),
-                ..k
-            });
-            state.known[s] = k;
-            state.held_base[s] |= holds_base(k);
-        }
-    };
-    for &(r, v) in options.initial.iter().chain(options.pinned) {
-        set(
-            &mut state,
-            r,
-            Some(Known {
-                value: v,
-                kind: Kind::Base,
-            }),
-        );
-    }
-    // (The function's address, where it starts: position-relative.)
-    for &(r, _) in options.initial {
-        if let Some(s) = storage(r, count) {
-            state.parts[s].relative = true;
-        }
-    }
-    // (The storages a call clobbers, once.)
-    let clobbered: Vec<usize> = (0..count)
-        .filter(|&s| {
-            u16::try_from(s)
-                .ok()
-                .and_then(I::Register::from_storage)
-                .is_some_and(|r| (options.clobbered)(r))
-        })
-        .collect();
-    // (And whether a function may have a base to keep, in the others.)
-    let has_base = !options.bases.is_empty() || options.pc_base.is_some() || options.base_of_link;
-    let mut keeps = Keeps::default();
-    let cx = isa.context(code, address);
-    // (A call's clobbers, after its delay slot; and what's past an
-    // instruction control doesn't fall through, after its.)
-    let mut clobber_next = false;
-    let mut forget_next = false;
-    let mut restore_next = false;
-    // (The register the next instruction puts the PC in, and it; and the one
-    // that holds the base made of it, to a function's end.)
-    let mut popped = None::<(I::Register, u64)>;
-    let mut position = None::<(I::Register, Known)>;
-    // (Where a call just past itself lands: over a literal.)
-    let mut resume = None::<u64>;
-    let mut at = 0usize;
-    while at < code.len() {
-        let pc = address.wrapping_add(at as u64);
-        if let Some(end) = isa.data_end(&cx, pc) {
-            at = usize::try_from(end.wrapping_sub(address))
-                .unwrap_or(usize::MAX)
-                .max(at + 1);
-            continue;
-        }
-        let Ok(i) = isa.decode(&cx, &code[at..], pc) else {
-            match resume.filter(|&t| t > pc) {
-                Some(t) => {
-                    at = usize::try_from(t - address).unwrap_or(usize::MAX);
-                    resume = None;
-                    continue;
-                }
-                None => break,
-            }
-        };
-        let from = at;
-        at += I::len(&i).max(1);
-        let next = address.wrapping_add(at as u64);
-        let flow = isa.flow(&cx, &i, pc);
-        let via_flow = if flow.kind == FlowKind::Call {
-            Via::Call
-        } else {
-            Via::Jump
-        };
-        // (Its references, at most a few: no allocation per instruction.)
-        let mut found = [None::<(u64, Via)>; 8];
-        let mut nfound = 0;
-        let mut found_push = |to: u64, via: Via| {
-            if nfound < found.len() {
-                found[nfound] = Some((to, via));
-                nfound += 1;
-            }
-        };
-        if let Some(to) = flow.direct_target() {
-            found_push(to, via_flow);
-        }
-        if let (Some(immediate), Some(bias)) = (options.immediate, options.absolute)
-            && let Some(value) = code.get(from..at).and_then(immediate)
-            && value >= 0x1_0000
-        {
-            found_push(value.wrapping_sub(bias), Via::AddressOf);
-        }
-
-        // Where an access (or a `lea`) is: its base known (an address, or
-        // the image's address in its base or index), or the PC's, or
-        // absolute.
-        let address_of = |state: &State, m: &MemoryAccess<I::Register>| -> Option<u64> {
-            let displacement = m.displacement;
-            let absolute = || {
-                options
-                    .absolute
-                    .filter(|_| displacement >= 0x1_0000)
-                    .map(|bias| displacement.cast_unsigned().wrapping_sub(bias))
-            };
-            let index_is_base = || {
-                m.index
-                    .is_some_and(|x| x.shift == 0 && holds_base(read(state, x.register)))
-            };
-            // (The image's address plus a table's offset: none alone.)
-            let from_base =
-                |b: u64| (displacement > 0).then(|| b.wrapping_add_signed(displacement));
-            // (A register that held the image's address, with an offset
-            // past its first page.)
-            let held = |r: I::Register| {
-                displacement >= 0x1000 && storage(r, count).is_some_and(|s| state.held_base[s])
-            };
-            let index = m.index.map(|x| x.register);
-            match m.base {
-                // (32-bit ARM's `[pc, r0]`: r0's distance on, if it's known.)
-                Base::Pc => match m.index {
-                    Some(x) => {
-                        let by = read(state, x.register)?.value.wrapping_shl(x.shift.into());
-                        Some(displacement.cast_unsigned().wrapping_add(by))
-                    }
-                    None => Some(displacement.cast_unsigned()),
-                },
-                Base::Register(r) => {
-                    let k = read(state, r).map(|k| match options.words {
-                        Some(bias) if k.kind == Kind::Word => Known {
-                            value: wrap(k.value.wrapping_sub(bias)),
-                            ..k
-                        },
-                        _ => k,
-                    });
-                    // (Constants are no upper parts of addresses there.)
-                    let k = k.filter(|k| options.words.is_none() || k.kind != Kind::Constant);
-                    if holds_base(k) || held(r) {
-                        from_base(base_value?)
-                    } else if let Some(b) = base_value.filter(|_| {
-                        index_is_base()
-                            || index
-                                .is_some_and(|x| m.index.is_some_and(|i| i.shift == 0) && held(x))
-                    }) {
-                        from_base(b)
-                    } else if let Some(k) = k.filter(|k| k.completes()) {
-                        // (An array's element, by an index: the array; but
-                        // an offset past a page, an image's table's.)
-                        match index {
-                            Some(_) if options.pc_base.is_some() && k.kind == Kind::Base => {
-                                Some(k.value.wrapping_add_signed(displacement))
-                            }
-                            Some(_) if displacement >= 0x1000 => absolute(),
-                            Some(_) => Some(k.value),
-                            None => Some(k.value.wrapping_add_signed(displacement)),
-                        }
-                    } else {
-                        absolute()
-                    }
-                }
-                Base::None => {
-                    // ([index*scale + table], the image's address added
-                    // after: while a register holds, or held, it.)
-                    let some_hold = index.is_some() && state.held_base.iter().any(|&h| h);
-                    match base_value.filter(|_| index_is_base() || some_hold) {
-                        Some(b) => from_base(b),
-                        None => absolute(),
-                    }
-                }
-                _ => None,
-            }
-        };
-        let (reads, writes) = isa.register_sets(&cx, &i, pc);
-        // Its memory: the access is the reference (and its base, a use).
-        let mut bases = I::RegisterSet::default();
-        // (A GOT entry's pointer it loads, till an assignment has it.)
-        let mut loaded = None::<u64>;
-        for m in isa.memory_accesses(&cx, &i, pc) {
-            // (A segment's, `fs:[rip]`, is a thread's or the system's: no
-            // address of the image.)
-            if m.access == turbonop_isa::Access::NONE || m.segment.is_some() {
-                continue;
-            }
-            let to = address_of(&state, &m);
-            // (`[pc, r0]`: r0 is a distance, no address; but it depends on
-            // where the code is.)
-            if let (Base::Pc, Some(x)) = (m.base, m.index)
-                && let Some(s) = storage(x.register, count)
-            {
-                state.pending[s] = None;
-                if let Some(to) = to {
-                    let parts = Parts {
-                        relative: true,
-                        ..state.parts[s]
-                    };
-                    state.found_parts.extend(parts.of(wrap(to)));
-                }
-            }
-            let Some(to) = to else {
-                continue;
-            };
-            if let Base::Register(r) = m.base {
-                bases.insert(r);
-                // (Loaded through a GOT entry: below.)
-                let got = m.access.reads() && (options.got)(wrap(to)).is_some();
-                // (The address its base holds unreported, itself (a jump
-                // table's entries, by an index): that address's
-                // reference is the one; and an object's one instruction
-                // named, its fields and slots: the object's.)
-                let same = storage(r, count)
-                    .and_then(|s| state.pending[s])
-                    .is_some_and(|p| !p.weak && p.to == wrap(to));
-                let image_relative = base_value.is_some()
-                    && ((m.displacement >= 0x1000
-                        && storage(r, count).is_some_and(|s| state.held_base[s]))
-                        || m.index
-                            .is_some_and(|x| holds_base(read(&state, x.register))));
-                let object = !image_relative
-                    && read(&state, r)
-                        .is_some_and(|k| k.kind == Kind::Object && !holds_base(Some(k)));
-                if !got && (same || object) {
-                    continue;
-                }
-            }
-            // (How far it is from an ABI's base depends on where both are.)
-            if let Base::Register(r) = m.base
-                && read(&state, r).is_some_and(|k| k.kind == Kind::Base)
-            {
-                let own = Parts::default().and(pc, true);
-                state.found_parts.extend(own.of(wrap(to)));
-            }
-            // (A GOT entry's load isn't of the entry: the pointer it loads
-            // is followed, and refers where it's used.)
-            if m.access.reads()
-                && let Some(pointer) = (options.got)(wrap(to))
-            {
-                loaded = Some(pointer);
-                // (Nor is the entry's address, computed to load it, one:
-                // the instructions that did hold it, though.)
-                if let Base::Register(r) = m.base
-                    && let Some(s) = storage(r, count)
-                {
-                    let p = state.pending[s].filter(|p| !p.weak && p.to == wrap(to));
-                    if let Some(p) = p {
-                        state.pending[s] = None;
-                        state.found_parts.extend(p.parts.of(p.to));
-                    } else if state.known[s].is_some_and(|k| k.kind == Kind::Base) {
-                        state.found_parts.extend(state.parts[s].of(wrap(to)));
-                    }
-                }
-            } else {
-                found_push(to, Via::Address);
-                if let Base::Register(r) = m.base
-                    && let Some(s) = storage(r, count)
-                {
-                    let p = state.parts[s];
-                    state.found_parts.extend(p.of(wrap(to)));
-                }
-            }
-        }
-
-        // (An ABI's base, what a constant is added to: how far a place is
-        // from it depends on where both are.)
-        let of_base = |state: &State, value: Value<I::Register>| {
-            let registers = match value {
-                Value::Binary(_, Term::Register(r), Term::Constant(_))
-                | Value::Binary(_, Term::Constant(_), Term::Register(r)) => Some(r),
-                Value::AddressOf(m) => match m.base {
-                    Base::Register(r) => Some(r),
-                    _ => None,
-                },
-                _ => None,
-            };
-            registers
-                .and_then(|r| read(state, r))
-                .is_some_and(|k| k.kind == Kind::Base)
-        };
-        // What it computes.
-        let term = |state: &State, t: Term<I::Register>| -> Option<Known> {
-            Some(match t {
-                Term::Register(r) => read(state, r)?,
-                Term::Constant(c) => Known {
-                    value: c.cast_unsigned(),
-                    kind: Kind::Constant,
-                },
-                Term::Address(a) => Known {
-                    value: a,
-                    kind: Kind::Object,
-                },
-                Term::UpperPart(a) => Known {
-                    value: a,
-                    kind: Kind::UpperPart,
-                },
-            })
-        };
-        // (The registers its assignments read, and how; what they set.)
-        let mut extended = I::RegisterSet::default();
-        let mut consumed = I::RegisterSet::default();
-        let mut assigned: [Option<Set<I::Register>>; 4] = [None; 4];
-        let mut n = 0;
-        for Assignment {
-            destination,
-            value,
-            sign_extended_from,
-        } in isa.possible_assignments(&cx, &i, pc)
-        {
-            let mut used = I::RegisterSet::default();
-            let mut how = Use::Extends;
-            // (What it's built from: its first register's or base's parts;
-            // a copy keeps them, anything else completes them here.)
-            let from_register = |r: I::Register| storage(r, count).map(|s| state.parts[s]);
-            let built_from = match value {
-                Value::Term(Term::Register(r)) => from_register(r),
-                Value::Binary(_, Term::Register(r), _) | Value::Binary(_, _, Term::Register(r)) => {
-                    from_register(r)
-                }
-                Value::AddressOf(m) | Value::Load(m) => match (m.base, m.index) {
-                    (Base::Register(r), _) => from_register(r),
-                    (Base::Pc, Some(x)) => from_register(x.register),
-                    _ => None,
-                },
-                Value::Insert {
-                    into: Term::Register(r),
-                    ..
-                } => from_register(r),
-                _ => None,
-            };
-            // (From the PC, or a register that is, or an ABI's base:
-            // position-relative.)
-            let relative = match value {
-                Value::Term(Term::Address(_) | Term::UpperPart(_))
-                | Value::Binary(_, Term::Address(_), _)
-                | Value::Binary(_, _, Term::Address(_)) => true,
-                Value::AddressOf(m) | Value::Load(m) if m.base == Base::Pc => true,
-                // (MIPS's `_gp_disp`, added to `$t9`.)
-                Value::Binary(_, Term::Register(a), Term::Register(b)) => [a, b]
-                    .into_iter()
-                    .any(|r| from_register(r).is_some_and(|p| p.relative)),
-                _ => built_from.is_some_and(|p| p.relative),
-            } || of_base(&state, value);
-            let parts = match (value, built_from) {
-                (Value::Term(Term::Register(_)), Some(p)) => p,
-                (_, p) => p.unwrap_or_default().and(pc, relative),
-            };
-            // (Its value, and whether it's an address to report, weak if
-            // a GOT entry's.)
-            let mut report = None::<bool>;
-            // (What a word it may be the address of is less, if it is one.)
-            let mut word = None::<u64>;
-            let v = match value {
-                Value::Term(t) => {
-                    let k = term(&state, t);
-                    if let (Term::Register(r), Some(_)) = (t, k) {
-                        used.insert(r);
-                    }
-                    match (t, k, options.absolute) {
-                        // (A constant moved into a register: x86-64's
-                        // absolute address, in non-PIE code.)
-                        (Term::Constant(_), Some(c), Some(bias)) if c.value >= 0x1_0000 => {
-                            report = Some(false);
-                            Some(Known {
-                                value: c.value.wrapping_sub(bias),
-                                kind: Kind::Address,
-                            })
-                        }
-                        // (Not a return address: a call's link is no
-                        // reference.)
-                        (Term::Address(a), _, _) => {
-                            let link = flow.kind == FlowKind::Call
-                                && (a == next || matches!(destination, Destination::Register(_)));
-                            report = (!link).then_some(false);
-                            k
-                        }
-                        // (An upper part copied: completed with 0, as
-                        // `addi rd, rs, %pcrel_lo(x)` is a page-aligned
-                        // `x`'s, `mv`: an address.)
-                        (Term::Register(_), Some(u), _) if u.kind == Kind::UpperPart => {
-                            report = Some(false);
-                            Some(Known {
-                                kind: Kind::Address,
-                                ..u
-                            })
-                        }
-                        _ => k,
-                    }
-                }
-                // (32-bit ARM's `add r0, pc, r0`: a distance, loaded, from
-                // here to the address.)
-                Value::Binary(BinaryOperator::Add, Term::Address(pc), Term::Register(r))
-                | Value::Binary(BinaryOperator::Add, Term::Register(r), Term::Address(pc)) => {
-                    read(&state, r).map(|k| {
-                        used.insert(r);
-                        how = Use::Consumes;
-                        report = Some(false);
-                        Known {
-                            value: pc.wrapping_add(k.value),
-                            kind: Kind::Address,
-                        }
-                    })
-                }
-                Value::Insert {
-                    into,
-                    value,
-                    offset,
-                    width,
-                } => match (term(&state, into), term(&state, value)) {
-                    (Some(x), Some(y)) => {
-                        if let Term::Register(r) = into {
-                            used.insert(r);
-                        }
-                        let bits = !(u64::MAX << width.min(63)) << offset.min(63);
-                        let value = x.value & !bits | y.value << offset.min(63) & bits;
-                        // (Its halves both: an address, perhaps.)
-                        Some(Known {
-                            value,
-                            kind: match options.words {
-                                Some(bias) => {
-                                    word = Some(bias);
-                                    Kind::Word
-                                }
-                                None => Kind::Constant,
-                            },
-                        })
-                    }
-                    _ => None,
-                },
-                Value::Binary(op, a, b) => match (term(&state, a), term(&state, b)) {
-                    (Some(x), Some(y)) => {
-                        for t in [a, b] {
-                            if let Term::Register(r) = t {
-                                used.insert(r);
-                            }
-                        }
-                        use BinaryOperator as B;
-                        #[allow(clippy::cast_possible_truncation)] // (A shift's amount.)
-                        let shift = y.value as u32;
-                        let value = match op {
-                            B::Add => x.value.wrapping_add(y.value),
-                            B::Subtract => x.value.wrapping_sub(y.value),
-                            B::And => x.value & y.value,
-                            B::Or => x.value | y.value,
-                            B::Xor => x.value ^ y.value,
-                            B::ShiftLeft => x.value.wrapping_shl(shift),
-                            B::ShiftRightLogical => x.value.wrapping_shr(shift),
-                            B::ShiftRightArithmetic => {
-                                x.value.cast_signed().wrapping_shr(shift).cast_unsigned()
-                            }
-                            B::Multiply => x.value.wrapping_mul(y.value),
-                            _ => continue,
-                        };
-                        let additive = matches!(op, B::Add | B::Or | B::Subtract);
-                        if !additive {
-                            how = Use::Consumes;
-                        }
-                        // (Two addresses added: neither's a reference, nor
-                        // the sum (MIPS's `_gp_disp` and `$t9`: its GOT's
-                        // pointer); but the image's address plus a table's
-                        // offset, the table.)
-                        let image = holds_base(Some(x)) || holds_base(Some(y));
-                        let address = |k: Known| k.kind != Kind::Constant && k.completes();
-                        let both = address(x) && address(y) && !image;
-                        if additive && both {
-                            how = Use::Consumes;
-                        }
-                        // (An address or an upper part, and a constant: an
-                        // address; but a multiple of 64 KiB, another upper
-                        // part, as `addis` makes.)
-                        let completes = |k: Known| {
-                            k.completes() && (options.words.is_none() || k.kind != Kind::Constant)
-                        };
-                        let of_base_register = [a, b].into_iter().any(|t| {
-                            matches!(t, Term::Register(r)
-                                if options.bases.iter().any(|b| b.storage() == r.storage()))
-                        });
-                        let (part, constant) = match (completes(x), completes(y), op) {
-                            // (MIPS's upper half of `_gp_disp`, and `$t9`.)
-                            (true, true, B::Add)
-                                if x.kind == Kind::Constant && y.kind != Kind::Constant =>
-                            {
-                                (Some(y), x)
-                            }
-                            (true, _, _) => (Some(x), y),
-                            (false, true, B::Add | B::Or) => (Some(y), x),
-                            _ => (None, y),
-                        };
-                        let kind = match part {
-                            // (Two addresses' sum: a base, MIPS's GOT's
-                            // pointer from `_gp_disp` and `$t9`.)
-                            Some(_) if additive && both => Kind::Base,
-                            // (32-bit x86's GOT's address, from the PC;
-                            // MIPS's, from `$t9`, in whatever register.)
-                            Some(p) if additive && p.kind == Kind::Base && !of_base_register => {
-                                Kind::Base
-                            }
-                            // (A word stepped: a word still.)
-                            Some(p) if additive && p.kind == Kind::Word => {
-                                let stepped = matches!((destination, a),
-                                    (Destination::Register(d), Term::Register(r))
-                                        if d.storage() == r.storage());
-                                if !stepped {
-                                    word = options.words;
-                                }
-                                Kind::Word
-                            }
-                            Some(_) if additive => {
-                                if constant.kind == Kind::Constant
-                                    && constant.value != 0
-                                    && constant.value & 0xFFFF == 0
-                                {
-                                    Kind::UpperPart
-                                } else {
-                                    // (An address stepped in place, a
-                                    // pointer moved along its object: no
-                                    // new reference.)
-                                    // (Not a GOT entry's pointer, a page
-                                    // perhaps, completed in place; nor one
-                                    // nothing used yet: the part of a
-                                    // larger object that is meant.)
-                                    let stepped = part.is_some_and(|p| {
-                                        matches!(p.kind, Kind::Address | Kind::Object)
-                                    }) && matches!((destination, a), (Destination::Register(d), Term::Register(r))
-                                    if d.storage() == r.storage()
-                                        && !storage(r, count)
-                                            .and_then(|s| state.pending[s])
-                                            .is_some_and(|p| {
-                                                p.weak || constant.value < 1 << 31
-                                            }));
-                                    if !both && !stepped {
-                                        report = Some(false);
-                                    }
-                                    Kind::Address
-                                }
-                            }
-                            _ => Kind::Constant,
-                        };
-                        Some(Known { value, kind })
-                    }
-                    // (An upper part, or a GOT's page, and an index: an
-                    // array's element, whose address a constant completes.
-                    // What it's built from is used as it was.)
-                    (Some(k), None) | (None, Some(k))
-                        if op == BinaryOperator::Add
-                            && matches!((a, b), (Term::Register(_), Term::Register(_)))
-                            && options.words.is_none()
-                            && matches!(
-                                k.kind,
-                                Kind::UpperPart | Kind::Pointer | Kind::Constant
-                            )
-                            && k.completes() =>
-                    {
-                        Some(k)
-                    }
-                    _ => None,
-                },
-                Value::AddressOf(m) => {
-                    let to = address_of(&state, &m);
-                    if let (Base::Register(r), Some(_)) = (m.base, to) {
-                        used.insert(r);
-                    }
-                    if to.is_some() {
-                        report = Some(false);
-                    }
-                    to.map(|value| Known {
-                        value,
-                        kind: Kind::Address,
-                    })
-                }
-                Value::Load(m) => address_of(&state, &m).and_then(|at| {
-                    // (A GOT entry's pointer, weak: what's built on it is
-                    // the reference; a literal's value.)
-                    if let Some(value) = (options.got)(wrap(at)) {
-                        loaded = None;
-                        report = Some(true);
-                        Some(Known {
-                            value,
-                            kind: Kind::Pointer,
-                        })
-                    } else {
-                        (options.literal)(wrap(at)).map(|value| match options.words {
-                            // (Its bytes, as many as are loaded.)
-                            Some(bias) => {
-                                word = (m.size == Some(4)).then_some(bias);
-                                let bits = m.size.map_or(64, |s| s.saturating_mul(8));
-                                Known {
-                                    value: value & !u64::MAX.checked_shl(bits).unwrap_or(0),
-                                    kind: if bits == 32 {
-                                        Kind::Word
-                                    } else {
-                                        Kind::Constant
-                                    },
-                                }
-                            }
-                            None => Known {
-                                value,
-                                kind: Kind::Constant,
-                            },
-                        })
-                    }
-                }),
-            };
-            let v = v.map(|k| match sign_extended_from {
-                Some(bits) if bits < 64 => {
-                    let shift = 64 - u32::from(bits);
-                    Known {
-                        value: ((k.value << shift).cast_signed() >> shift).cast_unsigned(),
-                        ..k
-                    }
-                }
-                _ => k,
-            });
-            // (A word that may be an address: one to report, if so.)
-            // (Whose bits say no address, but the number.)
-            let parts = Parts {
-                relative: parts.relative && word.is_none(),
-                ..parts
-            };
-            let address = match (word, v) {
-                (Some(bias), Some(k)) if k.completes() => {
-                    report = Some(false);
-                    Some(wrap(k.value.wrapping_sub(bias)))
-                }
-                _ => None,
-            };
-            // (Building a pinned register, `$gp` from `$t9`, is the ABI's:
-            // what it's built from is consumed.)
-            let plumbing = matches!(destination, Destination::Register(r)
-                if options.pinned.iter().any(|&(p, _)| p.storage() == r.storage())
-                    || options.plumbing.iter().any(|p| p.storage() == r.storage()));
-            if plumbing {
-                how = Use::Consumes;
-                report = None;
-            }
-            match destination {
-                Destination::Register(r) => {
-                    if v.is_some() {
-                        match how {
-                            Use::Extends => extended = extended.union(&used),
-                            Use::Consumes => consumed = consumed.union(&used),
-                        }
-                    }
-                    // (Not the image's address, nor null; nor the address
-                    // a register it extends holds unreported, the same.)
-                    let pending = report.zip(v).and_then(|(weak, k)| {
-                        let to = address.unwrap_or(wrap(k.value));
-                        let again = used.storages().any(|s| {
-                            state
-                                .pending
-                                .get(usize::from(s))
-                                .copied()
-                                .flatten()
-                                .is_some_and(|p| p.to == to && (weak || !p.weak))
-                        });
-                        (!holds_base(Some(k)) && to != 0 && !again).then_some(Pending {
-                            from: pc,
-                            to,
-                            parts,
-                            weak,
-                        })
-                    });
-                    if n < assigned.len() {
-                        assigned[n] = Some((r, v, pending, parts));
-                        n += 1;
-                    }
-                }
-                Destination::Pc => {
-                    if let Some(k) = v.filter(|k| k.kind == Kind::Address || k.completes()) {
-                        let to = match options.words {
-                            // (Its low bit says how the code there is read.)
-                            Some(bias) if k.kind == Kind::Word => k.value.wrapping_sub(bias) & !1,
-                            Some(_) => k.value & !1,
-                            None => k.value,
-                        };
-                        found_push(to, via_flow);
-                        let to = wrap(to);
-                        state
-                            .found_parts
-                            .extend(parts.of(to).filter(|p| p.instruction != pc));
-                    }
-                    // (A jump through a register: the jump's the
-                    // reference.)
-                    consumed = consumed.union(&used);
-                }
-                // (A store uses what it stores.)
-                Destination::Memory(_) => {}
-            }
-        }
-        // (One used as it's loaded, as x86's `add rax, [rip + entry]` does.)
-        if let Some(to) = loaded.filter(|&to| wrap(to) != 0) {
-            out.push(CodeRef {
-                from: pc,
-                to: wrap(to),
-                via: Via::AddressOf,
-            });
-        }
-        for (to, via) in found.into_iter().flatten() {
-            out.push(CodeRef {
-                from: pc,
-                to: wrap(to),
-                via,
-            });
-        }
-        // What its assignments read: extended (an address used: reported,
-        // but a GOT entry's), or consumed (dropped); its bases, used (but
-        // a GOT entry's pointer); anything else it reads, used.
-        let used = extended.union(&bases).difference(&consumed);
-        for s in reads.intersection(&consumed).storages() {
-            if let Some(p) = state.pending.get_mut(usize::from(s)) {
-                *p = None;
-            }
-        }
-        for s in reads.intersection(&used).storages() {
-            if usize::from(s) < count {
-                state.flush_strong(usize::from(s), out);
-            }
-        }
-        for s in reads.difference(&used).difference(&consumed).storages() {
-            if usize::from(s) < count {
-                state.flush(usize::from(s), out);
-            }
-        }
-        // What it writes no longer holds what it did (but what it set).
-        for s in writes.storages() {
-            let k = usize::from(s);
-            if k < count {
-                state.flush(k, out);
-                state.known[k] = None;
-            }
-        }
-        for (r, v, pending, parts) in assigned.into_iter().flatten() {
-            let linked = options.base_of_link
-                && parts.relative
-                && v.is_some_and(|k| k.kind == Kind::Address)
-                && !(options.clobbered)(r);
-            let base = linked || options.bases.iter().any(|b| b.storage() == r.storage());
-            let pending = pending.filter(|_| !linked);
-            let v = v.map(|k| {
-                if base {
-                    Known {
-                        kind: Kind::Base,
-                        ..k
-                    }
-                } else {
-                    k
-                }
-            });
-            set(&mut state, r, v);
-            if let Some(s) = storage(r, count) {
-                state.pending[s] = pending;
-                state.parts[s] = parts;
-            }
-            let from_position = options.pc_base.is_some();
-            if let Some(k) = v.filter(|k| base || from_position && k.kind == Kind::Base) {
-                // (Computing it is no reference, but what it's made of
-                // depends on where the code is.)
-                let own = parts.and(pc, true);
-                state.found_parts.extend(own.of(wrap(k.value)));
-                // (A copy isn't kept for the one it's of.)
-                let copy = position.is_some_and(|(p, of)| of == k && !(options.clobbered)(p));
-                if from_position && !copy {
-                    position = Some((r, k));
-                }
-            }
-        }
-        if has_base {
-            for s in writes.storages().map(usize::from) {
-                let pinned = |s| {
-                    let mut all = options.pinned.iter();
-                    all.any(|p| storage(p.0, count) == Some(s))
-                };
-                if s < count && !clobbered.contains(&s) && !pinned(s) {
-                    keeps.write(s, state.known[s], state.parts[s]);
-                }
-            }
-        }
-        if let Some((r, at)) = popped.take() {
-            let k = Known {
-                value: at,
-                kind: Kind::Base,
-            };
-            set(&mut state, r, Some(k));
-            position = Some((r, k));
-        }
-        // (Pinned registers are what they are, whatever set them.)
-        for &(r, v) in options.pinned {
-            set(
-                &mut state,
-                r,
-                Some(Known {
-                    value: v,
-                    kind: Kind::Base,
-                }),
-            );
-            if let Some(s) = storage(r, count) {
-                state.pending[s] = None;
-            }
-        }
-        // (A call clobbers the caller-saved registers, once its delay slot
-        // has run; but one holding the image's address.)
-        let forget = |state: &mut State, out: &mut Vec<CodeRef>| {
-            for &s in &clobbered {
-                if !holds_base(state.known[s]) {
-                    state.flush(s, out);
-                    state.known[s] = None;
-                }
-            }
-        };
-        if clobber_next {
-            forget(&mut state, out);
-            clobber_next = false;
-        }
-        // (Past a return or a trap, code is reached from elsewhere (a cold
-        // block's branch, a funclet): what registers held is unknown but the
-        // ABI's.)
-        let forget_all = |state: &mut State, out: &mut Vec<CodeRef>| {
-            for s in 0..count {
-                state.flush(s, out);
-                state.known[s] = None;
-            }
-            // (The GOT's address, in a register calls keep, is the
-            // function's.)
-            if let Some((r, k)) = position.filter(|p| !(options.clobbered)(p.0)) {
-                set(state, r, Some(k));
-            }
-            for &(r, v) in options.initial.iter().chain(options.pinned) {
-                if options
-                    .pinned
-                    .iter()
-                    .any(|&(p, _)| p.storage() == r.storage())
-                    || options.bases.iter().any(|b| b.storage() == r.storage())
-                {
-                    set(
-                        state,
-                        r,
-                        Some(Known {
-                            value: v,
-                            kind: Kind::Base,
-                        }),
-                    );
-                }
-            }
-        };
-        if forget_next {
-            forget_all(&mut state, out);
-            keeps.restore(&mut state);
-            forget_next = false;
-        }
-        if restore_next {
-            keeps.restore(&mut state);
-            restore_next = false;
-        }
-        // (Not past a jump: compilers hoist what the code it jumps to
-        // uses.)
-        if !flow.falls_through() && matches!(flow.kind, FlowKind::Return | FlowKind::Trap) {
-            if flow.delay == Delay::None {
-                forget_all(&mut state, out);
-                keeps.restore(&mut state);
-            } else {
-                forget_next = true;
-            }
-        } else if flow.kind != FlowKind::Next && flow.direct_target() != Some(next) {
-            // (A jump out of the function leaves it, as a return does.)
-            let end = address.wrapping_add(code.len() as u64);
-            let out_of_it = |t: u64| !(address..end).contains(&t);
-            if flow.falls_through() || !flow.direct_target().is_some_and(out_of_it) {
-                keeps.branch();
-            } else if flow.delay == Delay::None {
-                keeps.restore(&mut state);
-            } else {
-                restore_next = true;
-            }
-        }
-        // (A call of the next instruction, `bcl 20, 31, .+4`, reads the PC:
-        // nothing's called.)
-        if flow.kind == FlowKind::Call && flow.direct_target() != Some(next) {
-            if flow.delay == Delay::None {
-                forget(&mut state, out);
-            } else {
-                clobber_next = true;
-            }
-            // (A call just past itself, over a literal: on, after it.)
-            resume = flow.direct_target().filter(|&t| t > pc && t - pc <= 16);
-        }
-        if flow.kind == FlowKind::Call
-            && let (Some(base), Some(target)) = (options.pc_base, flow.direct_target())
-            && let Some((r, pop)) = base(target, next, code.get(at..).unwrap_or_default())
-        {
-            if pop {
-                popped = Some((r, next));
-            } else {
-                let k = Known {
-                    value: next,
-                    kind: Kind::Base,
-                };
-                set(&mut state, r, Some(k));
-                position = Some((r, k));
-            }
-        }
-    }
+    let mut state = reader.start();
+    let end = reader.read(&mut state, out);
     for s in 0..count {
         state.flush(s, out);
     }
@@ -977,7 +125,7 @@ pub(crate) fn sweep<I: Assignments>(
     // literal.)
     let mut k = first;
     while let Some(r) = out.get(k) {
-        if isa.data_end(&cx, r.to).is_some() {
+        if isa.data_end(&reader.context, r.to).is_some() {
             out.swap_remove(k);
         } else {
             k += 1;
@@ -991,5 +139,552 @@ pub(crate) fn sweep<I: Assignments>(
         parts.sort_unstable_by_key(|p| (p.instruction, p.to, p.relative));
         parts.dedup();
     }
-    address.wrapping_add(at.min(code.len()) as u64)
+    address.wrapping_add(end.min(code.len()) as u64)
+}
+
+impl<I: Assignments> Reader<'_, I> {
+    /// What is known where the code starts.
+    fn start(&self) -> State {
+        let mut state = State {
+            known: vec![None; self.count],
+            pending: vec![None; self.count],
+            held_base: vec![false; self.count],
+            parts: vec![Parts::default(); self.count],
+            found_parts: Vec::new(),
+        };
+        let options = self.options;
+        for &(r, value) in options.initial.iter().chain(options.pinned) {
+            self.set(&mut state, r, Some(Known::base(value)));
+        }
+        // (The function's address, where it starts: position-relative.)
+        for &(r, _) in options.initial {
+            if let Some(s) = self.storage(r) {
+                state.parts[s].relative = true;
+            }
+        }
+        state
+    }
+
+    /// Reads the code, instruction by instruction: how much of it.
+    fn read(&self, state: &mut State, out: &mut Vec<CodeRef>) -> usize {
+        let mut control = Control::default();
+        let mut at = 0usize;
+        while let Some(code) = self.code.get(at..).filter(|c| !c.is_empty()) {
+            let pc = self.address.wrapping_add(at as u64);
+            if let Some(end) = self.isa.data_end(&self.context, pc) {
+                at = usize::try_from(end.wrapping_sub(self.address))
+                    .unwrap_or(usize::MAX)
+                    .max(at + 1);
+                continue;
+            }
+            let Ok(i) = self.isa.decode(&self.context, code, pc) else {
+                match control.resume.filter(|&t| t > pc) {
+                    Some(t) => {
+                        at = usize::try_from(t - self.address).unwrap_or(usize::MAX);
+                        control.resume = None;
+                        continue;
+                    }
+                    None => break,
+                }
+            };
+            let len = I::len(&i).max(1);
+            at += len;
+            let after = code.get(len..).unwrap_or_default();
+            let bytes = &code[..len.min(code.len())];
+            self.instruction(state, &mut control, pc, &i, bytes, after, out);
+        }
+        at
+    }
+
+    /// Reads the instruction `i` at `pc`: `bytes`, before `after`.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn instruction(
+        &self,
+        state: &mut State,
+        control: &mut Control<I::Register>,
+        pc: u64,
+        i: &I::EncodedInstruction,
+        bytes: &[u8],
+        after: &[u8],
+        out: &mut Vec<CodeRef>,
+    ) {
+        let flow = self.isa.flow(&self.context, i, pc);
+        let mut step: Step<I> = Step {
+            pc,
+            next: pc.wrapping_add(bytes.len() as u64),
+            via: if flow.kind == FlowKind::Call {
+                Via::Call
+            } else {
+                Via::Jump
+            },
+            flow,
+            found: [None; 8],
+            loaded: None,
+            bases: I::RegisterSet::default(),
+            extended: I::RegisterSet::default(),
+            consumed: I::RegisterSet::default(),
+            assigned: [None; 4],
+        };
+        if let Some(to) = step.flow.direct_target() {
+            step.found(to, step.via);
+        }
+        if let (Some(immediate), Some(bias)) = (self.options.immediate, self.options.absolute)
+            && let Some(value) = immediate(bytes)
+            && value >= 0x1_0000
+        {
+            step.found(value.wrapping_sub(bias), Via::AddressOf);
+        }
+        // Its memory: the access is the reference (and its base, a use).
+        for m in self.isa.memory_accesses(&self.context, i, pc) {
+            self.access(state, &mut step, &m);
+        }
+        // What it computes.
+        for assignment in self.isa.possible_assignments(&self.context, i, pc) {
+            self.assign(state, &mut step, assignment);
+        }
+        // (One used as it's loaded, as x86's `add rax, [rip + entry]` does.)
+        let loaded = step.loaded.map(|to| self.wrap(to)).filter(|&to| to != 0);
+        let loaded = loaded.map(|to| (to, Via::AddressOf));
+        for (to, via) in loaded.into_iter().chain(step.found.into_iter().flatten()) {
+            out.push(CodeRef {
+                from: pc,
+                to: self.wrap(to),
+                via,
+            });
+        }
+        let (reads, writes) = self.isa.register_sets(&self.context, i, pc);
+        self.uses(state, &step, reads, writes, out);
+        self.sets(state, control, &step, writes);
+        self.leaves(state, control, &step, after, out);
+    }
+
+    fn wrap(&self, value: u64) -> u64 {
+        value & self.options.mask
+    }
+
+    /// `r`'s storage, if the sweep tracks it.
+    fn storage(&self, r: I::Register) -> Option<usize> {
+        storage(r, self.count)
+    }
+
+    /// Whether `k` is the image's address.
+    #[inline]
+    fn holds_base(&self, k: Option<Known>) -> bool {
+        self.base_value.is_some()
+            && k.is_some_and(|k| {
+                matches!(k.kind, Kind::Address | Kind::Object) && Some(k.value) == self.base_value
+            })
+    }
+
+    #[inline]
+    fn set(&self, state: &mut State, r: I::Register, k: Option<Known>) {
+        if let Some(s) = self.storage(r) {
+            let k = k.map(|k| Known {
+                value: self.wrap(k.value),
+                ..k
+            });
+            state.known[s] = k;
+            state.held_base[s] |= self.holds_base(k);
+        }
+    }
+
+    /// Where an access (or a `lea`) is: its base known (an address, or the
+    /// image's address in its base or index), or the PC's, or absolute.
+    #[inline]
+    fn address_of(&self, state: &State, m: &MemoryAccess<I::Register>) -> Option<u64> {
+        let displacement = m.displacement;
+        let absolute = || {
+            self.options
+                .absolute
+                .filter(|_| displacement >= 0x1_0000)
+                .map(|bias| displacement.cast_unsigned().wrapping_sub(bias))
+        };
+        let index_is_base = || {
+            m.index
+                .is_some_and(|x| x.shift == 0 && self.holds_base(read(state, x.register)))
+        };
+        // (The image's address plus a table's offset: none alone.)
+        let from_base = |b: u64| (displacement > 0).then(|| b.wrapping_add_signed(displacement));
+        // (A register that held the image's address, with an offset
+        // past its first page.)
+        let held = |r: I::Register| {
+            displacement >= 0x1000 && self.storage(r).is_some_and(|s| state.held_base[s])
+        };
+        let index = m.index.map(|x| x.register);
+        match m.base {
+            // (32-bit ARM's `[pc, r0]`: r0's distance on, if it's known.)
+            Base::Pc => match m.index {
+                Some(x) => {
+                    let by = read(state, x.register)?.value.wrapping_shl(x.shift.into());
+                    Some(displacement.cast_unsigned().wrapping_add(by))
+                }
+                None => Some(displacement.cast_unsigned()),
+            },
+            Base::Register(r) => {
+                let k = read(state, r).map(|k| match self.options.words {
+                    Some(bias) if k.kind == Kind::Word => Known {
+                        value: self.wrap(k.value.wrapping_sub(bias)),
+                        ..k
+                    },
+                    _ => k,
+                });
+                // (Constants are no upper parts of addresses there.)
+                let k = k.filter(|k| self.options.words.is_none() || k.kind != Kind::Constant);
+                if self.holds_base(k) || held(r) {
+                    from_base(self.base_value?)
+                } else if let Some(b) = self.base_value.filter(|_| {
+                    index_is_base()
+                        || index.is_some_and(|x| m.index.is_some_and(|i| i.shift == 0) && held(x))
+                }) {
+                    from_base(b)
+                } else if let Some(k) = k.filter(|k| k.completes()) {
+                    // (An array's element, by an index: the array; but
+                    // an offset past a page, an image's table's.)
+                    match index {
+                        Some(_) if self.options.pc_base.is_some() && k.kind == Kind::Base => {
+                            Some(k.value.wrapping_add_signed(displacement))
+                        }
+                        Some(_) if displacement >= 0x1000 => absolute(),
+                        Some(_) => Some(k.value),
+                        None => Some(k.value.wrapping_add_signed(displacement)),
+                    }
+                } else {
+                    absolute()
+                }
+            }
+            Base::None => {
+                // ([index*scale + table], the image's address added
+                // after: while a register holds, or held, it.)
+                let some_hold = index.is_some() && state.held_base.iter().any(|&h| h);
+                match self.base_value.filter(|_| index_is_base() || some_hold) {
+                    Some(b) => from_base(b),
+                    None => absolute(),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// What the access `m` refers to.
+    fn access(&self, state: &mut State, step: &mut Step<I>, m: &MemoryAccess<I::Register>) {
+        // (A segment's, `fs:[rip]`, is a thread's or the system's: no
+        // address of the image.)
+        if m.access == turbonop_isa::Access::NONE || m.segment.is_some() {
+            return;
+        }
+        let to = self.address_of(state, m);
+        // (`[pc, r0]`: r0 is a distance, no address; but it depends on
+        // where the code is.)
+        if let (Base::Pc, Some(x)) = (m.base, m.index)
+            && let Some(s) = self.storage(x.register)
+        {
+            state.pending[s] = None;
+            if let Some(to) = to {
+                let parts = Parts {
+                    relative: true,
+                    ..state.parts[s]
+                };
+                state.found_parts.extend(parts.of(self.wrap(to)));
+            }
+        }
+        let Some(to) = to else {
+            return;
+        };
+        if let Base::Register(r) = m.base {
+            step.bases.insert(r);
+            // (Loaded through a GOT entry: below.)
+            let got = m.access.reads() && (self.options.got)(self.wrap(to)).is_some();
+            // (The address its base holds unreported, itself (a jump
+            // table's entries, by an index): that address's
+            // reference is the one; and an object's one instruction
+            // named, its fields and slots: the object's.)
+            let same = self
+                .storage(r)
+                .and_then(|s| state.pending[s])
+                .is_some_and(|p| !p.weak && p.to == self.wrap(to));
+            let image_relative = self.base_value.is_some()
+                && ((m.displacement >= 0x1000
+                    && self.storage(r).is_some_and(|s| state.held_base[s]))
+                    || m.index
+                        .is_some_and(|x| self.holds_base(read(state, x.register))));
+            let object = !image_relative
+                && read(state, r)
+                    .is_some_and(|k| k.kind == Kind::Object && !self.holds_base(Some(k)));
+            if !got && (same || object) {
+                return;
+            }
+        }
+        // (How far it is from an ABI's base depends on where both are.)
+        if let Base::Register(r) = m.base
+            && read(state, r).is_some_and(|k| k.kind == Kind::Base)
+        {
+            let own = Parts::default().and(step.pc, true);
+            state.found_parts.extend(own.of(self.wrap(to)));
+        }
+        // (A GOT entry's load isn't of the entry: the pointer it loads
+        // is followed, and refers where it's used.)
+        if m.access.reads()
+            && let Some(pointer) = (self.options.got)(self.wrap(to))
+        {
+            step.loaded = Some(pointer);
+            // (Nor is the entry's address, computed to load it, one:
+            // the instructions that did hold it, though.)
+            if let Base::Register(r) = m.base
+                && let Some(s) = self.storage(r)
+            {
+                let p = state.pending[s].filter(|p| !p.weak && p.to == self.wrap(to));
+                if let Some(p) = p {
+                    state.pending[s] = None;
+                    state.found_parts.extend(p.parts.of(p.to));
+                } else if state.known[s].is_some_and(|k| k.kind == Kind::Base) {
+                    state.found_parts.extend(state.parts[s].of(self.wrap(to)));
+                }
+            }
+        } else {
+            step.found(to, Via::Address);
+            if let Base::Register(r) = m.base
+                && let Some(s) = self.storage(r)
+            {
+                let p = state.parts[s];
+                state.found_parts.extend(p.of(self.wrap(to)));
+            }
+        }
+    }
+
+    /// Reports what is used of what the instruction reads, and forgets what
+    /// it writes.
+    fn uses(
+        &self,
+        state: &mut State,
+        step: &Step<I>,
+        reads: I::RegisterSet,
+        writes: I::RegisterSet,
+        out: &mut Vec<CodeRef>,
+    ) {
+        // What its assignments read: extended (an address used: reported,
+        // but a GOT entry's), or consumed (dropped); its bases, used (but
+        // a GOT entry's pointer); anything else it reads, used.
+        let used = step.extended.union(&step.bases).difference(&step.consumed);
+        for s in reads.intersection(&step.consumed).storages() {
+            if let Some(p) = state.pending.get_mut(usize::from(s)) {
+                *p = None;
+            }
+        }
+        for s in reads.intersection(&used).storages() {
+            if usize::from(s) < self.count {
+                state.flush_strong(usize::from(s), out);
+            }
+        }
+        for s in reads
+            .difference(&used)
+            .difference(&step.consumed)
+            .storages()
+        {
+            if usize::from(s) < self.count {
+                state.flush(usize::from(s), out);
+            }
+        }
+        // What it writes no longer holds what it did (but what it set).
+        for s in writes.storages() {
+            let k = usize::from(s);
+            if k < self.count {
+                state.flush(k, out);
+                state.known[k] = None;
+            }
+        }
+    }
+
+    /// Sets what the instruction's assignments do.
+    fn sets(
+        &self,
+        state: &mut State,
+        control: &mut Control<I::Register>,
+        step: &Step<I>,
+        writes: I::RegisterSet,
+    ) {
+        for (r, v, pending, parts) in step.assigned.into_iter().flatten() {
+            let linked = self.options.base_of_link
+                && parts.relative
+                && v.is_some_and(|k| k.kind == Kind::Address)
+                && !(self.options.clobbered)(r);
+            let base = linked
+                || self
+                    .options
+                    .bases
+                    .iter()
+                    .any(|b| b.storage() == r.storage());
+            let pending = pending.filter(|_| !linked);
+            let v = v.map(|k| {
+                if base {
+                    Known {
+                        kind: Kind::Base,
+                        ..k
+                    }
+                } else {
+                    k
+                }
+            });
+            self.set(state, r, v);
+            if let Some(s) = self.storage(r) {
+                state.pending[s] = pending;
+                state.parts[s] = parts;
+            }
+            let from_position = self.options.pc_base.is_some();
+            if let Some(k) = v.filter(|k| base || from_position && k.kind == Kind::Base) {
+                // (Computing it is no reference, but what it's made of
+                // depends on where the code is.)
+                let own = parts.and(step.pc, true);
+                state.found_parts.extend(own.of(self.wrap(k.value)));
+                // (A copy isn't kept for the one it's of.)
+                let copy = control
+                    .position
+                    .is_some_and(|(p, of)| of == k && !(self.options.clobbered)(p));
+                if from_position && !copy {
+                    control.position = Some((r, k));
+                }
+            }
+        }
+        if self.has_base {
+            for s in writes.storages().map(usize::from) {
+                let pinned = |s| {
+                    let mut all = self.options.pinned.iter();
+                    all.any(|p| self.storage(p.0) == Some(s))
+                };
+                if s < self.count && !self.clobbered.contains(&s) && !pinned(s) {
+                    control.keeps.write(s, state.known[s], state.parts[s]);
+                }
+            }
+        }
+        if let Some((r, at)) = control.popped.take() {
+            let k = Known::base(at);
+            self.set(state, r, Some(k));
+            control.position = Some((r, k));
+        }
+        // (Pinned registers are what they are, whatever set them.)
+        for &(r, v) in self.options.pinned {
+            self.set(state, r, Some(Known::base(v)));
+            if let Some(s) = self.storage(r) {
+                state.pending[s] = None;
+            }
+        }
+    }
+
+    /// What is known past the instruction, by where control goes.
+    fn leaves(
+        &self,
+        state: &mut State,
+        control: &mut Control<I::Register>,
+        step: &Step<I>,
+        after: &[u8],
+        out: &mut Vec<CodeRef>,
+    ) {
+        if control.clobber_next {
+            self.forget(state, out);
+            control.clobber_next = false;
+        }
+        if control.forget_next {
+            self.forget_all(state, control, out);
+            control.keeps.restore(state);
+            control.forget_next = false;
+        }
+        if control.restore_next {
+            control.keeps.restore(state);
+            control.restore_next = false;
+        }
+        // (Not past a jump: compilers hoist what the code it jumps to
+        // uses.)
+        if !step.flow.falls_through() && matches!(step.flow.kind, FlowKind::Return | FlowKind::Trap)
+        {
+            if step.flow.delay == Delay::None {
+                self.forget_all(state, control, out);
+                control.keeps.restore(state);
+            } else {
+                control.forget_next = true;
+            }
+        } else if step.flow.kind != FlowKind::Next && step.flow.direct_target() != Some(step.next) {
+            // (A jump out of the function leaves it, as a return does.)
+            let end = self.address.wrapping_add(self.code.len() as u64);
+            let out_of_it = |t: u64| !(self.address..end).contains(&t);
+            if step.flow.falls_through() || !step.flow.direct_target().is_some_and(out_of_it) {
+                control.keeps.branch();
+            } else if step.flow.delay == Delay::None {
+                control.keeps.restore(state);
+            } else {
+                control.restore_next = true;
+            }
+        }
+        // (A call of the next instruction, `bcl 20, 31, .+4`, reads the PC:
+        // nothing's called.)
+        if step.flow.kind == FlowKind::Call && step.flow.direct_target() != Some(step.next) {
+            if step.flow.delay == Delay::None {
+                self.forget(state, out);
+            } else {
+                control.clobber_next = true;
+            }
+            // (A call just past itself, over a literal: on, after it.)
+            control.resume = step
+                .flow
+                .direct_target()
+                .filter(|&t| t > step.pc && t - step.pc <= 16);
+        }
+        if step.flow.kind == FlowKind::Call
+            && let (Some(base), Some(target)) = (self.options.pc_base, step.flow.direct_target())
+            && let Some((r, pop)) = base(target, step.next, after)
+        {
+            if pop {
+                control.popped = Some((r, step.next));
+            } else {
+                let k = Known::base(step.next);
+                self.set(state, r, Some(k));
+                control.position = Some((r, k));
+            }
+        }
+    }
+
+    /// A call clobbers the caller-saved registers, once its delay slot has
+    /// run; but one holding the image's address.
+    fn forget(&self, state: &mut State, out: &mut Vec<CodeRef>) {
+        for &s in &self.clobbered {
+            if !self.holds_base(state.known[s]) {
+                state.flush(s, out);
+                state.known[s] = None;
+            }
+        }
+    }
+
+    /// Past a return or a trap, code is reached from elsewhere (a cold
+    /// block's branch, a funclet): what registers held is unknown but the
+    /// ABI's.
+    fn forget_all(
+        &self,
+        state: &mut State,
+        control: &Control<I::Register>,
+        out: &mut Vec<CodeRef>,
+    ) {
+        for s in 0..self.count {
+            state.flush(s, out);
+            state.known[s] = None;
+        }
+        // (The GOT's address, in a register calls keep, is the
+        // function's.)
+        if let Some((r, k)) = control.position.filter(|p| !(self.options.clobbered)(p.0)) {
+            self.set(state, r, Some(k));
+        }
+        for &(r, v) in self.options.initial.iter().chain(self.options.pinned) {
+            if self
+                .options
+                .pinned
+                .iter()
+                .any(|&(p, _)| p.storage() == r.storage())
+                || self
+                    .options
+                    .bases
+                    .iter()
+                    .any(|b| b.storage() == r.storage())
+            {
+                self.set(state, r, Some(Known::base(v)));
+            }
+        }
+    }
 }

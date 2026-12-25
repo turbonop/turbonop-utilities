@@ -167,3 +167,25 @@ fn members_with_one_name() {
     assert_eq!(&*read, b"thin's");
     std::fs::remove_dir_all(&directory).unwrap();
 }
+
+/// The files of a .NET application in one file, stored or compressed.
+#[test]
+fn a_dotnet_applications_files() {
+    let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata");
+    let library = std::fs::read(at.join("deps/dotnet/Lib-2.dll")).unwrap();
+    for name in [
+        "app.exe",
+        "compressed.exe",
+        "net5.exe",
+        "core3.exe",
+        "app-linux",
+    ] {
+        let file =
+            |path: &str| turbonop_member::open(at.join(format!("clr/bundle/{name}!/{path}")));
+        assert_eq!(*file("Lib.dll").unwrap(), *library, "{name}");
+        let notes = file("data/notes.txt").unwrap();
+        assert!(notes.starts_with(b"Neither an assembly"), "{name}");
+        let missing = file("none.dll").unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound, "{name}");
+    }
+}

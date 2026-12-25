@@ -2,7 +2,8 @@
 //! libraries), by one path: the archive's, `!/`, and the file's in it, as
 //! Java writes them: `app.apk!/lib/arm64-v8a/libsample.so`,
 //! `core.lib!/parser.obj`; and so on, for an archive in an archive:
-//! `app.ear!/web.war!/WEB-INF/lib/a.jar`.
+//! `app.ear!/web.war!/WEB-INF/lib/a.jar`. And files of a .NET application in
+//! the file of its host (`PublishSingleFile`): `app.exe!/app.dll`.
 //!
 //! A static library's member is named as the library names it, or by its
 //! file name alone if no other has that one. Of several members with one
@@ -81,6 +82,30 @@ pub fn split(path: &Path) -> Option<(PathBuf, String)> {
     })
 }
 
+/// The file `name` of the .NET application in the program `data`, if there is
+/// one in it.
+fn bundled<'a>(data: &'a [u8], name: &str) -> Option<io::Result<Cow<'a, [u8]>>> {
+    let everywhere = 0..data.len() as u64;
+    let bundle = turbonop_clr::bundle::find(data, Some(everywhere))?;
+    let error = |kind, what: String| Some(Err(io::Error::new(kind, what)));
+    let Some(file) = bundle.find(name) else {
+        let what = format!("the application in it has no file {name}");
+        return error(io::ErrorKind::NotFound, what);
+    };
+    let Some(stored) = file.stored(data) else {
+        let what = format!("{name}: the program's file ends before it does");
+        return error(io::ErrorKind::InvalidData, what);
+    };
+    if file.compressed.is_none() {
+        return Some(Ok(Cow::Borrowed(stored)));
+    }
+    let unpacked = turbonop_zip::inflate(stored, file.size, file.offset);
+    Some(match unpacked {
+        Ok(bytes) => Ok(Cow::Owned(bytes)),
+        Err(e) => Err(io::Error::new(io::ErrorKind::InvalidData, e.to_string())),
+    })
+}
+
 /// The file `name` of the archive `data`, which is the file at `path`, if
 /// it is one.
 fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'a, [u8]>> {
@@ -88,6 +113,14 @@ fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'
         return library::read(data, path, name);
     }
     let wrong = |e: turbonop_core::Error| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
+    // (Not of an archive's, for what it costs to look; but before one is
+    // looked for in what isn't one from its start: a program with files
+    // after it, the last of which may be an archive.)
+    if !data.starts_with(b"PK")
+        && let Some(found) = bundled(data, name)
+    {
+        return found;
+    }
     let archive = Archive::parse(data).map_err(wrong)?;
     let entry = archive.find(name).filter(|e| !e.is_dir());
     let entry = entry.ok_or_else(|| {

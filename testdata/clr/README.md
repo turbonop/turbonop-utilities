@@ -56,6 +56,13 @@ they record are `R:\...`):
   where, which `crates/formats/clr/tests/it/crossgen.rs` compares.
   `tools/clr/crossgen.cmd` builds them, given the compiler: it is a NuGet
   package of Microsoft's, and not in this repository.
+- `bundle/`: .NET applications in one file each (what `dotnet publish
+  /p:PublishSingleFile=true` makes): as .NET 6 and later have it (`app.exe`),
+  with its files compressed, as .NET 5 and .NET Core 3 had it, and in a Linux
+  program. `tools/clr/bundle.py` builds them, with the .NET SDK's own bundler,
+  around hosts and libraries of ours (`testdata/deps/dotnet`'s); none runs. The
+  `.txt` files are what the bundler says it put where, which
+  `crates/formats/clr/tests/it/bundle.rs` compares.
 - `oracle/ClrDump.dll` (`tools/clr/ClrDump.cs`): the oracle, which
   dumps a file's metadata as System.Reflection.Metadata reads it
   (method bodies decoded with System.Reflection.Emit's opcodes,

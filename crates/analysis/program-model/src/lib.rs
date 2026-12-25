@@ -22,6 +22,7 @@
 use turbonop_global_alloc as _;
 
 pub mod builder;
+pub mod bundle;
 pub mod bytecode;
 pub mod clr;
 pub mod data;

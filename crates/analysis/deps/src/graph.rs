@@ -69,12 +69,14 @@ pub enum Found {
     ProbingPath,
     /// Where a .NET Framework program's configuration says (`codeBase`).
     CodeBase,
+    /// In the program's own file (a .NET application published as one file).
+    Bundle,
     /// In the package (an APK, an app bundle, a module) that loads it.
     Package,
 }
 
 impl Found {
-    const ALL: [Found; 29] = [
+    const ALL: [Found; 30] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
@@ -103,6 +105,7 @@ impl Found {
         Found::PackageDir,
         Found::ProbingPath,
         Found::CodeBase,
+        Found::Bundle,
         Found::Package,
     ];
 
@@ -160,6 +163,7 @@ impl Found {
             Found::PackageDir => "additional probing path",
             Found::ProbingPath => "the program's private path",
             Found::CodeBase => "the program's codeBase",
+            Found::Bundle => "in the program's file",
             Found::Package => "in the package",
         }
     }

@@ -1,0 +1,6 @@
+Assembly a00 3072 1018 Lib.dll
+DepsJson dfa 708 0 app.deps.json
+Assembly 10be 4096 1481 app.dll
+RuntimeConfigJson 1687 329 0 app.runtimeconfig.json
+Unknown 17d0 281 40 data/notes.txt
+NativeBinary 17f8 2048 266 nat.dll

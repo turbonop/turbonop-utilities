@@ -15,6 +15,7 @@ turbonop-pe-image.workspace = true
 turbonop-par.workspace = true
 turbonop-hash.workspace = true
 sha1.workspace = true
+memchr.workspace = true
 
 [lints]
 workspace = true

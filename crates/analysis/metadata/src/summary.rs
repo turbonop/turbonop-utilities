@@ -5,7 +5,7 @@
 use turbonop_core::text::{date_time, thousands as num};
 use turbonop_elf::{DynamicTag, FileType, SegmentType};
 
-use crate::Bytecode;
+use crate::{Application, Bytecode};
 
 /// What `data`, a file's contents, holds, a line each (without a line for
 /// what it is: see [`crate::describe`]).
@@ -27,6 +27,7 @@ pub fn details_and_bytecode(data: &[u8]) -> (Vec<String>, Bytecode) {
         return (bitcode_details(data), bytecode);
     }
     let mut out = of_its_format(data, &mut bytecode);
+    bytecode.application = Application::of(data);
     out.extend(bytecode.lines(data));
     out.extend(embedded_bitcode(data));
     (out, bytecode)

@@ -7,6 +7,7 @@ use turbonop_dex::Dex;
 use turbonop_java::{ClassFile, Jar, access};
 use turbonop_zip::{Archive, method};
 
+use crate::application::Application;
 use crate::managed::{Managed, PortablePdb};
 use crate::package::{Package, signing_block_line};
 use crate::summary::count;
@@ -38,6 +39,9 @@ pub struct Bytecode {
     /// Of a portable PDB.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub portable_pdb: Option<PortablePdb>,
+    /// Of a .NET application's native host with the application in it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application: Option<Application>,
     /// Why it can't be read, if it is such a file and can't be.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unreadable: Option<String>,
@@ -244,6 +248,7 @@ impl Bytecode {
         let mut out: Vec<String> = self.unreadable.iter().cloned().collect();
         out.extend(self.managed.iter().flat_map(Managed::lines));
         out.extend(self.portable_pdb.iter().flat_map(PortablePdb::lines));
+        out.extend(self.application.iter().flat_map(Application::lines));
         out.extend(self.class_file.iter().flat_map(Class::lines));
         if self.dex.len() > 1 {
             out.push(format!("container of {} DEX files", self.dex.len()));

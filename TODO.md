@@ -624,13 +624,16 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
   - **What an assembly loads** (`deps` has its assemblies, framework, and
-    P/Invokes' libraries). Not yet: an application in one file (its bundle's
-    directory, and the assemblies in it); satellite assemblies and
-    netmodules; .NET's environment variables (`DOTNET_ROLL_FORWARD`,
+    P/Invokes' libraries). Not yet: satellite assemblies and netmodules;
+    .NET's environment variables (`DOTNET_ROLL_FORWARD`,
     `DOTNET_ROOT`, startup hooks); names that IL loads (`Assembly.Load`,
     `NativeLibrary.Load`) for `--dynamic`; .NET's native libraries on Linux
     and macOS (its names there, `lib<name>.so`, are said not to be known);
     WinRT components' metadata (`.winmd`).
+  - **Applications in one file** (`dotnet publish /p:PublishSingleFile=true`):
+    in a Mach-O host, `size` has no parts for them (PE and ELF hosts' files
+    are named), and `deps` follows only Windows' hosts. The sizes stop at
+    each file: `hexcavator size app.exe!/app.dll` has what is in one.
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,

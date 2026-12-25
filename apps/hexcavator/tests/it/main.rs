@@ -11,6 +11,7 @@ mod completions;
 mod about;
 mod alike;
 mod batch;
+mod bundle;
 mod bytecode;
 mod bytecode_dump;
 mod data;

@@ -125,7 +125,12 @@ fn what_is_said_of_one() {
 /// that has none.
 #[test]
 fn dumped_dwarf() {
-    let (ok, all, _) = run("dump dwarf", "macho/libprogram-universal.a", &[]);
+    // (Unasked, a universal library's image is this machine's.)
+    let (ok, all, _) = run(
+        "dump dwarf",
+        "macho/libprogram-universal.a",
+        &["--arch", "x86_64"],
+    );
     assert!(ok);
     for object in ["program-x86_64.o", "second-x86_64.o"] {
         let named = format!("macho/libprogram-universal.a({object}): DWARF");

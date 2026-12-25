@@ -194,6 +194,19 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             }
             r
         }
+        None if let Some((name, absent, class)) =
+            absence::bodiless(request.image, &program, request.name) =>
+        {
+            Response {
+                notes: Vec::new(),
+                name,
+                found: false,
+                symbol: None,
+                absent: Some(absent),
+                member_of: Some(class),
+                declared: None,
+            }
+        }
         None => {
             let name = demangled(request.name);
             let name = name.as_deref().unwrap_or(request.name);

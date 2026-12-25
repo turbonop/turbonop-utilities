@@ -18,6 +18,7 @@
 //! - [`users`]: which method or field alone uses each constant.
 //! - [`runtime_image`]: a Java runtime's image (`lib/modules`): its
 //!   modules' files, unpacked if they are compressed.
+//! - [`jni`]: the names that native libraries define `native` methods by.
 //! - [`jar`]: JARs (on `turbonop-zip`): the [`manifest`] (main and
 //!   per-entry sections, continuation lines), the multi-release layout,
 //!   signature files, and each class's size; classes read on every core.
@@ -75,6 +76,7 @@ mod class;
 pub mod constant_pool;
 pub mod jar;
 pub mod javap;
+pub mod jni;
 pub mod manifest;
 mod reader;
 pub mod runtime_image;

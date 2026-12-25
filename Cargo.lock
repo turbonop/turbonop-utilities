@@ -1312,6 +1312,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa",
  "turbonop-isa-code",
+ "turbonop-java",
  "turbonop-linkerlog",
  "turbonop-listing",
  "turbonop-llvm-ir",

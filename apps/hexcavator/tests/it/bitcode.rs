@@ -73,9 +73,35 @@ impl Library {
             out.extend(header.into_bytes());
             out.extend(&data);
         }
-        let name = format!("hexc-bitcode-{}-{number}.a", std::process::id());
+        Self::write(&out, number, "a")
+    }
+
+    /// A universal file of `parts`, each an architecture's CPU type and
+    /// subtype and what it has for it.
+    fn universal(parts: &[(u32, u32, &[u8])]) -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let word = |n: usize| u32::try_from(n).unwrap().to_be_bytes();
+        let mut head = [0xCAFE_BABE_u32.to_be_bytes(), word(parts.len())].concat();
+        let mut body = Vec::new();
+        for (cpu, subtype, data) in parts {
+            body.resize(body.len().next_multiple_of(16), 0);
+            head.extend(cpu.to_be_bytes());
+            head.extend(subtype.to_be_bytes());
+            head.extend(word(4096 + body.len()));
+            head.extend(word(data.len()));
+            head.extend(word(4));
+            body.extend_from_slice(data);
+        }
+        head.resize(4096, 0);
+        head.extend(body);
+        Self::write(&head, number, "universal")
+    }
+
+    fn write(data: &[u8], number: u32, extension: &str) -> Self {
+        let name = format!("hexc-bitcode-{}-{number}.{extension}", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, out).unwrap();
+        std::fs::write(&path, data).unwrap();
         Self(path)
     }
 
@@ -88,6 +114,79 @@ impl Drop for Library {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+/// The bitcode in an object's section opens by a path into the object, and
+/// answers as a file of it does.
+#[test]
+fn an_objects_bitcode_answers_by_its_path() {
+    for (object, section) in [
+        (testdata!("embed-elf.o"), ".llvmbc"),
+        (testdata!("embed-coff.obj"), ".llvmbc"),
+        (testdata!("embed-wasm.o"), ".llvmbc"),
+        (testdata!("embed-macho.o"), "__LLVM,__bitcode"),
+    ] {
+        let path = format!("{object}!/{section}");
+        for command in ["info", "size", "symbols", "dump", "findings", "types"] {
+            let (ok, out, err) = run(&[command, &path]);
+            assert!(ok && !out.is_empty(), "{command} {path}: {err}");
+        }
+        let all = json("symbols", &["--limit", "0", &path]).to_string();
+        assert!(all.contains("embedded_entry"), "{all}");
+        let (ok, code, err) = run(&["disasm", &path, "embedded_entry"]);
+        assert!(ok && code.contains("ret "), "{code}{err}");
+        let (ok, _, err) = run(&["info", &format!("{path}#2")]);
+        assert!(
+            !ok && err.contains(&format!("the last is {section}#1")),
+            "{err}"
+        );
+    }
+    let (ok, _, err) = run(&["info", &format!("{KINDS}!/.llvmbc")]);
+    assert!(!ok && err.contains("no LLVM bitcode in a section"), "{err}");
+    let (ok, _, err) = run(&["info", concat!(testdata!("embed-elf.o"), "!/a.o")]);
+    assert!(!ok && err.contains("it isn't an archive"), "{err}");
+}
+
+/// What a universal file has for one architecture opens by its name; and of
+/// one of bitcode, every command answers or says so.
+#[test]
+fn a_universal_file_of_bitcode() {
+    const ARM64: u32 = 0x0100_000C;
+    const X86_64: u32 = 0x0100_0007;
+    let library = std::fs::read(Library::new().path()).unwrap();
+    let file = std::fs::read(KINDS).unwrap();
+    let libraries = Library::universal(&[(ARM64, 0, &library), (X86_64, 3, &library)]);
+    let path = format!("{}!/arm64", libraries.path());
+    let all = json("symbols", &["--limit", "0", &path]).to_string();
+    assert!(all.contains("kinds_main") && all.contains("Circle::area() const"));
+    let member = format!("{}!/x86_64!/kinds.o", libraries.path());
+    let ours = run(&["disasm", &member, "dispatch"]);
+    assert_eq!(ours, run(&["disasm", KINDS, "dispatch"]));
+    let (ok, _, err) = run(&["info", &format!("{}!/armv7", libraries.path())]);
+    assert!(
+        !ok && err.contains("nothing for armv7: only for arm64, x86_64"),
+        "{err}"
+    );
+
+    let files = Library::universal(&[(X86_64, 3, &file)]);
+    for whole in [libraries.path(), files.path()] {
+        let (ok, out, err) = run(&["dump", "/symbols", whole]);
+        assert!(ok && out.contains("kinds_main"), "{err}");
+        for asked in [&["symbols", whole][..], &["disasm", whole, "dispatch"]] {
+            let (ok, _, err) = run(asked);
+            assert!(
+                !ok && err.contains("a universal file of LLVM bitcode"),
+                "{err}"
+            );
+        }
+        let (ok, _, err) = run(&["deps", whole]);
+        assert!(!ok && err.contains("no loader loads it"), "{err}");
+    }
+    let (ok, _, err) = run(&["size", files.path()]);
+    assert!(
+        !ok && err.contains("a universal file of LLVM bitcode"),
+        "{err}"
+    );
 }
 
 /// A static library whose objects are all bitcode answers as a file of

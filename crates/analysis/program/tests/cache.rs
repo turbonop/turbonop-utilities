@@ -1,5 +1,10 @@
 //! Programs kept in memory: opened again, the same model and symbols (not
 //! built again); with their files changed, built again.
+//!
+//! (A program of its own: what other tests open would push this one's out
+//! of the memory, which is the process's.)
+
+use turbonop_global_alloc as _;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

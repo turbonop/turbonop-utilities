@@ -86,6 +86,9 @@ impl fmt::Display for Error {
                     turbonop_image::PDB => {
                         f.write_str("a PDB, not an image: give the image it was written with")
                     }
+                    turbonop_pe_image::PE_IMAGE => f.write_str(
+                        "not a PE image: an MS-DOS, NE, LE, or LX executable (which `hexcavator info` and `dump` read), or a damaged one",
+                    ),
                     turbonop_image::UNKNOWN_FORMAT => f.write_str(
                         "not an image or object of a format that is read (PE, ELF, Mach-O, WebAssembly, COFF)",
                     ),

@@ -129,6 +129,10 @@ impl OptionalHeader<'_> {
     }
 }
 
+/// What a file isn't ([`turbonop_core::Error::what`]) whose MS-DOS header
+/// leads to no PE one: an older executable, or a damaged image.
+pub const PE_IMAGE: &str = "PE signature";
+
 /// A PE image (`.exe`, `.dll`, `.sys`, `.efi`, ...), read in place:
 /// parsing it reads only the MZ stub, the headers, and the section table;
 /// everything else is located on demand.
@@ -152,7 +156,7 @@ impl<'data> ImageFile<'data> {
             .ok_or(Error::new(
                 ErrorKind::BadMagic,
                 NEW_HEADER_OFFSET_FIELD as u64,
-                "PE signature",
+                PE_IMAGE,
             ))?;
         let file_header_offset = new_header.offset + PE_SIGNATURE.len() as u64;
         let file_header: &FileHeader = read_at(data, file_header_offset)?;

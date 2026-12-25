@@ -32,11 +32,12 @@ mod dex;
 mod dex_users;
 mod overrides;
 mod passed;
+mod runtime_image;
 mod units;
 
 pub use contents::{
     ASSETS_GROUP, Class, Contents, DEX_GROUP, Field, META_INF_GROUP, Method, NATIVE_GROUP,
-    NativeLibrary, Other, Owner, Part, RESOURCES_GROUP, ZIP_GROUP,
+    NativeLibrary, Other, Owner, Part, RESOURCES_GROUP, RUNTIME_IMAGE_GROUP, ZIP_GROUP,
 };
 
 pub use overrides::Override;
@@ -49,6 +50,7 @@ use turbonop_dex::Dex;
 use turbonop_hash::Map as HashMap;
 use turbonop_image::BytecodeKind;
 use turbonop_java::ClassFile;
+use turbonop_java::runtime_image::Header;
 use turbonop_zip::Archive;
 
 use crate::{
@@ -292,6 +294,7 @@ impl<'data> BytecodeInfo<'data> {
         match kind {
             BytecodeKind::Dex => _ = Dex::parse_all(data)?,
             BytecodeKind::Class => _ = ClassFile::parse(data)?,
+            BytecodeKind::RuntimeImage => _ = Header::parse(data)?,
             _ => _ = Archive::parse(data)?,
         }
         Ok(Self {
@@ -337,6 +340,7 @@ impl<'data> BytecodeInfo<'data> {
             // (It was read once already.)
             BytecodeKind::Dex => dex::found(self.data, self.charge).unwrap_or_default(),
             BytecodeKind::Class => class::found(self.data, self.charge),
+            BytecodeKind::RuntimeImage => runtime_image::found(self.data, self.charge),
             _ => archive::found(self.data, self.charge),
         };
         found.contents.order();

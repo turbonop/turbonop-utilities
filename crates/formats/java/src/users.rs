@@ -370,7 +370,7 @@ mod tests {
 
     /// Every fixture javac wrote uses all of its constants.
     #[test]
-    fn javac_writes_no_constant_unused() {
+    fn the_fixtures_use_their_constants() {
         for name in [
             "Everything",
             "Annotated",

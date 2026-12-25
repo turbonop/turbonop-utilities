@@ -16,6 +16,8 @@
 //! - [`stack`]: what each instruction takes off the operand stack and puts
 //!   on it.
 //! - [`users`]: which method or field alone uses each constant.
+//! - [`runtime_image`]: a Java runtime's image (`lib/modules`): its
+//!   modules' files, unpacked if they are compressed.
 //! - [`jar`]: JARs (on `turbonop-zip`): the [`manifest`] (main and
 //!   per-entry sections, continuation lines), the multi-release layout,
 //!   signature files, and each class's size; classes read on every core.
@@ -25,9 +27,10 @@
 //!
 //! # Evidence
 //!
-//! Covers class files of every version, and JARs. Leaves out: checking a
-//! signed JAR's digests (turbonop-signature does), JMODs' own sections, and
-//! the runtime image (jimage).
+//! Covers class files of every version, JARs, and the runtime image. Leaves
+//! out: checking a signed JAR's digests (turbonop-signature does), JMODs' own
+//! sections, and the runtime image's flags and hash (no specification of it
+//! is published: what is read is what images show, [`runtime_image`]).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -41,15 +44,23 @@
 //! - The machine's JDK, where there is one: every class read with no
 //!   errors (`tests/it/jdk.rs`).
 //! - [`users`]: its unit tests (CI), against what javap shows of the
-//!   fixtures' constants; and that javac's have none that nothing uses.
+//!   fixtures' constants; and that these, javac's, have none that nothing
+//!   uses (javac does leave the name of a class whose constant's value it
+//!   copied).
 //! - [`stack`]: every method of the fixtures (`tests/it/oracle.rs`, CI)
 //!   and of the machine's JDK (`tests/it/jdk.rs`), by every path through it:
 //!   the stack is as deep wherever paths meet, never less than empty, and
 //!   at its deepest what javac recorded (`max_stack`; the JDK's, no more
 //!   than that).
 //! - JARs: `tests/it/jar.rs` (CI), against what the fixtures were built of.
-//! - Damage: `tests/it/hostile.rs` (CI), and the `java` and `zip` fuzz
-//!   targets.
+//! - The runtime image: `tests/it/runtime_image.rs` (CI), against what JDK
+//!   21's `jimage list --verbose` says of images that `jlink` made of our own
+//!   modules, stored, by zlib, and with shared strings, whose files are the
+//!   same three times over; every byte is a table's or a resource's. Where
+//!   there's a JDK, its own image too, and one `jlink` compresses of its
+//!   `java.base` (28,508 files in JDK 21.0.8's, each as `jimage` lists it).
+//! - Damage: `tests/it/hostile.rs` and `tests/it/runtime_image.rs` (CI), and
+//!   the `java`, `zip`, and `android` fuzz targets.
 
 #![warn(missing_docs)]
 
@@ -66,6 +77,7 @@ pub mod jar;
 pub mod javap;
 pub mod manifest;
 mod reader;
+pub mod runtime_image;
 pub mod stack;
 pub mod stackmap;
 pub mod types;

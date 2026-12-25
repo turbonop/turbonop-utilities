@@ -9,7 +9,7 @@ use super::contents::{
     ASSETS_GROUP, Contents, META_INF_GROUP, NATIVE_GROUP, NativeLibrary, Other, Owner, Part,
     RESOURCES_GROUP, ZIP_GROUP,
 };
-use super::units::{Found, Holder, Place, Stored, Unit};
+use super::units::{Found, Holder, Packing, Place, Stored, Unit};
 use super::{Charge, class, dex};
 
 /// The largest class file read: far more than a compiler writes (a method's
@@ -299,7 +299,7 @@ impl EntryReader<'_, '_> {
                         blob: 0,
                         start,
                         end: start.saturating_add(usize::try_from(place.packed).unwrap_or(0)),
-                        packing: is_packed.then_some((
+                        packing: is_packed.then_some(Packing::Zip(
                             entry.method,
                             entry.uncompressed_size,
                             entry.crc32,

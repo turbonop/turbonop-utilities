@@ -295,7 +295,10 @@ def render(message, then="", shot=None, vscode=False, html_page=None, budget=300
         with open(path, "w", encoding="utf-8") as f:
             f.write(html_page if html_page is not None else page(message, then, vscode))
         url = "file:///" + path.replace("\\", "/")
-        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}"]
+        # (A renderer is of idle priority in the background: on a busy machine
+        # it would never end, and what it writes to is waited for.)
+        busy = ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"]
+        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}", *busy]
         if shot:
             subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
         out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)

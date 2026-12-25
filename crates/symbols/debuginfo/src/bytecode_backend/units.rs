@@ -4,6 +4,8 @@
 
 use std::borrow::Cow;
 
+use turbonop_java::runtime_image::Header;
+
 use super::contents::{Contents, Owner, is_bracketed};
 use super::{index, share};
 
@@ -53,8 +55,16 @@ pub(super) struct Stored {
     pub blob: u32,
     pub start: usize,
     pub end: usize,
-    /// How it is compressed, its size, and its CRC-32.
-    pub packing: Option<(u16, u64, u32)>,
+    pub packing: Option<Packing>,
+}
+
+/// How an entry is compressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Packing {
+    /// As a ZIP archive's: how, its size, and its CRC-32.
+    Zip(u16, u64, u32),
+    /// As a resource of a runtime image is, which the file is; its size.
+    RuntimeImage(u64),
 }
 
 /// A class file, or a DEX file.
@@ -202,8 +212,13 @@ impl Found {
         let raw = blob.get(s.start..s.end)?;
         let data = match s.packing {
             None => Cow::Borrowed(raw),
-            Some((method, size, crc32)) => {
+            Some(Packing::Zip(method, size, crc32)) => {
                 turbonop_zip::unpack(method, raw, size, crc32, s.start as u64).ok()?
+            }
+            Some(Packing::RuntimeImage(size)) => {
+                let image = Header::parse(blob).ok()?;
+                let stored = raw.len() as u64;
+                image.read(s.start as u64, stored, Some(size)).ok()?
             }
         };
         Some((data, unit))

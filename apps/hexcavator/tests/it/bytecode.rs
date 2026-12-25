@@ -27,7 +27,11 @@ const EAR: &str = testdata!("android/suite.ear");
 const JMOD: &str = testdata!("android/shared.jmod");
 
 /// A file of each kind.
-const ALL: [&str; 12] = [
+const RUNTIME_IMAGE: &str = testdata!("java/image-compact");
+
+const ALL: [&str; 14] = [
+    RUNTIME_IMAGE,
+    testdata!("java/image-plain"),
     DEX,
     CONTAINER,
     CLASS,
@@ -249,6 +253,56 @@ fn what_does_not_apply_says_why() {
     for command in ["resources", "signature"] {
         let (ok, _, err) = run(&[command, DEX]);
         assert!(!ok && err.contains("image"), "{command}: {err}");
+    }
+}
+
+/// A runtime image's modules, its files by their paths, and what it holds,
+/// whichever way it is compressed.
+#[test]
+fn a_runtime_image() {
+    for image in [
+        RUNTIME_IMAGE,
+        testdata!("java/image-plain"),
+        testdata!("java/image-zip"),
+    ] {
+        let info = json("info", &[image]);
+        let file = &info["files"][0];
+        assert_eq!(file["format"], "jimage", "{file}");
+        let held = &file["runtimeImage"];
+        assert_eq!(
+            held["modules"],
+            serde_json::json!(["fixture.shapes", "java.base"])
+        );
+        assert_eq!(held["classCount"], 5);
+        assert_eq!(held["resourceCount"], 1);
+        // (What `jimage list --verbose` says each is: 401 + 216 + 215 + 160 +
+        // 196 + 223.)
+        assert_eq!(held["unpackedSize"], 1411);
+
+        let (ok, notes, err) = run(&[
+            "dump",
+            &format!("{image}!/java.base/java/lang/Object.class"),
+        ]);
+        assert!(ok && notes.contains("java.lang.Object"), "{err}");
+        let (ok, _, err) = run(&["dump", &format!("{image}!/java.base/None.class")]);
+        assert!(
+            !ok && err.contains("the runtime image has no file"),
+            "{err}"
+        );
+
+        let code = json("disasm", &[image, "fixture.shapes.Circle.<init>"]);
+        assert!(code.to_string().contains("invokespecial"), "{code}");
+        let (ok, sections, _) = run(&["size", image, "-d", "sections", "-n", "0", "--csv"]);
+        assert!(ok);
+        for part in [
+            "header",
+            "locations",
+            "names",
+            "java.base",
+            "fixture.shapes",
+        ] {
+            assert!(sections.contains(part), "{part}: {sections}");
+        }
     }
 }
 

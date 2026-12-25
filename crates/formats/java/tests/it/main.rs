@@ -8,3 +8,4 @@ mod hostile;
 mod jar;
 mod jdk;
 mod oracle;
+mod runtime_image;

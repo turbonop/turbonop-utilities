@@ -2,11 +2,13 @@
 
 use std::borrow::Cow;
 
+use turbonop_core::crc32::checksum;
 use turbonop_dex::Dex;
 use turbonop_elf::{Class, Elf, SegmentType};
 use turbonop_elf_image::ImageFile;
 use turbonop_hash::Map as HashMap;
 use turbonop_java::attributes::{Attribute, AttributeValue};
+use turbonop_java::runtime_image::{Header, Resource, RuntimeImage, is_runtime_image};
 use turbonop_java::users::{User, constant_users};
 use turbonop_java::{ClassFile, Jar};
 use turbonop_zip::{Archive, Entry, method};
@@ -118,6 +120,20 @@ struct Holder<'d> {
     file: Option<usize>,
 }
 
+impl<'d> Holder<'d> {
+    /// The file `data` itself.
+    fn whole(data: &'d [u8]) -> Self {
+        Self {
+            data: Cow::Borrowed(data),
+            prefix: String::new(),
+            depth: 0,
+            packed: data.len() as u64,
+            is_share: false,
+            file: None,
+        }
+    }
+}
+
 /// The files of a file of bytecode: itself, or an archive's.
 pub(super) struct Scan<'d> {
     pub files: Vec<File>,
@@ -131,6 +147,11 @@ impl<'d> Scan<'d> {
             holders: Vec::new(),
         };
         let length = data.len() as u64;
+        if is_runtime_image(data) {
+            out.files = modules(data);
+            out.holders.push(Holder::whole(data));
+            return out;
+        }
         if !turbonop_zip::is_zip(data) {
             let what = what(data, None);
             let name = match &what {
@@ -153,14 +174,7 @@ impl<'d> Scan<'d> {
             });
             return out;
         }
-        out.holders.push(Holder {
-            data: Cow::Borrowed(data),
-            prefix: String::new(),
-            depth: 0,
-            packed: length,
-            is_share: false,
-            file: None,
-        });
+        out.holders.push(Holder::whole(data));
         // How much more is unpacked of what must be whole to be read: far
         // more than files that are real hold.
         let mut budget = (256u64 << 20).saturating_add(length.saturating_mul(16));
@@ -231,7 +245,13 @@ impl<'d> Scan<'d> {
 
     fn bytes(&self, file: usize) -> Option<Cow<'_, [u8]>> {
         let f = self.files.get(file)?;
-        let archive = Archive::parse(&self.holders.get(f.archive)?.data).ok()?;
+        let data = &self.holders.get(f.archive)?.data;
+        if is_runtime_image(data) {
+            let image = Header::parse(data).ok()?;
+            let size = f.is_packed.then_some(f.whole);
+            return image.read(f.offset, f.packed, size).ok();
+        }
+        let archive = Archive::parse(data).ok()?;
         archive.read(archive.entries().get(f.entry)?).ok()
     }
 }
@@ -350,6 +370,46 @@ fn read<'d>(
     };
     let cost = |i: usize| wanted[i].1.uncompressed_size + 64;
     turbonop_par::map_costed(wanted.len(), cost, |i| one(&wanted[i]))
+}
+
+/// The files of the runtime image `data`. (No more is read than files that
+/// each have their own data can hold.)
+fn modules(data: &[u8]) -> Vec<File> {
+    let Ok(image) = RuntimeImage::parse(data) else {
+        return Vec::new();
+    };
+    let mut sum = 0u64;
+    let files = image.resources.iter().filter(|r| !r.is_directory());
+    let files: Vec<&Resource<'_>> = files
+        .take_while(|r| {
+            sum = sum.saturating_add(r.stored_size);
+            sum <= data.len() as u64
+        })
+        .collect();
+    let one = |entry: usize| {
+        let r = files[entry];
+        let bytes = image.read(r).unwrap_or_default();
+        let is_class = r.extension == b"class";
+        File {
+            path: r.name(),
+            depth: 0,
+            packed: r.stored_size,
+            whole: r.size,
+            is_share: false,
+            is_packed: r.is_compressed,
+            offset: r.offset,
+            coded: (!r.is_compressed).then(|| coded_size(&bytes)),
+            what: if is_class {
+                what(&bytes, Some((As::Class, false)))
+            } else {
+                What::Other
+            },
+            crc32: checksum(&bytes),
+            archive: 0,
+            entry,
+        }
+    };
+    turbonop_par::map_costed(files.len(), |i| files[i].size + 64, one)
 }
 
 /// What `data` is: an entry read as `kind` says (and of which release), or

@@ -149,8 +149,11 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             "budget",
             "deps",
         ]);
-        // (Each of the others is an archive.)
-        if !matches!(kind, BytecodeKind::Dex | BytecodeKind::Class) {
+        // (Each of the others is a ZIP archive.)
+        if !matches!(
+            kind,
+            BytecodeKind::Dex | BytecodeKind::Class | BytecodeKind::RuntimeImage
+        ) {
             all.push("signature");
         }
         return all;

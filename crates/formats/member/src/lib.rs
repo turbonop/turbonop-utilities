@@ -1,5 +1,5 @@
-//! Opens files, and files in archives (JARs, APKs, ..., and static
-//! libraries), by one path: the archive's, `!/`, and the file's in it, as
+//! Opens files, and files in archives (JARs, APKs, ..., static libraries,
+//! and a Java runtime's image), by one path: the archive's, `!/`, and the file's in it, as
 //! Java writes them: `app.apk!/lib/arm64-v8a/libsample.so`,
 //! `core.lib!/parser.obj`; and so on, for an archive in an archive:
 //! `app.ear!/web.war!/WEB-INF/lib/a.jar`.
@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use turbonop_java::runtime_image::{RuntimeImage, is_runtime_image};
 use turbonop_mmap::Mmap;
 use turbonop_zip::Archive;
 
@@ -88,6 +89,15 @@ fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'
         return library::read(data, path, name);
     }
     let wrong = |e: turbonop_core::Error| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
+    if is_runtime_image(data) {
+        let image = RuntimeImage::parse(data).map_err(wrong)?;
+        let mut files = image.resources.iter().filter(|r| !r.is_directory());
+        let file = files.find(|r| r.name() == name).ok_or_else(|| {
+            let what = format!("the runtime image has no file {name}");
+            io::Error::new(io::ErrorKind::NotFound, what)
+        })?;
+        return image.read(file).map_err(wrong);
+    }
     let archive = Archive::parse(data).map_err(wrong)?;
     let entry = archive.find(name).filter(|e| !e.is_dir());
     let entry = entry.ok_or_else(|| {

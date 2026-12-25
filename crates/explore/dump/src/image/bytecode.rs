@@ -10,6 +10,7 @@ use turbonop_android::{Document, Table, xml};
 use turbonop_core::text::thousands;
 use turbonop_dex::{Dex, dexdump};
 use turbonop_image::BytecodeKind;
+use turbonop_java::runtime_image::{Resource, RuntimeImage};
 use turbonop_java::{ClassFile, javap};
 use turbonop_zip::{Archive, Entry};
 
@@ -70,6 +71,7 @@ pub(super) fn dump(
     let result = match BytecodeKind::of(data) {
         Some(BytecodeKind::Dex) => d.dex(name, data)?,
         Some(BytecodeKind::Class) => d.whole(class(name, data))?,
+        Some(BytecodeKind::RuntimeImage) => d.runtime_image(name, data)?,
         None if xml::is_compiled(data) => d.whole(document(data))?,
         None if data.starts_with(TABLE) => d.whole(table(data))?,
         kind => d.archive(name, data, kind, 0)?,
@@ -239,6 +241,77 @@ impl Dumper<'_> {
             writeln!(self.out, "Comment: {comment}")?;
         }
         writeln!(self.out)
+    }
+
+    /// The runtime image `data`: its files; and its classes, if they are
+    /// asked for.
+    fn runtime_image(&mut self, name: &str, data: &[u8]) -> io::Result<Shown> {
+        const TOGETHER: usize = 512;
+        let image = match RuntimeImage::parse(data) {
+            Ok(image) => image,
+            Err(e) => return Ok(Err(e)),
+        };
+        let files = image.resources.iter().filter(|r| !r.is_directory());
+        let files: Vec<&Resource<'_>> = files.collect();
+        if self.options.headers || !self.has_classes() {
+            let (major, minor) = image.header.version;
+            writeln!(
+                self.out,
+                "{name}: Java runtime image {major}.{minor}
+"
+            )?;
+            writeln!(self.out, "      Offset          Size        Packed  Name")?;
+            for r in &files {
+                writeln!(
+                    self.out,
+                    "{:>12} {:>13} {:>13}  {}",
+                    format!("{:#x}", r.offset),
+                    thousands(r.size),
+                    thousands(r.stored_size),
+                    r.name()
+                )?;
+            }
+            writeln!(
+                self.out,
+                "
+Files: {}
+",
+                thousands(files.len())
+            )?;
+        }
+        if !self.has_classes() {
+            return Ok(Ok(()));
+        }
+        // (Those that say they are of the same data are each shown once the
+        // file's size of them has been.)
+        let mut packed = 0u64;
+        let length = data.len() as u64;
+        let classes = files.into_iter().filter(|r| r.extension == b"class");
+        let classes: Vec<&Resource<'_>> = classes
+            .take_while(|r| {
+                packed = packed.saturating_add(r.stored_size);
+                packed <= length
+            })
+            .collect();
+        for some in classes.chunks(TOGETHER) {
+            let texts = turbonop_par::map(some, 4, |r| {
+                let path = format!("{name}!/{}", r.name());
+                let text = image.read(r).and_then(|d| class(&path, &d));
+                (path, text)
+            });
+            for (path, text) in texts {
+                match text {
+                    Ok(text) => writeln!(self.out, "{text}")?,
+                    Err(why) => self.notes.push(format!("{path}: {why}")),
+                }
+            }
+        }
+        if packed > length {
+            self.notes.push(format!(
+                "{name}: the image's files say they hold more than it does: not all are shown"
+            ));
+        }
+        Ok(Ok(()))
     }
 
     fn signing_block(&mut self, data: &[u8], archive: &Archive<'_>) -> io::Result<()> {

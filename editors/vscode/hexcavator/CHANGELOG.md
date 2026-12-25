@@ -131,6 +131,10 @@ the command line; 3, it couldn't be done).
 - `refs` and `at` of a method of a Java class or a DEX file say which methods of the
   file override it, and which it overrides; in the listing, a call of a method of
   the file is a link to its listing.
+- The image of a Java runtime (`lib/modules`, as `jlink` writes it) in every
+  command and page: its classes and files by module, unpacked where they are
+  compressed. A file in it opens by its path:
+  `hexcavator dump lib/modules!/java.base/java/lang/Object.class`.
 - `hexcavator signature` of a JAR or an Android package (and **Signature**, in the
   sidebar): each signer, its certificate, and whether the package is unchanged:
   each file's digest, and the files changed, missing, or not signed; an Android

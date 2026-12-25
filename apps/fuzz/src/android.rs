@@ -10,7 +10,7 @@ use turbonop_image::BytecodeKind;
 use crate::Scratch;
 
 pub(crate) fn is_package(_: &Path, d: &[u8]) -> bool {
-    BytecodeKind::of(d).is_some_and(BytecodeKind::is_archive)
+    BytecodeKind::of(d).is_some_and(|k| k.is_archive() || k == BytecodeKind::RuntimeImage)
 }
 
 /// Archives of bytecode: every entry's data as each of Android's formats,

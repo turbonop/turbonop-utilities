@@ -13,7 +13,8 @@
 //!   path.
 
 use turbonop_debuginfo::bytecode_backend::{
-    BytecodeInfo, DEFAULT_PACKAGE, DEX_GROUP, Method, NATIVE_GROUP, Owner, ZIP_GROUP,
+    BytecodeInfo, DEFAULT_PACKAGE, DEX_GROUP, Method, NATIVE_GROUP, Owner, RUNTIME_IMAGE_GROUP,
+    ZIP_GROUP,
 };
 
 use crate::symbols::{Symbol, SymbolKind};
@@ -59,7 +60,7 @@ pub fn symbols(info: &BytecodeInfo<'_>) -> Vec<Symbol> {
             Owner::Other(o) => {
                 let o = &contents.others[o as usize];
                 let kind = match o.group {
-                    DEX_GROUP => SymbolKind::BytecodeTable,
+                    DEX_GROUP | RUNTIME_IMAGE_GROUP => SymbolKind::BytecodeTable,
                     ZIP_GROUP => SymbolKind::ZipEntry,
                     NATIVE_GROUP => SymbolKind::NativeLibrary,
                     _ => SymbolKind::ArchiveFile,

@@ -196,8 +196,8 @@ fn regions_and_objects() {
 fn a_damaged_end_is_not_padding() {
     let data = read("rare.bc");
     let whole = Bitcode::parse(&data).unwrap();
-    assert_eq!(whole.rest, None);
-    let module = whole.blocks.iter().find(|b| b.id == 8).unwrap();
+    assert_eq!(whole.files[0].rest, None);
+    let module = whole.files[0].blocks.iter().find(|b| b.id == 8).unwrap();
     let last = |data: &[u8]| {
         let bitcode = Bitcode::parse(data).unwrap();
         let regions = regions(&bitcode);
@@ -205,7 +205,7 @@ fn a_damaged_end_is_not_padding() {
         let parts = layout(&bitcode);
         let table = parts.last().map(|p| p.what);
         (
-            bitcode.rest.is_some(),
+            bitcode.files[0].rest.is_some(),
             regions.last().unwrap().kind.name(),
             table,
         )

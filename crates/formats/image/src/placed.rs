@@ -30,6 +30,9 @@ pub(crate) fn place<'data, V: ImageView<'data>, O: ObjectView<'data>>(
 /// `None`: they aren't of machine code.
 pub(crate) fn place_library<'data>(library: &StaticLibrary<'data>) -> Option<Placement<'data>> {
     let members = library.members();
+    let modules = members
+        .iter()
+        .filter_map(|m| Some((m.base, m.image.wasm()?)));
     // (All are of the first's format.)
     Some(match &members.first()?.image {
         AnyImage::CoffObject(_) => together(members, |image| match image {
@@ -44,6 +47,7 @@ pub(crate) fn place_library<'data>(library: &StaticLibrary<'data>) -> Option<Pla
             AnyImage::MachOObject(o) => Some(o.file()),
             _ => None,
         }),
+        AnyImage::Wasm(_) => crate::wasm::object::place(modules),
         _ => return None,
     })
 }
@@ -121,16 +125,17 @@ pub(crate) fn import_slots<'data>(
 
 impl<'data> AnyImage<'data> {
     /// An object's relocations, applied where its sections are laid out, and
-    /// what each refers to (`None`: it isn't an object of machine code).
+    /// what each refers to (`None`: it isn't an object of machine code, or of
+    /// WebAssembly).
     pub fn placement(&self) -> Option<&Placement<'data>> {
         match self {
             AnyImage::CoffObject(o) => Some(o.placement()),
             AnyImage::ElfObject(o) => Some(o.placement()),
             AnyImage::MachOObject(o) => Some(o.placement()),
+            AnyImage::Wasm(m) => m.placement(),
             AnyImage::Pe(_)
             | AnyImage::Elf(_)
             | AnyImage::MachO(_)
-            | AnyImage::Wasm(_)
             | AnyImage::Bitcode(_)
             | AnyImage::Bytecode(_) => None,
             AnyImage::StaticLibrary(l) => l.placement(),

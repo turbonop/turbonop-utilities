@@ -193,8 +193,20 @@ function annotate(text, address, variables, isa) {
     }
     return notes;
   }
-  // (LLVM IR's values are its own: variables are what debug records say.)
+  // LLVM IR's values, by name: a variable, or where in memory one is.
   if (isa === "llvm-ir") {
+    for (const value of new Set(String(text).replace(/(^|[^%])"[^"]*"/g, "$1").match(/%(?:"[^"]*"|[-\w$.]+)/g) || [])) {
+      for (const v of variables) {
+        for (const r of live(v)) {
+          if (r.register === value) {
+            const f = r.field === undefined ? null : fieldAt(v.fields, r.field);
+            add(`${value} = ${v.name}${f ? "." + f.name : r.field ? "+" + r.field : ""}`);
+          } else if (r.base === value) {
+            add(`[${value}${r.offset ? "+" + r.offset : ""}] = ${v.name}`);
+          }
+        }
+      }
+    }
     return notes;
   }
   if (isa === "dalvik") {

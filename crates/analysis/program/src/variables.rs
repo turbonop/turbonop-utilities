@@ -16,7 +16,7 @@ use crate::Program;
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Where {
-    /// In a register.
+    /// In a register, or, in LLVM IR, a value (`%x`).
     Register(String),
     /// In memory, at an offset from a register.
     Memory {
@@ -137,6 +137,17 @@ impl Program<'_> {
                                 Where::Register(format!("v{slot}"))
                             }
                             Place::Slot { slot, param } => Where::Slot { slot, param },
+                            Place::Value { ref value, field } => match field {
+                                Some(field) => Where::Field {
+                                    register: value.clone(),
+                                    field,
+                                },
+                                None => Where::Register(value.clone()),
+                            },
+                            Place::AtValue { ref value, offset } => Where::Memory {
+                                base: value.clone(),
+                                offset,
+                            },
                             // (Places other debug formats will add.)
                             _ => return None,
                         };

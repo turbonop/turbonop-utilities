@@ -414,6 +414,32 @@ fn exported_names<'d>(m: &Module<'d>) -> HashMap<u32, &'d [u8]> {
     out
 }
 
+/// The names of a module's functions, by index: its `name` section's, or
+/// else its exports'; and an object's, its symbol table's (an undefined one's
+/// may be its import's).
+fn function_names<'d>(m: &Module<'d>) -> HashMap<u32, &'d [u8]> {
+    let mut out: HashMap<u32, &'d [u8]> = HashMap::default();
+    for n in m.names(NAME_FUNCTION) {
+        out.entry(n.index).or_insert(n.name);
+    }
+    if out.is_empty() {
+        out = exported_names(m);
+    }
+    if m.is_object() {
+        for s in m.linking_symbols() {
+            if let (SYMBOL_FUNCTION, Some(name)) = (s.kind, s.name) {
+                out.entry(s.index).or_insert(name);
+            }
+        }
+        // (`externkind`'s function.)
+        let imported = m.imports().into_iter().filter(|i| i.kind == 0);
+        for (index, i) in (0..).zip(imported) {
+            out.entry(index).or_insert(i.field);
+        }
+    }
+    out
+}
+
 /// A function of a module, to list.
 pub struct Function<'d> {
     /// Its name, demangled.
@@ -429,6 +455,17 @@ pub struct Function<'d> {
 }
 
 impl Function<'_> {
+    /// The same, of an object whose addresses start at `base`: one of a
+    /// static library's.
+    #[must_use]
+    pub fn at_base(mut self, base: u64) -> Self {
+        self.address = self.address.saturating_add(base);
+        for address in self.addresses.values_mut() {
+            *address = address.saturating_add(base);
+        }
+        self
+    }
+
     /// Its instructions, with its callees' names.
     ///
     /// # Errors
@@ -456,16 +493,15 @@ pub fn listing(data: &[u8], function: &str) -> std::result::Result<String, Strin
     Ok(disasm::text(&found))
 }
 
-/// The function `function` names of a module: its name from the `name`
-/// section, demangled or not, or `func[i]`, as the symbols source names one
-/// without.
+/// The function `function` names of a module: its name (see
+/// [`function_names`]), demangled or not, or `func[i]`, as the symbols source
+/// names one without, or its address (`0x` and hexadecimal).
 ///
 /// # Errors
 ///
 /// If no one function has the name.
 pub fn function<'d>(data: &'d [u8], function: &str) -> std::result::Result<Function<'d>, String> {
     let m = Module::parse(data).map_err(|e| e.to_string())?;
-    let funcs = m.names(NAME_FUNCTION);
     let base = m.imported_functions();
     let mut demangler = Demangler::new();
     let mut demangled = |raw: &[u8]| -> String {
@@ -478,16 +514,8 @@ pub fn function<'d>(data: &'d [u8], function: &str) -> std::result::Result<Funct
         }
     };
     // Every function's name (demangled), by index.
-    let mut raw_names = HashMap::default();
-    for n in &funcs {
-        raw_names.entry(n.index).or_insert(n.name);
-    }
-    let mut names: Vec<(u32, String)> =
-        funcs.iter().map(|n| (n.index, demangled(n.name))).collect();
-    if funcs.is_empty() {
-        raw_names = exported_names(&m);
-        names = raw_names.iter().map(|(&i, n)| (i, demangled(n))).collect();
-    }
+    let raw_names = function_names(&m);
+    let mut names: Vec<(u32, String)> = raw_names.iter().map(|(&i, n)| (i, demangled(n))).collect();
     names.sort_by_key(|n| n.0);
     let name_of = |index: u32| {
         names

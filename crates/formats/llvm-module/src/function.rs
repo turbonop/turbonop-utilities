@@ -405,6 +405,61 @@ pub struct Call {
     pub attributes: u64,
 }
 
+/// What a debug record says (`#dbg_value`, ...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DebugRecordKind {
+    /// A variable is in memory at the value (`#dbg_declare`).
+    Declare,
+    /// A variable is the value, in all of the function
+    /// (`#dbg_declare_value`).
+    DeclareValue,
+    /// A variable is the value from here on (`#dbg_value`).
+    Value,
+    /// It is, by a store (`#dbg_assign`).
+    Assign,
+    /// A label is here (`#dbg_label`): the record's variable is the label.
+    Label,
+}
+
+/// The value of a debug record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DebugValue {
+    /// A value's ID.
+    Value(u32),
+    /// The ID of the metadata that is it ([`MetadataNode::Value`]), or
+    /// says what it is made of.
+    Metadata(u32),
+}
+
+/// What a function says of a variable of its source, or a label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DebugRecord {
+    /// The instruction it is before (an index into
+    /// [`FunctionBody::instructions`]).
+    pub instruction: u32,
+    /// What it says.
+    pub kind: DebugRecordKind,
+    /// The metadata ID of its location: whose scope is the variable's, and
+    /// where that was inlined.
+    pub location: u32,
+    /// The metadata ID of the variable (or label).
+    pub variable: u32,
+    /// The metadata ID of the expression that makes the variable's place of
+    /// the value (0, for a label).
+    pub expression: u32,
+    /// The value (a label has none).
+    pub value: Option<DebugValue>,
+}
+
+/// The names of a function's own values and blocks in LLVM's assembly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalNames {
+    /// Each of [`FunctionBody::locals`]' (a constant's is empty).
+    pub values: Vec<String>,
+    /// Each basic block's.
+    pub blocks: Vec<String>,
+}
+
 /// What a function-local value ID names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Local {
@@ -460,8 +515,8 @@ pub struct FunctionBody<'d> {
     /// The function's own metadata (its IDs follow the module's): where
     /// optimized code's debug information keeps its subprogram.
     pub metadata: Vec<MetadataNode<'d>>,
-    /// Debug records (`#dbg_value`, `#dbg_declare`, ...).
-    pub debug_records: u32,
+    /// Its debug records (`#dbg_value`, `#dbg_declare`, ...), in order.
+    pub debug_records: Vec<DebugRecord>,
     /// Records this reader doesn't know (skipped).
     pub unknown_records: u32,
     /// The module-level values (globals, functions, aliases) its
@@ -512,6 +567,53 @@ impl<'d> FunctionBody<'d> {
             })
             .filter(|f| seen.insert(*f))
             .collect()
+    }
+
+    /// The names its values and blocks have in LLVM's assembly: `%name`, or,
+    /// of the nameless, `%0` and on, as llvm-dis numbers them.
+    pub fn local_names(&self) -> LocalNames {
+        let mut slot = 0u32;
+        self.local_names_by(|name| match name {
+            Some(name) if !name.is_empty() => crate::types::llvm_name('%', name),
+            _ => {
+                slot += 1;
+                alloc::format!("%{}", slot - 1)
+            }
+        })
+    }
+
+    /// Its values' and blocks' names, each what `name` makes of its own, if it
+    /// has one, asked in the order LLVM numbers them: the arguments, then each
+    /// block, before its instructions.
+    pub fn local_names_by(&self, mut name: impl FnMut(Option<&[u8]>) -> String) -> LocalNames {
+        fn by_id(names: &[(u32, Vec<u8>)]) -> HashMap<u32, &[u8]> {
+            names.iter().map(|(id, n)| (*id, n.as_slice())).collect()
+        }
+        let value_names = by_id(&self.value_names);
+        let block_names = by_id(&self.block_names);
+        let id = |i: usize| self.first_local.wrapping_add(low32(i as u64));
+        let mut values = alloc::vec![String::new(); self.locals.len()];
+        let mut results = HashMap::new();
+        for (i, l) in self.locals.iter().enumerate() {
+            match l {
+                Local::Argument(_) => values[i] = name(value_names.get(&id(i)).copied()),
+                Local::Instruction(n) => {
+                    results.insert(*n, i);
+                }
+                Local::Constant(_) => {}
+            }
+        }
+        let mut blocks: Vec<String> = Vec::new();
+        for (n, i) in (0u32..).zip(&self.instructions) {
+            while blocks.len() <= i.block as usize {
+                let index = low32(blocks.len() as u64);
+                blocks.push(name(block_names.get(&index).copied()));
+            }
+            if let Some(&at) = results.get(&n) {
+                values[at] = name(value_names.get(&id(at)).copied());
+            }
+        }
+        LocalNames { values, blocks }
     }
 
     /// The size of its instructions' records, in bits.
@@ -1356,10 +1458,38 @@ impl<'d> Reader<'_, '_, 'd> {
             | FUNC_CODE_DEBUG_RECORD_ASSIGN
             | FUNC_CODE_DEBUG_RECORD_VALUE_SIMPLE
             | FUNC_CODE_DEBUG_RECORD_LABEL
-            | FUNC_CODE_DEBUG_RECORD_DECLARE_VALUE => self.body.debug_records += 1,
+            | FUNC_CODE_DEBUG_RECORD_DECLARE_VALUE => self.debug_record(code, ops),
             FUNC_CODE_BLOCKADDR_USERS => {}
             _ => self.body.unknown_records += 1,
         }
+    }
+
+    /// A debug record, which is before the instruction it follows.
+    fn debug_record(&mut self, code: u32, ops: &[u64]) {
+        let Some(instruction) = self.body.instructions.len().checked_sub(1) else {
+            return;
+        };
+        let at = |i: usize| low32(ops.get(i).copied().unwrap_or(0));
+        let kind = match code {
+            FUNC_CODE_DEBUG_RECORD_DECLARE => DebugRecordKind::Declare,
+            FUNC_CODE_DEBUG_RECORD_DECLARE_VALUE => DebugRecordKind::DeclareValue,
+            FUNC_CODE_DEBUG_RECORD_ASSIGN => DebugRecordKind::Assign,
+            FUNC_CODE_DEBUG_RECORD_LABEL => DebugRecordKind::Label,
+            _ => DebugRecordKind::Value,
+        };
+        let is_label = kind == DebugRecordKind::Label;
+        self.body.debug_records.push(DebugRecord {
+            instruction: low32(instruction as u64),
+            kind,
+            location: at(0),
+            variable: at(1),
+            expression: if is_label { 0 } else { at(2) },
+            value: match code {
+                _ if is_label => None,
+                FUNC_CODE_DEBUG_RECORD_VALUE_SIMPLE => self.value(ops, 3).map(DebugValue::Value),
+                _ => ops.get(3).map(|&v| DebugValue::Metadata(low32(v))),
+            },
+        });
     }
 
     /// A call, invoke, or callbr: the callee at `slot`, then the

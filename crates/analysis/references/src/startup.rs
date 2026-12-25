@@ -14,11 +14,13 @@
 //! - Mach-O: the initializers dyld calls (`__mod_init_func` pointers, or
 //!   `__init_offsets` offsets), then the entry point (`LC_MAIN`'s is
 //!   `main` itself).
+//! - LLVM bitcode: what `@llvm.global_ctors` lists, by priority; then `main`.
 //!
 //! The groups' bounds come from the debug information (a PE image's COFF
 //! groups) or the sections; their entries are read from the file, through
 //! the loader's relocations where it writes them.
 
+use turbonop_debuginfo::bitcode_backend::BitcodeInfo;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Edge;
 
@@ -75,6 +77,8 @@ pub fn startup(image: &AnyImage<'_>, x: &Xref, model: &Model) -> Startup {
         macho_startup(image, m, x)
     } else if let Some(m) = image.wasm() {
         wasm_startup(m, x)
+    } else if image.bitcode().is_some() {
+        bitcode_startup(image, x)
     } else {
         Startup::default()
     };
@@ -411,6 +415,36 @@ fn wasm_startup(m: &turbonop_wasm::Module<'_>, x: &Xref) -> Startup {
         library,
         phases,
         main,
+        unknown: Vec::new(),
+    }
+}
+
+/// The priority of what asks for none, in `@llvm.global_ctors`.
+const DEFAULT_PRIORITY: u32 = 65535;
+
+/// A file of LLVM bitcode's: what `@llvm.global_ctors` lists, by priority.
+/// (A linker merges every file's lists, so others' come between.)
+fn bitcode_startup(image: &AnyImage<'_>, x: &Xref) -> Startup {
+    let info = BitcodeInfo::parse(image.data());
+    let constructors = info.as_ref().map(BitcodeInfo::constructors);
+    let constructors = constructors.unwrap_or_default();
+    let phases = constructors.chunk_by(|a, b| a.priority == b.priority);
+    let phases = phases.map(|of_one| Phase {
+        name: format!("@llvm.global_ctors, priority {}", of_one[0].priority),
+        detail: if of_one[0].priority == DEFAULT_PRIORITY {
+            "global objects' constructors, and constructor functions that ask for no priority: the image this is linked into runs them before main, or as it is loaded"
+        } else {
+            "constructor functions that ask for this priority: the image this is linked into runs lower ones first, before main, or as it is loaded"
+        },
+        entries: of_one
+            .iter()
+            .map(|c| entry(x, c.function.addr, None))
+            .collect(),
+    });
+    Startup {
+        library: false,
+        phases: phases.collect(),
+        main: named(x, &["main", "wmain", "WinMain", "wWinMain"]),
         unknown: Vec::new(),
     }
 }

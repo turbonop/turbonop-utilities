@@ -12,6 +12,8 @@
 - `sample.wasm`: real compiler output, `tools/wasm/sample.rs` built as its
   header says (rustc for `wasm32-wasip1`, with SIMD, bulk memory, sign
   extension, and saturating conversions).
+- `library.a`: a static library of two objects that refer to each other's
+  function and datum, built by `tools/wasm/build-library.py`.
 - `*.objdump.txt`: `llvm-objdump -d` of the module beside it (the
   `llvm-tools` rustup component's, which has the WebAssembly target), with
   every feature on:

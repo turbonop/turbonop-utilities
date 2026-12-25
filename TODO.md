@@ -383,12 +383,11 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
   specification, tested against clang's own MIPS16 output (`-mips16 -S`
   against `-c`).
 
-- **Object files' references.** WebAssembly objects' relocations aren't read
-  as references yet (their code's calls are). A thread-local variable an
-  object defines isn't one of its symbols, so nothing is said to refer to
-  it. Placed objects are compared with a linker's output byte for byte
-  for ELF only (`turbonop-object-placed`); COFF's and Mach-O's
-  relocations are checked against `llvm-objdump -r`.
+- **Object files' references.** A thread-local variable an object defines
+  isn't one of its symbols, so nothing is said to refer to it. Placed objects
+  are compared with a linker's output byte for byte for ELF only
+  (`turbonop-object-placed`); COFF's and Mach-O's relocations are checked
+  against `llvm-objdump -r`.
 
 ## Instruction sets alike
 
@@ -674,8 +673,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **Packages**: the parts of an app bundle's resource table in `size`, as an
     APK's; the names of Android's own resources, flags, and enumerations in
     compiled XML.
-  - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's,
-    and digests by a hash tree (fs-verity); source stamps; DSA and P-521
+  - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's;
+    source stamps; DSA and P-521
     keys (a JAR's too).
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
@@ -744,11 +743,11 @@ disassembly, `size` with its findings, and the extension's pages.
   incremental LTCG, and the written object's debug information
   (`LNK4255` for two objects).
 - **`hexcavator vtables` without RTTI.** With RTTI, tables are found and
-  bounded by their locators (a stripped PDB's lambdas' tables too); an
-  image built without it (`/GR-`: link.exe) still infers a table with no
-  symbol, right after one, as more of it (link.exe's `std::function`s).
-  Heuristics to weigh: a second deleting destructor, or a run of slots
-  all of one other class. And a table RTTI names is named in the
+  bounded by their locators (a stripped PDB's lambdas' tables too);
+  without it (`/GR-`: link.exe), a table of no known size is bounded by
+  the next address code takes or data holds. A table no symbol names isn't
+  listed: code takes the address of a hand-written table of functions
+  alike, so it could only be said to be likely. And a table RTTI names is named in the
   demangler's long form (`` `int __cdecl main(int,char * *)'::`2'::<lambda_1> ``)
   where functions' names have the short one (`` `main'::`2'::<lambda_1> ``):
   its own class's slots aren't told from others' yet.
@@ -763,24 +762,19 @@ embedded in objects and archives. `hexcavator info` describes a bitcode
 file and an object's embedded bitcode, and every other command answers of a
 bitcode file. What's left:
 
-- **Bitcode in libraries and objects.** Every command reads a bitcode file
-  (one in a library too, by its path), and `size` a library's bitcode by
-  function; the other commands, asked of the library, answer of its native
-  objects. An object's `.llvmbc` is only described (`info`), and is one
+- **Bitcode in libraries and objects.** Every command reads a bitcode file,
+  one in a library by its path, and a library whose objects are all bitcode.
+  Of one that has native objects too, `size` counts its bitcode by function,
+  and the other commands answer of the native objects. A universal file's
+  library of bitcode isn't read. An object's `.llvmbc` is only described (`info`), and is one
   section to `size`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
-- **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
-  is only pointed at.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges
   with hotness, references, and type tests; and combined index files
   (`MODULE_STRTAB_BLOCK`).
-- **The rest of the debug information.** Every metadata record is kept
-  with its operands; compile units, files, functions, lines, inlining, and
-  types are interpreted. Functions' parameters and locals (`#dbg_value` and
-  `#dbg_declare`) aren't: `about` could name them.
 - **LLVM's upgrades.** Old bitcode reads as it was written: what LLVM's
   reader rewrites on the way (debug intrinsics to debug records, an old
   `cmpxchg`'s implied `extractvalue`, constant expressions LLVM no longer

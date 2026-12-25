@@ -832,12 +832,12 @@ pub fn si(size: i64, sign: bool) -> String {
     format!("{s:>7}")
 }
 
-/// A percentage as bloaty prints it.
+/// A percentage as bloaty prints it; but the share of nothing, which has
+/// none, as `-` (bloaty's `NAN%`).
 pub fn percent_string(p: f64, diff: bool) -> String {
     if !diff {
-        // (C's `%5.1F` prints NAN and INF.)
         return if p.is_nan() {
-            "  NAN%".into()
+            "     -".into()
         } else if p.is_infinite() {
             format!("{:>5}%", if p > 0.0 { "INF" } else { "-INF" })
         } else {

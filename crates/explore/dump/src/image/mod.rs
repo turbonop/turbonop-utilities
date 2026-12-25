@@ -1,6 +1,6 @@
 //! Images, objects, and libraries, as the platforms' own tools show them.
 //!
-//! PE images and COFF objects are dumped as `dumpbin` dumps them, closely
+//! PE images, COFF objects, and libraries of them are dumped as `dumpbin` dumps them, closely
 //! enough that the two can be compared line by line; what dumpbin does not
 //! read (DOS, NE, LE/LX), in the same style; and ELF, Mach-O, and
 //! WebAssembly files, and archives of them, as `llvm-readobj` does. Java's
@@ -14,6 +14,7 @@ mod debug;
 mod disasm;
 mod dos;
 mod imports;
+mod library;
 mod load_config;
 mod pe;
 mod readobj;
@@ -393,6 +394,20 @@ impl<'a, 'data> Dumped<'a, 'data> {
 /// Dumps one file. The outer result is an output error; the inner one is a
 /// problem with the file.
 fn dump_file(
+    out: &mut dyn Write,
+    options: &Options,
+    path: &str,
+    data: &[u8],
+    summary: &mut Summary,
+) -> io::Result<Result<(), Error>> {
+    if turbonop_archive::Archive::is_archive(data) {
+        return library::dump(out, options, path, data, summary);
+    }
+    dump_contents(out, options, path, data, summary)
+}
+
+/// Dumps a file that isn't a library, or an object in one.
+fn dump_contents(
     out: &mut dyn Write,
     options: &Options,
     path: &str,

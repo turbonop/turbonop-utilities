@@ -28,7 +28,8 @@ initializer).
 
 A name is as the debug information gives it (`Square::area() const`), or
 shorter if just one answers to it: without its parameters, its scope, or its
-template arguments.";
+template arguments. An address (0x1400010a0, or relative to the image's start)
+is what is there.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -54,7 +55,7 @@ directory, a static initializer); or, if none reaches it, why the linker
 kept it.
 
 A name is as the debug information gives it, or shorter if just one answers
-to it (see `hexcavator help refs`).";
+to it (see `hexcavator help refs`), or an address.";
 
 pub(crate) const WHY_OPTIONS: &[OptionSpec] = &[options::DEBUG, options::JSON];
 

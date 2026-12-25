@@ -64,7 +64,7 @@ fn ranges(file: Dumped<'_, '_>, section: &SectionHeader) -> Vec<(Rva, u32, Arch)
     } else {
         Mode::Bits64
     };
-    let end = start + size;
+    let end = start.saturating_add(size);
     hybrid
         .code_ranges()
         .filter_map(|r| {
@@ -103,7 +103,7 @@ pub fn disassemble_section(
     let raw_start = section.pointer_to_raw_data.get() as usize;
     writeln!(out)?;
     for (rva, size, isa) in ranges {
-        let offset = raw_start + (rva.get() - section_start) as usize;
+        let offset = raw_start.saturating_add((rva.get() - section_start) as usize);
         let Some(bytes) = file
             .coff()
             .data()
@@ -112,7 +112,7 @@ pub fn disassemble_section(
         else {
             continue;
         };
-        let address = base + u64::from(rva.get());
+        let address = base.wrapping_add(u64::from(rva.get()));
         match isa {
             Arch::X86(mode) => listing(out, mode, address, bytes, symbols)?,
             Arch::Arm64 => arm64_listing(out, address, bytes, symbols)?,
@@ -131,7 +131,7 @@ pub fn listing(
 ) -> io::Result<()> {
     let width = if mode == Mode::Bits64 { 16 } else { 8 };
     in_parts(out, bytes.len(), |offset, out| {
-        let here = address + offset as u64;
+        let here = address.wrapping_add(offset as u64);
         if let Some(label) = symbols.and_then(|s| s.at(here)) {
             let _ = writeln!(out, "{label}:");
         }
@@ -264,7 +264,7 @@ fn arm64_listing(
         if offset + 4 > bytes.len() {
             return None;
         }
-        let here = address + offset as u64;
+        let here = address.wrapping_add(offset as u64);
         if let Some(label) = symbols.and_then(|s| s.at(here)) {
             let _ = writeln!(out, "{label}:");
         }

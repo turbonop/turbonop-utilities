@@ -1,5 +1,6 @@
-//! A macOS process, by Apple's documentation: nothing here was seen by
-//! running a loader (dyld runs on macOS only).
+//! A macOS process, by Apple's documentation and what
+//! docs/loader-questions.md (1, 2, 3, and 5) has of its loader and kernel:
+//! nothing here was seen by running one.
 
 use turbonop_image::AnyImage;
 use turbonop_macho::{CpuSubtype, CpuType, header_flags, version_string};
@@ -7,9 +8,8 @@ use turbonop_macho_image::ImageFile;
 use turbonop_macho_image::info::code_flags;
 
 use super::{Judge, Protection, Reason, Requirement, Verdict, lacks, prevents};
+use crate::macho::{NO_VALIDATION, has_entitlement};
 use crate::{Loaded, Severity};
-
-const NO_VALIDATION: &str = "com.apple.security.cs.disable-library-validation";
 
 /// How an image is signed.
 struct Signature {
@@ -47,9 +47,7 @@ fn marks(image: &ImageFile<'_>) -> Marks {
                     .map(|t| String::from_utf8_lossy(t).into_owned()),
             }
         }),
-        unvalidated: image
-            .entitlements()
-            .is_some_and(|e| String::from_utf8_lossy(e).contains(NO_VALIDATION)),
+        unvalidated: has_entitlement(image, NO_VALIDATION),
         arm64,
         arm64e: arm64 && header.cpusubtype.without_capabilities() == CpuSubtype::ARM64E,
         flags: header.flags,
@@ -89,28 +87,15 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         j.add(Protection {
             key: "no-execute-stack".into(),
             name: "Stack not executable".into(),
-            verdict: match (executable, root.arm64) {
-                (false, _) => Verdict::Yes,
-                (true, false) => Verdict::No,
-                (true, true) => Verdict::Unknown,
-            },
-            why: match (executable, root.arm64) {
-                (false, _) => "the program doesn't ask for an executable one, and only it can",
-                (true, false) => {
-                    "the program asks for an executable one \
-                                  (MH_ALLOW_STACK_EXECUTION)"
-                }
-                (true, true) => {
-                    "the program asks for an executable one (MH_ALLOW_STACK_EXECUTION); \
-                     whether an ARM64 one gets it isn't known"
-                }
+            verdict: Verdict::Yes,
+            why: if executable {
+                "macOS makes none executable: it doesn't regard the program's asking for one \
+                 (MH_ALLOW_STACK_EXECUTION)"
+            } else {
+                "macOS makes none executable"
             }
             .into(),
-            without: if executable {
-                vec![prevents(0, "MH_ALLOW_STACK_EXECUTION")]
-            } else {
-                Vec::new()
-            },
+            without: Vec::new(),
             later: None,
         });
         // (Every ARM64 program is position-independent: the system runs no
@@ -203,7 +188,11 @@ fn library_validation(
                 // (Apple's own name no team.)
                 None => continue,
             },
-            (Some(_), None) => continue,
+            // (By a team, or by Apple, whose own name none.)
+            (Some(s), None) => match &s.team {
+                Some(t) => format!("is signed by team {t}, and the program for none"),
+                None => continue,
+            },
         };
         refused.push(lacks(*m, why));
     }
@@ -220,23 +209,33 @@ fn library_validation(
             ),
         ),
         None => (
-            Verdict::Unknown,
-            "the program asks for it, but its signature names no team: which libraries it may \
-             load then isn't known"
-                .into(),
+            Verdict::Yes,
+            format!(
+                "the program's signature names no team, so it loads only Apple's own libraries{}",
+                if refused.is_empty() {
+                    String::new()
+                } else {
+                    format!(": not {}", j.names(refused.iter().map(|r| r.module)))
+                }
+            ),
         ),
     };
-    if team.is_some() {
-        for r in &refused {
-            let message = format!(
-                "{} won't load: {} has library validation, and {} {}",
-                j.name(r.module),
-                j.name(0),
-                j.name(r.module),
-                r.why
-            );
-            j.problem(Severity::Error, r.module, message);
-        }
+    // (That one for no team loads only Apple's is what Apple's engineers say,
+    // not its documentation.)
+    let severity = if team.is_some() {
+        Severity::Error
+    } else {
+        Severity::Warning
+    };
+    for r in &refused {
+        let message = format!(
+            "{} won't load: {} has library validation, and {} {}",
+            j.name(r.module),
+            j.name(0),
+            j.name(r.module),
+            r.why
+        );
+        j.problem(severity, r.module, message);
     }
     j.add(Protection {
         key: KEY.into(),
@@ -280,14 +279,16 @@ fn pointer_authentication(
         ),
         (true, true) if without.is_empty() => (
             Verdict::Yes,
-            "the program and every library of its own read are arm64e".into(),
+            "the program is arm64e, and a process of it loads arm64e libraries alone (before \
+             macOS 26.5, the system starts no arm64e program but Apple's)"
+                .into(),
             without,
         ),
         (true, true) => (
-            Verdict::Unknown,
+            Verdict::No,
             format!(
-                "the program is arm64e, but {} not: Apple says every library must be; what the \
-                 loader does with one that isn't, isn't known",
+                "the program is one of Apple's that load others' code, whose processes don't \
+                 authenticate pointers: {} isn't arm64e",
                 j.names(without.iter().map(|r| r.module))
             ),
             without,
@@ -320,7 +321,8 @@ fn system_version(j: &mut Judge<'_, '_>, marks: &[(usize, Marks)]) {
     let mut why = "the oldest system what it loads says it runs on".to_string();
     if highest > own && first == 0 {
         why.push_str(&format!(
-            "; {} itself says {}. Whether an older system refuses the library isn't known",
+            "; {} itself says {}. An older system doesn't refuse the library for it, but may \
+             lack what it needs",
             j.name(0),
             version_string(own)
         ));

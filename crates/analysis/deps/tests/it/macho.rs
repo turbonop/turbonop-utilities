@@ -1,6 +1,6 @@
-//! dyld's rules, as its documentation has them (nothing here was seen on
-//! macOS): where a name leads, which of a universal file's images is taken,
-//! and what can't be told.
+//! dyld's rules, as docs/loader-questions.md has them (nothing here was
+//! seen on macOS): where a name leads, which of a universal file's images is
+//! taken, and what can't be told.
 
 use turbonop_deps::{DepKind, Graph, Options, Severity, Status};
 
@@ -39,6 +39,63 @@ fn renamed(t: &Tree, fixture: &str, from: &str, to: &str) -> Vec<u8> {
     data
 }
 
+/// `image` with a command of `kind` instead of its first of `old`, which is
+/// at least as long: what follows the command's size is `data`.
+fn with_command(image: &[u8], old: u32, kind: u32, data: &[u8]) -> Vec<u8> {
+    let mut out = image.to_vec();
+    let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().unwrap());
+    let mut at = 32;
+    while word(at) != old {
+        at += word(at + 4) as usize;
+    }
+    let body = &mut out[at + 8..at + word(at + 4) as usize];
+    body.fill(0);
+    body[..data.len()].copy_from_slice(data);
+    out[at..at + 4].copy_from_slice(&kind.to_le_bytes());
+    out
+}
+
+const LC_DYSYMTAB: u32 = 0xb;
+const LC_DYLD_ENVIRONMENT: u32 = 0x27;
+const LC_BUILD_VERSION: u32 = 0x32;
+
+/// `image` built for `platform` with `sdk` (macOS 11.0's, as it was).
+fn built(image: &[u8], platform: u32, sdk: u32) -> Vec<u8> {
+    let words = [platform, 0xb_0000, sdk, 0];
+    let data: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    with_command(image, LC_BUILD_VERSION, LC_BUILD_VERSION, &data)
+}
+
+/// `image`, a program, with these variables for dyld in it.
+fn with_environment(image: &[u8], variable: &str) -> Vec<u8> {
+    let mut data = 12u32.to_le_bytes().to_vec();
+    data.extend(variable.as_bytes());
+    with_command(image, LC_DYSYMTAB, LC_DYLD_ENVIRONMENT, &data)
+}
+
+/// `image`, a library that names itself `name`, of this version.
+fn of_version(mut image: Vec<u8>, name: &str, version: u32) -> Vec<u8> {
+    let at = image
+        .windows(name.len())
+        .position(|w| w == name.as_bytes())
+        .unwrap();
+    image[at - 8..at - 4].copy_from_slice(&version.to_le_bytes());
+    image
+}
+
+/// A system's root, `root`, and these variables.
+fn options(t: &Tree, variables: &[(&str, &str)]) -> Options {
+    std::fs::create_dir_all(t.path("root")).unwrap();
+    Options {
+        sysroot: Some(t.path("root")),
+        environment: variables
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect(),
+        ..Options::default()
+    }
+}
+
 /// A universal file of these images, in this order.
 fn universal(images: &[&[u8]]) -> Vec<u8> {
     let mut out = vec![0xca, 0xfe, 0xba, 0xbe];
@@ -62,8 +119,9 @@ fn universal(images: &[&[u8]]) -> Vec<u8> {
     out
 }
 
-/// Of a universal file, the image of the program's own architecture is
-/// taken, wherever it is in the file; else one of its processor.
+/// Of a universal file, the arm64e image is taken if it has one, wherever it
+/// is in the file, by a program of plain arm64 too; and that one alone by an
+/// arm64e program.
 #[test]
 fn universal_files() {
     let t = tree();
@@ -79,8 +137,8 @@ fn universal_files() {
     let reversed: [&[u8]; 2] = [&arm64e, &arm64];
     let one: [&[u8]; 1] = [&arm64e];
     for (images, of_plain, of_e) in [
-        (&both[..], "arm64", "arm64e"),
-        (&reversed[..], "arm64", "arm64e"),
+        (&both[..], "arm64e", "arm64e"),
+        (&reversed[..], "arm64e", "arm64e"),
         (&one[..], "arm64e", "arm64e"),
     ] {
         t.write("app/lib/liba.dylib", &universal(images));
@@ -90,6 +148,13 @@ fn universal_files() {
             assert_eq!(library.arch.as_deref(), Some(expected), "{program}");
         }
     }
+    t.write("app/lib/liba.dylib", &arm64);
+    let g = analyze(&t, "app/e", None);
+    assert!(
+        matches!(&loads(&g, 0, NAME).status, Status::WrongArch { arch, .. } if arch == "arm64"),
+        "{:?}",
+        loads(&g, 0, NAME).status
+    );
 }
 
 /// `@executable_path` is the program's directory: a library's program must
@@ -129,8 +194,8 @@ fn the_program_of_a_library() {
     );
 }
 
-/// The directories dyld falls back to for some programs: which, isn't
-/// known, so neither is whether this one loads.
+/// The directories dyld falls back to, for what was built with an SDK
+/// before macOS 14's.
 #[test]
 fn fallbacks() {
     let t = tree();
@@ -138,70 +203,71 @@ fn fallbacks() {
         ("/opt/liba.dylib", "root/usr/local/lib/liba.dylib"),
         ("/o/A.framework/A", "root/Library/Frameworks/A.framework/A"),
     ] {
-        t.write("app/main", &renamed(&t, "app/main", NAME, name));
-        let g = analyze(&t, "app/main", None);
-        assert_eq!(t.place(loads(&g, 0, name)), "Missing");
+        let old = renamed(&t, "app/main", NAME, name);
+        let place_of = |program: &[u8]| {
+            t.write("app/main", program);
+            let g = analyze(&t, "app/main", None);
+            (t.place(loads(&g, 0, name)), g.notes.join("\n"))
+        };
+        assert_eq!(place_of(&old).0, "Missing");
         t.put("app/lib/liba.dylib", &[place]);
-        let g = analyze(&t, "app/main", None);
-        assert_eq!(t.place(loads(&g, 0, name)), "Unknown");
+        let (found, notes) = place_of(&old);
+        assert_eq!(found, place);
+        assert!(notes.contains("an SDK before 14.0"), "{notes}");
+        assert_eq!(place_of(&built(&old, 1, 0xd_0300)).0, place);
+        assert_eq!(place_of(&built(&old, 1, 0xe_0000)).0, "Missing");
         // Where it is named, there it is.
         t.put("app/lib/liba.dylib", &[&format!("root{name}")]);
-        let g = analyze(&t, "app/main", None);
-        assert_eq!(t.place(loads(&g, 0, name)), format!("root{name}"));
+        assert_eq!(place_of(&old).0, format!("root{name}"));
     }
 }
 
-/// dyld's variables, as its manual has them: a directory before the install
-/// name, one after it, and libraries inserted.
+/// dyld's variables: a directory before the install name, one after it, and
+/// libraries inserted. A framework's name has its own, and so has another.
 #[test]
 fn environment() {
     let t = tree();
-    std::fs::create_dir_all(t.path("root")).unwrap();
-    let framework = "/o/A.framework/A";
-    t.write("app/main", &renamed(&t, "app/main", NAME, framework))
-        .put(
-            "app/lib/liba.dylib",
-            &[
-                "root/first/A.framework/A",
-                "root/second/A",
-                "root/o/A.framework/A",
-                "root/last/A.framework/A",
-                "root/more/A",
-            ],
-        );
-    let options = |variables: &[(&str, &str)]| Options {
-        sysroot: Some(t.path("root")),
-        environment: variables
-            .iter()
-            .map(|(n, v)| (n.to_string(), v.to_string()))
-            .collect(),
-        ..Options::default()
-    };
-    let all = options(&[
-        ("DYLD_LIBRARY_PATH", "/none:/second"),
+    let variables = [
+        ("DYLD_LIBRARY_PATH", "/none:/first"),
         ("DYLD_FRAMEWORK_PATH", "/first"),
-        ("DYLD_FALLBACK_LIBRARY_PATH", "/more"),
+        ("DYLD_FALLBACK_LIBRARY_PATH", "/last"),
         ("DYLD_FALLBACK_FRAMEWORK_PATH", "/last"),
-    ]);
-    for place in [
-        "root/first/A.framework/A",
-        "root/second/A",
-        "root/o/A.framework/A",
-        "root/last/A.framework/A",
-        "root/more/A",
+    ];
+    for (name, places, others) in [
+        (
+            "/o/A.framework/A",
+            [
+                "first/A.framework/A",
+                "o/A.framework/A",
+                "last/A.framework/A",
+            ],
+            ["first/A", "last/A"],
+        ),
+        (
+            "/o/A.framework/B",
+            ["first/B", "o/A.framework/B", "last/B"],
+            ["first/A.framework/B", "last/A.framework/B"],
+        ),
     ] {
-        let g = t.analyze("app/main", &all);
-        assert_eq!(t.place(loads(&g, 0, framework)), place);
-        std::fs::remove_file(t.path(place)).unwrap();
+        t.write("app/main", &renamed(&t, "app/main", NAME, name));
+        for at in places.iter().chain(&others) {
+            t.put("app/lib/liba.dylib", &[&format!("root/{at}")]);
+        }
+        for place in places {
+            let g = t.analyze("app/main", &options(&t, &variables));
+            let place = format!("root/{place}");
+            assert_eq!(t.place(loads(&g, 0, name)), place);
+            std::fs::remove_file(t.path(&place)).unwrap();
+        }
+        let g = t.analyze("app/main", &options(&t, &variables));
+        assert_eq!(t.place(loads(&g, 0, name)), "Missing");
+        assert_eq!(g.searched[0].step.unwrap().name(), "environment");
     }
-    let g = t.analyze("app/main", &all);
-    assert_eq!(t.place(loads(&g, 0, framework)), "Missing");
-    assert_eq!(g.searched[0].step.unwrap().name(), "environment");
     // Inserted: loaded first, and what it stands before is as it was.
     t.put("app/lib/libb.dylib", &["root/in.dylib"]);
     let g = t.analyze(
         "app/main",
-        &options(&[("DYLD_INSERT_LIBRARIES", "/in.dylib")]),
+        &options(&t, &[("DYLD_INSERT_LIBRARIES", "/in.dylib")]),
     );
     let first = &g.modules[0].deps[0];
     assert_eq!(
@@ -215,35 +281,201 @@ fn environment() {
     );
 }
 
-/// A library older than the one a program was linked with.
+/// The variables that a program carries for dyld, whose directories may be
+/// from its own; what the environment lists is before that.
+#[test]
+fn environment_of_the_program() {
+    let t = tree();
+    let program = t.fixture("app/main");
+    let own = "DYLD_LIBRARY_PATH=@executable_path/own";
+    t.write("app/main", &with_environment(&program, own)).put(
+        "app/lib/liba.dylib",
+        &[
+            "app/lib/liba.dylib",
+            "app/own/liba.dylib",
+            "root/given/liba.dylib",
+        ],
+    );
+    let g = analyze(&t, "app/main", None);
+    assert_eq!(t.place(loads(&g, 0, NAME)), "app/own/liba.dylib");
+    assert!(
+        g.notes.iter().any(|n| n.contains("LC_DYLD_ENVIRONMENT")),
+        "{:?}",
+        g.notes
+    );
+    let given = options(&t, &[("DYLD_LIBRARY_PATH", "/given")]);
+    let g = t.analyze("app/main", &given);
+    assert_eq!(t.place(loads(&g, 0, NAME)), "root/given/liba.dylib");
+}
+
+/// `DYLD_VERSIONED_LIBRARY_PATH`: a library there takes the place of the one
+/// at its own install name, if it is newer or there is none; its file may
+/// have any name.
+#[test]
+fn newer_libraries() {
+    let t = tree();
+    let name = "/opt/liba.dylib";
+    let library =
+        |version| of_version(renamed(&t, "app/lib/liba.dylib", NAME, name), name, version);
+    let newer = options(&t, &[("DYLD_VERSIONED_LIBRARY_PATH", "/new")]);
+    let place = || {
+        let g = t.analyze("app/main", &newer);
+        t.place(loads(&g, 0, name))
+    };
+    t.write("app/main", &renamed(&t, "app/main", NAME, name))
+        .write("root/opt/liba.dylib", &library(2))
+        .write("root/new/some.dylib", &library(2));
+    assert_eq!(place(), "root/opt/liba.dylib");
+    t.write("root/new/some.dylib", &library(3));
+    assert_eq!(place(), "root/new/some.dylib");
+    // The newest of several.
+    t.write("root/new/then.dylib", &library(4));
+    assert_eq!(place(), "root/new/then.dylib");
+    // (One of another name isn't for this.)
+    let other = renamed(&t, "app/lib/liba.dylib", NAME, "/opp/liba.dylib");
+    std::fs::remove_file(t.path("root/new/then.dylib")).unwrap();
+    t.write("root/new/some.dylib", &other);
+    assert_eq!(place(), "root/opt/liba.dylib");
+    // No library at the name: whatever its version, the first.
+    std::fs::remove_file(t.path("root/opt/liba.dylib")).unwrap();
+    t.write("root/new/some.dylib", &library(1))
+        .write("root/new/then.dylib", &library(4));
+    assert_eq!(place(), "root/new/some.dylib");
+}
+
+/// `DYLD_IMAGE_SUFFIX`: in each place, the name with the suffix first; of
+/// run paths, in all of them first.
+#[test]
+fn image_suffix() {
+    let t = tree();
+    let suffix = ("DYLD_IMAGE_SUFFIX", "_debug");
+    let both = options(&t, &[suffix, ("DYLD_LIBRARY_PATH", "/a:/b")]);
+    t.put("app/main", &["app/main"]).put(
+        "app/lib/liba.dylib",
+        &[
+            "root/a/liba.dylib",
+            "root/b/liba_debug.dylib",
+            "app/lib/liba.dylib",
+            "app/lib/liba_debug.dylib",
+        ],
+    );
+    let place = |options: &Options| {
+        let g = t.analyze("app/main", options);
+        t.place(loads(&g, 0, NAME))
+    };
+    assert_eq!(place(&both), "root/a/liba.dylib");
+    std::fs::remove_file(t.path("root/a/liba.dylib")).unwrap();
+    assert_eq!(place(&both), "root/b/liba_debug.dylib");
+    let alone = options(&t, &[suffix]);
+    assert_eq!(place(&alone), "app/lib/liba_debug.dylib");
+    std::fs::remove_file(t.path("app/lib/liba_debug.dylib")).unwrap();
+    assert_eq!(place(&alone), "app/lib/liba.dylib");
+}
+
+/// A library for another system isn't loaded.
+#[test]
+fn another_system() {
+    let t = tree();
+    let library = t.fixture("app/lib/liba.dylib");
+    t.put("app/main", &["app/main"])
+        .write("app/lib/liba.dylib", &built(&library, 2, 0xb_0000));
+    let g = analyze(&t, "app/main", None);
+    assert!(
+        matches!(&loads(&g, 0, NAME).status, Status::Unreadable { why, .. } if why.contains("ios")),
+        "{:?}",
+        loads(&g, 0, NAME).status
+    );
+}
+
+/// A framework of before macOS 13's SDK finds what it names by
+/// `@loader_path` from its top directory too.
+#[test]
+fn old_frameworks() {
+    let t = tree();
+    let name = "@loader_path/libre.dylib";
+    let library = renamed(&t, "app/lib/liba.dylib", NAME, "/A.framework/A");
+    let at = "A.framework/Versions/A/A";
+    t.put("app/lib/libre.dylib", &["A.framework/libre.dylib"]);
+    for (sdk, place) in [(0xc_0300, "A.framework/libre.dylib"), (0xd_0000, "Missing")] {
+        t.write(at, &built(&library, 1, sdk));
+        let g = analyze(&t, at, None);
+        assert_eq!(t.place(loads(&g, 0, name)), place);
+    }
+}
+
+/// `@loader_path` is where the file is, not where a link to it is.
+#[test]
+fn links_to_libraries() {
+    let t = tree();
+    t.put("app/main", &["app/main"])
+        .put("app/lib/liba.dylib", &["real/liba.dylib"])
+        .put("app/lib/libre.dylib", &["real/libre.dylib"]);
+    std::fs::create_dir_all(t.path("app/lib")).unwrap();
+    let (file, link) = (t.path("real/liba.dylib"), t.path("app/lib/liba.dylib"));
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(file, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(file, link);
+    // (Windows lets only some users make one.)
+    if made.is_err() {
+        return;
+    }
+    let g = analyze(&t, "app/main", None);
+    let a = g.modules[0].deps.iter().find(|d| d.name == NAME).unwrap();
+    let re = loads(&g, a.module, "@loader_path/libre.dylib");
+    assert_eq!(t.place(re), "real/libre.dylib");
+}
+
+/// A program doesn't start if a library that it links weakly is there but
+/// lacks one of its own.
+#[test]
+fn a_weak_library_that_lacks_another() {
+    let t = tree();
+    let weak = "@rpath/libweak.dylib";
+    for name in ["app/main", "app/lib/liba.dylib", "app/lib/libb.dylib"] {
+        t.put(name, &[name]);
+    }
+    t.put("app/lib/libre.dylib", &["app/lib/libre.dylib"]);
+    let errors = |g: &Graph| {
+        let all = g.problems.iter();
+        all.filter(|p| p.severity == Severity::Error && p.message.contains("no.dylib"))
+            .count()
+    };
+    let g = analyze(&t, "app/main", None);
+    assert_eq!(t.place(loads(&g, 0, weak)), "Missing");
+    assert_eq!(errors(&g), 0, "{:?}", g.problems);
+    let library = renamed(
+        &t,
+        "app/lib/liba.dylib",
+        "@rpath/libb.dylib",
+        "@rpath/no.dylib",
+    );
+    t.write("app/lib/libweak.dylib", &library);
+    let g = analyze(&t, "app/main", None);
+    assert_eq!(errors(&g), 1, "{:?}", g.problems);
+}
+
+/// A library older than the one a program was linked with is loaded: dyld
+/// doesn't compare compatibility versions.
 #[test]
 fn compatibility_versions() {
     let t = tree();
-    let version = |image: &mut Vec<u8>, name: &str, version: u32| {
-        // (A dylib command: its name is after its versions.)
-        let at = image
-            .windows(name.len())
-            .position(|w| w == name.as_bytes())
-            .unwrap();
-        image[at - 4..at].copy_from_slice(&version.to_le_bytes());
-    };
     let mut program = t.fixture("app/main");
-    version(&mut program, NAME, 0x2_0103);
+    let at = program
+        .windows(NAME.len())
+        .position(|w| w == NAME.as_bytes())
+        .unwrap();
+    // (A dylib command: its name is after its versions.)
+    program[at - 4..at].copy_from_slice(&0x2_0103u32.to_le_bytes());
     t.write("app/main", &program);
-    let mut library = t.fixture("app/lib/liba.dylib");
-    for (has, refused) in [
-        (0x2_0102, true),
-        (0x2_0103, false),
-        (0x3_0000, false),
-        (0, false),
-    ] {
-        version(&mut library, NAME, has);
-        t.write("app/lib/liba.dylib", &library);
-        let g = analyze(&t, "app/main", None);
-        let said = g
-            .problems
-            .iter()
-            .any(|p| p.message.contains("2.1.3") && p.severity == Severity::Warning);
-        assert_eq!(said, refused, "{has:#x}: {:?}", g.problems);
+    for name in ["liba", "libb", "libre"] {
+        let name = format!("app/lib/{name}.dylib");
+        t.put(&name, &[&name]);
     }
+    let g = analyze(&t, "app/main", None);
+    assert!(
+        g.problems.iter().all(|p| !p.message.contains("2.1.3")),
+        "{:?}",
+        g.problems
+    );
 }

@@ -114,6 +114,17 @@ test("variables named in instructions, as windbg does", () => {
   assert.deepStrictEqual(d.annotate("add-int/2addr v1, v2", 0x50n, dalvik, "dalvik"), ["v1 = n"]);
   assert.deepStrictEqual(d.annotate('const-string v3, "v1 s1" // string@0001', 0x50n, dalvik, "dalvik"), []);
   assert.deepStrictEqual(d.annotate("sget v3, La/s1;.d1:I // field@0001", 0x50n, dalvik, "dalvik"), []);
+
+  // LLVM IR's values, by their names: not in a string, nor one that only
+  // starts so.
+  const ir = [
+    { name: "n", size: 4, fields: [], pointee: [], ranges: [range("0x42", "0x78", { register: "%1" })] },
+    { name: "s", size: 8, fields: [], pointee: [], ranges: [range("0x40", "0x80", { base: '%"a b"', offset: 0 })] },
+  ];
+  assert.deepStrictEqual(d.annotate("%12 = add i32 %1, 5", 0x50n, ir, "llvm-ir"), ["%1 = n"]);
+  assert.deepStrictEqual(d.annotate('store i32 %1, ptr %"a b", align 4', 0x50n, ir, "llvm-ir"), ["%1 = n", '[%"a b"] = s']);
+  assert.deepStrictEqual(d.annotate("%12 = add i32 %1, 5", 0x40n, ir, "llvm-ir"), []);
+  assert.deepStrictEqual(d.annotate('call void asm "mov %1, %1", ""()', 0x50n, ir, "llvm-ir"), []);
   assert.strictEqual(d.displacement("-", "10h"), -16);
   assert.strictEqual(d.displacement("+", "#-0x10"), -16);
   assert.strictEqual(d.displacement("+", "zz"), null);

@@ -1141,6 +1141,11 @@ lines/stripped.exe size:sourcefiles 13 0x800 0x5a7 d13743e45e60ac03
 lines/stripped.exe size:archs 9 0x800 0x5a7 9cce40ba11823a11
 lines/stripped.exe size:crates 37 0x800 0x5a7 15e5bd831ab7a765
 lines/stripped.exe size:crateorigins 37 0x800 0x5a7 77b572665c072d1a
+llvm-bitcode/constructors.bc sections 15 0xb30 0xb30 7f498a3ebb544434
+llvm-bitcode/constructors.bc groups 0 0x0 0x0 cbf29ce484222325
+llvm-bitcode/constructors.bc compilands 10 0x0 0x0 49667c76cb7ed544
+llvm-bitcode/constructors.bc pieces 46 0xb30 0xb30 5c30c1de25eca4b6
+llvm-bitcode/constructors.bc symbols 46 0xb30 0xb30 54c10fce0c1ff5f0
 llvm-bitcode/embed-coff.obj sections 5 0x55 0x55 1f6a384fed395825
 llvm-bitcode/embed-coff.obj groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/embed-coff.obj compilands 0 0x0 0x0 cbf29ce484222325
@@ -1211,6 +1216,11 @@ llvm-bitcode/libbitcode.a groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/libbitcode.a compilands 1 0x0 0x0 df5ccfea508b0d89
 llvm-bitcode/libbitcode.a pieces 4 0x89 0x89 7b12712ec649417b
 llvm-bitcode/libbitcode.a symbols 4 0x35 0x35 86cb4f642cab374a
+llvm-bitcode/linked.bc sections 19 0x7a48 0x7a48 3f612c2b2193640f
+llvm-bitcode/linked.bc groups 0 0x0 0x0 cbf29ce484222325
+llvm-bitcode/linked.bc compilands 21 0x0 0x0 23333786e39dcf9f
+llvm-bitcode/linked.bc pieces 424 0x7a48 0x7a48 5df2175e560bb18a
+llvm-bitcode/linked.bc symbols 424 0x7a48 0x7a48 00e2ca6355888012
 llvm-bitcode/multi.bc sections 35 0x4a60 0x4a60 b566da217ac50394
 llvm-bitcode/multi.bc groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/multi.bc compilands 17 0x0 0x0 5ea72c98a2e04f85

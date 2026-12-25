@@ -5,10 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_debuginfo::bitcode_backend::{BitcodeInfo, ObjectKind};
 use turbonop_debuginfo::layout::{Layout, Part};
-use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef, TypeShape};
+use turbonop_debuginfo::{DebugInfo, Place, SymbolKind, TypeRef, TypeShape};
 
 /// Those of one module, whose `.ll` is llvm-dis's.
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
+    "linked.bc",
     "layouts.bc",
     "enums.bc",
     "kinds.bc",
@@ -327,6 +328,48 @@ fn modules_of_one_file() {
     assert!(of(0).count() > 0 && of(1).count() > 0);
 }
 
+/// Each function of a module that several were linked into is of its own
+/// compile unit.
+#[test]
+fn functions_are_of_their_compile_units() {
+    let ll = String::from_utf8(read("linked.bc.ll")).unwrap();
+    let nodes: BTreeMap<&str, &str> = ll.lines().filter_map(|l| l.split_once(" = ")).collect();
+    // What `field` of a node is: `unit: !7`.
+    let field = |id: &str, field: &str| -> String {
+        let rest = nodes[id].split_once(&format!("{field}: ")).unwrap().1;
+        rest.split([',', ')']).next().unwrap().to_string()
+    };
+    let debug = DebugInfo::parse(&read("linked.bc"))
+        .unwrap()
+        .compilands()
+        .unwrap();
+    let data = read("linked.bc");
+    let info = BitcodeInfo::parse(&data).unwrap();
+    let mut seen = BTreeMap::new();
+    for l in ll.lines().filter(|l| l.starts_with("define ")) {
+        let name = names(l).remove(0);
+        let mut objects = info.contents().objects.iter();
+        let o = objects.find(|o| o.linkage_name == name).unwrap();
+        let unit = &debug[o.compiland as usize];
+        let file = match l.split_once("!dbg ") {
+            Some((_, rest)) => {
+                let function = rest.split(' ').next().unwrap();
+                field(&field(&field(function, "unit"), "file"), "filename")
+            }
+            // (One the compiler made is the module's.)
+            None => "llvm-link".into(),
+        };
+        let last = file.trim_matches('"').rsplit('\\').next().unwrap();
+        assert!(
+            unit.name.ends_with(last),
+            "{name}: {} and {file}",
+            unit.name
+        );
+        *seen.entry(last.to_string()).or_insert(0) += 1;
+    }
+    assert!(seen["kinds.c"] > 5 && seen["shapes.cpp"] > 5, "{seen:?}");
+}
+
 /// A damaged file gives less, or an error.
 #[test]
 fn damaged_files() {
@@ -349,4 +392,202 @@ fn damaged_files() {
             }
         }
     }
+}
+
+/// A static library of `members`, and where each one's data is.
+fn library(members: &[(&str, &[u8])]) -> (Vec<u8>, Vec<u64>) {
+    let mut out = b"!<arch>\n".to_vec();
+    let mut places = Vec::new();
+    for (name, data) in members {
+        let title = format!("{name}/");
+        let header = format!("{title:<16}{:<32}{:<10}`\n", "0", data.len());
+        out.extend(header.into_bytes());
+        places.push(out.len() as u64);
+        out.extend(*data);
+        if data.len() % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    (out, places)
+}
+
+/// A static library of bitcode is its objects, one after another: each has
+/// what it has as a file, and every byte of the library is in one part.
+#[test]
+fn a_library_is_its_objects() {
+    let names = ["shapes-linux.bc", "rare.bc", "multi.bc", "embed-darwin.bc"];
+    let files: Vec<Vec<u8>> = names.iter().map(|n| read(n)).collect();
+    let mut members: Vec<(&str, &[u8])> = names
+        .into_iter()
+        .zip(files.iter().map(|f| &f[..]))
+        .collect();
+    // (What isn't an object is no one's, and one cut short is what it is.)
+    members.insert(1, ("notes.txt", b"odd"));
+    members.push(("cut.bc", &files[0][..files[0].len() / 2]));
+    let (data, places) = library(&members);
+    let info = BitcodeInfo::parse(&data).unwrap();
+    let mut at = 0;
+    for p in &info.contents().parts {
+        assert_eq!(p.addr, at);
+        assert!(p.size > 0);
+        at += p.size;
+    }
+    assert_eq!(at, data.len() as u64);
+    let unread = &info.contents().unread;
+    assert!(
+        unread.iter().all(|e| e.starts_with("cut.bc: ")),
+        "{unread:?}"
+    );
+    assert!(!unread.is_empty());
+
+    let debug = DebugInfo::parse(&data).unwrap();
+    let compilands = debug.compilands().unwrap();
+    let mut modules = 0;
+    let mut compared = 0;
+    for ((name, own), &place) in members.iter().zip(&places) {
+        if !turbonop_image::is_bitcode(own) {
+            continue;
+        }
+        let alone = BitcodeInfo::parse(own).unwrap();
+        let count = u32::try_from(alone.bitcode().modules.len()).unwrap();
+        let here = info.contents().objects.iter();
+        let here: Vec<_> = here
+            .filter(|o| (modules..modules + count).contains(&o.module))
+            .collect();
+        assert_eq!(here.len(), alone.contents().objects.len(), "{name}");
+        for (o, a) in here.iter().zip(&alone.contents().objects) {
+            assert_eq!((o.addr, o.size), (place + a.addr, a.size), "{name}");
+            assert_eq!((&o.name, o.module), (&a.name, modules + a.module));
+            let compiland = &compilands[o.compiland as usize];
+            if count == 1 {
+                assert_eq!(compiland.name, *name);
+            }
+            // (Its instructions are where they are in the file.)
+            let ranges = |i: &BitcodeInfo<'_>, o, by: u64| {
+                let (_, body) = i.body(o)?;
+                let all = i.instruction_ranges(o, body).into_iter();
+                Some(all.map(|r| r.start + by..r.end + by).collect::<Vec<_>>())
+            };
+            assert_eq!(ranges(&info, o, 0), ranges(&alone, a, place), "{name}");
+            compared += 1;
+        }
+        let end = place + own.len() as u64;
+        let lines = |debug: &DebugInfo<'_>, by: u64| {
+            let lines = debug.source_lines().unwrap();
+            let spans = lines.spans.iter().map(|s| (s.addr + by, s.size, s.line));
+            let spans = spans.filter(|s| (place..end).contains(&s.0));
+            spans.collect::<Vec<_>>()
+        };
+        let alone = DebugInfo::parse(own).unwrap();
+        assert_eq!(lines(&debug, 0), lines(&alone, place), "{name}");
+        modules += count;
+    }
+    assert!(compared > 50, "{compared}");
+
+    // With an object of machine code, it isn't one of bitcode.
+    let native = read("embed-elf.o");
+    let (mixed, _) = library(&[("a.bc", &files[0]), ("b.o", &native)]);
+    assert!(!turbonop_image::is_bitcode(&mixed));
+    assert!(!turbonop_image::is_bitcode(
+        &library(&[("a.txt", b"text")]).0
+    ));
+}
+
+/// Which values a function's variables are, and where, is what the debug
+/// records of its text say.
+#[test]
+fn variables_are_the_text_s() {
+    let (mut declared, mut values) = (0, 0);
+    for file in FILES {
+        let data = read(file);
+        let ll = String::from_utf8(read(&format!("{file}.ll"))).unwrap();
+        let ll = ll.replace('\r', "");
+        // Each variable's name, by its number; and each location inlined.
+        let nodes: BTreeMap<&str, &str> = ll.lines().filter_map(|l| l.split_once(" = ")).collect();
+        let name = |id: &str| {
+            let node = nodes[id].split_once("name: \"").unwrap().1;
+            node.split('"').next().unwrap().to_string()
+        };
+        let info = BitcodeInfo::parse(&data).unwrap();
+        let debug = DebugInfo::parse(&data).unwrap();
+        let functions = functions(&ll);
+        for o in &info.contents().objects {
+            let Some((_, body)) = info.body(o) else {
+                continue;
+            };
+            let ranges = info.instruction_ranges(o, body);
+            // What each record says: (variable, value, where from).
+            let mut theirs = BTreeSet::new();
+            let mut instruction = 0;
+            let mut depth = 0;
+            for line in functions[&o.linkage_name].lines().skip(1) {
+                let line = line.trim_start();
+                let Some(record) = line.strip_prefix("#dbg_") else {
+                    // (A line an instruction, but for labels, and the cases
+                    // of a switch and what an invoke or landingpad has.)
+                    let goes_on = ["to label", "cleanup", "catch ", "filter "];
+                    let is_label = line.split(' ').next().unwrap().ends_with(':');
+                    let is_more = depth > 0 || goes_on.iter().any(|g| line.starts_with(g));
+                    if line.ends_with('[') {
+                        depth += 1;
+                    } else if line.starts_with(']') {
+                        depth -= 1;
+                        continue;
+                    }
+                    if !line.is_empty() && !line.starts_with(';') && !is_label && !is_more {
+                        instruction += 1;
+                    }
+                    continue;
+                };
+                let (kind, rest) = record.split_once('(').unwrap();
+                let parts: Vec<&str> = rest.split(", ").collect();
+                let value = parts[0].split(' ').next_back().unwrap();
+                let field: Option<u32> = match parts.get(2).copied() {
+                    Some("!DIExpression()") => None,
+                    Some("!DIExpression(DW_OP_LLVM_fragment") => {
+                        Some(parts[3].parse::<u32>().unwrap() / 8)
+                    }
+                    _ => continue,
+                };
+                if !value.starts_with('%') {
+                    continue;
+                }
+                let start: u64 = ranges[instruction].start;
+                let start = if kind == "declare" { o.addr } else { start };
+                theirs.insert((
+                    name(parts[1]),
+                    kind == "declare",
+                    value.to_string(),
+                    field,
+                    start,
+                ));
+            }
+            let all = debug.variables(None, o.addr).unwrap().unwrap();
+            let mut ours = BTreeSet::new();
+            for v in &all.variables {
+                assert!(
+                    debug.type_size(TypeRef(v.type_index)).is_some(),
+                    "{file}: {}",
+                    v.name
+                );
+                for r in &v.ranges {
+                    assert!(o.addr <= r.start && r.start < r.end && r.end <= all.end);
+                    ours.insert(match &r.place {
+                        Place::Value { value, field } => {
+                            (v.name.clone(), false, value.clone(), *field, r.start)
+                        }
+                        Place::AtValue { value, offset: 0 } => {
+                            (v.name.clone(), true, value.clone(), None, r.start)
+                        }
+                        // (Those of an expression.)
+                        _ => continue,
+                    });
+                }
+            }
+            assert_eq!(ours, theirs, "{file}: {}", o.name);
+            declared += ours.iter().filter(|v| v.1).count();
+            values += ours.iter().filter(|v| !v.1).count();
+        }
+    }
+    assert!(declared > 30 && values > 30, "{declared}, {values}");
 }

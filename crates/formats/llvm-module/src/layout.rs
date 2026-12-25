@@ -1,4 +1,5 @@
-//! What each byte of a bitcode file is for ([`layout`]).
+//! What each byte of a bitcode file, or of a library of them, is for
+//! ([`layout`]).
 //!
 //! A bitstream is written in bits: a record starts at any bit, and only a
 //! block's body and its end are aligned (to 32 bits). So that every byte is
@@ -19,7 +20,7 @@ use turbonop_llvm_bitcode::bitstream::{Cursor, Entry, TopBlock, low32};
 use turbonop_llvm_bitcode::tables::*;
 
 use crate::function::Operand;
-use crate::ir::{Bitcode, Module, ValueRef};
+use crate::ir::{Bitcode, File, LibraryPart, Module, ValueRef};
 use crate::metadata::MetadataNode;
 
 /// A part of a bitcode file that is no one global object's.
@@ -79,13 +80,27 @@ pub enum Table {
     SymbolTable,
     /// Function blocks of no function, and blocks this reader doesn't know
     /// or that don't read; and what follows the last block, if it isn't
-    /// padding ([`Bitcode::rest`]).
+    /// padding ([`File::rest`]).
     Unknown,
     /// What follows the last block.
     Padding,
+    /// A static library's magic and members' headers.
+    LibraryHeaders,
+    /// A static library's symbol table.
+    LibrarySymbols,
+    /// A static library's members that aren't bitcode.
+    OtherMembers,
 }
 
 impl Table {
+    fn of_library(between: LibraryPart) -> Self {
+        match between {
+            LibraryPart::Headers => Self::LibraryHeaders,
+            LibraryPart::Symbols => Self::LibrarySymbols,
+            LibraryPart::Other => Self::OtherMembers,
+        }
+    }
+
     /// Its name, in brackets: `[types]`.
     pub fn name(self) -> &'static str {
         match self {
@@ -113,6 +128,9 @@ impl Table {
             Self::SymbolTable => "[symbol table]",
             Self::Unknown => "[unknown]",
             Self::Padding => "[padding]",
+            Self::LibraryHeaders => "[AR Headers]",
+            Self::LibrarySymbols => "[AR Symbol Table]",
+            Self::OtherMembers => "[other members]",
         }
     }
 
@@ -189,13 +207,30 @@ pub struct Part {
 /// Every byte of the file `bitcode` was read from, once, in order (none is
 /// empty). What takes no byte's first bit has no part.
 pub fn layout(bitcode: &Bitcode<'_>) -> Vec<Part> {
+    // (A library's objects on every core.)
+    let of_files = turbonop_par::map_balanced(&bitcode.files, 1, |f| file_layout(bitcode, f));
+    let mut out: Vec<Part> = of_files.into_iter().flatten().collect();
+    if !bitcode.between.is_empty() {
+        out.extend(bitcode.between.iter().map(|(range, what)| Part {
+            start: range.start,
+            end: range.end,
+            module: 0,
+            what: What::Table(Table::of_library(*what)),
+        }));
+        out.sort_by_key(|p| p.start);
+    }
+    out
+}
+
+/// A file's.
+fn file_layout(bitcode: &Bitcode<'_>, of: &File<'_>) -> Vec<Part> {
     let mut walk = Walk {
         marks: Vec::new(),
-        module: 0,
+        module: index(of.modules.start),
     };
-    walk.file(bitcode);
-    let file = bitcode.data.len() as u64;
-    let base = bitcode.stream_offset;
+    walk.file(bitcode, of);
+    let file = of.range.end;
+    let base = of.stream_offset;
     let mut out: Vec<Part> = Vec::with_capacity(walk.marks.len());
     let mut add = |start: u64, end: u64, module: u32, what: What| {
         if start >= end {
@@ -211,13 +246,19 @@ pub fn layout(bitcode: &Bitcode<'_>) -> Vec<Part> {
             }),
         }
     };
-    add(0, base.min(file), 0, What::Table(Table::Wrapper));
+    let first = index(of.modules.start);
+    let wrapper = What::Table(Table::Wrapper);
+    add(of.range.start, base.min(file), first, wrapper);
     let byte = |bit: u64| base.saturating_add(bit.div_ceil(8)).min(file);
     for (i, m) in walk.marks.iter().enumerate() {
         let end = walk.marks.get(i + 1).map_or(file, |n| byte(n.bit));
         add(byte(m.bit), end, m.module, m.what);
     }
     out
+}
+
+fn index(i: usize) -> u32 {
+    u32::try_from(i).unwrap_or(u32::MAX)
 }
 
 /// Where a part starts, in bits of the stream; it ends where the next
@@ -257,12 +298,12 @@ impl Walk {
         self.mark(bit, What::Table(table));
     }
 
-    fn file(&mut self, bitcode: &Bitcode<'_>) {
-        let data = bitcode.stream;
+    fn file(&mut self, bitcode: &Bitcode<'_>, of: &File<'_>) {
+        let data = of.stream;
         self.table(0, Table::Identification);
         let mut names: Vec<Name> = Vec::new();
-        let mut modules = 0u32;
-        for b in &bitcode.blocks {
+        let mut modules = self.module;
+        for b in &of.blocks {
             match b.id {
                 IDENTIFICATION_BLOCK_ID => {
                     self.module = modules;
@@ -287,13 +328,11 @@ impl Walk {
                 _ => self.table(b.start, Table::Unknown),
             }
         }
-        if let Some(last) = bitcode.blocks.last() {
-            let table = match bitcode.rest {
-                Some(_) => Table::Unknown,
-                None => Table::Padding,
-            };
-            self.table(last.end, table);
-        }
+        let table = match of.rest {
+            Some(_) => Table::Unknown,
+            None => Table::Padding,
+        };
+        self.table(of.blocks.last().map_or(0, |last| last.end), table);
     }
 
     /// A module's block.
@@ -550,8 +589,10 @@ pub enum RegionKind {
     Block(u32),
     /// What follows the last block.
     Padding,
-    /// What follows it, if that isn't padding ([`Bitcode::rest`]).
+    /// What follows it, if that isn't padding ([`File::rest`]).
     Unknown,
+    /// What of a static library isn't bitcode.
+    Library(LibraryPart),
 }
 
 impl RegionKind {
@@ -565,6 +606,9 @@ impl RegionKind {
             Self::Block(id) => block_name(id).unwrap_or("unknown block"),
             Self::Padding => "padding",
             Self::Unknown => "unknown",
+            Self::Library(LibraryPart::Headers) => "[AR Headers]",
+            Self::Library(LibraryPart::Symbols) => "[AR Symbol Table]",
+            Self::Library(LibraryPart::Other) => "[other members]",
         }
     }
 }
@@ -572,33 +616,44 @@ impl RegionKind {
 /// The blocks of the file `bitcode` was read from, the module's one level
 /// deep: every byte once, in order.
 pub fn regions(bitcode: &Bitcode<'_>) -> Vec<Region> {
+    let of_files = turbonop_par::map_balanced(&bitcode.files, 1, file_regions);
+    let mut out: Vec<Region> = of_files.into_iter().flatten().collect();
+    if !bitcode.between.is_empty() {
+        out.extend(bitcode.between.iter().map(|(range, what)| Region {
+            start: range.start,
+            end: range.end,
+            kind: RegionKind::Library(*what),
+        }));
+        out.sort_by_key(|r| r.start);
+    }
+    out
+}
+
+fn file_regions(of: &File<'_>) -> Vec<Region> {
     let mut marks = alloc::vec![(0, RegionKind::Magic)];
-    for b in &bitcode.blocks {
+    for b in &of.blocks {
         marks.push((b.start, RegionKind::Block(b.id)));
         if b.id == MODULE_BLOCK_ID {
             // (As far as it reads.)
-            let _ = blocks_of_module(bitcode.stream, b, &mut marks);
+            let _ = blocks_of_module(of.stream, b, &mut marks);
         }
     }
-    if let Some(last) = bitcode.blocks.last() {
-        let kind = match bitcode.rest {
-            Some(_) => RegionKind::Unknown,
-            None => RegionKind::Padding,
-        };
-        marks.push((last.end, kind));
-    }
-    let file = bitcode.data.len() as u64;
-    let base = bitcode.stream_offset.min(file);
+    let kind = match of.rest {
+        Some(_) => RegionKind::Unknown,
+        None => RegionKind::Padding,
+    };
+    marks.push((of.blocks.last().map_or(0, |last| last.end), kind));
+    let base = of.stream_offset.min(of.range.end);
     let mut out: Vec<Region> = Vec::new();
     let mut add = |start: u64, end: u64, kind: RegionKind| match out.last_mut() {
         _ if start >= end => {}
         Some(r) if r.kind == kind => r.end = end,
         _ => out.push(Region { start, end, kind }),
     };
-    add(0, base, RegionKind::Wrapper);
+    add(of.range.start, base, RegionKind::Wrapper);
     for (i, &(bit, kind)) in marks.iter().enumerate() {
         let end = marks.get(i + 1).map_or(u64::MAX, |n| n.0);
-        let r = bytes(bitcode, bit, end);
+        let r = of.bytes(bit, end);
         add(r.start, r.end, kind);
     }
     out
@@ -712,14 +767,16 @@ pub fn owners(m: &Module<'_>) -> Vec<Option<u32>> {
         .collect()
 }
 
-/// The bytes of the file that bits `start` to `end` of its stream are
-/// ([`layout`]'s rule: those whose first bit is among them).
-pub fn bytes(bitcode: &Bitcode<'_>, start: u64, end: u64) -> core::ops::Range<u64> {
-    let byte = |bit: u64| {
-        let at = bitcode.stream_offset.saturating_add(bit.div_ceil(8));
-        at.min(bitcode.data.len() as u64)
-    };
-    byte(start)..byte(end).max(byte(start))
+impl File<'_> {
+    /// The bytes of the input that bits `start` to `end` of its stream are
+    /// ([`layout`]'s rule: those whose first bit is among them).
+    pub fn bytes(&self, start: u64, end: u64) -> core::ops::Range<u64> {
+        let byte = |bit: u64| {
+            let at = self.stream_offset.saturating_add(bit.div_ceil(8));
+            at.min(self.range.end)
+        };
+        byte(start)..byte(end).max(byte(start))
+    }
 }
 
 /// A global object (a global variable, function, alias, or ifunc) and the

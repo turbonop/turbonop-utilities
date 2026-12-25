@@ -20,6 +20,7 @@ calls (from its PDB or DWARF):
       wmain, WinMain (or DllMain).
   ELF: .preinit_array, DT_INIT, .ctors, .init_array, the entry point; main.
   Mach-O: __mod_init_func (or __init_offsets), the entry point (main).
+  LLVM bitcode: what @llvm.global_ctors lists; main.
 
 A function shown before is shown again as \"(above)\".";
 

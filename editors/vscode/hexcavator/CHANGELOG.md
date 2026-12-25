@@ -127,14 +127,15 @@ the command line; 3, it couldn't be done).
   the archive spends on each entry is apart, and the sizes of a compressed class's
   methods are said to be shares of its size, not measurements.
 - LLVM bitcode (`.bc`: clang's `-emit-llvm` and `-flto` objects, wrapped or of
-  several modules) in every command and page: functions, variables,
+  several modules, and static libraries of those) in every command and page: functions, variables,
   and aliases, with every byte of the file charged once (the size of the IR,
   which is not that of the machine code it becomes); source lines, inlined
   functions, and types with their layouts from `-g`'s metadata; references,
   those to functions only declared included; IR as `llvm-dis` writes it, by block, by source line, and as a
-  graph; and comparison by what instructions name, not by their numbers.
+  graph, with the parameters and locals its values are; and comparison by what instructions name, not by their numbers.
   `hexcavator dump` writes them as `llvm-bcanalyzer` and `llvm-dis` do. In a
-  static library, bitcode counts by function, as native objects do.
+  static library, bitcode counts by function, as native objects do. `init`
+  lists the functions of `@llvm.global_ctors`, by priority.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
   JMODs likewise: every byte of the archive charged once, to a class or method of
   its DEX files and of the archives in it, a native library, a resource, the

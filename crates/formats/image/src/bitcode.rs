@@ -1,5 +1,6 @@
 //! A file of LLVM bitcode: IR, which a compiler (`clang -c -emit-llvm`,
-//! `-flto`) wrote in place of an object, and a linker compiles.
+//! `-flto`) wrote in place of an object, and a linker compiles; or a static
+//! library whose objects are all such files.
 //!
 //! It isn't machine code, and has no addresses. As a file of a virtual
 //! machine's bytecode is ([`crate::BytecodeFile`]), it is taken to be in
@@ -12,17 +13,19 @@
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ops::Range;
 use std::sync::OnceLock;
 
+use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Endian, Result};
 use turbonop_llvm_bitcode::tables::FUNCTION_BLOCK_ID;
 use turbonop_llvm_module::layout::{RegionKind, layout, objects, regions};
-use turbonop_llvm_module::{Bitcode, Module, ValueRef};
+use turbonop_llvm_module::{Bitcode, LibraryPart, Module, ValueRef};
 
 use crate::view::{CodeId, Export, InitializerList, Library, Mapping, Segment, UnwindTable};
 use crate::{
-    Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot, PointerSlot,
-    Section, SectionFlags, SymbolKind, SymbolSource,
+    AnyImage, Arch, DebugId, FileType, Format, Hybrid, ImageSymbol, ImageView, ImportSlot,
+    PointerSlot, Section, SectionFlags, SymbolKind, SymbolSource,
 };
 
 /// A bitcode file's view (see [`ImageView`]).
@@ -33,22 +36,95 @@ pub struct BitcodeFile<'data> {
 }
 
 impl<'data> BitcodeFile<'data> {
-    /// Reads `data`, a bitcode file: every module of it.
+    /// Reads `data`, a bitcode file: every module of it. (Or of a static
+    /// library's objects, if they are all bitcode.)
     ///
     /// # Errors
     ///
     /// If it is damaged past reading.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
         Ok(Self {
-            bitcode: Arc::new(Bitcode::parse(data)?),
+            bitcode: Arc::new(Self::read(data)?),
             sections: OnceLock::new(),
         })
+    }
+
+    /// The bitcode of `data`, such a file or library.
+    ///
+    /// # Errors
+    ///
+    /// If it is damaged past reading.
+    pub fn read(data: &'data [u8]) -> Result<Bitcode<'data>> {
+        match library_parts(data) {
+            Some((members, between)) => Ok(Bitcode::of_library(data, &members, between)),
+            None => Bitcode::parse(data),
+        }
     }
 
     /// Its modules.
     pub fn bitcode(&self) -> &Arc<Bitcode<'data>> {
         &self.bitcode
     }
+}
+
+/// Whether `data` is a file of LLVM bitcode, or a static library whose
+/// objects all are.
+pub fn is_bitcode(data: &[u8]) -> bool {
+    turbonop_llvm_bitcode::is_bitcode(data) || library_parts(data).is_some()
+}
+
+/// A library's objects (their names, and where they are), and the rest.
+type LibraryParts<'data> = (
+    Vec<(Cow<'data, [u8]>, Range<u64>)>,
+    Vec<(Range<u64>, LibraryPart)>,
+);
+
+/// Each byte of `data` once, if it is a static library with bitcode among
+/// its members and no object of machine code.
+fn library_parts(data: &[u8]) -> Option<LibraryParts<'_>> {
+    if !Archive::is_archive(data) {
+        return None;
+    }
+    let archive = Archive::parse(data).ok()?;
+    let mut objects = Vec::new();
+    let mut between: Vec<(Range<u64>, LibraryPart)> = Vec::new();
+    let mut at = 0;
+    for m in archive.members() {
+        // (A thin library's files are elsewhere.)
+        let end = m.data_offset.checked_add(m.data.len() as u64)?;
+        if m.data.is_empty() || m.data_offset < at || end > data.len() as u64 {
+            continue;
+        }
+        let range = m.data_offset..end;
+        let part = match m.kind {
+            MemberKind::File if turbonop_llvm_bitcode::is_bitcode(m.data) => None,
+            MemberKind::File => {
+                let is_nested = Archive::is_archive(m.data) || turbonop_macho::is_fat(m.data);
+                let is_object = |i: AnyImage<'_>| i.kind() == FileType::Object;
+                if !is_nested && AnyImage::parse(m.data).is_ok_and(is_object) {
+                    return None;
+                }
+                Some(LibraryPart::Other)
+            }
+            // (Long names are part of the members' headers.)
+            MemberKind::LongNames => continue,
+            MemberKind::SymbolTable | MemberKind::EcSymbolTable | MemberKind::XfgHashMap => {
+                Some(LibraryPart::Symbols)
+            }
+        };
+        if at < range.start {
+            between.push((at..range.start, LibraryPart::Headers));
+        }
+        at = end;
+        match part {
+            Some(part) => between.push((range, part)),
+            None => objects.push((m.name, range)),
+        }
+    }
+    if at < data.len() as u64 {
+        between.push((at..data.len() as u64, LibraryPart::Headers));
+    }
+    (!objects.is_empty()).then_some((objects, between))
 }
 
 fn sections<'data>(bitcode: &Bitcode<'data>) -> Vec<Section<'data>> {

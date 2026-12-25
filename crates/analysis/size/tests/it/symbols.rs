@@ -460,7 +460,9 @@ fn parameters_are_the_decorated_names() {
             let name = String::from_utf8_lossy(name);
             publics.entry(address).or_default().push(name.into_owned());
         }
-        for s in ours.iter().filter(|s| !s.folded) {
+        // (Nor is one of a public's own: it is shown undecorated whole.)
+        let functions = |s: &&Symbol| !s.folded && s.kind != SymbolKind::Public;
+        for s in ours.iter().filter(functions) {
             let Some([decorated]) = publics.get(&s.addr).map(Vec::as_slice) else {
                 continue;
             };

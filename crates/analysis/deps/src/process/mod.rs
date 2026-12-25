@@ -359,13 +359,16 @@ impl Judge<'_, '_> {
         })
     }
 
-    /// The names of `modules`, the first few, and how many more.
+    /// The names of `modules`, the first few, and how many more (each has
+    /// a reason of its own, which names it).
     fn names(&self, modules: impl IntoIterator<Item = usize>) -> String {
-        let names: Vec<String> = modules
-            .into_iter()
-            .map(|m| self.name(m).to_string())
-            .collect();
-        crate::list(&names)
+        const SHOWN: usize = 8;
+        let names: Vec<&str> = modules.into_iter().map(|m| self.name(m)).collect();
+        let first = names[..names.len().min(SHOWN)].join(", ");
+        match names.len().saturating_sub(SHOWN) {
+            0 => first,
+            more => format!("{first}, and {more} more"),
+        }
     }
 }
 

@@ -888,6 +888,7 @@ impl Ctx<'_> {
                         },
                         m.name
                     ),
+                    symbols: Vec::new(),
                 });
             }
             let missing: Vec<String> = m

@@ -140,14 +140,26 @@ fn pe() {
     assert_eq!(
         problems,
         [
-            ("error".to_string(), "helper.dll imports 2 symbols from kernel32.dll that it doesn't export".to_string()),
-            ("error".to_string(), "gone.dll (loaded by helper.dll): not found".to_string()),
-            ("warning".to_string(), "missing.dll (delay-loaded by app.exe): not found".to_string()),
+            (
+                "error".to_string(),
+                "helper.dll imports 2 symbols from kernel32.dll that it doesn't export".to_string()
+            ),
+            (
+                "error".to_string(),
+                "gone.dll (loaded by helper.dll): not found".to_string()
+            ),
+            (
+                "warning".to_string(),
+                "missing.dll (delay-loaded by app.exe): not found".to_string()
+            ),
         ]
     );
     assert_eq!(
         g["problems"][0]["symbols"],
-        serde_json::json!(["FwdMissing (forwarded to apihost.NotThere)", "NoSuchFunction"])
+        serde_json::json!([
+            "FwdMissing (forwarded to apihost.NotThere)",
+            "NoSuchFunction"
+        ])
     );
     // A 32-bit program: SysWOW64's (System32's is x64).
     let g = graph("pe/app32/app32.exe", "pe/windows", &[]);

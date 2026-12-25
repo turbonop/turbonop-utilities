@@ -136,6 +136,9 @@ fn inlined_code_is_where_it_was_written() {
             .map(str::to_string)
     };
     assert_eq!(bytes("exe"), bytes("elf"));
+    // (And in the sizes.)
+    let lines = ok(&["size", "@", "-d", "inlines", "--limit", "0"], "exe");
+    assert!(lines.contains("shop.h:62"), "{lines}");
 }
 
 /// `info` says what each is; the startup of one with no C library doesn't

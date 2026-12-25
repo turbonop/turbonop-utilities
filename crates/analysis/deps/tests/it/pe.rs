@@ -779,9 +779,10 @@ fn forwarders() {
         let d = &g.modules[0].deps[0];
         (
             d.imports[0].status.clone(),
-            errors(&g)
+            g.problems
                 .iter()
-                .map(ToString::to_string)
+                .filter(|p| p.severity == Severity::Error)
+                .map(|p| format!("{}: {}", p.message, p.symbols.join(", ")))
                 .collect::<Vec<_>>(),
         )
     };
@@ -795,7 +796,7 @@ fn forwarders() {
     let (status, problems) = import("lost");
     assert_eq!(status, ImportStatus::Broken("nodll.f".into()));
     assert!(
-        problems.contains(&"nodll.dll (loaded by forward.dll): not found".to_string()),
+        problems.contains(&"nodll.dll (loaded by forward.dll): not found: ".to_string()),
         "{problems:?}"
     );
     let (status, problems) = import("round");

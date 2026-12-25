@@ -441,12 +441,12 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
         };
         let linkage = raw.then(|| LinkageNames::read(&program.image, &program.debug));
         // The line tables, for the source files and lines (absent: none
-        // labeled).
+        // labeled): of the code where it was written, inlined or not.
         let lines = if sources
             .iter()
             .any(|s| matches!(s, Source::SourceFiles | Source::Inlines))
         {
-            program.debug.source_lines().ok()
+            program.debug.innermost_source_lines().ok()
         } else {
             None
         };

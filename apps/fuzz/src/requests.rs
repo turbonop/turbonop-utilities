@@ -532,6 +532,10 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
             if name == "symbolize" && ["--input", "--text"].contains(&names) {
                 continue;
             }
+            // (The type's name after the image is the same.)
+            if name == "types" && names == "--layout" {
+                continue;
+            }
             // (Of bytecode alone: below.)
             if names == "--constants-by-use" {
                 continue;

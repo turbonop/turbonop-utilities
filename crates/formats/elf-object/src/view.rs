@@ -110,6 +110,31 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                     }),
             );
         }
+        for s in ObjectFile::sections(self)
+            .iter()
+            .filter(|s| s.kind == SectionType::CREL && s.info == section.0)
+        {
+            let decoded = crate::decode_crel(self.section_data(s), class);
+            let Some((entries, addends)) = decoded else {
+                continue;
+            };
+            // (As the model has them: all, or none if one doesn't fit.)
+            let mips64 = class == turbonop_elf::Class::Elf64
+                && ObjectFile::machine(self) == turbonop_elf::Machine::MIPS;
+            let fits = |e: &crate::CrelEntry| {
+                crate::crel_info(class, mips64, SymbolId(e.symbol), e.kind).is_some()
+            };
+            if !entries.iter().all(fits) {
+                continue;
+            }
+            out.extend(entries.into_iter().map(|e| ObjectRelocation {
+                offset: e.offset,
+                target: target(e.symbol),
+                kind: e.kind,
+                addend: addends.then_some(e.addend),
+                size: None,
+            }));
+        }
         out
     }
 
@@ -213,13 +238,22 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         if section.0 == 0 {
             return out;
         }
-        for s in self.sections.iter().filter(|s| {
-            matches!(s.kind, SectionType::REL | SectionType::RELA) && s.info == section.0
-        }) {
+        let of = |s: &&crate::Section<'_>, crel: bool| {
+            s.info == section.0
+                && match s.kind {
+                    SectionType::REL | SectionType::RELA => !crel,
+                    SectionType::CREL => crel,
+                    _ => false,
+                }
+        };
+        // (CREL's after the others', as the file's view gives them.)
+        let first = self.sections.iter().filter(|s| of(s, false));
+        for s in first.chain(self.sections.iter().filter(|s| of(s, true))) {
             let Data::Relocations(rs) = &s.data else {
                 continue;
             };
-            let rela = s.kind == SectionType::RELA;
+            let rela = s.kind == SectionType::RELA
+                || s.kind == SectionType::CREL && rs.crel_addends().unwrap_or(true);
             out.extend(rs.iter().map(|r| ObjectRelocation {
                 offset: r.offset,
                 target: target(self.relocation_symbol(r).0),

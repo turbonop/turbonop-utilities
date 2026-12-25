@@ -90,7 +90,7 @@ to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
 debug information to use. An answer is on standard output, and notes on it on
 standard error; the exit status is 0 (done), 1 (the answer is no: they differ,
 it exceeds its budget), 2 (a mistake in the command line), or 3 (it couldn't be
-done). Every analysis takes `--json` for scripts and CI, in
+done). Every analysis, and `dump` of files, takes `--json` for scripts and CI, in
 [one convention](../../docs/hexcavator-json.md), and the tabular ones `--csv`
 or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
 objects (`/GL`), and libraries of them: the compiler's intermediate

@@ -70,6 +70,10 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../testdata/clr/Sample.dll"),
     ),
     (
+        "library.aar",
+        include_bytes!("../../../testdata/android/library.aar"),
+    ),
+    (
         "root.cer",
         include_bytes!("../../../testdata/signature/test-root.cer"),
     ),
@@ -528,6 +532,10 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
             if name == "symbolize" && ["--input", "--text"].contains(&names) {
                 continue;
             }
+            // (Of bytecode alone: below.)
+            if names == "--constants-by-use" {
+                continue;
+            }
             for flag in names.split(", ") {
                 // What it goes with: its own, or as JSON.
                 let with = match (name, flag) {
@@ -556,6 +564,14 @@ pub fn serve_seeds() -> Vec<Vec<u8>> {
         "at 0x140001010",
         "@shop.exe",
     ]));
+    // Bytecode's own.
+    for options in [
+        &["--constants-by-use"][..],
+        &["--constants-by-use", "--json"],
+    ] {
+        let args = [&["size"], options, &["@library.aar"]].concat();
+        out.push(command(&args));
+    }
     // A saved graph, alone and compared.
     let graph = ["deps", "--sysroot", "@files", "--json", "@graph.json"];
     out.push(command(&graph));

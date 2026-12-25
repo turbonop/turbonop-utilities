@@ -168,6 +168,9 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
             ));
         }
     }
+    if let Some(e) = &bc.rest {
+        out.push(format!("damaged: {e}"));
+    }
     if let Some(st) = bc.symtab {
         // (The symbols LTO links: llvm-nm's and llvm-lto2's.)
         use turbonop_llvm_bitcode::symtab::flags;

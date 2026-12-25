@@ -78,7 +78,8 @@ pub enum Table {
     /// The symbol table linkers read.
     SymbolTable,
     /// Function blocks of no function, and blocks this reader doesn't know
-    /// or that don't read.
+    /// or that don't read; and what follows the last block, if it isn't
+    /// padding ([`Bitcode::rest`]).
     Unknown,
     /// What follows the last block.
     Padding,
@@ -287,7 +288,11 @@ impl Walk {
             }
         }
         if let Some(last) = bitcode.blocks.last() {
-            self.table(last.end, Table::Padding);
+            let table = match bitcode.rest {
+                Some(_) => Table::Unknown,
+                None => Table::Padding,
+            };
+            self.table(last.end, table);
         }
     }
 
@@ -545,6 +550,8 @@ pub enum RegionKind {
     Block(u32),
     /// What follows the last block.
     Padding,
+    /// What follows it, if that isn't padding ([`Bitcode::rest`]).
+    Unknown,
 }
 
 impl RegionKind {
@@ -557,6 +564,7 @@ impl RegionKind {
             Self::Block(SYNC_SCOPE_NAMES_BLOCK_ID) => "SYNC_SCOPE_NAMES_BLOCK",
             Self::Block(id) => block_name(id).unwrap_or("unknown block"),
             Self::Padding => "padding",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -573,7 +581,11 @@ pub fn regions(bitcode: &Bitcode<'_>) -> Vec<Region> {
         }
     }
     if let Some(last) = bitcode.blocks.last() {
-        marks.push((last.end, RegionKind::Padding));
+        let kind = match bitcode.rest {
+            Some(_) => RegionKind::Unknown,
+            None => RegionKind::Padding,
+        };
+        marks.push((last.end, kind));
     }
     let file = bitcode.data.len() as u64;
     let base = bitcode.stream_offset.min(file);

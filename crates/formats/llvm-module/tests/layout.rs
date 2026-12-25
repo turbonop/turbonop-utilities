@@ -188,3 +188,34 @@ fn regions_and_objects() {
         assert_eq!((values.len(), objects.len()), (all, all), "{name}");
     }
 }
+
+/// A file cut short, or with something after its blocks, isn't said to end
+/// in padding; zeros, and a few bytes of anything (LLVM's reader passes over
+/// those), are that.
+#[test]
+fn a_damaged_end_is_not_padding() {
+    let data = read("rare.bc");
+    let whole = Bitcode::parse(&data).unwrap();
+    assert_eq!(whole.rest, None);
+    let module = whole.blocks.iter().find(|b| b.id == 8).unwrap();
+    let last = |data: &[u8]| {
+        let bitcode = Bitcode::parse(data).unwrap();
+        let regions = regions(&bitcode);
+        assert_eq!(regions.last().unwrap().end, data.len() as u64);
+        let parts = layout(&bitcode);
+        let table = parts.last().map(|p| p.what);
+        (
+            bitcode.rest.is_some(),
+            regions.last().unwrap().kind.name(),
+            table,
+        )
+    };
+    let unknown = (true, "unknown", Some(What::Table(Table::Unknown)));
+    let inside = usize::try_from((module.start + module.end) / 16).unwrap();
+    assert_eq!(last(&data[..inside]), unknown);
+    let followed = |by: &[u8]| last(&[&data[..], by].concat());
+    assert_eq!(followed(b"something else"), unknown);
+    let padding = (false, "padding", Some(What::Table(Table::Padding)));
+    assert_eq!(followed(&[0; 16]), padding);
+    assert_eq!(followed(b"\n"), padding);
+}

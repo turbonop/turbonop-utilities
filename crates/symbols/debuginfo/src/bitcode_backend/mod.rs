@@ -462,6 +462,8 @@ fn contents(bitcode: &Bitcode<'_>) -> Contents {
         }
     }
     out.tables.sort_unstable();
+    out.unread
+        .extend(bitcode.rest.iter().map(ToString::to_string));
     for (number, m) in (1..).zip(&bitcode.modules) {
         let of = m.errors.iter().map(ToString::to_string);
         let bodies = m.bodies.iter().filter_map(|b| b.error.as_ref());

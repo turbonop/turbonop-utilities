@@ -100,6 +100,21 @@ fn what_does_not_apply_says_why() {
     }
 }
 
+/// A file cut short is said to be, by whatever reads it.
+#[test]
+fn a_file_cut_short_is_said_to_be() {
+    let whole = std::fs::read(KINDS).unwrap();
+    let path = std::env::temp_dir().join(format!("hexc-cut-{}.bc", std::process::id()));
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    let file = path.to_str().unwrap();
+    let symbols = notes(&json("symbols", &[file]));
+    let (ok, info, _) = run(&["info", file]);
+    std::fs::remove_file(&path).unwrap();
+    let why = "neither a whole block nor padding";
+    assert!(symbols.contains(why), "{symbols}");
+    assert!(ok && info.contains(why), "{info}");
+}
+
 /// The sizes of a file's parts are the file's, whichever source has them, and
 /// are said to be the IR's.
 #[test]

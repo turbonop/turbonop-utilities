@@ -52,6 +52,7 @@ fn bitcode_section(name: &str) -> Option<&'static str> {
         "SYNC_SCOPE_NAMES_BLOCK" => "the names of atomic instructions' scopes",
         "USELIST_BLOCK_ID" => "the orders of values' uses",
         "padding" => "zeros, to a multiple of four bytes",
+        "unknown" => "what can't be read: the file is cut short, or something was added to it",
         _ => return None,
     })
 }

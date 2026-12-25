@@ -766,6 +766,22 @@ pub struct Bitcode<'d> {
     /// The symbol table (the first `SYMTAB` block), with the string table
     /// it refers to (the first `STRTAB`).
     pub symtab: Option<Symtab<'d>>,
+    /// Why what follows the last block isn't one more, if it isn't just
+    /// padding: the file was cut short, or something else was added to it.
+    pub rest: Option<Error>,
+}
+
+/// Why what follows the last of `blocks` is neither a block nor padding.
+fn rest(stream: &[u8], blocks: &[TopBlock]) -> Option<Error> {
+    let end = blocks.last()?.end / 8;
+    let rest = stream.get(usize::try_from(end).ok()?..)?;
+    // (Fewer bytes than eight are padding to LLVM too, whatever they are:
+    // some archivers' newlines.)
+    if rest.len() < 8 || rest.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let what = "what follows the last block: neither a whole block nor padding";
+    Some(Error::new(ErrorKind::Malformed, end, what))
 }
 
 fn malformed(bit: u64, what: &'static str) -> Error {
@@ -826,6 +842,7 @@ impl<'d> Bitcode<'d> {
         Ok(Self {
             data,
             stream: bytes,
+            rest: rest(bytes, &blocks),
             stream_offset: stream.offset,
             wrapper: stream.wrapper,
             blocks,

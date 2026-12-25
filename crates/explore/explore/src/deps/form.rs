@@ -53,6 +53,7 @@ impl Serialize for Response {
                     severity: severity(p.severity).into(),
                     module: p.module,
                     message: (&p.message).into(),
+                    symbols: p.symbols.iter().map(Cow::from).collect(),
                 })
                 .collect(),
             notes: g.notes.iter().map(Cow::from).collect(),
@@ -295,6 +296,9 @@ pub(super) struct ProblemForm<'g> {
     pub module: usize,
     #[serde(borrow)]
     pub message: Cow<'g, str>,
+    /// The symbols it speaks of, if it speaks of any.
+    #[serde(borrow, default, skip_serializing_if = "Vec::is_empty")]
+    pub symbols: Vec<Cow<'g, str>>,
 }
 
 #[derive(Serialize, Deserialize)]

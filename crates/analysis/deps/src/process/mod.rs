@@ -343,6 +343,7 @@ impl Judge<'_, '_> {
             severity,
             module,
             message,
+            symbols: Vec::new(),
         });
     }
 

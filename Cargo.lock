@@ -2214,6 +2214,7 @@ dependencies = [
  "turbonop-debuginfo",
  "turbonop-demangle",
  "turbonop-elf",
+ "turbonop-elf-image",
  "turbonop-fingerprint",
  "turbonop-flow",
  "turbonop-global-alloc",

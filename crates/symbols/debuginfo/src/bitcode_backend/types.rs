@@ -434,6 +434,7 @@ impl<'data> BitcodeInfo<'data> {
         let pointer = |kind| TypeShape::Pointer {
             target: n.ty(6),
             kind,
+            class: (kind == PointerKind::Member).then(|| n.ty(11)),
             qualifiers: Qualifiers::default(),
             size: self.type_size(at).unwrap_or(0),
         };

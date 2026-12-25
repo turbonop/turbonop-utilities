@@ -139,10 +139,10 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
 }
 
 fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
-    let (families, templates, template) = if rust {
-        ("Generic families", "generics", "Generic")
+    let (families, one, many, template) = if rust {
+        ("Generic families", "generic", "generics", "Generic")
     } else {
-        ("Template families", "templates", "Template")
+        ("Template families", "template", "templates", "Template")
     };
     if unknown(out, families, found.known, found.count, "its functions") {
         return;
@@ -153,8 +153,8 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
     }
     let _ = writeln!(
         out,
-        "{families}: {} {templates} with several instantiations, {} bytes in all.",
-        num(found.count),
+        "{families}: {} with several instantiations, {} bytes in all.",
+        crate::out::counted(found.count, one, many),
         num(found.size)
     );
     let _ = writeln!(
@@ -199,8 +199,8 @@ fn virtuals(out: &mut String, found: &Virtuals, com: bool, whole: bool) {
     } else {
         let _ = writeln!(
             out,
-            "Wasteful virtuals: {} classes with virtual functions that needn't be; {} bytes of vtable slots.",
-            num(found.count),
+            "Wasteful virtuals: {} with virtual functions that needn't be; {} bytes of vtable slots.",
+            crate::out::counted(found.count, "class", "classes"),
             num(found.wasted)
         );
     }

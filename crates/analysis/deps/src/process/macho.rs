@@ -51,11 +51,10 @@ fn marks(image: &ImageFile<'_>) -> Marks {
         arm64,
         arm64e: arm64 && header.cpusubtype.without_capabilities() == CpuSubtype::ARM64E,
         flags: header.flags,
-        system: image
-            .macho()
-            .build_versions()
-            .first()
-            .map(|b| (b.platform_name(), b.minos)),
+        system: image.macho().build_versions().first().map(|b| {
+            let title = b.platform.title().map(str::to_string);
+            (title.unwrap_or_else(|| b.platform_name()), b.minos)
+        }),
     }
 }
 

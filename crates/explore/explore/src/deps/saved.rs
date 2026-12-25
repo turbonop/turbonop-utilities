@@ -204,6 +204,7 @@ fn graph(form: GraphForm<'_>) -> Result<Response, String> {
                     },
                     module: index(p.module)?,
                     message: p.message.into_owned(),
+                    symbols: p.symbols.into_iter().map(Cow::into_owned).collect(),
                 })
             })
             .collect::<Result<_, String>>()?,

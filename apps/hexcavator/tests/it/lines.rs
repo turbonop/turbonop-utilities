@@ -90,23 +90,23 @@ fn inlines() {
     );
 }
 
-/// The header's code is its non-inlined template's; inlined code counts
-/// where it was inlined.
+/// The header's code is its non-inlined template's (9 bytes), and the inlined
+/// copies' of `square` (14).
 #[test]
 fn sourcefiles() {
     let out = ok("sourcefiles", &["-n", "0"]);
     assert!(
-        out.starts_with("25 source files: 2,822 bytes of code, most first:\n"),
+        out.starts_with("27 source files: 2,822 bytes of code, most first:\n"),
         "{out}"
     );
     assert!(
         out.lines()
-            .any(|l| l.ends_with(r"tools\lines\lines.cpp") && l.trim_start().starts_with("155")),
+            .any(|l| l.ends_with(r"tools\lines\lines.cpp") && l.trim_start().starts_with("141")),
         "{out}"
     );
     assert!(
         out.lines()
-            .any(|l| l.ends_with(r"tools\lines\lines.h") && l.trim_start().starts_with("9 ")),
+            .any(|l| l.ends_with(r"tools\lines\lines.h") && l.trim_start().starts_with("23 ")),
         "{out}"
     );
     assert_eq!(
@@ -116,20 +116,21 @@ fn sourcefiles() {
             .collect::<Vec<_>>(),
         [
             "        bytes  line",
+            "           14  5",
             "            7  13",
             "            2  14"
         ]
     );
     let out = ok("sourcefiles", &["-of", r"lines\.cpp$"]);
     assert!(
-        out.contains(": 155 bytes of code from 6 lines, most first:\n"),
+        out.contains(": 141 bytes of code from 6 lines, most first:\n"),
         "{out}"
     );
     assert!(out.contains("\n           92  14\n"), "{out}");
     let v: serde_json::Value =
         serde_json::from_str(&ok("sourcefiles", &["-json", "-of", r"lines\.h$"])).unwrap();
-    assert_eq!(v["size"], 9);
-    assert_eq!(v["lines"][0]["line"], 13);
+    assert_eq!(v["size"], 23);
+    assert_eq!(v["lines"][0]["line"], 5);
     let v: serde_json::Value =
         serde_json::from_str(&ok("sourcefiles", &["-json", "-n", "0"])).unwrap();
     let sum: u64 = v["files"]

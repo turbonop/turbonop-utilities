@@ -174,7 +174,7 @@ fn json_is_whole_or_counts() {
         "R:\\shop.cpp",
         SHOP,
     ]);
-    assert_eq!((length(&v["lines"]), &v["lineCount"]), (1, &31.into()));
+    assert_eq!((length(&v["lines"]), &v["lineCount"]), (1, &29.into()));
     let v = json(&[
         "inlines",
         "--json",

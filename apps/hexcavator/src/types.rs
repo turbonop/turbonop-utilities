@@ -19,9 +19,9 @@ mod templates;
 
 pub(crate) const ABOUT: &str = "\
 The classes, structures, and unions of a program (from its PDB or DWARF),
-by the bytes their padding wastes; or one type's layout: each base, vfptr,
-vbptr, member (bitfields by bit), and hole; a Rust enum's variants, each
-with the discriminants it is live for and its members. With a
+by the bytes their padding wastes; or, with its name, one type's layout:
+each base, vfptr, vbptr, member (bitfields by bit), and hole; a Rust enum's
+variants, each with the discriminants it is live for and its members. With a
 base: the types whose layout changed, and those added or removed; or, of
 one type's layout, what became of each part: added, removed, moved,
 resized, or of another type. Or the function templates, by what folding
@@ -96,8 +96,15 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
 pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
     let limit = args.limit()?;
     let base = args.one_base()?;
+    // (A name after the image is --layout's.)
+    let (image, name) = args.image_and("a type's name")?;
+    let named = name.map(|name| args.clone().with("layout", name));
+    if named.is_some() && args.has("layout") {
+        return Err(options::misused("give one type's name"));
+    }
+    let args = named.as_ref().unwrap_or(args);
     let request = Request {
-        image: Path::new(args.one("image or debug file")?),
+        image: &image,
         debug: args.debug(),
         question: question(args, base.as_deref(), limit)?,
     };

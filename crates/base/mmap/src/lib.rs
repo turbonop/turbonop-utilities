@@ -66,9 +66,21 @@ enum Inner {
 impl Mmap {
     /// Maps the file at `path`.
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
-        let file = open_read_only(path.as_ref())?;
-        let len = file.metadata()?.len();
-        Self::of_file(file, len)
+        let path = path.as_ref();
+        let open = || {
+            let file = open_read_only(path)?;
+            let len = file.metadata()?.len();
+            Self::of_file(file, len)
+        };
+        // (A directory's error is the system's own otherwise: Windows denies
+        // access to it, and Linux has no such device.)
+        open().map_err(|error| {
+            if path.is_dir() {
+                io::Error::new(io::ErrorKind::IsADirectory, "it is a directory")
+            } else {
+                error
+            }
+        })
     }
 
     /// Maps the file at `path`, letting this process write it through
@@ -755,6 +767,13 @@ mod tests {
             );
         }
         assert_eq!(bytes, b"input bytes");
+    }
+
+    /// A directory is said to be one, whatever the system's error is.
+    #[test]
+    fn a_directory_is_no_file() {
+        let error = Mmap::open(std::env::temp_dir()).unwrap_err();
+        assert_eq!(error.to_string(), "it is a directory");
     }
 
     fn temp_file(name: &str, contents: &[u8]) -> std::path::PathBuf {

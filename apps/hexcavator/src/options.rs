@@ -287,7 +287,7 @@ pub(crate) fn misused(message: impl Into<String>) -> Failure {
 }
 
 /// A command's arguments, read as its options say.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Arguments {
     /// Each option given, by its (first) name, with its value.
     options: Vec<(&'static str, String)>,

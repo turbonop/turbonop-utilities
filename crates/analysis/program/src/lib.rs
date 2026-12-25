@@ -750,6 +750,19 @@ impl Program<'_> {
         source_lines(&self.debug, &self.files(), self.slice).map_err(Error::format(self.debug_path))
     }
 
+    /// Where its code was written, inlined code too (see
+    /// [`DebugInfo::innermost_source_lines`]): kept (see [`cache`]), or read.
+    ///
+    /// # Errors
+    ///
+    /// If the debug information is damaged.
+    pub fn innermost_source_lines(&self) -> Result<Arc<SourceLines>, Error> {
+        cache::remember(&self.files(), self.slice, "innermost source lines", || {
+            self.debug.innermost_source_lines()
+        })
+        .map_err(Error::format(self.debug_path))
+    }
+
     /// The classes its debug information defines: kept (see [`cache`]), or
     /// read.
     ///

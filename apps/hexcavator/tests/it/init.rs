@@ -169,7 +169,7 @@ fn pe_dll() {
     );
     assert_eq!(
         p[1].1,
-        ["_DllMainCRTStartup(HINSTANCE__* const, const unsigned long, void* const)"]
+        ["_DllMainCRTStartup(HINSTANCE__*, unsigned long, void*)"]
     );
     assert!(
         p.iter()

@@ -522,7 +522,8 @@
         { class: "problem " + p.severity, onclick: () => reveal(p.module), title: "show it in the tree" },
         el("span", { class: "sev" }, p.severity === "error" ? "✖" : "⚠"),
         " ",
-        p.message
+        p.message,
+        p.symbols ? ": " + p.symbols.join(", ") : ""
       )
     );
     const notes = (g.notes || []).map((n) => el("div", { class: "note muted" }, n));

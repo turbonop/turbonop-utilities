@@ -544,15 +544,37 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if image.is_some_and(|i| i.kind() == turbonop_image::FileType::Object) {
         return object::disassembly(session, request, labels, sources);
     }
-    let f = unix_function(&data, function)
+    let mut f = unix_function(&data, function)
         .unwrap_or_else(|| Err("no file of code that disasm reads".into()))
         .map_err(of_file(path))?;
+    let opened = if sources {
+        session.open(path, request.debug).ok()
+    } else {
+        None
+    };
+    let program = opened.as_ref().and_then(|o| o.program().ok());
+    // (Functions are named as every other command names them.)
+    if let Some(symbols) = program.as_ref().and_then(|p| p.symbols().ok()) {
+        let functions = symbols.iter().filter(|s| {
+            let is_code = matches!(
+                s.kind,
+                Kind::Function | Kind::PrimaryBlock | Kind::SeparatedBlock | Kind::Thunk
+            );
+            is_code && !s.folded
+        });
+        let names: HashMap<u64, &str> = functions.map(|s| (s.addr, s.name.as_str())).collect();
+        if let Some(&name) = names.get(&f.address) {
+            f.name = name.to_string();
+        }
+        for (address, name) in &mut f.symbols {
+            if let Some(&known) = names.get(address) {
+                *name = known.to_string().into();
+            }
+        }
+    }
     let mut found = decoded(&f, labels);
     // Its source lines and variables, if its debug information is found.
-    if sources
-        && let Ok(opened) = session.open(path, request.debug)
-        && let Ok(program) = opened.program()
-    {
+    if let Some(program) = program {
         let compiland = program.symbols().ok().and_then(|symbols| {
             symbols
                 .iter()

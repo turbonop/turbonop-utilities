@@ -2067,7 +2067,7 @@ def disasm_checks(exe, shot):
     # only those of the file's own methods are links.
     for path, caller, callee in [(("java", "program.jar"), "other.Main.more", "other.Main.load(java.lang.String)"), (("dex", "Sample-039.dex"), "dex.sample.Shape.describe", "dex.sample.Shape.area()")]:
         code = module(*path, caller)
-        calls = [l["callee"] for l in code["instructions"] if "callee" in l]
+        calls = [l["callee"] for l in code["lines"] if "callee" in l]
         assert calls == [callee], calls
         dom = render(None, html_page=disasm_page({"kind": "disasm", "file": path[-1], "listing": code, "sources": []}, "document.querySelector('a.callee').click();", vscode=True, state={"mode": "raw"}))
         posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)

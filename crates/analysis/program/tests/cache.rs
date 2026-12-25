@@ -37,6 +37,33 @@ fn built(path: &Path, pdb: &Path) -> ([usize; 4], usize, Vec<String>) {
     )
 }
 
+/// A test program without its symbol table: the section, no more one.
+fn stripped(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata");
+    let mut data = std::fs::read(path.join(name)).unwrap();
+    let at = {
+        let image = turbonop_image::AnyImage::parse(&data).unwrap();
+        let elf = image.elf().unwrap();
+        let symtab = turbonop_elf::SectionType::SYMTAB;
+        let table = elf.sections().iter().find(|s| s.kind == symtab).unwrap();
+        let h = elf.header();
+        usize::try_from(h.shoff).unwrap() + table.index * usize::from(h.shentsize) + 4
+    };
+    data[at..at + 4].copy_from_slice(&0x6000_1234u32.to_le_bytes()); // (Of no meaning.)
+    data
+}
+
+/// Whether `leaf` and `doubled` of [`stripped`]'s `mixed-fixed` are T32, once
+/// its symbols are known.
+fn t32(path: &Path) -> [bool; 2] {
+    let slice = turbonop_macho::SliceChoice::Host;
+    let opened = Opened::open_or_infer(path, None, slice).unwrap();
+    let program = opened.program().unwrap();
+    program.symbols().unwrap();
+    let thumb = turbonop_image::ThumbCode::of(&program.image);
+    [0x202b8, 0x202c0].map(|at| thumb.at(at))
+}
+
 #[test]
 fn kept_until_the_files_change() {
     let dir = std::env::temp_dir().join(format!("turbonop-kept-{}", std::process::id()));
@@ -97,9 +124,25 @@ fn kept_until_the_files_change() {
     assert_ne!(changed.2, first.2);
     assert_eq!(built(&image, &pdb), changed);
 
+    // Which of a stripped 32-bit ARM program's code is T32 (two of `mixed`'s
+    // functions), which finding its functions says, is known with them: once
+    // built, then kept in memory, and in an index file.
+    let arm = dir.join("mixed");
+    std::fs::write(&arm, stripped("arm32/mixed-fixed")).unwrap();
+    assert_eq!(t32(&arm), [true, false]);
+    assert_eq!(t32(&arm), [true, false]);
+    cache::keep_in_memory(false);
+    let index = dir.join("index");
+    std::fs::create_dir(&index).unwrap();
+    cache::set_file(Some(index));
+    assert_eq!(t32(&arm), [true, false]);
+    assert_eq!(t32(&arm), [true, false]);
+    cache::set_file(None);
+
     // Off: forgotten.
     cache::keep_in_memory(false);
     let off = built(&image, &pdb);
     assert_eq!(off.2, changed.2);
-    std::fs::remove_dir_all(&dir).unwrap();
+    // (Another test may have saved its index just now.)
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -60,6 +60,16 @@ arm32/eh-linux groups 0 0x0 0x0 cbf29ce484222325
 arm32/eh-linux compilands 1 0x0 0x0 dc2138d6b13b9aff
 arm32/eh-linux pieces 7 0x76 0x7e 3825beb33ec4da73
 arm32/eh-linux symbols 7 0x76 0x7e 7564b5386b572f71
+arm32/mixed-fixed sections 15 0x585 0x103d f78ad38f232e3e53
+arm32/mixed-fixed groups 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-fixed compilands 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-fixed pieces 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-fixed symbols 23 0x3b5 0x3bd 39b6bc26262723d3
+arm32/mixed-pic sections 17 0x64f 0x103b 58ebefdb01f5694c
+arm32/mixed-pic groups 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-pic compilands 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-pic pieces 0 0x0 0x0 cbf29ce484222325
+arm32/mixed-pic symbols 22 0x3e1 0x3e5 cb3bdda246a3c259
 arm32/program-linux sections 13 0x178 0xe70 e88a28aebabda280
 arm32/program-linux groups 0 0x0 0x0 cbf29ce484222325
 arm32/program-linux compilands 1 0x0 0x0 0684ac42cdd02338

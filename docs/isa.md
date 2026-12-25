@@ -70,7 +70,7 @@ whichever it is.)
 | References (`turbonop-xref`) | yes | yes | yes | yes | yes | yes | yes |
 | ... from | RIP, constants, `ebx` | `adrp` | literal pools, `movw` and `movt`, the PC | `$gp`, `$t9` | `r2`, `r12`; 32-bit: `r30` | `auipc`, `gp` | `pcalau12i`, `pcaddi` |
 | Masked in fingerprints and diffs: an address's parts | yes | yes | yes | yes | yes | yes | yes |
-| Functions of a stripped image | yes | yes | yes, all A32 or all T32 | yes | yes | yes | yes |
+| Functions of a stripped image | yes | yes | yes | yes | yes | yes | yes |
 | Libraries loaded by name (`deps --dynamic`) | yes | yes | yes | yes | yes | yes | yes |
 | Why two copies differ (a field, a branch's distance) | yes | yes | yes | yes | yes | yes | yes |
 | Unnamed data charged to the code that refers to it (`size`) | yes | yes | yes | yes | yes | yes | yes |
@@ -79,8 +79,8 @@ What an image must say for that, and what is weaker without it:
 
 - **32-bit ARM**: which code is T32. A symbol, a pointer, and an entry
   point say it by an odd address, and a `bl` or `blx` by its kind
-  (`turbonop_image::ThumbCode`); with no symbols, all code is read as the
-  entry point's is. An address is odd for T32 everywhere here, as in a
+  (`turbonop_image::ThumbCode`); with no symbols, how each function is
+  reached says it, or else how its code looks. An address is odd for T32 everywhere here, as in a
   register. Big-endian images' code is little-endian if they were linked so
   (BE8), and the listing has no disassembler for those that weren't (BE32).
 - **MIPS**: `$gp`'s value, from `.reginfo`, `.MIPS.options`, or `_gp`. The

@@ -769,8 +769,8 @@ remarks; its dump is llvm-bcanalyzer's, byte for byte) and LLVM IR
 modules, every instruction of every body, debug information's compile
 units, files, and subprograms, and the `irsymtab`, in bitcode files and
 embedded in objects and archives. `hexcavator info` describes a bitcode
-file and an object's embedded bitcode, and every other command but `dump`
-answers of a bitcode file. What's left:
+file and an object's embedded bitcode, and every other command answers of a
+bitcode file. What's left:
 
 - **Bitcode in archives and objects.** Every command reads a bitcode file.
   An archive of LTO objects, or an object's `.llvmbc`, is only described
@@ -779,9 +779,6 @@ answers of a bitcode file. What's left:
   assembly defines; without an assembler's view of it, `symbols` doesn't.
 - **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
   is only pointed at.
-- **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
-  (`turbonop_llvm_bitcode::dump`), and IR as llvm-dis writes it
-  (`turbonop_llvm_ir::text`): commands for them.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges

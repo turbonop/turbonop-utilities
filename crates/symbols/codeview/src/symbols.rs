@@ -395,6 +395,36 @@ pub enum Symbol<'a> {
         flags: u8,
         name: &'a [u8],
     },
+    /// S_GMANPROC, S_LMANPROC: a .NET method.
+    ManagedProcedure {
+        global: bool,
+        parent: u32,
+        end: u32,
+        next: u32,
+        len: u32,
+        debug_start: u32,
+        debug_end: u32,
+        /// Its row in the assembly's metadata (a MethodDef token).
+        token: u32,
+        /// Its first instruction's offset: C++/CLI's, in the image's
+        /// section `segment`; other compilers', the PDB's own.
+        offset: u32,
+        segment: u16,
+        flags: u8,
+        return_register: u16,
+        name: &'a [u8],
+    },
+    /// S_MANSLOT: a .NET method's local, or parameter (`flags` & 1).
+    ManagedSlot {
+        slot: u32,
+        /// Its type's signature in the assembly's metadata, if it is given
+        /// (a StandAloneSig token).
+        token: u32,
+        offset: u32,
+        segment: u16,
+        flags: u16,
+        name: &'a [u8],
+    },
     /// S_GDATA32, S_LDATA32, S_GTHREAD32, S_LTHREAD32: a global or static
     /// variable, or a thread-local one.
     Data {
@@ -635,6 +665,29 @@ impl<'a> SymbolRecord<'a> {
                 flags: r.u16_le()?,
                 name: r.cstr()?,
             },
+            S_GMANPROC | S_LMANPROC => Symbol::ManagedProcedure {
+                global: self.kind == S_GMANPROC,
+                parent: r.u32_le()?,
+                end: r.u32_le()?,
+                next: r.u32_le()?,
+                len: r.u32_le()?,
+                debug_start: r.u32_le()?,
+                debug_end: r.u32_le()?,
+                token: r.u32_le()?,
+                offset: r.u32_le()?,
+                segment: r.u16_le()?,
+                flags: r.u8()?,
+                return_register: r.u16_le()?,
+                name: r.cstr()?,
+            },
+            S_MANSLOT => Symbol::ManagedSlot {
+                slot: r.u32_le()?,
+                token: r.u32_le()?,
+                offset: r.u32_le()?,
+                segment: r.u16_le()?,
+                flags: r.u16_le()?,
+                name: r.cstr()?,
+            },
             S_BLOCK32 => Symbol::Block {
                 parent: r.u32_le()?,
                 end: r.u32_le()?,
@@ -761,6 +814,8 @@ impl<'a> SymbolRecord<'a> {
         Some(match self.parse().ok()? {
             Symbol::Public { name, .. }
             | Symbol::Procedure { name, .. }
+            | Symbol::ManagedProcedure { name, .. }
+            | Symbol::ManagedSlot { name, .. }
             | Symbol::Data { name, .. }
             | Symbol::Udt { name, .. }
             | Symbol::Constant { name, .. }
@@ -850,6 +905,66 @@ mod tests {
                 }
                 other => panic!("{other:?}"),
             }
+        }
+    }
+
+    /// The records of .NET code: a method's, by its token, and its local's.
+    #[test]
+    fn managed_procedures_and_slots() {
+        let mut body = Vec::new();
+        for v in [0u32, 0x60, 0, 0x42, 1, 0x40, 0x0600_003C, 0x14AC] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        body.extend_from_slice(&[1, 0, 8, 2, 0]);
+        body.extend_from_slice(b"main\0");
+        let data = record(kind::S_GMANPROC, &body);
+        let rec = SymbolIter::new(&data, 0).next().unwrap();
+        assert!(kind::opens_scope(rec.kind));
+        assert!(matches!(
+            rec.parse().unwrap(),
+            Symbol::ManagedProcedure {
+                global: true,
+                parent: 0,
+                end: 0x60,
+                next: 0,
+                len: 0x42,
+                debug_start: 1,
+                debug_end: 0x40,
+                token: 0x0600_003C,
+                offset: 0x14AC,
+                segment: 1,
+                flags: 8,
+                return_register: 2,
+                name: b"main",
+            }
+        ));
+        assert_eq!(rec.name(), Some(&b"main"[..]));
+        let mut body = Vec::new();
+        for v in [3u32, 0x1100_0013, 0] {
+            body.extend_from_slice(&v.to_le_bytes());
+        }
+        body.extend_from_slice(&[0, 0, 1, 0]);
+        body.extend_from_slice(b"text\0");
+        let data = record(kind::S_MANSLOT, &body);
+        let rec = SymbolIter::new(&data, 0).next().unwrap();
+        assert!(matches!(
+            rec.parse().unwrap(),
+            Symbol::ManagedSlot {
+                slot: 3,
+                token: 0x1100_0013,
+                offset: 0,
+                segment: 0,
+                flags: 1,
+                name: b"text",
+            }
+        ));
+        // (Cut short: refused.)
+        for len in 6..data.len() - 1 {
+            let mut cut = data[..len].to_vec();
+            let size = u16::try_from(len - 2).unwrap();
+            cut[..2].copy_from_slice(&size.to_le_bytes());
+            let rec = SymbolIter::new(&cut, 0).next().unwrap();
+            assert!(rec.parse().is_err(), "{len}");
         }
     }
 

@@ -32,6 +32,8 @@ they record are `R:\...`):
   the text of one of its sources, a source link (to nowhere) for both,
   constants of every type, imports of every kind that C# writes, state
   machines, closures, and locals of `dynamic` and tuple types.
+- `Windows/Debugging.dll` and `.pdb`: the same program, whose PDB is a
+  Windows one (`/debug:full`), which has its lines and locals too.
 - `Legacy.dll` (`Legacy.vb`): a Visual Basic library, whose PDB is in it, with
   a default namespace, imports of the project's, and one of an XML namespace.
 - `Hello.exe` (`Hello.cs`): a 32-bit program (PE32, `32BITREQUIRED`, an

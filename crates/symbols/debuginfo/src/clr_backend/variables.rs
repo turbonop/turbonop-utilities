@@ -1,9 +1,7 @@
 //! A method's parameters and locals.
 
 use turbonop_clr::signature;
-use turbonop_clr::tables::{
-    LocalScopeRow, LocalVariableRow, MethodDefRow, ParamRow, StandAloneSigRow, TableId,
-};
+use turbonop_clr::tables::{MethodDefRow, ParamRow, StandAloneSigRow, TableId};
 
 use super::ClrInfo;
 use crate::{FunctionVariables, Place, VarRange, Variable};
@@ -75,24 +73,15 @@ impl ClrInfo<'_> {
             let ty = locals.get(slot as usize)?;
             Some(md.type_sig_name(ty).unwrap_or_else(|_| "?".into()))
         };
-        if let Some(pdb) = &self.pdb {
-            for scope in pdb.local_scopes(m.rid) {
-                let Some(s) = pdb.row::<LocalScopeRow>(scope) else {
-                    continue;
-                };
-                let start = m.code.saturating_add(u64::from(s.start_offset)).min(end);
-                let stop = start.saturating_add(u64::from(s.length)).min(end);
-                for v in pdb.scope_variables(scope) {
-                    let Some(v) = pdb.row::<LocalVariableRow>(v) else {
-                        continue;
-                    };
-                    let slot = u32::from(v.index);
-                    let Some(ty) = type_of(slot) else { continue };
-                    named[slot as usize] = true;
-                    let name = pdb.string(v.name).into_owned();
-                    variables.push(variable(name, ty, false, slot, (start, stop)));
-                }
-            }
+        for local in self.named_locals(m.rid) {
+            let Some(ty) = type_of(local.slot) else {
+                continue;
+            };
+            named[local.slot as usize] = true;
+            let (start, size) = (u64::from(local.scope.0), u64::from(local.scope.1));
+            let start = m.code.saturating_add(start).min(end);
+            let stop = start.saturating_add(size).min(end);
+            variables.push(variable(local.name, ty, false, local.slot, (start, stop)));
         }
         for (slot, named) in (0u32..).zip(named) {
             if !named && let Some(ty) = type_of(slot) {

@@ -125,7 +125,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         file.url = url(&links, &file.source);
     }
     let notes = if files == 0 {
-        // (A Windows PDB of .NET code may have them: it isn't read.)
+        // (A C++/CLI image's native code may have them: it isn't read.)
         match opened.unread() {
             Some(why) => vec![why],
             None => unrecorded(&opened, program.debug.recorded().lines, "source lines"),

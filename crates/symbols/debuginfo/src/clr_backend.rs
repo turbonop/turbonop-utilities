@@ -1,11 +1,12 @@
 //! A .NET assembly's (or module's) CLI metadata as debug information, with
-//! its portable PDB, if it has one: its types are its compilands, their
+//! its PDB, if it has one: its types are its compilands, their
 //! namespaces its libraries, its methods' IL its functions' code, and its
 //! PDB's sequence points its source lines.
 //!
 //! The metadata is in the image: [`DebugInfo::parse`](crate::DebugInfo::parse)
 //! reads it from a managed PE image, and a portable PDB from its own file;
-//! [`ClrInfo::join`] puts the two together. A PDB alone has its documents
+//! [`ClrInfo::join`] puts the two together, and [`ClrInfo::with_windows_pdb`]
+//! the metadata and a Windows PDB, which some compilers write instead. A PDB alone has its documents
 //! and names no method (it numbers them).
 //!
 //! What the metadata doesn't have, it says: a type's fields have no places
@@ -17,8 +18,8 @@ use std::sync::OnceLock;
 
 use turbonop_clr::signature::{self, TypeSig};
 use turbonop_clr::tables::{
-    ClassLayoutRow, DocumentRow, FieldLayoutRow, FieldRVARow, FieldRow, GenericParamRow,
-    MethodDefRow, TableId, TypeDefRow,
+    ClassLayoutRow, FieldLayoutRow, FieldRVARow, FieldRow, GenericParamRow, MethodDefRow, TableId,
+    TypeDefRow,
 };
 use turbonop_clr::{CliImage, Metadata, Token, pdb};
 use turbonop_core::{Error, ErrorKind, Result};
@@ -29,8 +30,10 @@ use crate::clr_native::{NativeCode, definition};
 use crate::layout::{Layout, Part, PartKind};
 mod sources;
 mod variables;
+mod windows;
 
 pub use sources::embedded_pdb;
+use windows::{Point, WindowsPdb};
 
 use crate::{
     Compiland, Contribution, Frame, LineSpan, Recorded, SourceLines, Symbol, SymbolKind, TypeRef,
@@ -40,10 +43,12 @@ use crate::{
 /// The library of types in no namespace.
 pub const GLOBAL_NAMESPACE: &str = "[global namespace]";
 
-/// A managed image's metadata, a portable PDB, or both.
+/// A managed image's metadata, a portable PDB, or both; or the metadata,
+/// and a Windows PDB.
 pub struct ClrInfo<'data> {
     image: Option<CliImage<'data>>,
     pdb: Option<Metadata<'data>>,
+    windows: Option<WindowsPdb<'data>>,
     names: OnceLock<Names>,
     methods: OnceLock<Vec<Method>>,
     native: OnceLock<Option<NativeCode<'data>>>,
@@ -254,6 +259,7 @@ impl<'data> ClrInfo<'data> {
         Self {
             image,
             pdb,
+            windows: None,
             names: OnceLock::new(),
             methods: OnceLock::new(),
             native: OnceLock::new(),
@@ -352,6 +358,9 @@ impl<'data> ClrInfo<'data> {
         if let Some(pdb) = &self.pdb {
             return pdb.pdb().is_some_and(|p| p.id[..16] == guid[..]);
         }
+        if let Some(windows) = &self.windows {
+            return windows.pdb.matches(id);
+        }
         // (An image's own metadata is of every PDB it names.)
         self.image.as_ref().is_some_and(|i| {
             let mut records = i.pe().debug_entries().filter_map(|e| e.codeview());
@@ -362,7 +371,7 @@ impl<'data> ClrInfo<'data> {
     pub(crate) fn recorded(&self) -> Recorded {
         Recorded {
             functions: self.image.is_some(),
-            lines: self.pdb.is_some(),
+            lines: self.pdb.is_some() || !self.files().is_empty(),
             types: self.image.is_some(),
             overriding: false,
         }
@@ -467,61 +476,30 @@ impl<'data> ClrInfo<'data> {
         out
     }
 
-    /// A method's sequence points that have a source, each with how far it
-    /// goes: (IL offset, size, document, line). Hidden ones end the one
-    /// before.
-    fn points(&self, method: &Method) -> Vec<(u64, u64, u32, u32)> {
-        let Some(pdb) = &self.pdb else {
-            return Vec::new();
-        };
-        let Ok(Some(found)) = pdb::method_sequence_points(pdb, method.rid) else {
-            return Vec::new();
-        };
-        let points = &found.points;
-        let mut out = Vec::with_capacity(points.len());
-        for (i, p) in points.iter().enumerate() {
-            let start = u64::from(p.il_offset);
-            let end = points
-                .get(i + 1)
-                .map_or(method.code_size, |n| u64::from(n.il_offset))
-                .min(method.code_size);
-            if !p.is_hidden() && end > start {
-                out.push((start, end - start, p.document, p.start_line));
-            }
-        }
-        out
-    }
-
     /// Its PDB's sequence points, at their instructions' addresses. (A
     /// method's header is its first line's; its exception clauses are
     /// none's.)
     pub(crate) fn source_lines(&self) -> SourceLines {
-        let Some(pdb) = &self.pdb else {
-            return SourceLines::default();
-        };
-        let files = (1..=pdb.tables().rows(TableId::Document))
-            .map(|d| {
-                let row = pdb.row::<DocumentRow>(d);
-                row.and_then(|r| pdb::document_name(pdb, r.name).ok())
-                    .unwrap_or_default()
-            })
-            .collect::<Vec<_>>();
+        let files = self.files();
         let md = self.metadata();
         let per = turbonop_par::map(self.methods(), 256, |m| {
             let compiland = self.compiland(md.and_then(|md| md.method_owner(m.rid)));
-            let span = |(at, size, document, line): (u64, u64, u32, u32)| {
-                let file = document.checked_sub(1)?;
-                ((file as usize) < files.len()).then_some(LineSpan {
-                    addr: m.code + at,
-                    size,
-                    file,
-                    line,
+            let span = |p: Point| {
+                ((p.file as usize) < files.len()).then_some(LineSpan {
+                    addr: m.code + p.at,
+                    size: p.size,
+                    file: p.file,
+                    line: p.line,
                     compiland: compiland.unwrap_or(0),
                 })
             };
             let points = self.points(m);
-            let header = points.first().and_then(|&(_, _, document, line)| {
-                let first = span((0, m.code - m.addr, document, line))?;
+            let header = points.first().and_then(|&first| {
+                let first = span(Point {
+                    at: 0,
+                    size: m.code - m.addr,
+                    ..first
+                })?;
                 Some(LineSpan {
                     addr: m.addr,
                     ..first
@@ -536,9 +514,9 @@ impl<'data> ClrInfo<'data> {
         SourceLines { files, spans }
     }
 
-    /// The source lines of the native code of function `index`: (address,
-    /// size, document, line).
-    fn native_points(&self, index: usize) -> Vec<(u64, u64, u32, u32)> {
+    /// The source lines of the native code of function `index`: where each
+    /// is, its address.
+    fn native_points(&self, index: usize) -> Vec<Point> {
         let Some((native, md)) = self.native().zip(self.metadata()) else {
             return Vec::new();
         };
@@ -554,15 +532,19 @@ impl<'data> ClrInfo<'data> {
         let start = native.range(index).start;
         let of = |(at, size, il): (u64, u64, u32)| {
             let il = u64::from(il);
-            let after = points.partition_point(|p| p.0 <= il);
+            let after = points.partition_point(|p| p.at <= il);
             let p = points.get(after.checked_sub(1)?)?;
-            (il - p.0 < p.1).then_some((start + at, size, p.2, p.3))
+            (il - p.at < p.size).then_some(Point {
+                at: start + at,
+                size,
+                ..*p
+            })
         };
         native.il_of(index).into_iter().filter_map(of).collect()
     }
 
     /// The source lines of the native code, whose files are the first
-    /// `files` documents.
+    /// `files`.
     fn native_lines(&self, files: usize) -> Vec<LineSpan> {
         let Some((native, md)) = self.native().zip(self.metadata()) else {
             return Vec::new();
@@ -571,13 +553,12 @@ impl<'data> ClrInfo<'data> {
             let method = native.method_of(i).and_then(|m| definition(md, &m.method));
             let compiland = self.compiland(method.and_then(|t| md.method_owner(t.rid())));
             let points = self.native_points(i).into_iter();
-            let spans = points.filter_map(|(addr, size, document, line)| {
-                let file = document.checked_sub(1)?;
-                ((file as usize) < files).then_some(LineSpan {
-                    addr,
-                    size,
-                    file,
-                    line,
+            let spans = points.filter_map(|p| {
+                ((p.file as usize) < files).then_some(LineSpan {
+                    addr: p.at,
+                    size: p.size,
+                    file: p.file,
+                    line: p.line,
                     compiland: compiland.unwrap_or(0),
                 })
             });
@@ -591,11 +572,8 @@ impl<'data> ClrInfo<'data> {
         let native = self.native()?;
         let index = native.function_at(addr)?;
         let points = self.native_points(index);
-        let place = points.iter().find(|p| addr >= p.0 && addr - p.0 < p.1);
-        let place = place.and_then(|&(.., document, line)| {
-            let file = pdb::document_row_name(self.pdb.as_ref()?, document).ok()??;
-            Some((file, line))
-        });
+        let place = points.iter().find(|p| addr >= p.at && addr - p.at < p.size);
+        let place = place.and_then(|p| Some((self.file(p.file)?, p.line)));
         let (file, line) = place.unzip();
         Some(Frame {
             function: native.functions().get(index)?.name.clone(),
@@ -614,13 +592,10 @@ impl<'data> ClrInfo<'data> {
         let points = self.points(method);
         // (Its header is its first line's.)
         let point = match addr.checked_sub(method.code) {
-            Some(at) => points.iter().find(|p| at >= p.0 && at - p.0 < p.1),
+            Some(at) => points.iter().find(|p| at >= p.at && at - p.at < p.size),
             None => points.first(),
         };
-        let place = point.and_then(|&(.., document, line)| {
-            let file = pdb::document_row_name(self.pdb.as_ref()?, document).ok()??;
-            Some((file, line))
-        });
+        let place = point.and_then(|p| Some((self.file(p.file)?, p.line)));
         let (file, line) = place.unzip();
         vec![Frame {
             function: self

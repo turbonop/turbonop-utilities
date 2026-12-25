@@ -1141,6 +1141,11 @@ lines/stripped.exe size:sourcefiles 13 0x800 0x5a7 d13743e45e60ac03
 lines/stripped.exe size:archs 9 0x800 0x5a7 9cce40ba11823a11
 lines/stripped.exe size:crates 37 0x800 0x5a7 15e5bd831ab7a765
 lines/stripped.exe size:crateorigins 37 0x800 0x5a7 77b572665c072d1a
+llvm-bitcode/constructors.bc sections 15 0xb30 0xb30 7f498a3ebb544434
+llvm-bitcode/constructors.bc groups 0 0x0 0x0 cbf29ce484222325
+llvm-bitcode/constructors.bc compilands 10 0x0 0x0 49667c76cb7ed544
+llvm-bitcode/constructors.bc pieces 46 0xb30 0xb30 5c30c1de25eca4b6
+llvm-bitcode/constructors.bc symbols 46 0xb30 0xb30 54c10fce0c1ff5f0
 llvm-bitcode/embed-coff.obj sections 5 0x55 0x55 1f6a384fed395825
 llvm-bitcode/embed-coff.obj groups 0 0x0 0x0 cbf29ce484222325
 llvm-bitcode/embed-coff.obj compilands 0 0x0 0x0 cbf29ce484222325

@@ -24,11 +24,13 @@
 //! types are those the DWARF says of the object LLVM's llc makes of it (C++
 //! by clang, Rust by rustc).
 
+mod constructors;
 mod layouts;
 mod references;
 mod scopes;
 mod types;
 
+pub use constructors::Constructor;
 pub use references::Reference;
 
 use std::sync::OnceLock;

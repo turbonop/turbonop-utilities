@@ -65,7 +65,7 @@ fn lines(
                     Some(n) => n.offset.get(),
                     None => next_block.filter(|&o| o > start).unwrap_or(key.2),
                 };
-                if let Some(r) = rva(key.0, key.1 + start) {
+                if let Some(r) = rva(key.0, key.1.wrapping_add(start)) {
                     writeln!(
                         out,
                         "LINE {r:X} {:X} {} {file}",
@@ -132,8 +132,8 @@ fn data(
             name,
             thread: false,
             ..
-        })) =
-            turbonop_pdb::gsi::symbol_at(records, (h.offset.get() - 1) as u32).map(|r| r.parse())
+        })) = turbonop_pdb::gsi::symbol_at(records, h.offset.get().wrapping_sub(1) as u32)
+            .map(|r| r.parse())
             && let Some(r) = rva(segment, offset)
         {
             writeln!(out, "DATA {r:X} {}", s(name))?;

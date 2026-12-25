@@ -36,7 +36,9 @@ impl Listing<'_, '_> {
         let Some(word) = self.word(offset) else {
             return (None, String::new());
         };
-        let address = self.base + u64::from(self.begin) + u64::from(offset);
+        let address = (self.base)
+            .wrapping_add(u64::from(self.begin))
+            .wrapping_add(u64::from(offset));
         let text = turbonop_arm64::decode(word).map_or_else(
             |_| String::new(),
             |i| match self.symbols {
@@ -92,7 +94,7 @@ impl Listing<'_, '_> {
 /// The code bytes column: the code's bytes, padded with dots.
 fn code_bytes(codes: &[u8], index: usize, len: usize) -> String {
     let mut s: String = codes
-        .get(index..index + len)
+        .get(index..index.saturating_add(len))
         .unwrap_or(&[])
         .iter()
         .map(|b| format!("{b:02X}"))
@@ -178,7 +180,7 @@ pub fn unwind(
     raw_xdata(out, file, word, x.size)?;
     if x.handler.is_some() {
         writeln!(out)?;
-        handler_data::handler_data(out, file, Rva(word + x.size), &va)?;
+        handler_data::handler_data(out, file, Rva(word.wrapping_add(x.size)), &va)?;
     }
     Ok(())
 }

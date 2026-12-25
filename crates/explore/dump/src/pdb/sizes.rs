@@ -155,7 +155,7 @@ impl Counter<'_, '_> {
                 self.rows.add(
                     &format!("{label} header"),
                     1,
-                    self.size(stream) - records,
+                    self.size(stream).saturating_sub(records),
                     0,
                 );
             }

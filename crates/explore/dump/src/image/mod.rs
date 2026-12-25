@@ -493,3 +493,39 @@ ANON OBJECT HEADER VALUES"
     // (Version 1 has no flags; dumpbin shows 0.)
     writeln!(out, "{:16X} flags", 0)
 }
+
+/// The address of entry `index` of a table at `rva` whose entries are
+/// `size` bytes. (One past the address space's end wraps, to where there is
+/// no such entry: a damaged image's can be anywhere.)
+fn entry_rva(rva: u32, index: u32, size: u32) -> u32 {
+    rva.wrapping_add(index.wrapping_mul(size))
+}
+
+#[cfg(test)]
+mod testutil {
+    /// A PE32+ image whose one section, at 0x1000, holds `words`.
+    pub(super) fn image(words: &[u32]) -> Vec<u8> {
+        let mut b = vec![0u8; 0x400];
+        let mut put = |at: usize, bytes: &[u8]| b[at..at + bytes.len()].copy_from_slice(bytes);
+        put(0, b"MZ");
+        put(0x3C, &0x80u32.to_le_bytes());
+        put(0x80, b"PE\0\0");
+        put(0x84, &0x8664u16.to_le_bytes());
+        put(0x86, &1u16.to_le_bytes());
+        put(0x94, &0xF0u16.to_le_bytes());
+        put(0x98, &0x20Bu16.to_le_bytes());
+        put(0x98 + 32, &0x1000u32.to_le_bytes());
+        put(0x98 + 36, &0x200u32.to_le_bytes());
+        put(0x98 + 56, &0x2000u32.to_le_bytes());
+        put(0x98 + 60, &0x200u32.to_le_bytes());
+        put(0x98 + 108, &16u32.to_le_bytes());
+        put(0x188, b".rdata");
+        for (at, v) in [(8, 0x200u32), (12, 0x1000), (16, 0x200), (20, 0x200)] {
+            put(0x188 + at, &v.to_le_bytes());
+        }
+        for (i, w) in words.iter().enumerate() {
+            put(0x200 + 4 * i, &w.to_le_bytes());
+        }
+        b
+    }
+}

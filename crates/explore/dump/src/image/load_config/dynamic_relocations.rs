@@ -107,7 +107,7 @@ fn function_override(
             writeln!(
                 out,
                 "            [{j:08X}] = page {page:08X} rva {:08X} type {:X}",
-                page + u32::from(e & 0xFFF),
+                page.wrapping_add(u32::from(e & 0xFFF)),
                 e >> 12
             )?;
             j += 1;
@@ -131,7 +131,7 @@ fn import_transfers(
         writeln!(
             out,
             "        [{j:08X}] = page {page:08X} rva {:08X} {kind} import index {:05X}",
-            page + (e & 0xFFF),
+            page.wrapping_add(e & 0xFFF),
             e >> 13
         )?;
         *j += 1;
@@ -156,7 +156,7 @@ fn arm64_import_transfers(
         writeln!(
             out,
             "        [{j:08X}] = page ({page:08X}), rva ({:08X}), instr ({instr} x{reg:<2}), delayload ({delay:<3}), IAT index ({:04X})",
-            page + (e & 0x3FF) * 4,
+            page.wrapping_add((e & 0x3FF) * 4),
             e >> 17
         )?;
         *j += 1;
@@ -179,7 +179,7 @@ fn arm64x_fixups(
         if e == 0 {
             continue;
         }
-        let rva = page + u32::from(e & 0xFFF);
+        let rva = page.wrapping_add(u32::from(e & 0xFFF));
         let kind = (e >> 12) & 3;
         let meta = e >> 14;
         let line = format!("        [{j:08x}] page {page:08X} rva {rva:08X}, ");
@@ -230,7 +230,7 @@ fn other_fixups(
         if e == 0 && n + 1 == block.entries_u16().len() {
             continue;
         }
-        let rva = page + u32::from(e & 0xFFF);
+        let rva = page.wrapping_add(u32::from(e & 0xFFF));
         if symbol == dynamic_symbol::GUARD_SWITCHTABLE_BRANCH {
             let reg = X64_REGISTERS[usize::from(e >> 12)];
             writeln!(
@@ -247,4 +247,35 @@ fn other_fixups(
         *j += 1;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use turbonop_core::Rva;
+
+    use super::*;
+
+    /// A damaged image's page can be the address space's last: what is past
+    /// it wraps, and nothing overflows.
+    #[test]
+    fn a_page_at_the_end_of_the_address_space() {
+        let block = RelocationBlock {
+            page: Rva(0xFFFF_FFFF),
+            size: 12,
+            entries: &[0x02, 0x03, 0x01, 0x00],
+        };
+        let shown = |f: &dyn Fn(&mut dyn Write, &mut usize) -> io::Result<()>| {
+            let mut out = Vec::new();
+            f(&mut out, &mut 0).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let text = shown(&|out, j| import_transfers(out, &block, j));
+        assert!(text.contains("rva 00000301"), "{text}");
+        let text = shown(&|out, j| arm64_import_transfers(out, &block, j));
+        assert!(text.contains("rva (00000C07)"), "{text}");
+        let text = shown(&|out, j| arm64x_fixups(out, &block, j));
+        assert!(text.contains("rva 00000301"), "{text}");
+        let text = shown(&|out, j| other_fixups(out, &block, 0, j));
+        assert!(text.contains("rva 00000301"), "{text}");
+    }
 }

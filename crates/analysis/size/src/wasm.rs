@@ -29,7 +29,7 @@
 //! lines).
 
 use turbonop_hash::Map as HashMap;
-use turbonop_image::{Arch, ImageView};
+use turbonop_image::ImageView;
 use turbonop_listing::disasm;
 
 use turbonop_core::Result;
@@ -251,14 +251,6 @@ impl<'d> Format<'d> for WasmFile<'d> {
 impl<'d> Image<'d> for WasmFile<'d> {
     fn data(&self) -> &'d [u8] {
         self.m.data()
-    }
-
-    fn arch(&self) -> Arch {
-        if self.is_wide() {
-            Arch::Wasm64
-        } else {
-            Arch::Wasm32
-        }
     }
 
     fn is_wide(&self) -> bool {

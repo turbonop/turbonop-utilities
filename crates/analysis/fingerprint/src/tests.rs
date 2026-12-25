@@ -197,6 +197,31 @@ fn x86_64_code_is_position_independent() {
     assert_eq!(e.refs, [3]);
 }
 
+/// Two copies' steps first differ after the instruction that does.
+#[test]
+fn steps_find_the_first_difference() {
+    let nodes = Nodes(vec![(0x1000, 0x1010), (0x5000, 0x5010)]);
+    let steps = |last: u8| {
+        steps(
+            Arch::X64,
+            Mode::default(),
+            // call f; add eax, last; ret
+            &[0xE8, 0xFB, 0x3F, 0, 0, 0x83, 0xC0, last, 0xC3],
+            0x1000,
+            None,
+            0,
+            &[],
+            &turbonop_xref::Memory::NONE,
+            &nodes,
+        )
+    };
+    let (a, b) = (steps(1), steps(2));
+    let starts: Vec<(usize, usize)> = a.iter().map(|s| (s.start, s.refs)).collect();
+    assert_eq!(starts, [(0, 0), (5, 1), (8, 1)]);
+    assert_eq!(a[..2], b[..2]);
+    assert_ne!(a[2].before, b[2].before);
+}
+
 /// 32-bit x86: the absolute addresses relocations name are masked, and are
 /// references.
 #[test]

@@ -172,7 +172,8 @@ pub trait ImageView<'data> {
     /// and sections' names, and undefined and absolute symbols, are left
     /// out.
     ///
-    /// In a linked image every format's are alike: each symbol is code or
+    /// In a linked image and in an object (whose symbols are where its
+    /// sections are laid out) every format's are alike: each symbol is code or
     /// data by its section if its format doesn't say (a Mach-O symbol, a
     /// PE export), has a size (to the next symbol in its section, if its
     /// format records none), and a 32-bit ARM function's address is
@@ -197,7 +198,8 @@ pub trait ImageView<'data> {
 
     /// The slots its loader fills with other modules' addresses, by
     /// address (each once): what [`ImageView::pointer_slots`] has no
-    /// target for, named. Objects have none.
+    /// target for, named. An object's are those of what it doesn't define
+    /// (its linker finds it).
     fn import_slots(&self) -> Vec<ImportSlot<'data>>;
 
     /// The words the loader writes addresses into, by address: PE's base
@@ -205,8 +207,9 @@ pub trait ImageView<'data> {
     /// that write an address (relative, absolute, GOT and PLT entries,
     /// indirect functions) and its packed relative relocations (RELR);
     /// Mach-O's rebases and binds (chained fixups, or the older opcodes).
-    /// Objects have none: their relocations are the linker's. (Those that
-    /// hold another module's address, [`ImageView::import_slots`] names.)
+    /// An object's are the words its relocations ask its linker for a whole
+    /// address in: see [`crate::AnyImage::placement`]. (Those that hold
+    /// another module's address, [`ImageView::import_slots`] names.)
     fn pointer_slots(&self) -> Vec<PointerSlot>;
 
     // -------------------------------------------- Initializers and TLS

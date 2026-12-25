@@ -106,6 +106,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                         target: target(r.symbol),
                         kind: r.kind,
                         addend: r.addend,
+                        size: None,
                     }),
             );
         }
@@ -224,6 +225,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                 target: target(self.relocation_symbol(r).0),
                 kind: self.relocation_type(r),
                 addend: rela.then_some(r.addend),
+                size: None,
             }));
         }
         out

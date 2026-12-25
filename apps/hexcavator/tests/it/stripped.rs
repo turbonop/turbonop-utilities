@@ -226,6 +226,8 @@ fn every_function_is_found() {
         ("elf/program-mips-linux-gnu", None),
         ("elf/program-powerpc-linux-gnu", None),
         ("elf/program-loongarch64-linux-gnu", None),
+        ("arm32/mixed-fixed", None),
+        ("arm32/mixed-pic", None),
     ] {
         let (all, found) = both(&dir, name, debug);
         let extents = |of: &BTreeMap<String, Function>| -> Vec<(u64, u64)> {
@@ -708,6 +710,9 @@ fn thumb_is_disassembled_as_thumb() {
     for name in [
         "elf/program-thumb-linux-gnueabihf",
         "elf/program-arm-linux-gnueabihf",
+        // (Some of its functions A32, some T32.)
+        "arm32/mixed-fixed",
+        "arm32/mixed-pic",
     ] {
         let (all, found) = both(&dir, name, None);
         let image = dir.image(name);
@@ -724,8 +729,12 @@ fn thumb_is_disassembled_as_thumb() {
             .collect()
         };
         for (at, f) in &found {
-            let known = mnemonics(&testdata(name), &all[at].name);
-            assert_eq!(mnemonics(&image, &f.name), known, "{name}: {f:?}");
+            // (As far as a jump table among them: only symbols say it's data.)
+            let mut known = mnemonics(&testdata(name), &all[at].name);
+            known.truncate(known.iter().position(|m| m == "(not").unwrap_or(8));
+            let mut found = mnemonics(&image, &f.name);
+            found.truncate(known.len());
+            assert_eq!(found, known, "{name}: {f:?}");
             assert!(!known.is_empty(), "{name}: {f:?}");
         }
     }

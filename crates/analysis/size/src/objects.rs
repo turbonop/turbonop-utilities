@@ -33,7 +33,6 @@ use turbonop_coff_object::ObjectFile;
 use turbonop_coff_object::import_object::ImportObject;
 use turbonop_coff_object::ltcg::{LtcgObject, stream_name};
 use turbonop_core::Result;
-use turbonop_image::Arch;
 
 use crate::bitcode_member::BitcodeMember;
 use crate::builder::{
@@ -429,10 +428,6 @@ fn symbol_pieces(pe: &ObjectFile<'_>) -> Vec<Vec<Piece>> {
 impl<'d> Image<'d> for CoffFile<'d> {
     fn data(&self) -> &'d [u8] {
         self.data
-    }
-
-    fn arch(&self) -> Arch {
-        self.machine().map_or(Arch::Unknown, Machine::arch)
     }
 
     fn is_wide(&self) -> bool {

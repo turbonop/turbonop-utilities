@@ -117,6 +117,7 @@ turbonop-signature = { path = "crates/formats/signature" }
 turbonop-image = { path = "crates/formats/image" }
 turbonop-object = { path = "crates/formats/object" }
 turbonop-object-any = { path = "crates/formats/object-any" }
+turbonop-object-placed = { path = "crates/formats/object-placed" }
 turbonop-debuginfo = { path = "crates/symbols/debuginfo" }
 turbonop-advice = { path = "crates/analysis/advice" }
 turbonop-references = { path = "crates/analysis/references" }

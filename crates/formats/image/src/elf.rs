@@ -29,6 +29,7 @@ pub struct ElfImage<'data> {
     sections: OnceLock<Vec<Section<'data>>>,
     segments: OnceLock<Vec<Segment<'data>>>,
     unwind: OnceLock<Vec<UnwindTable<'data>>>,
+    thumb: OnceLock<crate::ThumbCode>,
 }
 
 impl<'data> ElfImage<'data> {
@@ -38,12 +39,18 @@ impl<'data> ElfImage<'data> {
             sections: OnceLock::new(),
             segments: OnceLock::new(),
             unwind: OnceLock::new(),
+            thumb: OnceLock::new(),
         }
     }
 
     /// The image's reader.
     pub fn file(&self) -> &ImageFile<'data> {
         &self.file
+    }
+
+    /// See [`crate::AnyImage::settle_thumb`].
+    pub(crate) fn settled_thumb(&self) -> &OnceLock<crate::ThumbCode> {
+        &self.thumb
     }
 }
 
@@ -55,6 +62,7 @@ pub struct ElfObject<'data> {
     addresses: Vec<u64>,
     sections: OnceLock<Vec<Section<'data>>>,
     unwind: OnceLock<Vec<UnwindTable<'data>>>,
+    placement: OnceLock<turbonop_object_placed::Placement<'data>>,
 }
 
 impl<'data> ElfObject<'data> {
@@ -65,7 +73,21 @@ impl<'data> ElfObject<'data> {
             addresses,
             sections: OnceLock::new(),
             unwind: OnceLock::new(),
+            placement: OnceLock::new(),
         }
+    }
+
+    /// Its relocations, applied where its sections are laid out (see
+    /// [`crate::AnyImage::placement`]).
+    pub fn placement(&self) -> &turbonop_object_placed::Placement<'data> {
+        self.placement
+            .get_or_init(|| crate::placed::place(self, &self.file))
+    }
+
+    /// Says its relocations are applied already: `placement`'s.
+    pub(crate) fn set_placement(&self, placement: turbonop_object_placed::Placement<'data>) {
+        // (Asked for of an object just parsed: nothing has set it.)
+        let _ = self.placement.set(placement);
     }
 
     /// The object's reader.
@@ -353,11 +375,13 @@ impl<'data> ImageView<'data> for ElfObject<'data> {
     }
 
     fn import_slots(&self) -> Vec<ImportSlot<'data>> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        crate::placed::import_slots(self.placement(), width)
     }
 
     fn pointer_slots(&self) -> Vec<PointerSlot> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        crate::placed::pointer_slots(self.placement(), width)
     }
 
     fn initializers(&self) -> Vec<InitializerList> {

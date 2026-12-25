@@ -50,7 +50,6 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_listing::disasm::Arch;
 use turbonop_macho::{
     LoadCommand, LoadCommandType, Section, SectionType, Segment, section_flags, vm_protection,
 };
@@ -329,10 +328,6 @@ fn symbols_of<'d>(m: &MachO<'d>) -> Vec<Symbol<'d>> {
 impl<'d> Image<'d> for MachFile<'d> {
     fn data(&self) -> &'d [u8] {
         self.m.data()
-    }
-
-    fn arch(&self) -> Arch {
-        self.m.header().cputype.arch()
     }
 
     fn is_wide(&self) -> bool {

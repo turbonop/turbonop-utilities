@@ -175,6 +175,13 @@ fn totals(out: &mut String, s: &Summary, inferred: bool) {
         num(s.reference_count),
         num(s.root_count)
     );
+    if s.undefined_count > 0 {
+        let _ = writeln!(
+            out,
+            "It refers to {} more that it doesn't define",
+            num(s.undefined_count)
+        );
+    }
     if let Some(why) = &s.unreachable_unknown {
         let _ = writeln!(out, "What is unreachable can't be known: {why}");
         return;
@@ -231,22 +238,21 @@ fn referrers(out: &mut String, pad: &str, list: &[Reference]) {
 
 fn references_text(r: &References) -> String {
     let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "{} ({} bytes{})",
-        r.node.name,
-        num(r.node.size),
-        if r.reached == Some(false) {
-            ", unreachable"
-        } else {
-            ""
-        }
-    );
+    let size = num(r.node.size);
+    let _ = match r.reached {
+        _ if r.node.undefined => writeln!(out, "{} (not defined in this object)", r.node.name),
+        Some(false) => writeln!(out, "{} ({size} bytes, unreachable)", r.node.name),
+        _ => writeln!(out, "{} ({size} bytes)", r.node.name),
+    };
     let _ = writeln!(out, "  referred to by:");
     referrers(&mut out, "    ", &r.referrers);
+    if r.node.undefined {
+        return out;
+    }
     let _ = writeln!(out, "  refers to:");
     for t in &r.references {
-        let _ = writeln!(out, "    {} {}", t.edge, t.name);
+        let undefined = if t.undefined { "  (undefined)" } else { "" };
+        let _ = writeln!(out, "    {} {}{undefined}", t.edge, t.name);
     }
     out
 }
@@ -275,7 +281,12 @@ fn why(w: &Why) -> String {
             let _ = writeln!(out, "  and nothing refers to it");
         }
         Some(list) => {
-            let _ = writeln!(out, "  what refers to it (none reached):");
+            let reached = if w.unknown.is_some() {
+                ""
+            } else {
+                " (none reached)"
+            };
+            let _ = writeln!(out, "  what refers to it{reached}:");
             referrers(&mut out, "    ", list);
         }
     }
@@ -314,7 +325,7 @@ fn identical(found: &Identical) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "{} of identical functions the linker didn't fold ({} bytes would be saved), largest saving first:",
+        "{} of identical functions that weren't folded into one ({} bytes would be saved), largest saving first:",
         crate::out::counted(found.group_count, "group", "groups"),
         num(found.saving)
     );

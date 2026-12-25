@@ -136,7 +136,10 @@ pub(crate) fn scan(
             let bases = [Register::R(2)];
             let toc = mode.global_pointer.map(|toc| [(Register::R(2), toc)]);
             let pinned = toc.as_ref().map_or(&[][..], |t| &t[..]);
-            let o = options(mask, memory, &clobbered, &initial, pinned, &bases, &bases);
+            let o = Options {
+                base_of_link: !wide,
+                ..options(mask, memory, &clobbered, &initial, pinned, &bases, &bases)
+            };
             sweep(&isa, code, address, &o, out, parts)
         }
         AnyIsa::Mips(isa) => {
@@ -237,6 +240,7 @@ fn options<'a, R>(
         words: None,
         immediate: None,
         pc_base: None,
+        base_of_link: false,
         got: memory.got,
         literal: memory.literal,
     }

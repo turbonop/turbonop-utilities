@@ -12,9 +12,9 @@
 
 use turbonop_flow::blocks;
 use turbonop_hash::{Map as HashMap, Set as HashSet};
-use turbonop_image::{AnyImage, ImageView};
+use turbonop_image::{AnyImage, ImageView, Section, SectionFlags};
 use turbonop_isa_code::{Flow, InstructionFlow};
-use turbonop_xref::Edge;
+use turbonop_xref::{Arch, Edge, Via};
 
 use crate::xref::Xref;
 
@@ -150,7 +150,8 @@ impl<'a, 'data> Reader<'a, 'data> {
             .iter()
             .any(|i| i.target.is_none() && matches!(i.flow, Flow::Call | Flow::Jump))
         {
-            // (A call through the GOT is of what its entry points to.)
+            // (A call through the GOT is of what its entry points to; one
+            // whose address several instructions make, of that.)
             let mut refs = Vec::new();
             self.scan(node, &mut refs);
             for r in refs {
@@ -158,12 +159,34 @@ impl<'a, 'data> Reader<'a, 'data> {
                     && instructions[i].target.is_none()
                     && matches!(instructions[i].flow, Flow::Call | Flow::Jump)
                 {
-                    instructions[i].target = self.pointers.through(r.to);
+                    instructions[i].target = match r.via {
+                        Via::Call | Via::Jump => Some(r.to),
+                        _ => self.pointers.through(r.to),
+                    };
                 }
             }
         }
+        // (64-bit PowerPC's calls are of functions' local entry points.)
+        if self.xref.arch == Arch::PowerPc64 {
+            let graph = &self.xref.graph;
+            for i in &mut instructions {
+                if let Some(to) = i.target
+                    && graph.node_starting_at(to).is_none()
+                    && let Some(n) = graph.local_entry_of(to)
+                {
+                    i.target = Some(graph.nodes()[n as usize].start);
+                }
+            }
+        }
+        // (A function's traceback table follows its code there, which begins
+        // with a word of zeros.)
+        let table = || {
+            let end = instructions.last().map_or(at, InstructionFlow::end);
+            let rest = bytes.get(end.wrapping_sub(at) as usize..);
+            self.xref.arch == Arch::PowerPc64 && rest.is_some_and(|r| r.starts_with(&[0; 4]))
+        };
         Code {
-            whole: stop.is_none() && !instructions.is_empty(),
+            whole: (stop.is_none() || table()) && !instructions.is_empty(),
             instructions,
         }
     }
@@ -211,7 +234,7 @@ impl<'a, 'data> Reader<'a, 'data> {
 
     /// The references the code of `node` makes, as it makes them.
     fn scan(&self, node: u32, refs: &mut Vec<turbonop_xref::CodeRef>) {
-        turbonop_xref::scan_absolute(
+        turbonop_xref::scan_with(
             self.xref.arch,
             self.xref.mode,
             self.bytes(node),
@@ -219,6 +242,10 @@ impl<'a, 'data> Reader<'a, 'data> {
                 .code_entry(self.xref.graph.nodes()[node as usize].start),
             self.image.coff().is_some().then_some(0),
             self.image.pointer_base(),
+            &turbonop_xref::Memory {
+                got: &|slot| self.pointers.through(slot),
+                literal: &|at| self.pointers.literal(at),
+            },
             refs,
         );
     }
@@ -481,12 +508,20 @@ struct Pointers<'a, 'data> {
     /// Where the linker's own are (a GOT), which nothing else writes:
     /// (start, end).
     tables: Vec<(u64, u64)>,
+    /// Where code is, whose literals may be parts of addresses.
+    executable: Vec<(u64, u64)>,
     width: u64,
     big: bool,
 }
 
 impl<'a, 'data> Pointers<'a, 'data> {
     fn new(image: &'a AnyImage<'data>, width: u64) -> Self {
+        let ranges = |wanted: &dyn Fn(&Section<'_>) -> bool| {
+            let sections = image.sections().iter().filter(|s| wanted(s));
+            sections
+                .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
+                .collect()
+        };
         Self {
             image,
             slots: image
@@ -494,12 +529,10 @@ impl<'a, 'data> Pointers<'a, 'data> {
                 .iter()
                 .filter_map(|s| Some((s.address, s.target?)))
                 .collect(),
-            tables: image
-                .sections()
-                .iter()
-                .filter(|s| s.name == b".got" || s.name == b"__got")
-                .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
-                .collect(),
+            // (32-bit PowerPC's objects have theirs in `.got2`, 64-bit
+            // PowerPC's in `.toc`.)
+            tables: ranges(&|s| matches!(s.name, b".got" | b"__got" | b".got2" | b".toc")),
+            executable: ranges(&|s| s.flags.contains(SectionFlags::CODE)),
             width,
             big: image.endian() == turbonop_core::Endian::Big,
         }
@@ -533,6 +566,15 @@ impl<'a, 'data> Pointers<'a, 'data> {
             .iter()
             .any(there)
             .then(|| self.target(address))?
+    }
+
+    /// The word at `address`, among code.
+    fn literal(&self, address: u64) -> Option<u64> {
+        let there = |t: &(u64, u64)| (t.0..t.1).contains(&address);
+        self.executable
+            .iter()
+            .any(there)
+            .then(|| self.word(address, self.width))?
     }
 
     /// The location at `address`, if that is one: a pointer to a source

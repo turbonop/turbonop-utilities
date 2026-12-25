@@ -67,6 +67,7 @@ pub(crate) struct Side<'p, 'd> {
     /// debug information's section groups say: each one's name, address,
     /// and size.
     pub called: Vec<(String, u64, u64)>,
+    /// Its bytes, as the file has them.
     pub data: &'d [u8],
     /// Its DWARF, if it has any.
     pub dwarf: Option<&'p turbonop_debuginfo::dwarf_backend::DwarfInfo<'d>>,
@@ -148,7 +149,7 @@ impl<'p, 'd> Side<'p, 'd> {
                         .collect()
                 })
                 .unwrap_or_default(),
-            data: image.data(),
+            data: program.map_or_else(|| image.data(), |p| p.data),
             dwarf: program
                 .and_then(|p| p.debug.dwarf())
                 .filter(|d| !d.is_none() && !d.units().is_empty()),

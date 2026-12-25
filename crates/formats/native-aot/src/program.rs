@@ -350,7 +350,10 @@ impl<'d> NativeAot<'d> {
     /// The types whose method tables the runtime's tables lead to, by
     /// address.
     pub fn types(&self) -> &[Type] {
-        turbonop_par::once(&self.types, || self.read_types())
+        // (Named, for the oldest compiler: it takes the cell's type from what
+        // is returned.)
+        let types: &Vec<Type> = turbonop_par::once(&self.types, || self.read_types());
+        types
     }
 
     /// The type whose method table is at `address`.

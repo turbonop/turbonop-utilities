@@ -1,7 +1,7 @@
 //! LLVM's bitstreams: bitcode as `llvm-dis` and `llvm-bcanalyzer` write it,
 //! and the others (serialized diagnostics, optimization remarks) as
 //! `llvm-bcanalyzer` does; and a static library's, if its objects are all
-//! bitcode, one after another.
+//! bitcode, one after another; and a universal file's, each architecture's.
 
 use std::io::{self, Write};
 
@@ -18,6 +18,7 @@ use crate::Error;
 pub(super) fn is_shown(data: &[u8]) -> bool {
     Stream::new(data).is_ok_and(|s| s.kind != StreamKind::Unknown)
         || turbonop_image::is_bitcode(data)
+        || turbonop_image::is_universal_bitcode(data)
 }
 
 /// Dumps the file `data`, named `name`; what can't be shown is added to
@@ -33,6 +34,23 @@ pub(super) fn dump(
     data: &[u8],
     notes: &mut Vec<String>,
 ) -> io::Result<Result<(), Error>> {
+    if turbonop_image::is_universal_bitcode(data) {
+        let mut result = Ok(());
+        for a in turbonop_macho::fat_archs(data).unwrap_or_default() {
+            let architecture = a.cputype.arch_name(a.cpusubtype);
+            let slice = turbonop_macho::SliceChoice::Architecture(a.cputype, a.cpusubtype);
+            let Some((_, bytes)) = turbonop_macho::fat_slice(data, slice) else {
+                continue;
+            };
+            let name = format!("{name}!/{architecture}");
+            if let Err(e) = dump(out, options, &name, bytes, notes)?
+                && let Err(before) = std::mem::replace(&mut result, Err(e))
+            {
+                notes.push(before.to_string());
+            }
+        }
+        return Ok(result);
+    }
     if let Ok(library) = Archive::parse(data) {
         let mut result = Ok(());
         for m in library.files() {

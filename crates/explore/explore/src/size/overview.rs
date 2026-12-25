@@ -199,7 +199,13 @@ fn with_model<T>(
                 && (!image.macho_image().is_none_or(|m| m.debug_map().is_empty())
                     || !session.archives().is_empty()) =>
         {
-            session.open_or_infer(path, None).map_err(|_| e)?
+            // (What is wrong with an archive is said.)
+            session
+                .open_or_infer(path, None)
+                .map_err(|found| match found {
+                    Error::Program(turbonop_program::Error::NoDebug { .. }) => Error::Program(e),
+                    found => found,
+                })?
         }
         opened => opened?,
     };

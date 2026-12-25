@@ -536,6 +536,9 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if turbonop_image::is_bitcode(&data) {
         return bitcode::disassembly(session, request, sources);
     }
+    if turbonop_image::is_universal_bitcode(&data) {
+        return Err(of_file(path)(turbonop_image::UNIVERSAL_BITCODE.into()));
+    }
     let image = AnyImage::parse_with(&data, session.slice()).ok();
     if image.as_ref().is_some_and(|i| i.pe().is_some()) {
         return pe::disassembly(session, request, &data, labels, sources);

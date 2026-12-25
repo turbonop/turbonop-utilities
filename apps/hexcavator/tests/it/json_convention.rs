@@ -21,6 +21,8 @@ const ASKED: &[(&str, &[&str])] = &[
     ("resources", &["--all", SIZEBENCH_NEW]),
     ("signature", &["signature/signed.exe", "nonesuch.exe"]),
     ("signature", &["signature/signed-ecdsa.exe"]),
+    ("signature", &["signature/two-signers.jar"]),
+    ("signature", &["signature/rotated.apk"]),
     ("size", &["-d", "sections,symbols", "{x}"]),
     ("size", &["-d", "sections,symbols", "{x}", "--", "{v2}"]),
     ("size", &["--table", "-d", "sections,symbols", "{x}"]),

@@ -68,6 +68,8 @@ pub(crate) struct State {
     libraries: Vec<Library>,
     /// Whether it is Android's.
     is_android: bool,
+    /// Whether it is a Java runtime's image.
+    is_runtime_image: bool,
 }
 
 struct Library {
@@ -88,6 +90,12 @@ impl State {
             return Self::default();
         };
         let is_android = kind.is_android() || kind == BytecodeKind::Aar;
+        if kind == BytecodeKind::RuntimeImage {
+            return Self {
+                is_runtime_image: true,
+                ..Self::default()
+            };
+        }
         // (Java's virtual machine looks in no JAR for one.)
         if !is_android && kind != BytecodeKind::Jmod {
             return Self::default();
@@ -106,7 +114,15 @@ impl State {
         Self {
             libraries: libraries.unwrap_or_default(),
             is_android,
+            is_runtime_image: false,
         }
+    }
+
+    /// Where the libraries of the runtime are whose image is at `root`, its
+    /// `lib/modules`: `bin` on Windows, and `lib`.
+    fn directories(&self, root: Option<&Path>) -> Vec<PathBuf> {
+        let lib = root.filter(|_| self.is_runtime_image).map(directory_of);
+        lib.map_or_else(Vec::new, |lib| vec![lib.join("../bin"), lib])
     }
 
     /// The package's libraries called `name`: the first ABI's first.
@@ -272,8 +288,10 @@ pub(crate) fn resolve(ctx: &Ctx<'_>, loader: usize, name: &str, kind: DepKind) -
     let beside = own.filter(|own| turbonop_member::split(own).is_none());
     let directories = beside.map(|own| (directory_of(own), Found::LoaderDir));
     let given = ctx.options.dirs.iter();
+    let runtime = state.directories(root).into_iter();
     let directories = directories
         .into_iter()
+        .chain(runtime.map(|d| (d, Found::JavaRuntimeDir)))
         .chain(given.map(|d| (d.clone(), Found::SearchDir)));
     for (directory, how) in directories {
         for file in &files {
@@ -294,6 +312,9 @@ pub(crate) fn resolve(ctx: &Ctx<'_>, loader: usize, name: &str, kind: DepKind) -
         } else {
             "in the package that the file is of, which isn't given, or Android's own"
         });
+    }
+    if kind != DepKind::RunTime {
+        return unknown("the system's own, or missing");
     }
     if tried.is_empty() {
         return unknown(

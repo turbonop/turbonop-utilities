@@ -91,7 +91,8 @@
       return;
     }
     const r = state.report;
-    page.append(security(r), signatures(state.signature), mismatches(r), toolchain(r), objects());
+    // (No report: the signatures alone, of what has no security options.)
+    page.append(...(r ? [security(r), signatures(state.signature), mismatches(r), toolchain(r), objects()] : [signatures(state.signature)]));
     for (const d of page.querySelectorAll("details.card")) {
       if (closed.has(d.id)) {
         d.open = false;
@@ -188,8 +189,8 @@
 
   /**
    * The file's signatures (hexcavator signature --json), verified by hexcavator the
-   * same on any platform: Authenticode's (and those nested in it), or
-   * each architecture's Apple code signature.
+   * same on any platform: Authenticode's (and those nested in it), each
+   * architecture's Apple code signature, or a JAR's or Android package's.
    */
   function signatures(sig) {
     if (!sig) {
@@ -221,11 +222,14 @@
     for (const a of sig.apple || []) {
       body.push(appleBlock(a));
     }
+    for (const s of sig.packages || []) {
+      body.push(signatureBlock(s, s.name));
+    }
     body.push(
       el(
         "p",
         { class: "muted note" },
-        `Verified by hexcavator, the same on every platform. Trust is hexcavator's own list of ${sig.rootCount} roots (Microsoft's, Apple's, and the public code-signing authorities), not this machine's; revocation isn't checked.`
+        `Verified by hexcavator, the same on every platform. Trust is hexcavator's own list of ${sig.rootCount} roots (Microsoft's, Apple's, and the public code-signing authorities), not this machine's; revocation isn't checked.${sig.format === "apk" ? " Android asks for no authority's word, so an Android package's certificate isn't held against them." : ""}`
       )
     );
     return card("signature", "Signature", (VERDICT[sig.status] || [null, sig.status])[1], ...body);
@@ -293,7 +297,15 @@
     );
   }
 
-  /** One Authenticode (or Apple CMS) signature. */
+  /** The files of an archive that aren't as its signature has them, each kind's in full. */
+  function signedContents(c) {
+    const kinds = c ? [["Changed since", c.changedFiles], ["Not signed", c.unsignedFiles], ["Signed, but not there", c.missingFiles]] : [];
+    return kinds
+      .filter(([, names]) => names.length)
+      .map(([title, names]) => el("details", { class: "stamp" }, el("summary", {}, el("h4", {}, `${title} (${names.length})`)), names.map((n) => el("div", { class: "mono" }, n))));
+  }
+
+  /** One signature: Authenticode's, Apple's CMS, a JAR's, or an Android package's. */
   function signatureBlock(s, title) {
     const signer = s.signer || {};
     const stamp = (s.timestamps || [])[0];
@@ -317,6 +329,7 @@
         ["File's hash", s.fileDigest && s.fileDigest.computed !== s.fileDigest.signed ? s.fileDigest.computed || "?" : ""],
       ]),
       checksTable([...(s.checks || []), ...(signer.checks || [])]),
+      signedContents(s.signedContents),
       signer.certificateChain ? el("h4", {}, "Certificate chain") : null,
       chainView(signer.certificateChain)
     );
@@ -994,12 +1007,12 @@
     }
     if (m.kind === "build") {
       state.file = m.file;
-      state.report = m.report || {};
+      state.report = m.report || null;
       state.signature = m.signature || null;
       state.error = null;
       // (What isn't recorded is no text here: sorted, searched, and shown so.)
       const texts = ["library", "compiler", "language", "source", "directory", "tool", "pdb", "command"];
-      const builds = ((state.report.audit && state.report.audit.builds) || []).map((b) => ({ ...b, ...Object.fromEntries(texts.map((t) => [t, b[t] || ""])) }));
+      const builds = ((state.report && state.report.audit && state.report.audit.builds) || []).map((b) => ({ ...b, ...Object.fromEntries(texts.map((t) => [t, b[t] || ""])) }));
       state.builds = builds.map((b, order) => Object.assign({ order }, b));
       if (state.only) {
         state.only = null;

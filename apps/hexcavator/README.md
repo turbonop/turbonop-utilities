@@ -8,7 +8,8 @@ and where its bytes go.
 
 - **Formats:** PE images, COFF objects, and libraries; ELF and Mach-O
   (thin and universal) files and archives; WebAssembly modules; .NET
-  assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
+  assemblies; Java class files, JARs, WARs, EARs, JMODs, and
+  the Java runtime's image (`lib/modules`); Android DEX
   files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
   executables. A static library is read whole, as the program its objects
   would make laid out one after another. A file in an archive opens as
@@ -359,6 +360,7 @@ Exits 0 if they are the same, 1 if not; `--json` for scripts.
 ```
 hexcavator signature app.exe                            # its company, product, and versions; Authenticode: signer, timestamp, chain, and whether it's unchanged and trusted
 hexcavator signature --json App.app/Contents/MacOS/App  # Apple code signing: each architecture's pages, cdhashes, requirements, Developer ID
+hexcavator signature app.apk                            # a JAR's signatures, or an Android package's (schemes v1 to v3.1): each signer, and the files changed, missing, or not signed
 hexcavator signature --root my-ca.cer app.exe           # trust another root too (DER or PEM)
 ```
 
@@ -370,7 +372,9 @@ with RustCrypto's hashes, RSA, and ECDSA. Trust is a bundled list of roots
 authorities; `tools/signature/roots.py` fetches and checks them), not the
 machine's, so the answer is the same everywhere. Revocation isn't checked
 (it needs the network), nor are signatures outside the file (a Windows
-catalog's, a notarization ticket). `tools/signature/oracle.ps1` compares the
+catalog's, a notarization ticket, an APK's `.idsig`). Android asks for no
+authority's word, so an Android package's certificate isn't held against the
+roots; a JAR's is. `tools/signature/oracle.ps1` compares the
 verdicts with Windows' own (`Get-AuthenticodeSignature`): 3,000 of 3,000
 signed files agree. Before the signatures, it shows what the file says it
 is, as `sigcheck` does: a PE image's version resource (company, description,

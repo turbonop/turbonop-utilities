@@ -137,6 +137,9 @@ pub const META_INF_GROUP: &str = "[META-INF]";
 pub const ASSETS_GROUP: &str = "[assets]";
 /// An archive's native libraries.
 pub const NATIVE_GROUP: &str = "[native libraries]";
+/// What the image of a Java runtime has besides its modules' files: its
+/// tables, its directories.
+pub const RUNTIME_IMAGE_GROUP: &str = "[runtime image]";
 /// The archive's own: its directory's end, its directories' entries.
 pub const ZIP_GROUP: &str = "[ZIP]";
 

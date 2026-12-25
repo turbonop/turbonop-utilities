@@ -6,7 +6,7 @@
 //! address is an offset into the file, the whole of which is "in memory",
 //! and the sections are the file's own parts, every byte in one: a DEX
 //! file's as its map lists them, a class file's as its format orders them, a
-//! JAR's entries, then its central directory; an APK's entries by the
+//! JAR's entries, then its central directory; a runtime image's modules; an APK's entries by the
 //! directory they are in.
 
 mod parts;
@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use turbonop_core::{Endian, Result};
 use turbonop_dex::Dex;
 use turbonop_java::ClassFile;
+use turbonop_java::runtime_image::Header;
 use turbonop_zip::Archive;
 
 use crate::view::{CodeId, Export, InitializerList, Library, Mapping, Segment, UnwindTable};
@@ -43,6 +44,9 @@ pub enum BytecodeKind {
     /// A module of the JDK's making: classes, native libraries, and
     /// configuration, in a ZIP archive with a header before it.
     Jmod,
+    /// The image of a Java runtime: every module's classes and resources
+    /// (`lib/modules`).
+    RuntimeImage,
     /// An Android package.
     Apk,
     /// Several of one application (its base, and its splits), as bundletool
@@ -59,13 +63,14 @@ const JMOD_MAGIC: &[u8] = b"JM\x01\0";
 
 impl BytecodeKind {
     /// Every kind.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Dex,
         Self::Class,
         Self::Jar,
         Self::War,
         Self::Ear,
         Self::Jmod,
+        Self::RuntimeImage,
         Self::Apk,
         Self::ApkSet,
         Self::AppBundle,
@@ -80,6 +85,9 @@ impl BytecodeKind {
         }
         if turbonop_java::is_class(data) {
             return Some(Self::Class);
+        }
+        if turbonop_java::runtime_image::is_runtime_image(data) {
+            return Some(Self::RuntimeImage);
         }
         let is_module = data.starts_with(JMOD_MAGIC);
         if !is_module && !data.starts_with(b"PK\x03\x04") {
@@ -130,6 +138,7 @@ impl BytecodeKind {
             Self::War => "WAR",
             Self::Ear => "EAR",
             Self::Jmod => "JMOD",
+            Self::RuntimeImage => "Java runtime image",
             Self::Apk => "APK",
             Self::ApkSet => "APK set",
             Self::AppBundle => "Android App Bundle",
@@ -147,6 +156,7 @@ impl BytecodeKind {
             Self::War => "war",
             Self::Ear => "ear",
             Self::Jmod => "jmod",
+            Self::RuntimeImage => "jimage",
             Self::Apk => "apk",
             Self::ApkSet => "apks",
             Self::AppBundle => "aab",
@@ -154,9 +164,10 @@ impl BytecodeKind {
         }
     }
 
-    /// Whether it is a ZIP archive (else a DEX or class file itself).
+    /// Whether it is a ZIP archive (else a DEX or class file itself, or a
+    /// runtime image).
     pub fn is_archive(self) -> bool {
-        !matches!(self, Self::Dex | Self::Class)
+        !matches!(self, Self::Dex | Self::Class | Self::RuntimeImage)
     }
 
     /// Whether its code is Android's (DEX files), not Java's.
@@ -183,6 +194,7 @@ impl<'data> BytecodeFile<'data> {
         match kind {
             BytecodeKind::Dex => drop(Dex::parse_all(data)?),
             BytecodeKind::Class => drop(ClassFile::parse(data)?),
+            BytecodeKind::RuntimeImage => _ = Header::parse(data)?,
             _ => drop(Archive::parse(data)?),
         }
         Ok(Self {

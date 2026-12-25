@@ -1801,6 +1801,7 @@ dependencies = [
  "turbonop-archive",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-java",
  "turbonop-mmap",
  "turbonop-zip",
 ]
@@ -2208,10 +2209,14 @@ dependencies = [
  "rsa",
  "sha1",
  "sha2",
+ "turbonop-android",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-java",
  "turbonop-macho",
+ "turbonop-par",
  "turbonop-pe-image",
+ "turbonop-zip",
 ]
 
 [[package]]

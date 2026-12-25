@@ -185,8 +185,7 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
         .ok()?;
     let program = opened.program().ok()?;
     let linked = program.image.kind() == turbonop_image::FileType::Linked;
-    let managed = turbonop_program_model::clr::is_managed(opened.data())
-        || program.image.bytecode().is_some();
+    let managed = program.debug.clr().is_some() || program.image.bytecode().is_some();
     if !linked || managed {
         return None;
     }
@@ -351,7 +350,13 @@ fn build(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Result<Ma
     let image = AnyImage::parse_with(&image_map, slice).map_err(Error::format(path))?;
     // A managed (.NET) image without a map: its model and symbols from its
     // CLI metadata (types as compilands, namespaces as libraries).
-    if map.is_none() && turbonop_program_model::clr::is_managed(&image_map) {
+    // (A mixed image's PDB has more: it is as a native one's.)
+    let is_native = || {
+        turbonop_program_model::clr::is_mixed(&image)
+            && Opened::open_or_infer(path, debug, slice)
+                .is_ok_and(|o| matches!(o.debug_info(), Ok(DebugInfo::Pdb(_))))
+    };
+    if map.is_none() && turbonop_program_model::clr::is_managed(&image_map) && !is_native() {
         let (model, syms) =
             turbonop_program_model::clr::model(&image).map_err(Error::format(path))?;
         // (Its source files and lines, only its PDB says.)

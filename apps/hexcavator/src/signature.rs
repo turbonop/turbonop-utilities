@@ -1,5 +1,5 @@
 //! `hexcavator signature`: a binary's code signatures (Authenticode, Apple code
-//! signing), read and verified here, whatever the platform: who signed it,
+//! signing, a signed JAR's, an Android package's), read and verified here, whatever the platform: who signed it,
 //! when, with what, and whether it's unchanged and trusted.
 
 use std::fmt::Write as _;
@@ -13,15 +13,19 @@ use crate::options::{self, Arguments, OptionSpec, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 Reads and verifies a PE image's Authenticode signatures (and those nested in
-them) or a Mach-O image's code signature (each architecture's), on any
-platform: the file's hash, the signer's signature, the certificate chain,
-the timestamps, and (for Mach-O) each page of code, the entitlements, and
-the requirements.
+them), a Mach-O image's code signature (each architecture's), a JAR's
+signatures, or an Android package's (APK Signature Schemes v1, v2, v3, and
+v3.1), on any platform: the file's hash, the signer's signature, the
+certificate chain, the timestamps, (for Mach-O) each page of code, the
+entitlements, and the requirements, and (for a JAR, and scheme v1) each
+file's digest, and which files aren't signed.
 
 Trust is hexcavator's own list of roots (Microsoft's, Apple's, and the
 public code signing authorities), not the machine's; --root adds one.
+Android asks for no authority's word, so an Android package's certificate
+isn't held against them.
 Revocation isn't checked, nor signatures kept outside the file (a Windows
-catalog's, a notarization ticket).
+catalog's, a notarization ticket, an APK's .idsig).
 
 Exit status: 0 if every file is signed and verifies, 1 if one doesn't.";
 
@@ -95,6 +99,10 @@ fn shown(found: &Response) -> String {
     }
     for s in &r.authenticode {
         signature_text(s, "  ", out);
+    }
+    for s in &r.packages {
+        signature_text(s, "  ", out);
+        out.push('\n');
     }
     for c in &r.apple {
         let _ = writeln!(out, "  {} ({}): {}", verdict(c.status), c.arch, c.summary);
@@ -177,6 +185,17 @@ fn signature_text(s: &Signature, pad: &str, out: &mut String) {
         .chain(s.signer.iter().flat_map(|x| x.checks.iter()))
     {
         let _ = writeln!(out, "{pad}  [{}] {}: {}", mark(k.status), k.name, k.detail);
+    }
+    if let Some(files) = &s.files {
+        for (what, names) in [
+            ("Changed", &files.changed),
+            ("Unsigned", &files.unsigned),
+            ("Missing", &files.missing),
+        ] {
+            for name in names {
+                let _ = writeln!(out, "{pad}  {what:<16}{name}");
+            }
+        }
     }
     if let Some(chain) = s.signer.as_ref().and_then(|x| x.chain.as_ref()) {
         let _ = writeln!(out, "{pad}  Chain:");

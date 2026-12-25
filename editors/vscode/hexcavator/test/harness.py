@@ -295,7 +295,10 @@ def render(message, then="", shot=None, vscode=False, html_page=None, budget=300
         with open(path, "w", encoding="utf-8") as f:
             f.write(html_page if html_page is not None else page(message, then, vscode))
         url = "file:///" + path.replace("\\", "/")
-        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}"]
+        # (A renderer is of idle priority in the background: on a busy machine
+        # it would never end, and what it writes to is waited for.)
+        busy = ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"]
+        common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}", *busy]
         if shot:
             subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
         out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -1054,6 +1057,14 @@ def build_checks(exe, shot):
     assert "SHA-256 thumbprint" in dom and sig["authenticode"][1]["certificates"][0]["sha256"] in dom, "a certificate's details"
     assert "File hash" in dom and "Chain" in dom, "the checks"
     assert f"own list of {sig['rootCount']} roots" in dom, "how many roots are trusted"
+    # A package's signatures, alone: nothing else to say of how it was built.
+    jar = os.path.join(repo, "testdata", "signature", "two-signers.jar")
+    sig = json.loads(subprocess.run([exe, "signature", "--json", jar], capture_output=True, text=True).stdout)["files"][0]
+    sig["packages"][0]["signedContents"]["changedFiles"] = ["a/Changed.class"]
+    dom = render(None, html_page=types_page({"kind": "build", "file": jar, "report": None, "signature": sig}, script="buildinfo-view.js"))
+    assert "fixture rsa" in dom and "fixture ec" in dom, "each signer"
+    assert "Changed since (1)" in dom and "a/Changed.class" in dom, "what changed since"
+    assert "<h2>Signature</h2>" in dom and "<h2>Security Options</h2>" not in dom, "the signatures alone"
     # A chip clicked down the page: the page stays where it was scrolled to
     # (only the Objects section is drawn again), grouped anew.
     dom = render(

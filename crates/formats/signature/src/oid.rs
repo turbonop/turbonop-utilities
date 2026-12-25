@@ -2,12 +2,14 @@
 
 pub const RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
 pub const RSA_PSS: &str = "1.2.840.113549.1.1.10";
+pub const MGF1: &str = "1.2.840.113549.1.1.8";
 pub const MD5_WITH_RSA: &str = "1.2.840.113549.1.1.4";
 pub const SHA1_WITH_RSA: &str = "1.2.840.113549.1.1.5";
 pub const SHA256_WITH_RSA: &str = "1.2.840.113549.1.1.11";
 pub const SHA384_WITH_RSA: &str = "1.2.840.113549.1.1.12";
 pub const SHA512_WITH_RSA: &str = "1.2.840.113549.1.1.13";
 pub const SHA1_WITH_RSA_OIW: &str = "1.3.14.3.2.29";
+pub const DSA: &str = "1.2.840.10040.4.1";
 pub const EC_PUBLIC_KEY: &str = "1.2.840.10045.2.1";
 pub const ECDSA_WITH_SHA1: &str = "1.2.840.10045.4.1";
 pub const ECDSA_WITH_SHA256: &str = "1.2.840.10045.4.3.2";
@@ -56,12 +58,14 @@ pub fn name(oid: &str) -> Option<&'static str> {
     Some(match oid {
         RSA_ENCRYPTION => "rsaEncryption",
         RSA_PSS => "RSASSA-PSS",
+        MGF1 => "MGF1",
         MD5_WITH_RSA => "md5WithRSAEncryption",
         SHA1_WITH_RSA | SHA1_WITH_RSA_OIW => "sha1WithRSAEncryption",
         SHA256_WITH_RSA => "sha256WithRSAEncryption",
         SHA384_WITH_RSA => "sha384WithRSAEncryption",
         SHA512_WITH_RSA => "sha512WithRSAEncryption",
         EC_PUBLIC_KEY => "ecPublicKey",
+        DSA => "DSA",
         ECDSA_WITH_SHA1 => "ecdsa-with-SHA1",
         ECDSA_WITH_SHA256 => "ecdsa-with-SHA256",
         ECDSA_WITH_SHA384 => "ecdsa-with-SHA384",

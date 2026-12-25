@@ -10,12 +10,12 @@ use turbonop_image::BytecodeKind;
 use crate::Scratch;
 
 pub(crate) fn is_package(_: &Path, d: &[u8]) -> bool {
-    BytecodeKind::of(d).is_some_and(BytecodeKind::is_archive)
+    BytecodeKind::of(d).is_some_and(|k| k.is_archive() || k == BytecodeKind::RuntimeImage)
 }
 
 /// Archives of bytecode: every entry's data as each of Android's formats,
 /// as it is and damaged (what is compressed is only read if it is whole);
-/// the signing block; every byte one part's; `info`, `size`, `symbols`,
+/// the signing block; every byte one part's; `info`, `size`, `symbols`, `signature`,
 /// `dump`.
 pub(crate) fn android(data: &[u8], s: &Scratch) {
     formats(data);
@@ -51,7 +51,7 @@ pub(crate) fn android(data: &[u8], s: &Scratch) {
     }
     parts(data);
     let f = s.file("input-android.bin", data);
-    for command in ["info", "size", "symbols"] {
+    for command in ["info", "size", "symbols", "signature"] {
         crate::hexcavator(&[command, &f]);
     }
     crate::hexcavator(&["dump", "/all", &f]);

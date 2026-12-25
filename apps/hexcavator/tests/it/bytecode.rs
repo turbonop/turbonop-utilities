@@ -27,7 +27,11 @@ const EAR: &str = testdata!("android/suite.ear");
 const JMOD: &str = testdata!("android/shared.jmod");
 
 /// A file of each kind.
-const ALL: [&str; 12] = [
+const RUNTIME_IMAGE: &str = testdata!("java/image-compact");
+
+const ALL: [&str; 14] = [
+    RUNTIME_IMAGE,
+    testdata!("java/image-plain"),
     DEX,
     CONTAINER,
     CLASS,
@@ -250,6 +254,85 @@ fn what_does_not_apply_says_why() {
         let (ok, _, err) = run(&[command, DEX]);
         assert!(!ok && err.contains("image"), "{command}: {err}");
     }
+}
+
+/// A runtime image's modules, its files by their paths, and what it holds,
+/// whichever way it is compressed.
+#[test]
+fn a_runtime_image() {
+    for image in [
+        RUNTIME_IMAGE,
+        testdata!("java/image-plain"),
+        testdata!("java/image-zip"),
+    ] {
+        let info = json("info", &[image]);
+        let file = &info["files"][0];
+        assert_eq!(file["format"], "jimage", "{file}");
+        let held = &file["runtimeImage"];
+        assert_eq!(
+            held["modules"],
+            serde_json::json!(["fixture.shapes", "java.base"])
+        );
+        assert_eq!(held["classCount"], 5);
+        assert_eq!(held["resourceCount"], 1);
+        // (What `jimage list --verbose` says each is: 401 + 216 + 215 + 160 +
+        // 196 + 223.)
+        assert_eq!(held["unpackedSize"], 1411);
+
+        let (ok, notes, err) = run(&[
+            "dump",
+            &format!("{image}!/java.base/java/lang/Object.class"),
+        ]);
+        assert!(ok && notes.contains("java.lang.Object"), "{err}");
+        let (ok, _, err) = run(&["dump", &format!("{image}!/java.base/None.class")]);
+        assert!(
+            !ok && err.contains("the runtime image has no file"),
+            "{err}"
+        );
+
+        let code = json("disasm", &[image, "fixture.shapes.Circle.<init>"]);
+        assert!(code.to_string().contains("invokespecial"), "{code}");
+        let (ok, sections, _) = run(&["size", image, "-d", "sections", "-n", "0", "--csv"]);
+        assert!(ok);
+        for part in [
+            "header",
+            "locations",
+            "names",
+            "java.base",
+            "fixture.shapes",
+        ] {
+            assert!(sections.contains(part), "{part}: {sections}");
+        }
+    }
+}
+
+/// A package's signatures, verified: `jarsigner`'s and `apksigner`'s.
+#[test]
+fn signatures_verified() {
+    for (file, format, count, status) in [
+        (JAR, "jar", 1, "warn"),
+        (testdata!("signature/two-signers.jar"), "jar", 2, "warn"),
+        (RELEASE_APK, "apk", 1, "pass"),
+        (testdata!("signature/rotated.apk"), "apk", 4, "pass"),
+        (MULTI_RELEASE, "jar", 0, "unsigned"),
+    ] {
+        let (ok, out, err) = run(&["signature", "--json", file]);
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        let answer = &answer["files"][0];
+        let packages = answer["packages"].as_array().unwrap();
+        assert_eq!(answer["format"], format, "{file}: {err}");
+        assert_eq!(answer["status"], status, "{file}: {answer}");
+        assert_eq!(packages.len(), count, "{file}: {answer}");
+        assert_eq!(ok, count > 0, "{file}");
+        let info = json("info", &[file]);
+        assert!(
+            info["files"][0]["commands"]
+                .to_string()
+                .contains("signature")
+        );
+    }
+    let (_, text, _) = run(&["signature", JAR]);
+    assert!(text.contains("Verified, with warnings"), "{text}");
 }
 
 #[test]

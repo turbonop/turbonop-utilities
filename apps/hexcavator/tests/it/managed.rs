@@ -31,6 +31,8 @@ const MACOS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/crossgen/arm64-osx.dll"
 );
+/// A C++/CLI program, native code and IL together (tools/clr/Mixed.cpp).
+const MIXED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Mixed.exe");
 /// One of no code, whose Windows PDB so has no lines.
 const WINDOWS_PDB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -69,6 +71,7 @@ fn every_command_answers_of_every_assembly() {
         COMPOSITE,
         MACOS,
         WINDOWS_PDB,
+        MIXED,
     ] {
         for command in [
             "info",
@@ -647,4 +650,71 @@ fn a_windows_pdb_has_lines_and_locals() {
     assert_eq!(windows["sources"], portable["sources"]);
     assert_eq!(windows["variables"], portable["variables"]);
     assert!(windows["variables"].is_array(), "{windows}");
+}
+
+#[test]
+fn a_mixed_images_two_kinds_of_code() {
+    // (Its addresses are dumpbin's.)
+    let listing = |name: &str| {
+        let v = json("disasm", &[MIXED, name]);
+        (v["isa"].clone(), v["address"].clone(), v["name"].clone())
+    };
+    let (isa, at, name) = listing("CountLetters");
+    assert_eq!((isa, at), ("x86-64".into(), "0x1400010c0".into()), "{name}");
+    let (isa, at, name) = listing("Counter::get_Total");
+    assert_eq!((isa, at), ("msil".into(), "0x14000119c".into()), "{name}");
+    // (By address, its IL and the native code beside it.)
+    assert_eq!(listing("0x140001134").2, "<Module>::Twice(int32)");
+    assert_eq!(listing("0x140001145").2, "CallsBack(int)");
+    let about = json("about", &[MIXED, "Counter::get_Total"]);
+    assert_eq!(about["kind"], "il-code", "{about}");
+    assert_eq!(about["line"], 55, "{about}");
+    let object = about["placement"]["compiland"].as_str().unwrap();
+    assert!(object.ends_with("Mixed.obj"), "{about}");
+    // (The types are the PDB's.)
+    let types = json("types", &[MIXED]);
+    assert!(notes(&types).contains("aren't listed"), "{types}");
+    let (ok, out, err) = run(&["disasm", "--definition", MIXED, "main"]);
+    assert!(ok && out.trim_end().ends_with("Mixed.cpp:62"), "{out}{err}");
+}
+
+#[test]
+fn a_mixed_images_references_go_both_ways() {
+    // Managed code calls native code, which calls managed code through a
+    // thunk and the word the loader fills in.
+    let (ok, out, err) = run(&["why", MIXED, "<Module>::Twice(int32)"]);
+    assert!(ok, "{err}");
+    let steps: Vec<&str> = out.lines().map(str::trim).collect();
+    let expected = [
+        "<Module>::Twice(int32):",
+        "<Module>::mainCRTStartupStrArray(string[])  (the entry point)",
+        "calls <Module>::main(string[])",
+        "calls Counter::Count(string)",
+        "calls CallsBack(int)",
+        "calls Twice(int)",
+        "refers to __m2mep@?Twice@@$$FYAHH@Z",
+        "points to <Module>::Twice(int32)",
+    ];
+    assert_eq!(steps, expected);
+    // (And what is unreachable isn't known, as of any assembly.)
+    let refs = json("refs", &[MIXED]);
+    assert!(refs["unreachableUnknown"].is_string(), "{refs}");
+}
+
+#[test]
+fn a_mixed_image_without_its_pdb_says_so() {
+    let dir = std::env::temp_dir().join(format!("hexc-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let alone = dir.join("Alone.exe");
+    std::fs::copy(MIXED, &alone).unwrap();
+    let alone = alone.to_str().unwrap();
+    for command in ["symbols", "sourcefiles", "vtables", "findings"] {
+        let all = notes(&json(command, &[alone]));
+        assert!(all.contains("without its PDB"), "{command}: {all}");
+        // (What an assembly of IL alone can't have, it can.)
+        assert!(!all.contains("a .NET assembly"), "{command}: {all}");
+    }
+    let il = json("disasm", &[alone, "Counter::get_Total"]);
+    assert_eq!(il["isa"], "msil");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -34,6 +34,7 @@
 
 mod lexical;
 mod listing;
+mod mixed;
 mod native;
 mod owners;
 mod pieces;
@@ -61,6 +62,8 @@ pub use self::lexical::lexical;
 pub use self::listing::{
     CLAUSE, NO_BODY, Unlisted, heading, listing, listing_of, method_at, method_named,
 };
+pub use self::mixed::is_mixed;
+pub(crate) use self::mixed::with_managed;
 
 /// The library of types in no namespace.
 pub use turbonop_debuginfo::clr_backend::GLOBAL_NAMESPACE;

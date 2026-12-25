@@ -243,6 +243,55 @@ impl<'d> Signer<'d> {
     }
 }
 
+/// The attribute of a v3 signer that has the keys its own took the place of
+/// ([`rotation`]).
+pub const ROTATION: u32 = 0x3BA0_6F8C;
+
+/// A key of those that signed an application, one after another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RotatedKey<'d> {
+    /// What the key before it signed: its certificate, and the algorithm.
+    pub signed: &'d [u8],
+    /// Its certificate (X.509, DER).
+    pub certificate: &'d [u8],
+    /// The algorithm of `signature` (0, of the first's).
+    pub algorithm: u32,
+    /// What the key may still be used for.
+    pub flags: u32,
+    /// The algorithm by which it signed the next (0, of the last's).
+    pub next_algorithm: u32,
+    /// The signature of `signed` by the key before it (none, of the
+    /// first's).
+    pub signature: &'d [u8],
+}
+
+/// The keys that an attribute [`ROTATION`]'s `value` has, the oldest first.
+///
+/// # Errors
+///
+/// If they are damaged.
+pub fn rotation(value: &[u8]) -> Result<Vec<RotatedKey<'_>>> {
+    let mut all = Reader::new(0, value);
+    if all.u32()? != 1 {
+        return Err(malformed(0, "APK signature's earlier keys"));
+    }
+    let mut out = Vec::new();
+    while !all.data.is_empty() {
+        let mut key = all.prefixed()?;
+        let mut signed = key.prefixed()?;
+        let whole = signed.data;
+        out.push(RotatedKey {
+            signed: whole,
+            certificate: signed.prefixed()?.data,
+            algorithm: signed.u32()?,
+            flags: key.u32()?,
+            next_algorithm: key.u32()?,
+            signature: key.prefixed()?.data,
+        });
+    }
+    Ok(out)
+}
+
 /// The name of a signature algorithm, if it is one of the schemes'.
 pub fn algorithm_name(id: u32) -> Option<&'static str> {
     Some(match id {

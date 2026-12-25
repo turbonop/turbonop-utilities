@@ -17,6 +17,7 @@ tools/clr/*.txt -text
 # Hashed into its fixtures' PDBs (and Debugging.cs embedded) as committed (LF).
 tools/clr/*.cs text eol=lf
 tools/clr/*.vb text eol=lf
+tools/clr/*.cpp text eol=lf
 tools/clr/*.json text eol=lf
 # dexdump's output (CRLF, as dexdump.exe writes it, with MUTF-8 bytes that
 # needn't be UTF-8) and the DEX files it dumps, byte for byte.
@@ -37,6 +38,12 @@ testdata/macho/model/* -text
 testdata/fuzz/** -text
 # Compared line for line with what aapt2 and apksigner wrote.
 testdata/android/*.txt text eol=lf
+testdata/signature/*.txt text eol=lf
+# What jlink wrote, and jimage says of it.
+testdata/java/image-plain -text
+testdata/java/image-zip -text
+testdata/java/image-compact -text
+testdata/java/image-*.txt text eol=lf
 # Compared byte for byte with what the deltas make.
 testdata/msdelta/*.source -text
 testdata/msdelta/*.target -text

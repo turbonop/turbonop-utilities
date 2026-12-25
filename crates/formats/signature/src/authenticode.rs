@@ -10,6 +10,7 @@ use turbonop_pe_image::extras::Certificate;
 use crate::cms::{IndirectData, MAX_NESTING, OpusInfo, SignedData};
 use crate::crypto::Hash;
 use crate::oid;
+use crate::package::Files;
 use crate::roots::Roots;
 use crate::verify::{self, CertInfo, Check, Signer, Status, Timestamp};
 use crate::x509::hex;
@@ -17,7 +18,8 @@ use crate::x509::hex;
 /// A signature, checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
-    /// "Authenticode", "Authenticode (nested)", or "Apple".
+    /// "Authenticode", "Authenticode (nested)", "Apple", or a package's
+    /// ("JAR signature", "APK Signature Scheme v2", ...).
     pub kind: &'static str,
     /// How it came out, all told, and why.
     pub status: Status,
@@ -28,6 +30,8 @@ pub struct Signature {
     /// The hash it signed, of the file (Authenticode's): its algorithm,
     /// the signed value, and the file's.
     pub file_digest: Option<(String, String, Option<String>)>,
+    /// What it says of each file of an archive (a JAR's).
+    pub files: Option<Files>,
     /// Checks of the file (its hash).
     pub checks: Vec<Check>,
     pub signer: Option<Signer>,
@@ -36,26 +40,38 @@ pub struct Signature {
     pub certificates: Vec<CertInfo>,
 }
 
+impl Signature {
+    /// One of which only this is known yet.
+    pub(crate) fn new(kind: &'static str, status: Status, summary: String) -> Self {
+        Self {
+            kind,
+            status,
+            summary,
+            program: None,
+            url: None,
+            file_digest: None,
+            files: None,
+            checks: Vec::new(),
+            signer: None,
+            timestamps: Vec::new(),
+            certificates: Vec::new(),
+        }
+    }
+}
+
 /// The most signatures of a file checked.
 pub const MAX_SIGNATURES: usize = 32;
 
 /// A signature that couldn't be read.
 pub(crate) fn unreadable(kind: &'static str, why: String) -> Signature {
+    let summary = format!("unreadable: {why}");
     Signature {
-        kind,
-        status: Status::Fail,
-        summary: format!("unreadable: {why}"),
-        program: None,
-        url: None,
-        file_digest: None,
         checks: vec![Check {
             name: "Format",
             status: Status::Fail,
             detail: why,
         }],
-        signer: None,
-        timestamps: Vec::new(),
-        certificates: Vec::new(),
+        ..Signature::new(kind, Status::Fail, summary)
     }
 }
 
@@ -283,6 +299,7 @@ fn one(
         program,
         url,
         file_digest,
+        files: None,
         checks,
         signer,
         timestamps,

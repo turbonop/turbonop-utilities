@@ -1125,7 +1125,7 @@ llvm-bitcode/kinds.bc pieces 172 0x3ae8 0x3ae8 e8d1a91d263c0774
 llvm-bitcode/kinds.bc symbols 172 0x3ae8 0x3ae8 af6ef62971e8ff92
 llvm-bitcode/libbitcode.a sections 4 0x89 0x89 f55a9fcf5d6f5b7b
 llvm-bitcode/libbitcode.a groups 0 0x0 0x0 cbf29ce484222325
-llvm-bitcode/libbitcode.a compilands 1 0x0 0x0 0c054c8af95889c6
+llvm-bitcode/libbitcode.a compilands 1 0x0 0x0 df5ccfea508b0d89
 llvm-bitcode/libbitcode.a pieces 4 0x89 0x89 7b12712ec649417b
 llvm-bitcode/libbitcode.a symbols 4 0x35 0x35 86cb4f642cab374a
 llvm-bitcode/multi.bc sections 35 0x4a60 0x4a60 b566da217ac50394

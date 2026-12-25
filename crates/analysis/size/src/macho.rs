@@ -50,12 +50,12 @@
 use turbonop_archive::{Archive, MemberKind};
 use turbonop_core::{Error, ErrorKind, Result};
 use turbonop_demangle::itanium::Demangler;
-use turbonop_listing::disasm::Arch;
 use turbonop_macho::{
     LoadCommand, LoadCommandType, Section, SectionType, Segment, section_flags, vm_protection,
 };
 use turbonop_macho::{MachO, SliceChoice, fat_archs, fat_header_size, fat_slice, is_fat};
 
+use crate::bitcode_member::{self, BitcodeMember};
 use crate::builder::{
     self, Architecture, At, Entry, Extent, Format, Image, Input, Loaded, Name, Part, Place, Symbol,
 };
@@ -76,11 +76,7 @@ pub fn is_macho_input(data: &[u8]) -> bool {
 }
 
 fn is_macho_archive(data: &[u8]) -> bool {
-    Archive::is_archive(data)
-        && Archive::parse(data)
-            .ok()
-            .and_then(|ar| ar.files().next())
-            .is_some_and(|m| turbonop_macho::is_macho(m.data))
+    bitcode_member::first_native(data).is_some_and(turbonop_macho::is_macho)
 }
 
 /// One image: the whole file, a slice of a universal one, or a member of
@@ -334,10 +330,6 @@ impl<'d> Image<'d> for MachFile<'d> {
         self.m.data()
     }
 
-    fn arch(&self) -> Arch {
-        self.m.header().cputype.arch()
-    }
-
     fn is_wide(&self) -> bool {
         self.m.header().is64
     }
@@ -454,6 +446,8 @@ fn dwarf_sections<'d>(m: &MachO<'d>, in_input: Option<u64>) -> Vec<DwarfSection<
 #[derive(Default)]
 struct MachInput<'d> {
     images: Vec<MachFile<'d>>,
+    /// The bitcode among a static library's members.
+    bitcode: Vec<BitcodeMember<'d>>,
     /// A universal file's header table's size.
     fat_header: Option<u64>,
     /// Each architecture's part of the input: (offset, size, name), and its
@@ -482,6 +476,7 @@ impl MachInput<'_> {
 
 impl<'d> Format<'d> for MachInput<'d> {
     fn parts(&self, part: Part, add: &mut dyn FnMut(&str, Extent)) {
+        self.bitcode.iter().for_each(|b| b.parts(part, add));
         match part {
             Part::Archive => {
                 for &(at, size, name) in &self.archive {
@@ -509,11 +504,13 @@ impl<'d> Format<'d> for MachInput<'d> {
                 memory: i.memory(),
                 member: i.member.clone(),
             })
+            .chain(self.bitcode.iter().map(BitcodeMember::input))
             .collect()
     }
 
     fn architectures(&self) -> Vec<Architecture> {
-        self.slices
+        let slices = self
+            .slices
             .iter()
             .map(|(at, size, name, (first, last))| Architecture {
                 name: name.clone(),
@@ -525,8 +522,9 @@ impl<'d> Format<'d> for MachInput<'d> {
                     .iter()
                     .map(MachFile::memory)
                     .collect(),
-            })
-            .collect()
+            });
+        let bitcode = self.bitcode.iter().map(BitcodeMember::architecture);
+        bitcode.chain(slices).collect()
     }
 }
 
@@ -582,7 +580,10 @@ impl<'d> MachInput<'d> {
                             debug: None,
                         });
                     }
-                    Err(_) => self.archive.push((data_at, size, AR_NON_MACHO)),
+                    Err(_) => match BitcodeMember::new(m.data, data_at, &m.name) {
+                        Some(b) => self.bitcode.push(b),
+                        None => self.archive.push((data_at, size, AR_NON_MACHO)),
+                    },
                 },
             }
         }

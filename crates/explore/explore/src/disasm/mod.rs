@@ -6,6 +6,7 @@ pub(crate) mod bytecode;
 pub(crate) mod clr;
 mod clr_native;
 mod form;
+mod object;
 mod pe;
 
 use std::collections::HashMap;
@@ -20,6 +21,8 @@ use turbonop_mmap::Mmap;
 use turbonop_program::Program;
 use turbonop_program::data::address_of;
 use turbonop_program::variables::Variable;
+use turbonop_program_model::lookup::Lookup;
+use turbonop_program_model::symbols::{Symbol, SymbolKind as Kind};
 
 use crate::{Address, Error, Session};
 
@@ -533,11 +536,13 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if turbonop_image::is_bitcode(&data) {
         return bitcode::disassembly(session, request, sources);
     }
-    let by_symbols = AnyImage::parse_with(&data, session.slice()).is_ok_and(|image| {
-        image.pe().is_some() || image.coff_object().is_some() || image.static_library().is_some()
-    });
-    if by_symbols {
+    let image = AnyImage::parse_with(&data, session.slice()).ok();
+    if image.as_ref().is_some_and(|i| i.pe().is_some()) {
         return pe::disassembly(session, request, &data, labels, sources);
+    }
+    // (WebAssembly's are read above, but for a library of them.)
+    if image.is_some_and(|i| i.kind() == turbonop_image::FileType::Object) {
+        return object::disassembly(session, request, labels, sources);
     }
     let f = unix_function(&data, function)
         .unwrap_or_else(|| Err("no file of code that disasm reads".into()))
@@ -557,6 +562,57 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
         add_sources(&mut found, &program, f.isa, compiland)?;
     }
     Ok(found)
+}
+
+/// The function of `program` named `name` (or at the address it is), or the
+/// one that answers to it.
+fn function_symbol<'s>(
+    program: &Program<'_>,
+    symbols: &'s [Symbol],
+    name: &str,
+) -> Result<&'s Symbol, String> {
+    let image = &program.image;
+    // (Without debug information, a name the image gives is a public's.)
+    let public = program.debug.is_none();
+    let executable = |at: u64| {
+        let mut sections = image.sections().iter();
+        sections.any(|s| s.contains(at) && s.flags.contains(turbonop_image::SectionFlags::CODE))
+    };
+    let code = |k: Kind| {
+        matches!(
+            k,
+            Kind::Function
+                | Kind::Inferred
+                | Kind::PrimaryBlock
+                | Kind::SeparatedBlock
+                | Kind::Thunk
+        )
+    };
+    let candidates: Vec<&Symbol> = symbols
+        .iter()
+        .filter(|s| code(s.kind) || (public && s.kind == Kind::Public && executable(s.addr)))
+        .filter(|s| !s.folded && s.size.file > 0)
+        .collect();
+    let start = address_of(name).and_then(|a| a.checked_sub(image.image_base()));
+    let mut named = candidates
+        .iter()
+        .filter(|s| s.name == name || start == Some(s.addr));
+    match (named.next(), named.next()) {
+        (Some(found), None) => return Ok(found),
+        // (Several at one address are one.)
+        (Some(found), Some(_)) if start == Some(found.addr) => return Ok(found),
+        _ => {}
+    }
+    let mut alone = Lookup::new(name);
+    alone.offer_all(
+        &candidates,
+        |s| (s.addr, s.name.as_str()),
+        |i| candidates[i],
+    );
+    let base = image.image_base();
+    alone
+        .take()
+        .map_err(|e| e.told_apart(base).describe("function"))
 }
 
 /// A WebAssembly module's function.

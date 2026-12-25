@@ -21,7 +21,7 @@ release, and nothing is published to crates.io until we decide to.
 4. UI: links, diffs, search, accessibility, the Marketplace's material.
 5. The remaining crate splits, each when its commands are touched.
 6. After all of that: every command and page answers of LLVM bitcode files
-   (done), but for `dump` and types; of .NET assemblies (done), with the
+   (done); of .NET assemblies (done), with the
    native code of those compiled ahead of time; and of Java class files, JARs,
    DEX files, and packages (APKs, app bundles, AARs, WARs, EARs, JMODs, the
    Java runtime's image).
@@ -334,8 +334,7 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Noticed, not done
 
-- `refs`, `why`, and `recommend` don't read static libraries (what an object
-  refers to is its relocations); `dump` has no JSON.
+- `dump` has no JSON for a static library.
 - An archive found beside an image isn't matched with its objects.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.

@@ -347,6 +347,18 @@ fn find(
             if slot.address != expect || slot.address.saturating_add(w) > end {
                 break;
             }
+            let import = words.and_then(|w| w.import_at(slot.address));
+            if let Some(name) = import {
+                // (An object's, of what it doesn't define: `_purecall`.)
+                expect += w;
+                found.push(Slot {
+                    offset: slot.address - t.addr,
+                    target: 0,
+                    names: Arc::new([name.to_string()]),
+                    own: Arc::new([]),
+                });
+                continue;
+            }
             let Some(target) = slot.target else { break };
             if !in_code(sections, target) {
                 break;
@@ -601,11 +613,6 @@ impl Program<'_> {
             &pointers
         };
         unnamed.extend(rust::unnamed(functions, &out, &at, &sections, &words));
-        // (An object's are filled in when it is linked: until then, what a
-        // place holds isn't what the table says.)
-        if self.image.kind() == turbonop_image::FileType::Object {
-            out.retain(|t| rust::class_of(&t.name).is_none());
-        }
         if !unnamed.is_empty() {
             out.extend(unnamed);
             out.sort_by_key(|t| t.rva);

@@ -3,11 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::bitcode_backend::{BitcodeInfo, ObjectKind};
+use turbonop_debuginfo::layout::{Layout, Part};
+use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef, TypeShape};
 
 /// Those of one module, whose `.ll` is llvm-dis's.
-const FILES: [&str; 6] = [
+const FILES: [&str; 8] = [
+    "layouts.bc",
+    "enums.bc",
     "kinds.bc",
     "kinds-thin.bc",
     "every.bc",
@@ -180,6 +183,128 @@ fn lines_and_inlined_functions() {
     assert!(debug.inline_sites().unwrap().sites.is_empty());
 }
 
+/// A layout's text, but for what differs between files (its types'
+/// references): each part's place, kind, name, and type.
+fn layout_text(l: &Layout) -> String {
+    let part = |p: &Part| {
+        let (at, size, bits) = (p.offset, p.size, p.bits);
+        format!(
+            "{at}+{size} {bits:?} {:?} {}: {}",
+            p.kind, p.name, p.type_name
+        )
+    };
+    let mut out = format!(
+        "{} {} union={} incomplete={} {:?}\n",
+        l.name, l.size, l.union, l.incomplete, l.spelling
+    );
+    for p in &l.parts {
+        out += &format!("  {}\n", part(p));
+    }
+    for v in &l.variant_parts {
+        let discriminant = v.discriminant.as_ref().map(part);
+        out += &format!("  by {discriminant:?} signed={}\n", v.signed);
+        for v in &v.variants {
+            out += &format!("    {} {:?} {}\n", v.name, v.selector, v.uninhabited);
+            for p in &v.parts {
+                out += &format!("      {}\n", part(p));
+            }
+        }
+    }
+    out
+}
+
+/// The types of a module are those that the DWARF says of the object that
+/// LLVM made of it: layouts, classes, enumerators, and where each is defined.
+#[test]
+fn types_are_the_objects() {
+    for (file, least) in [("layouts", 14), ("enums", 6)] {
+        let (bitcode, object) = (read(&format!("{file}.bc")), read(&format!("{file}.o")));
+        let bitcode = DebugInfo::parse(&bitcode).unwrap();
+        let object = DebugInfo::parse(&object).unwrap();
+        // (An unnamed type's key is its place in its file.)
+        let layouts = |debug: &DebugInfo<'_>| -> BTreeSet<String> {
+            let all = debug.layouts().unwrap();
+            all.iter().map(layout_text).collect()
+        };
+        let (ours, theirs) = (layouts(&bitcode), layouts(&object));
+        for l in ours.symmetric_difference(&theirs) {
+            println!("{} {l}", if ours.contains(l) { "ours" } else { "theirs" });
+        }
+        assert!(ours == theirs, "{file}");
+        assert!(ours.len() >= least, "{file}: {}", ours.len());
+
+        let classes = |debug: &DebugInfo<'_>| -> BTreeSet<String> {
+            let all = debug.program_classes().unwrap();
+            all.iter()
+                .map(|c| {
+                    let bases: Vec<String> = c.bases.iter().map(|&b| debug.type_name(b)).collect();
+                    let methods = c.methods.iter().map(|m| {
+                        // (A method's type is a declaration's node: its shape
+                        // is what can be compared.)
+                        let args = match debug.type_shape(m.ty) {
+                            TypeShape::Function { ret, args, .. } => {
+                                let args = args.iter().map(|&a| debug.type_name(a));
+                                (debug.type_name(ret), args.collect::<Vec<_>>())
+                            }
+                            other => panic!("{other:?}"),
+                        };
+                        format!("{} {:?} {args:?}", m.name, m.kind)
+                    });
+                    let methods: Vec<String> = methods.collect();
+                    let at = debug.type_definition(c.ty);
+                    format!("{} {bases:?} {methods:?} {at:?}", c.name)
+                })
+                .collect()
+        };
+        assert_eq!(classes(&bitcode), classes(&object), "{file}");
+
+        let enumerators = |debug: &DebugInfo<'_>| -> BTreeSet<String> {
+            let all = debug.layouts().unwrap();
+            let members = all.iter().flat_map(|l| &l.parts);
+            members
+                .filter_map(|p| Some(format!("{} {:?}", p.type_name, debug.enumerators(p.ty)?)))
+                .collect()
+        };
+        assert_eq!(enumerators(&bitcode), enumerators(&object), "{file}");
+
+        // Each variable's and function's type.
+        let types = |debug: &DebugInfo<'_>| -> BTreeMap<String, (String, Option<u64>)> {
+            let all = debug.symbols().unwrap();
+            all.iter()
+                .filter(|s| s.kind == SymbolKind::Data && s.type_index != 0)
+                .map(|s| {
+                    let ty = TypeRef(s.type_index);
+                    let name = s.name.rsplit("::").next().unwrap().to_string();
+                    (name, (debug.type_name(ty), debug.type_size(ty)))
+                })
+                .collect()
+        };
+        assert_eq!(types(&bitcode), types(&object), "{file}");
+        assert!(!types(&bitcode).is_empty());
+    }
+}
+
+#[test]
+fn enumerators_are_the_sources() {
+    let data = read("layouts.bc");
+    let debug = DebugInfo::parse(&data).unwrap();
+    let layouts = debug.layouts().unwrap();
+    let book = layouts.iter().find(|l| l.name == "shop::Book").unwrap();
+    let member = |name: &str| book.parts.iter().find(|p| p.name == name).unwrap().ty;
+    let color = debug.enumerators(member("color")).unwrap();
+    assert!(color.signed);
+    let values: Vec<(&str, i64)> = color
+        .values
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.cast_signed()))
+        .collect();
+    assert_eq!(values, [("RED", 0), ("GREEN", 5), ("BLUE", -3)]);
+    let level = debug.enumerators(member("level")).unwrap();
+    assert!(!level.signed);
+    assert_eq!(level.values[1], ("HIGH".to_string(), 250));
+    assert!(debug.enumerators(member("pages")).is_none());
+}
+
 /// Two modules in one file: what one declares and the other defines is one.
 #[test]
 fn modules_of_one_file() {
@@ -205,7 +330,7 @@ fn modules_of_one_file() {
 /// A damaged file gives less, or an error.
 #[test]
 fn damaged_files() {
-    for file in ["kinds.bc", "shapes-windows.bc"] {
+    for file in ["kinds.bc", "shapes-windows.bc", "layouts.bc", "enums.bc"] {
         let whole = read(file);
         for i in (0..whole.len()).step_by(whole.len() / 60 + 1) {
             let mut data = whole.clone();
@@ -219,6 +344,7 @@ fn damaged_files() {
                 let _ = info.references();
                 if let Ok(debug) = DebugInfo::parse(data) {
                     let _ = (debug.source_lines(), debug.inline_sites());
+                    let _ = (debug.layouts(), debug.program_classes(), debug.symbols());
                 }
             }
         }

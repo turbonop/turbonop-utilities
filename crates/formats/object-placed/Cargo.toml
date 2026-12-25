@@ -1,0 +1,23 @@
+[package]
+name = "turbonop-object-placed"
+description = "A relocatable object's sections (COFF, ELF, Mach-O) as a linker would leave them at given addresses: each relocation applied, and what each refers to"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-coff.workspace = true
+turbonop-elf.workspace = true
+turbonop-macho.workspace = true
+turbonop-object.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true
+
+[lints]
+workspace = true

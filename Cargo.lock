@@ -1189,6 +1189,9 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa",
  "turbonop-java",
+ "turbonop-llvm-bitcode",
+ "turbonop-llvm-ir",
+ "turbonop-llvm-module",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-member",
@@ -1537,6 +1540,8 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-macho-object",
+ "turbonop-object",
+ "turbonop-object-placed",
  "turbonop-pe-image",
  "turbonop-wasm",
  "turbonop-zip",
@@ -1963,6 +1968,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-object-placed"
+version = "0.0.7"
+dependencies = [
+ "rustc-hash",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+ "turbonop-object",
+]
+
+[[package]]
 name = "turbonop-par"
 version = "0.0.7"
 dependencies = [
@@ -2153,6 +2171,7 @@ dependencies = [
  "turbonop-coff",
  "turbonop-core",
  "turbonop-debuginfo",
+ "turbonop-demangle",
  "turbonop-elf",
  "turbonop-fingerprint",
  "turbonop-flow",
@@ -2264,6 +2283,7 @@ dependencies = [
  "turbonop-isa-code",
  "turbonop-linkmap",
  "turbonop-listing",
+ "turbonop-llvm-bitcode",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mmap",
@@ -2273,6 +2293,7 @@ dependencies = [
  "turbonop-program-model",
  "turbonop-wasm",
  "turbonop-wasm-isa",
+ "turbonop-xref",
 ]
 
 [[package]]

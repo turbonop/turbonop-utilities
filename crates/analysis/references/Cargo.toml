@@ -14,6 +14,7 @@ turbonop-program-model.workspace = true
 turbonop-core.workspace = true
 turbonop-image.workspace = true
 turbonop-debuginfo.workspace = true
+turbonop-demangle.workspace = true
 turbonop-coff.workspace = true
 turbonop-clr.workspace = true
 turbonop-llvm-ir.workspace = true

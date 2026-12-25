@@ -204,10 +204,6 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
         self.pe.data()
     }
 
-    fn arch(&self) -> Arch {
-        self.arch
-    }
-
     fn is_wide(&self) -> bool {
         matches!(self.arch, Arch::X64 | Arch::Arm64)
     }
@@ -325,16 +321,6 @@ impl<'d> Image<'d> for PeFile<'_, 'd> {
                 }
             })
             .collect()
-    }
-
-    fn image_base(&self) -> Option<u64> {
-        // (Addresses are RVAs: the image starts at 0.)
-        Some(0)
-    }
-
-    fn is_position_independent(&self) -> bool {
-        // (See `disasm::code_mode`.)
-        self.pe.optional_header().image_base().get() > u64::from(u32::MAX)
     }
 
     fn loaded(&self) -> Vec<Loaded> {

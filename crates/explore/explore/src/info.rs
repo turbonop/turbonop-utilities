@@ -249,10 +249,6 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
         "recommend",
         "export",
     ]);
-    // (What a library's objects refer to in one another isn't read.)
-    if facts.format == Format::Archive {
-        all.retain(|c| !["refs", "why", "recommend"].contains(c));
-    }
     // (An object's is its own.)
     let debug = if linked {
         facts.has_debug()

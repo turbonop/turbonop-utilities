@@ -104,10 +104,6 @@ impl<'d> Image<'d> for Of<'_, 'd> {
         self.file.data()
     }
 
-    fn arch(&self) -> Arch {
-        self.file.arch()
-    }
-
     fn is_wide(&self) -> bool {
         false
     }

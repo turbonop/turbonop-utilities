@@ -5,9 +5,11 @@
 //! read (DOS, NE, LE/LX), in the same style; and ELF, Mach-O, and
 //! WebAssembly files, and archives of them, as `llvm-readobj` does. Java's
 //! class files are dumped as `javap` does, Android's DEX files as `dexdump`,
-//! and its compiled resources as `aapt2`.
+//! and its compiled resources as `aapt2`; and LLVM bitcode as `llvm-dis` and
+//! `llvm-bcanalyzer` do.
 
 mod arm64_unwind;
+mod bitcode;
 mod bytecode;
 mod coff_symbols;
 mod debug;
@@ -192,9 +194,10 @@ pub fn dump(
             }
             continue;
         }
-        // Java's and Android's, and the archives they are in.
+        // Java's and Android's, and the archives they are in; and LLVM's.
         if let Ok(map) = turbonop_member::open(path)
-            && bytecode::is_shown(&map)
+            && let is_bitcode = bitcode::is_shown(&map)
+            && (is_bitcode || bytecode::is_shown(&map))
         {
             let none = bytecode::out_of_place(options);
             if !none.is_empty() {
@@ -204,7 +207,11 @@ pub fn dump(
                 ));
             }
             let mut notes = Vec::new();
-            let result = bytecode::dump(out, options, path, &map, &mut notes)?;
+            let result = if is_bitcode {
+                bitcode::dump(out, options, path, &map, &mut notes)?
+            } else {
+                bytecode::dump(out, options, path, &map, &mut notes)?
+            };
             out.flush()?;
             notes.iter().for_each(|n| note(n));
             if let Err(e) = result {
@@ -243,6 +250,7 @@ pub fn dump(
             turbonop_member::open(p).is_ok_and(|m| {
                 readobj_file(options, p, &m).is_none()
                     && !bytecode::is_shown(&m)
+                    && !bitcode::is_shown(&m)
                     && !turbonop_coff_object::ltcg::LtcgObject::is_ltcg(&m)
             })
         })

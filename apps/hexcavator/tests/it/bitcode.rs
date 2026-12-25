@@ -23,8 +23,12 @@ const LINUX: &str = testdata!("shapes-linux.bc");
 const WINDOWS: &str = testdata!("shapes-windows.bc");
 const WRAPPED: &str = testdata!("embed-darwin.bc");
 const SEVERAL: &str = testdata!("multi.bc");
+const LAYOUTS: &str = testdata!("layouts.bc");
+const ENUMS: &str = testdata!("enums.bc");
 
-const ALL: [&str; 7] = [KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL];
+const ALL: [&str; 9] = [
+    KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
+];
 
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
@@ -88,7 +92,7 @@ fn what_does_not_apply_says_why() {
         ("vtables", "they are constants like any others"),
         ("init", "@llvm.global_ctors"),
         ("relocations", "bitcode has no relocations"),
-        ("types", "debug metadata describes aren't read"),
+        ("findings", "duplicate data isn't looked for"),
         ("recommend", "nothing is recommended for LLVM bitcode"),
     ] {
         let said = notes(&json(command, &[KINDS]));
@@ -98,6 +102,102 @@ fn what_does_not_apply_says_why() {
         let (ok, _, err) = run(&[command, KINDS]);
         assert!(!ok && !err.is_empty(), "{command}");
     }
+}
+
+/// The types debug metadata describes, C++'s and Rust's, are those the DWARF
+/// of the object it compiles to does.
+#[test]
+fn types_are_the_object_s() {
+    for (bitcode, object) in [
+        (LAYOUTS, testdata!("layouts.o")),
+        (ENUMS, testdata!("enums.o")),
+    ] {
+        let types = |image: &str| {
+            let (ok, out, err) = run(&["types", image]);
+            assert!(ok, "{image}: {err}");
+            out
+        };
+        let said = types(bitcode);
+        assert_eq!(said, types(object));
+        assert!(said.lines().count() > 10, "{said}");
+    }
+}
+
+/// `hexcavator dump`, in the fixtures' folder: as the LLVM tools were run.
+fn dump(args: &[&str]) -> (bool, String, String) {
+    let folder = std::path::Path::new(KINDS).parent().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg("dump")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+    (out.status.success(), text(&out.stdout), text(&out.stderr))
+}
+
+/// What LLVM's own tools say of a file: llvm-bcanalyzer of its blocks and
+/// records, and llvm-dis of its IR.
+#[test]
+fn dumps_are_llvm_s() {
+    let theirs = |name: &str| {
+        let text = std::fs::read_to_string(format!("{}{name}", testdata!(""))).unwrap();
+        text.replace('\r', "")
+    };
+    let headers = &["/headers"][..];
+    for (options, file, oracle) in [
+        (&[][..], "kinds-thin.bc", "kinds-thin.bc.stats.txt"),
+        (headers, "kinds.bc", "kinds.bc.dump.txt"),
+        (headers, "multi.bc", "multi.bc.dump.txt"),
+        // (Other bitstreams: clang's diagnostics, and its remarks.)
+        (headers, "warn.dia", "warn.dia.dump.txt"),
+        (
+            headers,
+            "embed.opt.bitstream",
+            "embed.opt.bitstream.dump.txt",
+        ),
+        (&["/disasm"][..], "rare.bc", "rare.bc.ll"),
+    ] {
+        let (ok, out, err) = dump(&[options, &[file]].concat());
+        assert!(ok && err.is_empty(), "{file}: {err}");
+        assert!(out == theirs(oracle), "{file} {options:?}");
+    }
+    // A signature a line, and nothing else.
+    let (ok, out, err) = dump(&["/symbols", "rare.bc"]);
+    assert!(ok, "{err}");
+    let ir = theirs("rare.bc.ll");
+    let starts = ["@", "define ", "declare "];
+    let signatures = ir
+        .lines()
+        .filter(|l| starts.iter().any(|start| l.starts_with(start)))
+        .map(|l| l.trim_end_matches(" {"));
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        signatures.collect::<Vec<_>>()
+    );
+    // What there is none of is said.
+    let (ok, out, err) = dump(&["/symbols", "warn.dia"]);
+    assert!(ok && out.is_empty() && err.contains("not of IR"), "{err}");
+    let (_, _, err) = dump(&["/pdata", "rare.bc"]);
+    assert!(err.contains("nothing that these show"), "{err}");
+}
+
+/// A static library's bitcode counts as a file's does, beside its native
+/// objects.
+#[test]
+fn a_library_s_bitcode_is_by_function() {
+    let library = testdata!("libbitcode.a");
+    let v = json("size", &["-d", "symbols", "--limit", "0", library]);
+    let len = std::fs::metadata(library).unwrap().len();
+    assert_eq!(v["total"]["file"], len);
+    let own = json("size", &["-d", "symbols", "--limit", "0", THIN]);
+    let size = |v: &Value| {
+        let all = v["total"]["children"].as_array().unwrap();
+        let found = all.iter().find(|c| c["name"] == "kinds_main").unwrap();
+        found["file"].as_u64().unwrap()
+    };
+    assert!(size(&v) > 0);
+    assert_eq!(size(&v), size(&own));
 }
 
 /// A file cut short is said to be, by whatever reads it.

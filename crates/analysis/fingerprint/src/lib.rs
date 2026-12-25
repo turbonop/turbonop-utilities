@@ -51,6 +51,19 @@ pub trait Resolve {
     fn node_starting_at(&self, address: u64) -> Option<u32>;
 }
 
+/// An instruction of a function, as [`steps`] reads them (or data among
+/// them): where it is, and what comes before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Step {
+    /// Its offset in the function.
+    pub start: usize,
+    /// The hash of everything before it, as [`Item::local`] is of it all:
+    /// two copies whose instructions are alike up to here have the same.
+    pub before: u64,
+    /// How many of [`Item::refs`] are of what comes before it.
+    pub refs: usize,
+}
+
 fn hasher(tag: u8) -> FxHasher {
     let mut h = FxHasher::default();
     h.write_u8(tag);
@@ -121,6 +134,46 @@ pub fn code(
     memory: &turbonop_xref::Memory<'_>,
     resolve: &impl Resolve,
 ) -> Item {
+    read(
+        arch, mode, code, start, image_base, bias, absolute, memory, resolve, None,
+    )
+}
+
+/// [`code`]'s instructions one by one: where two copies of a function first
+/// differ is where their steps do. Nothing for code no decoder here reads.
+#[allow(clippy::too_many_arguments)]
+pub fn steps(
+    arch: Arch,
+    mode: turbonop_isa_code::Mode,
+    code: &[u8],
+    start: u64,
+    image_base: Option<u64>,
+    bias: u64,
+    absolute: &[(u64, u64)],
+    memory: &turbonop_xref::Memory<'_>,
+    resolve: &impl Resolve,
+) -> Vec<Step> {
+    let mut out = Vec::new();
+    let steps = Some(&mut out);
+    read(
+        arch, mode, code, start, image_base, bias, absolute, memory, resolve, steps,
+    );
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read(
+    arch: Arch,
+    mode: turbonop_isa_code::Mode,
+    code: &[u8],
+    start: u64,
+    image_base: Option<u64>,
+    bias: u64,
+    absolute: &[(u64, u64)],
+    memory: &turbonop_xref::Memory<'_>,
+    resolve: &impl Resolve,
+    steps: Option<&mut Vec<Step>>,
+) -> Item {
     // (Every instruction set with every capability: once, over its traits;
     // with the instructions that hold an address's parts.)
     if let Some(isa) = turbonop_isa_code::isa(arch, mode, start) {
@@ -145,6 +198,7 @@ pub fn code(
             // (Read as the instructions are: see `little_endian`.)
             words: (bias, mode.big && !mode.arm_big_code),
             resolve,
+            steps,
         }) {
             return item;
         }

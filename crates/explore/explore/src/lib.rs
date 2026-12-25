@@ -119,6 +119,12 @@ fn word<S: serde::Serializer>(name: &&'static str, serializer: S) -> Result<S::O
     serializer.serialize_str(&name.replace(' ', "-"))
 }
 
+/// Whether a field that is only said if it is so is left out.
+#[allow(clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn is_false(b: &bool) -> bool {
+    !b
+}
+
 /// Whether `name` has `text`, in any case: what every `--filter` is.
 fn has_text(name: &str, text: &str) -> bool {
     if name.is_ascii() && text.is_ascii() {

@@ -1,6 +1,6 @@
 //! A file of LLVM bitcode as debug information: its functions and variables
 //! are its symbols, and its debug metadata (`-g`) its source files, lines,
-//! and inlined functions.
+//! inlined functions, and types.
 //!
 //! An address is an offset into the file (see
 //! [`turbonop_image::BitcodeFile`]), and a size is what the IR of something
@@ -20,10 +20,14 @@
 //!
 //! `tests/it/bitcode.rs` checks that each function refers to what llvm-dis's
 //! text of it names, and that each instruction's line is its location's
-//! there.
+//! there; and that a module's layouts, classes, enumerators, and variables'
+//! types are those the DWARF says of the object LLVM's llc makes of it (C++
+//! by clang, Rust by rustc).
 
+mod layouts;
 mod references;
 mod scopes;
+mod types;
 
 pub use references::Reference;
 
@@ -130,6 +134,7 @@ pub struct BitcodeInfo<'data> {
     bitcode: Bitcode<'data>,
     contents: OnceLock<Contents>,
     by_value: OnceLock<HashMap<(u32, u32), u32>>,
+    spaces: OnceLock<types::Spaces>,
 }
 
 impl<'data> BitcodeInfo<'data> {
@@ -143,6 +148,7 @@ impl<'data> BitcodeInfo<'data> {
             bitcode: Bitcode::parse(data)?,
             contents: OnceLock::new(),
             by_value: OnceLock::new(),
+            spaces: OnceLock::new(),
         })
     }
 
@@ -223,7 +229,7 @@ impl<'data> BitcodeInfo<'data> {
         Recorded {
             functions: true,
             lines: self.has_debug_information(),
-            types: false,
+            types: self.has_types(),
             overriding: false,
         }
     }
@@ -273,7 +279,7 @@ impl<'data> BitcodeInfo<'data> {
                     thread_local: false,
                     parent: None,
                     function: None,
-                    type_index: 0,
+                    type_index: self.object_type(o).map_or(0, |ty| ty.0),
                     flags: 0,
                 })
             })

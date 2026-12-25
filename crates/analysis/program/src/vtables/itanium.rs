@@ -87,10 +87,16 @@ impl Words<'_> {
         Some(bytes.iter().fold(0, |v, &b| (v << 8) | u64::from(b)))
     }
 
+    /// The name of the import whose address the word at `at` holds.
+    pub(super) fn import_at(&self, at: u64) -> Option<&str> {
+        let i = self.imports.binary_search_by_key(&at, |i| i.0).ok()?;
+        Some(&self.imports[i].1)
+    }
+
     pub(super) fn word(&self, at: u64, sections: &[(String, Span)]) -> Option<Word> {
         let width = u64::from(self.width);
-        if let Ok(i) = self.imports.binary_search_by_key(&at, |i| i.0) {
-            return Some(Word::Import(self.imports[i].1.clone()));
+        if let Some(name) = self.import_at(at) {
+            return Some(Word::Import(name.to_string()));
         }
         let address = |a: u64| {
             let code = if self.thumb { a & !1 } else { a };

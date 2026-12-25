@@ -202,13 +202,13 @@ impl<'a, 'd> ModuleText<'a, 'd> {
     /// Module `module` of `bitcode`, to write in `style`; none if there's no
     /// such module.
     pub fn new(bitcode: &'a Bitcode<'d>, module: usize, style: Style) -> Option<Self> {
+        let stream = bitcode.file_of(module)?.stream;
         let module = bitcode.modules.get(module)?;
         let mut text = Self {
-            stream: bitcode.stream,
+            stream,
             module,
             style,
-            budget: bitcode
-                .stream
+            budget: stream
                 .len()
                 .saturating_mul(TEXT_PER_BYTE)
                 .saturating_add(LEAST_TEXT),

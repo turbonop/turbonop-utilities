@@ -52,7 +52,7 @@ impl FunctionRecords {
 
 impl Module<'_> {
     /// Body `body`'s records, read again from `stream`
-    /// ([`Bitcode::stream`](crate::Bitcode::stream)). Where the block can't
+    /// ([`File::stream`](crate::File::stream)). Where the block can't
     /// be read further, the records before are kept.
     pub fn function_records(&self, stream: &[u8], body: &FunctionBody<'_>) -> FunctionRecords {
         let mut out = FunctionRecords::default();

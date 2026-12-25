@@ -234,7 +234,7 @@ pub(super) fn source_lines(info: &BitcodeInfo<'_>) -> SourceLines {
         let mut at = object.addr;
         for (place, r) in places(m, body)
             .into_iter()
-            .zip(info.instruction_ranges(body))
+            .zip(info.instruction_ranges(object, body))
         {
             add(at, r.start, own.clone());
             add(r.start.max(at), r.end, place.unwrap_or_else(|| own.clone()));
@@ -271,7 +271,7 @@ pub(super) fn frames(info: &BitcodeInfo<'_>, addr: u64) -> Vec<Frame> {
         return Vec::new();
     };
     let mut scopes = Scopes::new(m, body);
-    let ranges = info.instruction_ranges(body);
+    let ranges = info.instruction_ranges(object, body);
     let here = body
         .instructions
         .iter()
@@ -319,7 +319,11 @@ pub(super) fn inline_sites(info: &BitcodeInfo<'_>, function: Option<u64>) -> Inl
         // Each site is one location something was inlined at (and what was).
         let mut sites: Vec<(Level, Ranges, u32)> = Vec::new();
         let mut by_place: HashMap<(u32, u32), usize> = HashMap::default();
-        for (i, r) in body.instructions.iter().zip(info.instruction_ranges(body)) {
+        for (i, r) in body
+            .instructions
+            .iter()
+            .zip(info.instruction_ranges(object, body))
+        {
             let Some(l) = i
                 .debug_loc
                 .filter(|l| l.inlined_at.is_some() && !r.is_empty())

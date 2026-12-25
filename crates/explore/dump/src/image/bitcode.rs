@@ -1,9 +1,11 @@
 //! LLVM's bitstreams: bitcode as `llvm-dis` and `llvm-bcanalyzer` write it,
 //! and the others (serialized diagnostics, optimization remarks) as
-//! `llvm-bcanalyzer` does.
+//! `llvm-bcanalyzer` does; and a static library's, if its objects are all
+//! bitcode, one after another.
 
 use std::io::{self, Write};
 
+use turbonop_archive::Archive;
 use turbonop_llvm_bitcode::bitstream::{Stream, StreamKind};
 use turbonop_llvm_bitcode::dump::{DumpOptions, analyze};
 use turbonop_llvm_ir::text::{ModuleText, Style};
@@ -15,7 +17,7 @@ use crate::Error;
 /// Whether `data` is shown here.
 pub(super) fn is_shown(data: &[u8]) -> bool {
     Stream::new(data).is_ok_and(|s| s.kind != StreamKind::Unknown)
-        || turbonop_llvm_bitcode::is_bitcode(data)
+        || turbonop_image::is_bitcode(data)
 }
 
 /// Dumps the file `data`, named `name`; what can't be shown is added to
@@ -31,6 +33,20 @@ pub(super) fn dump(
     data: &[u8],
     notes: &mut Vec<String>,
 ) -> io::Result<Result<(), Error>> {
+    if let Ok(library) = Archive::parse(data) {
+        let mut result = Ok(());
+        for m in library.files() {
+            let object = format!("{name}({})", String::from_utf8_lossy(&m.name));
+            if !turbonop_llvm_bitcode::is_bitcode(m.data) {
+                notes.push(format!("warning: {object}: not bitcode, so not shown"));
+            } else if let Err(e) = dump(out, options, &object, m.data, notes)?
+                && let Err(before) = std::mem::replace(&mut result, Err(e))
+            {
+                notes.push(before.to_string());
+            }
+        }
+        return Ok(result);
+    }
     let shows_ir = options.symbols || options.disasm;
     if options.headers || !shows_ir {
         let analysis = DumpOptions {
@@ -62,7 +78,7 @@ pub(super) fn dump(
         Ok(bitcode) => bitcode,
         Err(e) => return Ok(Err(Error::damaged(name)(e))),
     };
-    if let Some(e) = &bitcode.rest {
+    for e in bitcode.files.iter().filter_map(|f| f.rest.as_ref()) {
         notes.push(format!("warning: {name}: not all of it can be read: {e}"));
     }
     for (i, m) in bitcode.modules.iter().enumerate() {

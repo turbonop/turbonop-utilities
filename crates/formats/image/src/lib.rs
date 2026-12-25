@@ -106,7 +106,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
 pub use arch::{Arch, Hybrid};
-pub use bitcode::BitcodeFile;
+pub use bitcode::{BitcodeFile, is_bitcode};
 pub use bytecode::{BytecodeFile, BytecodeKind};
 pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
@@ -118,7 +118,6 @@ pub use section::{Section, SectionFlags};
 pub use static_library::StaticLibrary;
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
 pub use thumb::ThumbCode;
-pub use turbonop_llvm_bitcode::is_bitcode;
 pub use turbonop_object_placed::{PlacedSymbol, Placement, Reference, ReferenceKind};
 pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
@@ -387,6 +386,9 @@ impl<'data> AnyImage<'data> {
     /// `slice` chooses.
     pub fn parse_with(data: &'data [u8], slice: SliceChoice) -> Result<Self> {
         if turbonop_archive::Archive::is_archive(data) {
+            if is_bitcode(data) {
+                return BitcodeFile::parse(data).map(AnyImage::Bitcode);
+            }
             return StaticLibrary::parse(data).map(AnyImage::StaticLibrary);
         }
         if data.starts_with(b"MZ") {

@@ -122,7 +122,7 @@ fn of_object(info: &BitcodeInfo<'_>, targets: &Targets<'_, '_>, o: &Object) -> V
         .iter()
         .map(|c| (c.instruction, c.callee))
         .collect();
-    let ranges = info.instruction_ranges(body);
+    let ranges = info.instruction_ranges(o, body);
     for ((n, i), range) in (0u32..).zip(&body.instructions).zip(ranges) {
         let mut called = match calls.get(&n) {
             Some(Callee::Function(f)) => m.functions.get(*f).map(|f| f.value),

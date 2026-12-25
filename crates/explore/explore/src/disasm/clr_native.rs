@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 
 use turbonop_clr::r2r::debug::{Source, bounds};
+use turbonop_clr::r2r::exceptions::{self, Kind};
 use turbonop_clr::r2r::names::Namer;
 use turbonop_coff::Machine;
 use turbonop_debuginfo::clr_backend::ClrInfo;
@@ -13,6 +14,7 @@ use turbonop_image::ImageView as _;
 use turbonop_isa::{Format as _, Isa as _};
 use turbonop_listing::disasm::{Arch, Function, Labels, Listing};
 use turbonop_msil::{MetadataNames, Msil, Syntax};
+use turbonop_program_model::clr::CLAUSE;
 use turbonop_program_model::lookup::Lookup;
 
 use super::{Body, Disassembly, Instance, Request, add_sources, decoded, of_file};
@@ -164,13 +166,13 @@ fn heading(info: &ClrInfo<'_>, native: &NativeCode<'_>, index: usize) -> Vec<Str
         return out;
     };
     let md = cli.metadata();
+    let namer = Namer::new(native.image(), Some(md));
     match definition(md, &m.method) {
         Some(token) => {
             let name = info.names().method(token.rid()).unwrap_or("?");
             out.push(format!("compiled from the IL of {name}"));
         }
         None => {
-            let namer = Namer::new(native.image(), Some(md));
             let assembly = namer.assembly(m.method.token.module);
             // (A MemberRef's own type says its assembly.)
             let of = assembly.filter(|_| m.method.token.module.0 != 0);
@@ -192,6 +194,40 @@ fn heading(info: &ClrInfo<'_>, native: &NativeCode<'_>, index: usize) -> Vec<Str
             })),
             Err(_) => out.push("what it needs before it first runs can't be read".into()),
         }
+    }
+    match exceptions::clauses(native.image(), m) {
+        Ok(clauses) => {
+            // (Their places are from the start of the method's code.)
+            let start = native.range(m.functions.start as usize).start;
+            let base = cli.pe().optional_header().image_base().get();
+            let at = |place: u32| start + u64::from(place);
+            let clauses = clauses.iter().filter(|c| {
+                let is_its = |place: u32| range.contains(&at(place));
+                is_its(c.block.start) || is_its(c.handler.start)
+            });
+            out.extend(clauses.map(|c| {
+                let place = |place: u32| Address(base.saturating_add(at(place)));
+                if c.is_copy() {
+                    return format!(
+                        "copy of a finally, run where nothing is thrown: {} to {}",
+                        place(c.handler.start),
+                        place(c.handler.end)
+                    );
+                }
+                let what = match c.kind {
+                    Kind::Filter(filter) => format!("filter {}", place(filter)),
+                    kind => namer.handled(&m.method, kind),
+                };
+                format!(
+                    "{CLAUSE}{} to {}, handler {} to {}: {what}",
+                    place(c.block.start),
+                    place(c.block.end),
+                    place(c.handler.start),
+                    place(c.handler.end)
+                )
+            }));
+        }
+        Err(_) => out.push("its exception handlers can't be read".into()),
     }
     out
 }

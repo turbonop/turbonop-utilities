@@ -37,6 +37,7 @@ cd /d "%WORK%" || exit /b 1
 set CS=dotnet "%CSC%" /nologo /noconfig /nostdlib+ /deterministic /optimize+ /debug- /langversion:latest /warnaserror+ @refs.rsp
 %CS% /target:exe /out:il\Compiled.dll "%~dp0ReadyToRun.cs" || exit /b 1
 %CS% /target:library /out:il\Extra.dll "%~dp0Extra.cs" || exit /b 1
+%CS% /target:exe /out:il\Handlers.dll "%~dp0Handlers.cs" || exit /b 1
 
 for %%t in (x64-windows x86-windows arm64-windows x64-linux arm-linux arm64-osx) do (
     mkdir %%t || exit /b 1
@@ -45,6 +46,15 @@ for %%t in (x64-windows x86-windows arm64-windows x64-linux arm-linux arm64-osx)
     )
     copy /y %%t\Compiled.dll "%OUT%\%%t.dll" >nul || exit /b 1
     for %%m in (%%t\*.map) do copy /y "%%m" "%OUT%\%%t.map" >nul || exit /b 1
+)
+
+for %%t in (x64-windows x86-windows arm64-osx) do (
+    mkdir %%t\handlers || exit /b 1
+    for /f "tokens=1,2 delims=-" %%a in ("%%t") do (
+        "%CROSSGEN%" il\Handlers.dll -o %%t\handlers\Handlers.dll -r "%FRAMEWORK%\*.dll" --targetarch %%a --targetos %%b >nul || exit /b 1
+    )
+    if not exist "%OUT%\handlers" mkdir "%OUT%\handlers"
+    copy /y %%t\handlers\Handlers.dll "%OUT%\handlers\%%t.dll" >nul || exit /b 1
 )
 
 rem (Each component's IL is beside the composite image, as its name is

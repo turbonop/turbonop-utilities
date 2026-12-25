@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use super::exceptions;
 use super::image::{NativeKind, NativeMethod, ReadyToRun};
 use super::signature::{Field, Fixup, FunctionType, Method, Module, ModuleToken, Operand, Type};
 use super::signature::{fixup_name, method_flags};
@@ -92,6 +93,22 @@ impl<'a, 'd> Namer<'a, 'd> {
         match self.metadata_of(t.module) {
             Some(md) => md.type_token_name(t.token),
             None => self.unknown(t),
+        }
+    }
+
+    /// What an exception clause of `method` handles, as IL says it:
+    /// `catch Ns.Refused`.
+    pub fn handled(&self, method: &Method, kind: exceptions::Kind) -> String {
+        use exceptions::Kind;
+        match kind {
+            Kind::Catch(token) if token.is_null() => "catch (of a type not said)".into(),
+            Kind::Catch(token) => {
+                let module = method.token.module;
+                format!("catch {}", self.type_token(ModuleToken { module, token }))
+            }
+            Kind::Filter(at) => format!("filter +{at:#x}"),
+            Kind::Finally => "finally".into(),
+            Kind::Fault => "fault".into(),
         }
     }
 

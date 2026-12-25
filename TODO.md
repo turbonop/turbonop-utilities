@@ -636,8 +636,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
     import cells, and fixups are read): what was inlined where
     (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
-    places, from its debug information; its garbage collection information
-    and exception clauses, in a listing; its debug information charged to
+    places, from its debug information; its garbage collection information,
+    in a listing; its debug information charged to
     the methods it is of. A composite image's methods are named by their
     assembly and token (`[System.Linq]0x06000012`), but by `dump dotnet`,
     which reads the assemblies beside it for their names: the other commands

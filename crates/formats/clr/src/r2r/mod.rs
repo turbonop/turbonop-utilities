@@ -14,6 +14,7 @@
 //! docs/design/coreclr/botr/readytorun-format.md.
 
 pub mod debug;
+pub mod exceptions;
 mod image;
 pub mod names;
 mod native;
@@ -76,6 +77,7 @@ pub mod section {
     pub const IMPORT_SECTIONS: u32 = 101;
     pub const RUNTIME_FUNCTIONS: u32 = 102;
     pub const METHOD_ENTRY_POINTS: u32 = 103;
+    pub const EXCEPTION_INFO: u32 = 104;
     pub const DEBUG_INFO: u32 = 105;
     pub const INSTANCE_ENTRY_POINTS: u32 = 109;
     pub const MANIFEST_METADATA: u32 = 112;

@@ -56,6 +56,8 @@ they record are `R:\...`):
   where, which `crates/formats/clr/tests/it/crossgen.rs` compares.
   `tools/clr/crossgen.cmd` builds them, given the compiler: it is a NuGet
   package of Microsoft's, and not in this repository.
+- `crossgen/handlers`: `Handlers.cs`, exception handlers of each kind, compiled
+  by the same.
 - `Trim.dll` (`Trim.cs`): a program of which some is used and some isn't, by
   its names; and `Trim.ran.txt`, which of its methods the runtime ran, as
   `tools/clr/Ran.cs` lists them. `crossgen/Trim.dll` is it compiled ahead of

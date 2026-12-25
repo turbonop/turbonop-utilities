@@ -266,7 +266,9 @@ fn groups(
     };
     let kind = |p: &Piece| match p.what {
         What::Native(_) => "[ReadyToRun code]",
-        What::Unwind(_) | What::Entry(_) | What::Cell(_) => "[ReadyToRun tables]",
+        What::Unwind(_) | What::Clauses(_) | What::Entry(_) | What::Cell(_) => {
+            "[ReadyToRun tables]"
+        }
         What::Structure(s, _)
             if structures
                 .get(s as usize)
@@ -445,9 +447,11 @@ impl Types<'_, '_> {
                 };
                 of(t, SymbolKind::ClrMetadata, format!("[metadata] {name}"))
             }
-            What::Native(_) | What::Unwind(_) | What::Entry(_) | What::Cell(_) => {
-                self.native?.describe(what)
-            }
+            What::Native(_)
+            | What::Unwind(_)
+            | What::Clauses(_)
+            | What::Entry(_)
+            | What::Cell(_) => self.native?.describe(what),
             What::Structure(s, kind) => {
                 let name = self.names.get(s as usize)?.clone();
                 Some((self.structures + s, kind, name))

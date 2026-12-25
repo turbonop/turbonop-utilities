@@ -182,7 +182,7 @@ def tables(rdata, data, code_rva):
         imports += struct.pack("<IIHBBII", rva, 8 * len(places), flags, kind, 8, array, 0)
     lists.append((101, rdata.add(imports), len(imports)))
     # The code, and each function's unwind information.
-    code, runtime_functions, starts = b"", b"", []
+    code, runtime_functions, starts, sizes = b"", b"", [], []
     for parts, unwind in FUNCTIONS:
         code = code.ljust(align(len(code), 16), b"\xcc")
         start = code_rva + len(code)
@@ -192,6 +192,7 @@ def tables(rdata, data, code_rva):
             else:
                 code += struct.pack("<i", cells[part] - (code_rva + len(code) + 4))
         starts.append(start)
+        sizes.append(code_rva + len(code) - start)
         info = rdata.add(unwind + (b"" if len(starts) - 1 == F_FINALLY else GC_INFO))
         runtime_functions += struct.pack("<III", start, code_rva + len(code), info)
     rva = rdata.add(runtime_functions)
@@ -207,7 +208,8 @@ def tables(rdata, data, code_rva):
     table = sparse_array(methods)
     lists.append((103, rdata.add(table), len(table)))
     # The finally, by the function it guards.
-    clause = struct.pack("<IIIIII", 2, 4, 10, starts[F_FINALLY] - starts[F_GUARDED], 0, 0)
+    handler = starts[F_FINALLY] - starts[F_GUARDED]
+    clause = struct.pack("<IIIIII", 2, 4, 10, handler, handler + sizes[F_FINALLY], 0)
     clauses = rdata.add(clause)
     table = struct.pack("<IIII", starts[F_GUARDED], clauses, 0xFFFFFFFF, clauses + len(clause))
     lists.append((104, rdata.add(table), len(table)))

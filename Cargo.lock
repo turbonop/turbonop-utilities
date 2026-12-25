@@ -1494,6 +1494,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-metadata",
+ "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
  "turbonop-program",
@@ -1514,6 +1515,7 @@ name = "turbonop-image"
 version = "0.0.7"
 dependencies = [
  "turbonop-android",
+ "turbonop-archive",
  "turbonop-coff",
  "turbonop-coff-object",
  "turbonop-core",

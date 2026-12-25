@@ -16,6 +16,16 @@ const COMPILED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/ReadyToRun.dll"
 );
+/// Several assemblies' native code in one image (tools/clr/crossgen.cmd).
+const COMPOSITE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/crossgen/composite/composite.r2r.dll"
+);
+/// One for a system other than Windows.
+const MACOS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/crossgen/arm64-osx.dll"
+);
 /// One with a Windows PDB, whose lines aren't read.
 const WINDOWS_PDB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -46,7 +56,15 @@ fn notes(v: &Value) -> String {
 
 #[test]
 fn every_command_answers_of_every_assembly() {
-    for image in [SAMPLE, HELLO, MODULE, COMPILED, WINDOWS_PDB] {
+    for image in [
+        SAMPLE,
+        HELLO,
+        MODULE,
+        COMPILED,
+        COMPOSITE,
+        MACOS,
+        WINDOWS_PDB,
+    ] {
         for command in [
             "info",
             "size",
@@ -505,4 +523,30 @@ fn info_has_what_an_assembly_says_as_fields() {
     assert_eq!(file["description"], "portable PDB");
     assert_eq!(file["portablePdb"]["documentCount"], 1);
     assert_eq!(file["commands"], serde_json::json!(["info", "dump dotnet"]));
+}
+
+#[test]
+fn a_composite_image_s_methods_are_its_assemblies() {
+    let (ok, text, _) = run(&["dump", "dotnet", "--native", COMPOSITE]);
+    assert!(ok, "{text}");
+    // (By the metadata of the assemblies beside it.)
+    for name in [
+        " Compiled.Program::Add(int32, int32)\n",
+        " Compiled.Program::Same<int32>(!!0)\n",
+        " Sample.Extra.FromModule/Inside::.ctor()\n",
+        "ManifestAssemblyRef[2] version=0.0.0.0 key= name=Extra\n",
+    ] {
+        assert!(text.contains(name), "{name}: {text}");
+    }
+}
+
+#[test]
+fn another_systems_image_says_so() {
+    let v = json("info", &[MACOS]);
+    let file = &v["files"][0];
+    assert_eq!(
+        file["description"],
+        "PE32+ image, ARM64, of a .NET for macOS"
+    );
+    assert_eq!(file["arch"], "arm64");
 }

@@ -201,8 +201,7 @@ pub(crate) fn installed_machine(options: &crate::Options) -> Option<Machine> {
         let core = directory.join(CORE_LIBRARY);
         turbonop_mmap::Mmap::open_named(&core).ok()
     })?;
-    let machine = ImageFile::parse(&data).ok()?.machine();
-    Some(turbonop_clr::r2r::target_of(machine).0)
+    Some(ImageFile::parse(&data).ok()?.machine().of_dotnet().0)
 }
 
 /// The directory .NET is installed in, for programs of `arch`: the one

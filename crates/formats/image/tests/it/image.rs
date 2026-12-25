@@ -439,3 +439,112 @@ fn a_bigobj_object() {
     assert!(!functions(&big).is_empty());
     assert_eq!(functions(&big), functions(&regular));
 }
+
+/// A static library's objects are laid out one after another: what each has
+/// by itself, the library has, moved by its base.
+#[test]
+fn a_static_library_is_its_objects() {
+    for (file, format, objects, others) in [
+        ("coff/objects.lib", Format::Coff, 2, 0),
+        ("elf/program.a", Format::Elf, 1, 1),
+        ("macho/libprogram-arm64.a", Format::MachO, 2, 0),
+        ("macho/libprogram-universal.a", Format::MachO, 2, 0),
+    ] {
+        let data = fixture(file);
+        let image = AnyImage::parse(&data).unwrap();
+        assert_eq!((image.format(), image.kind()), (format, FileType::Object));
+        let library = image.static_library().unwrap();
+        assert_eq!(library.members().len(), objects, "{file}");
+        // (One for another instruction set is said to be.)
+        assert_eq!(library.unread().len(), others, "{file}");
+        assert!(library.unread().iter().all(|u| u.other.is_some()));
+        let mut sections = image.sections().iter();
+        let mut symbols = image.symbols().into_iter();
+        let mut end = 0;
+        for (i, m) in library.members().iter().enumerate() {
+            assert!(m.base >= end && m.base > 0, "{file}");
+            end = m.base + m.image.extent().unwrap().1;
+            for own in m.image.sections() {
+                let there = sections.next().unwrap();
+                assert_eq!(there.name, own.name);
+                assert_eq!(there.address, m.in_library(own.address));
+                assert_eq!(image.section_data(there), m.image.section_data(own));
+                if !m.image.is_laid_out(own) || own.file_size == 0 {
+                    continue;
+                }
+                assert!(image.is_laid_out(there));
+                assert_eq!(library.member_at(there.address), Some(i));
+                let len = own.file_size.min(own.vm_size);
+                let bytes = image.bytes_at(there.address, len).unwrap();
+                assert_eq!(Some(bytes), m.image.bytes_at(own.address, len));
+                let offset = image.address_to_offset(there.address);
+                assert_eq!(offset, Some(there.file_offset), "{file}");
+            }
+            for own in m.image.symbols() {
+                let there = symbols.next().unwrap();
+                assert_eq!(there.name, own.name);
+                assert_eq!(there.address, m.in_library(own.address));
+            }
+        }
+        assert!(sections.next().is_none() && symbols.next().is_none());
+        assert_eq!(image.extent(), Some((0, end)));
+    }
+}
+
+/// A library of nothing that is an object (an import library's) is said to
+/// be one; one within another, or in a universal file in one, isn't read,
+/// however deep they go.
+#[test]
+fn a_library_without_objects() {
+    let data = fixture("coff/archives/def-exports.lib");
+    let imports = AnyImage::parse(&data);
+    // (Its descriptors are objects.)
+    assert!(imports.unwrap().static_library().unwrap().unread().len() > 1);
+    let mut nested = b"!<arch>\n".to_vec();
+    for _ in 0..3 {
+        let mut outer = b"!<arch>\n".to_vec();
+        let header = format!("{:<48}{:<10}`\n", "inner/", nested.len());
+        outer.extend_from_slice(header.as_bytes());
+        outer.extend_from_slice(&nested);
+        nested = outer;
+        let error = AnyImage::parse(&nested).unwrap_err();
+        assert_eq!(error.what, turbonop_image::STATIC_LIBRARY);
+    }
+}
+
+/// An object's symbols are where its sections are laid out, whichever its
+/// format, and a Mach-O object's first section, at 0, is one of them.
+#[test]
+fn an_objects_symbols_are_in_its_sections() {
+    for file in [
+        "coff/objects.obj",
+        "elf/program-x86_64-linux-gnu.o",
+        "elf/program-riscv64-linux-gnu.o",
+        "elf/program-thumb-linux-gnueabihf.o",
+        "four-formats/waste-count.macho.o",
+    ] {
+        let data = fixture(file);
+        let image = AnyImage::parse(&data).unwrap();
+        let symbols = image.symbols();
+        assert!(symbols.len() > 3, "{file}");
+        let mut functions = 0;
+        for s in &symbols {
+            let within = |x: &&turbonop_image::Section<'_>| {
+                image.is_laid_out(x) && s.address >= x.address && s.address <= x.address + x.vm_size
+            };
+            let mut sections = image.sections().iter().filter(within);
+            let name = String::from_utf8_lossy(s.name);
+            if s.kind == turbonop_image::SymbolKind::Function {
+                assert!(
+                    sections.any(|x| x.flags.contains(SectionFlags::CODE)),
+                    "{file}: {name} at {:#x}",
+                    s.address
+                );
+                functions += 1;
+            } else {
+                assert!(sections.next().is_some(), "{file}: {name}");
+            }
+        }
+        assert!(functions > 1, "{file}");
+    }
+}

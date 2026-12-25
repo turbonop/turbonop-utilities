@@ -1,0 +1,15 @@
+FFFFFFFF 00 37461D623EEED67D331AE80FE6C34749
+FFFFFFFE 00 1
+FFFFFFFD 00 1
+FFFFFFFC 00 3
+FFFFFFFB 00 1
+000019B0 16 System.Int32 Compiled.Program::Add(System.Int32, System.Int32)
+000019D0 27 System.Int32 Compiled.Program::Twice(System.Int32)
+00001A00 4E System.Int32 Compiled.Program::Guarded(System.Int32)
+00001A50 57 System.Int32 Compiled.Program::Interpreted(System.Int32)
+00001AB0 36 Compiled.Program::Main()
+00001AF0 0F System.Int32 Sample.Extra.FromModule::Value()
+00001B00 21 Sample.Extra.FromModule::.ctor()
+00001B30 21 Sample.Extra.FromModule+Inside::.ctor()
+00001B60 10 System.Int32 Compiled.Program::Same(System.Int32)
+00001B70 16 System.__Canon Compiled.Program::Same(System.__Canon)

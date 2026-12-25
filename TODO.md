@@ -637,9 +637,10 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
     places, from its debug information; its garbage collection information
     and exception clauses, in a listing; its debug information charged to
-    the methods it is of. Composite images: the library reads one's
-    components as documented (unchecked: none was at hand), but the commands
-    take the image, which has no CLI header, for a native DLL.
+    the methods it is of. A composite image's methods are named by their
+    assembly and token (`[System.Linq]0x06000012`), but by `dump dotnet`,
+    which reads the assemblies beside it for their names: the other commands
+    could.
   - **Native AOT images** (no CLI header: .NET's own metadata, the
     `__ReadyToRunHeader` of the runtime's type manager).
   - **Portable PDBs, the rest**: local constant signatures, import scope

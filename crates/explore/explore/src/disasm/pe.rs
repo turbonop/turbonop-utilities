@@ -1,8 +1,8 @@
-//! A PE image's function, to disassemble.
+//! A function by the program's symbols, to disassemble: a PE image's, a COFF
+//! object's, or a static library's.
 
 use std::borrow::Cow;
 
-use turbonop_coff::Machine;
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_listing::disasm::{Arch, Function, Labels};
 use turbonop_program_model::lookup::Lookup;
@@ -24,16 +24,11 @@ pub(super) fn disassembly(
     let (path, function) = (request.image, request.function);
     let wrong = |why: String| of_file(path)(why);
     let image = AnyImage::parse_with(data, session.slice()).map_err(|e| wrong(e.to_string()))?;
-    let file = image.pe().ok_or_else(|| wrong("not a PE image".into()))?;
-    let isa = match file.machine() {
-        Machine::AMD64 => Arch::X64,
-        Machine::I386 | Machine::CHPE_X86 => Arch::X86,
-        Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X => Arch::Arm64,
-        Machine::ARMNT | Machine::THUMB => Arch::Arm,
-        m => {
-            return Err(wrong(format!("no disassembler for machine {m:#06x}")));
-        }
-    };
+    let isa = image.arch();
+    if let (Arch::Unknown, Some(coff)) = (isa, image.coff()) {
+        let machine = coff.machine();
+        return Err(wrong(format!("no disassembler for machine {machine:#06x}")));
+    }
     let opened = session.open_or_infer(path, request.debug)?;
     let program = opened.program()?;
     let syms = program.symbols()?;
@@ -63,27 +58,29 @@ pub(super) fn disassembly(
     // The name as given, else the one that answers to it.
     let start = turbonop_program::data::address_of(function)
         .and_then(|a| a.checked_sub(image.image_base()));
-    let target = candidates
+    let mut named = candidates
         .iter()
-        .find(|s| s.name == function || start == Some(s.addr))
-        .copied();
-    let target = match target {
-        Some(t) => t,
-        None => {
+        .filter(|s| s.name == function || start == Some(s.addr));
+    let target = match (named.next(), named.next()) {
+        (Some(t), None) => *t,
+        // (Several at one address are one.)
+        (Some(t), Some(_)) if start == Some(t.addr) => *t,
+        _ => {
             let mut alone = Lookup::new(function);
             alone.offer_all(
                 &candidates,
                 |s| (s.addr, s.name.as_str()),
                 |i| candidates[i],
             );
-            alone.take().map_err(|e| wrong(e.describe("function")))?
+            let base = image.image_base();
+            alone
+                .take()
+                .map_err(|e| wrong(e.told_apart(base).describe("function")))?
         }
     };
-    let rva = u32::try_from(target.addr).map_err(|_| wrong("bad address".into()))?;
-    let size = u32::try_from(target.size.file).map_err(|_| wrong("bad size".into()))?;
-    let bytes = file
-        .bytes_at_rva(turbonop_core::Rva(rva), size)
-        .map_err(|e| wrong(format!("{}: {e}", target.name)))?;
+    let bytes = image
+        .bytes_at(target.addr, target.size.file)
+        .ok_or_else(|| wrong(format!("{}: its code isn't in the file", target.name)))?;
     let base = image.image_base();
     let mut names: Vec<(u64, Cow<'_, str>)> = syms
         .iter()
@@ -96,13 +93,13 @@ pub(super) fn disassembly(
         name: target.name.clone(),
         isa,
         // (Windows on ARM: Thumb code only.)
-        thumb: isa == Arch::Arm,
+        thumb: image.is_thumb(),
         data: None,
         address: base.wrapping_add(target.addr),
         code: bytes,
         symbols: names,
         riscv_arch: None,
-        big_endian: false,
+        big_endian: image.endian() == turbonop_core::Endian::Big,
         mips_flags: 0,
     };
     let mut found = decoded(&f, labels);

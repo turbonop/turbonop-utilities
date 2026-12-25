@@ -21,6 +21,7 @@ turbonop-image.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-metadata.workspace = true
+turbonop-par.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true

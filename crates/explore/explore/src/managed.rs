@@ -83,7 +83,7 @@ pub(crate) const FINDINGS: Why = Why {
     ),
 };
 pub(crate) const RECOMMENDATIONS: Why = Why {
-    dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: only duplicate field data is looked for (what trimming would remove isn't measured)",
+    dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: what nothing is seen to use, by its IL, and duplicate field data are looked for (their IL, native code, and data are counted, not their metadata)",
     bytecode: "of bytecode, only how it is packaged is looked at (what R8 or ProGuard would remove isn't measured); one file may be in several recommendations, whose savings then overlap",
     bitcode: Some(
         "nothing is recommended for LLVM bitcode: the recommendations are from machine code, and from what a linker did with it",

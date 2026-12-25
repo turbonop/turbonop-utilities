@@ -413,7 +413,7 @@ fn name(md: &Metadata<'_>, token: Token, own: &mut Vec<u8>) {
 
 /// The method or field of this module a MemberRef names: of one of its
 /// types, or an instantiation of one.
-fn member(md: &Metadata<'_>, rid: u32) -> Option<Token> {
+pub(crate) fn member(md: &Metadata<'_>, rid: u32) -> Option<Token> {
     let r: MemberRefRow = md.row(rid)?;
     let parent = r.class.token_or_null();
     let owner = match parent.table()? {

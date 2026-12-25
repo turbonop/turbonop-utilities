@@ -566,7 +566,9 @@ the libraries nothing of the image uses (`--as-needed`,
 `-dead_strip_dylibs`, as its loader finds them); pack relative relocations
 (RELR); and more of strings, exports, exception handling, and inlining.
 Objects of the toolset's and the system's own libraries are left out: they
-can't be rebuilt.
+can't be rebuilt. Of a .NET assembly: the methods, types, and field data that
+nothing is seen to use, which trimming (`PublishTrimmed`) would take away; of a
+library, given the assemblies that use it (`--importers`), by what those name.
 
 ### Cross-references
 

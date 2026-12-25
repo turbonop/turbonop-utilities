@@ -219,7 +219,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         || program.debug.bytecode().is_some()
         || program.debug.bitcode().is_some()
     {
-        gather::of_a_managed_program(session, &program)?
+        let assembly = program.debug.clr().and_then(|c| c.image());
+        let name = assembly.and_then(|i| i.metadata().assembly_name());
+        let users = files.as_ref().zip(name).map(|(f, name)| f.users_of(&name));
+        session.check()?;
+        gather::of_a_managed_program(session, &program, users.as_ref())?
     } else {
         gather::recommendations(session, &program)?
     };

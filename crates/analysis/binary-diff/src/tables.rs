@@ -63,7 +63,19 @@ impl Value {
 pub(crate) struct Row {
     /// What it is, or is of: `file header`; a section's or segment's name.
     pub name: String,
+    /// What a section begins with, by name, where others have its name.
+    pub holds: Option<String>,
     pub values: Vec<Value>,
+}
+
+impl Row {
+    /// Its name, and what tells it from others of that name.
+    pub fn told(&self) -> String {
+        match &self.holds {
+            Some(held) => format!("{} ({held})", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 /// What an image imports from one library, or (of a format that doesn't
@@ -140,6 +152,7 @@ pub(crate) trait Tables: Sync {
         s.sections
             .iter()
             .map(|x| Row {
+                holds: None,
                 name: x.name.clone(),
                 values: vec![
                     Value::number("size", x.extent(), 0, 0),

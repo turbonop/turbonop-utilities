@@ -1832,9 +1832,6 @@ same but for the PDB's GUID, age, and name.
   `/NOILINKCOFFGRPPAD` do. (One small x64 program's image is the same with each of the others; its
   PDB wasn't compared.) The options refused on the command line as not supported yet are
   the last arm of `config::apply`'s match.
-- **hexcavator diff, sections of one name:** two `.foo` sections pair by
-  name, so their contents are reported as differing when the images are
-  the same.
 - **LTCG: the rest** ([docs/turbonop-link-c2.md](docs/turbonop-link-c2.md),
   "turbonop-link's LTCG"). `/GL` objects, on the command line and in
   libraries, link and run as `link.exe /LTCG`'s builds do, with

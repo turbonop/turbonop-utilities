@@ -1,9 +1,10 @@
 //! How the images are laid out: their bytes, headers, sections, and
 //! segments, compared.
 
-use std::collections::BTreeMap;
+use std::collections::VecDeque;
 
-use turbonop_image::{AnyImage, ImageView};
+use turbonop_hash::{Map as HashMap, Set as HashSet};
+use turbonop_image::{AnyImage, FileType, ImageView};
 
 use crate::side::Side;
 use crate::tables::{self, Row, Value};
@@ -210,16 +211,78 @@ fn facts(p: &mut Part, a: &Side<'_, '_>, b: &Side<'_, '_>) {
     }
 }
 
-/// `rows` by name, and among those of one name, by order: each's index.
-fn by_name(rows: &[Row]) -> BTreeMap<(&str, usize), usize> {
-    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut out = BTreeMap::new();
-    for (i, r) in rows.iter().enumerate() {
-        let n = seen.entry(&r.name).or_default();
-        out.insert((r.name.as_str(), *n), i);
-        *n += 1;
+/// Which of `x` are which of `y`: those of one name, and where several have
+/// it (an object's sections, one for each function), those that hold the
+/// same thing, by its name; then, by their order, those that nothing tells
+/// apart, or, in a linked image, all that are left. By `x`'s order.
+pub(crate) fn paired(x: &[Row], y: &[Row], by_order: bool) -> Vec<(usize, usize)> {
+    type Named<'r> = HashMap<&'r str, VecDeque<usize>>;
+    fn by_name(rows: &[Row]) -> Named<'_> {
+        let mut out = Named::default();
+        for (i, r) in rows.iter().enumerate() {
+            out.entry(&r.name).or_default().push_back(i);
+        }
+        out
     }
-    out
+    let (ours, theirs) = (by_name(x), by_name(y));
+    let mut pairs = Vec::with_capacity(x.len().min(y.len()));
+    for (name, ours) in ours {
+        let Some(theirs) = theirs.get(name) else {
+            continue;
+        };
+        if let ([i], [j]) = (ours.as_slices().0, theirs.as_slices().0) {
+            pairs.push((*i, *j));
+            continue;
+        }
+        let mut holding: HashMap<&str, VecDeque<usize>> = HashMap::default();
+        for &j in theirs {
+            if let Some(held) = &y[j].holds {
+                holding.entry(held).or_default().push_back(j);
+            }
+        }
+        let mut left = Vec::new();
+        let mut taken = HashSet::default();
+        for i in ours {
+            let same = x[i].holds.as_deref().and_then(|h| holding.get_mut(h));
+            match same.and_then(VecDeque::pop_front) {
+                Some(j) => {
+                    taken.insert(j);
+                    pairs.push((i, j));
+                }
+                None => left.push(i),
+            }
+        }
+        let rest = |r: &Row| by_order || r.holds.is_none();
+        let theirs = theirs.iter().copied().filter(|j| !taken.contains(j));
+        let theirs = theirs.filter(|&j| rest(&y[j]));
+        pairs.extend(left.into_iter().filter(|&i| rest(&x[i])).zip(theirs));
+    }
+    pairs.sort_unstable();
+    pairs
+}
+
+/// The names of `x` and `y`, where their order differs: all of them, or, of
+/// many, from the first that does.
+pub(crate) fn order(x: &[Row], y: &[Row]) -> Option<String> {
+    const MOST: usize = 64;
+    let first = (0..x.len().max(y.len()))
+        .find(|&i| x.get(i).map(|r| &r.name) != y.get(i).map(|r| &r.name))?;
+    let from = if x.len().max(y.len()) > MOST {
+        first
+    } else {
+        0
+    };
+    let list = |rows: &[Row]| {
+        let rows = rows.get(from..).unwrap_or_default();
+        let names: Vec<&str> = rows.iter().take(MOST).map(|r| r.name.as_str()).collect();
+        let more = if rows.len() > MOST { " ..." } else { "" };
+        format!("{}{more}", names.join(" "))
+    };
+    let at = match from {
+        0 => String::new(),
+        n => format!(", from number {} on", n + 1),
+    };
+    Some(format!("order{at}: {} | {}", list(x), list(y)))
 }
 
 /// Two tables compared: how many entries, their order, and each entry with
@@ -228,28 +291,15 @@ fn rows(p: &mut Part, a: &Side<'_, '_>, x: &[Row], y: &[Row]) -> Vec<(usize, usi
     if x.len() != y.len() {
         p.add(format!("count: {} | {}", x.len(), y.len()));
     }
-    let list = |r: &[Row]| {
-        r.iter()
-            .map(|r| r.name.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    if list(x) != list(y) {
-        p.add(format!("order: {} | {}", list(x), list(y)));
+    let is_object = a.image.kind() == FileType::Object;
+    // (An object's sections' order says nothing.)
+    if !is_object && let Some(order) = order(x, y) {
+        p.add(order);
     }
-    let (nx, ny) = (by_name(x), by_name(y));
-    let index = |of: &BTreeMap<(&str, usize), usize>, n: usize| -> Option<(String, usize)> {
-        of.iter()
-            .find(|&(_, &i)| i == n)
-            .map(|(&(name, k), _)| (name.to_owned(), k))
-    };
-    let mut pairs = Vec::new();
+    let pairs = paired(x, y, !is_object);
     let mut moved = 0usize;
-    for (i, r) in x.iter().enumerate() {
-        let Some(j) = index(&nx, i).and_then(|(n, k)| ny.get(&(n.as_str(), k)).copied()) else {
-            continue;
-        };
-        pairs.push((i, j));
+    for &(i, j) in &pairs {
+        let r = &x[i];
         let mut elsewhere = false;
         for (u, v) in r.values.iter().zip(&y[j].values) {
             if u.text == v.text || u.aside {
@@ -258,7 +308,7 @@ fn rows(p: &mut Part, a: &Side<'_, '_>, x: &[Row], y: &[Row]) -> Vec<(usize, usi
             if u.layout && !a.is_pe() {
                 elsewhere = true;
             } else {
-                p.add(format!("{} {}: {} | {}", r.name, u.name, u.text, v.text));
+                p.add(format!("{} {}: {} | {}", r.told(), u.name, u.text, v.text));
             }
         }
         moved += usize::from(elsewhere);
@@ -278,7 +328,22 @@ fn lone(p: &mut Part, x: &[Row], y: &[Row], pairs: &[(usize, usize)]) {
         pairs.iter().copied().unzip();
     for (rows, paired, side) in [(x, in_a, "a"), (y, in_b, "b")] {
         for (_, r) in rows.iter().enumerate().filter(|(i, _)| !paired.contains(i)) {
-            p.add(format!("{} is only in {side}", r.name));
+            p.add(format!("{} is only in {side}", r.told()));
+        }
+    }
+}
+
+/// Says of each of `rows`, `s`'s sections, that another has the name of too,
+/// what it begins with.
+fn hold(s: &Side<'_, '_>, rows: &mut [Row]) {
+    let mut count: HashMap<String, usize> = HashMap::default();
+    for r in &*rows {
+        *count.entry(r.name.clone()).or_default() += 1;
+    }
+    for (r, section) in rows.iter_mut().zip(&s.sections) {
+        if section.mapped && count[&r.name] > 1 {
+            let held = s.all.at(section.address).filter(|&(_, into)| into == 0);
+            r.holds = held.map(|(named, _)| named.name.clone());
         }
     }
 }
@@ -291,7 +356,9 @@ pub(crate) fn sections(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part 
     };
     let mut p = Part::new("sections", title, o.rows);
     let tables = tables::of(a.image);
-    let (x, y) = (tables.sections(a), tables.sections(b));
+    let (mut x, mut y) = (tables.sections(a), tables.sections(b));
+    hold(a, &mut x);
+    hold(b, &mut y);
     let pairs = rows(&mut p, a, &x, &y);
     // Each section's contents.
     for &(i, j) in &pairs {
@@ -302,7 +369,7 @@ pub(crate) fn sections(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part 
             let same = ca.iter().zip(cb).filter(|(x, y)| x == y).count();
             p.note(format!(
                 "{} contents differ ({} | {} bytes; {} of the first {} the same)",
-                x[i].name,
+                x[i].told(),
                 ca.len(),
                 cb.len(),
                 same,

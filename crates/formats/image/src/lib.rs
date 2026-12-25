@@ -418,7 +418,6 @@ impl<'data> AnyImage<'data> {
         }
     }
 
-    /// A thin Mach-O file: an object or an image, by its file type.
     /// What the function pointers of a WebAssembly module call: each place
     /// of its first table that holds one of its own functions (a function
     /// pointer's value is a place) and that function's address, by place.
@@ -428,6 +427,7 @@ impl<'data> AnyImage<'data> {
         self.wasm().map(wasm::function_table).unwrap_or_default()
     }
 
+    /// A thin Mach-O file: an object or an image, by its file type.
     fn macho_file(m: MachO<'data>) -> Result<Self> {
         Ok(if m.is_object() {
             AnyImage::MachOObject(MachOObject::new(turbonop_macho_object::ObjectFile::new(m)?))

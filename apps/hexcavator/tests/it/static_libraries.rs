@@ -120,3 +120,29 @@ fn what_is_said_of_one() {
         "{err}"
     );
 }
+
+/// `dump dwarf` shows each object's; and says so of a library, or an image,
+/// that has none.
+#[test]
+fn dumped_dwarf() {
+    let (ok, all, _) = run("dump dwarf", "macho/libprogram-universal.a", &[]);
+    assert!(ok);
+    for object in ["program-x86_64.o", "second-x86_64.o"] {
+        let named = format!("macho/libprogram-universal.a({object}): DWARF");
+        assert_eq!(all.matches(&named).count(), 1, "{all}");
+    }
+    for file in ["coff/objects.lib", "clr/Hello.exe"] {
+        let (ok, _, why) = run("dump dwarf", file, &[]);
+        assert!(!ok && why.ends_with("it has no DWARF\n"), "{why}");
+    }
+}
+
+/// An executable older than PE is said to be, and by what it is read.
+#[test]
+fn older_executables() {
+    let (ok, _, why) = run("symbols", "legacy/sample-vxd.le", &[]);
+    assert!(
+        !ok && why.contains("LE, or LX executable (which `hexcavator info`"),
+        "{why}"
+    );
+}

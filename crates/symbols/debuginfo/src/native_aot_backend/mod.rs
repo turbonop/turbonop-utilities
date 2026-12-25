@@ -66,6 +66,8 @@ struct Parts {
     compilands: Vec<Compiland>,
     /// How many of them, the first, are the debug information's own.
     own: usize,
+    /// The namespaces of the others, in their order.
+    namespaces: Vec<String>,
     contributions: Vec<Contribution>,
     symbols: Vec<Symbol>,
 }
@@ -128,6 +130,29 @@ impl<'data> NativeAotInfo<'data> {
         Ok(all)
     }
 
+    /// Whether `compiland` is a type, or the runtime's tables: its functions
+    /// are named with their signatures.
+    pub fn is_type(&self, compiland: Option<u32>) -> bool {
+        compiland.is_some() && self.own(compiland).is_none()
+    }
+
+    /// The namespace of what each part of the image is of, by address
+    /// (start, end): [`GLOBAL_NAMESPACE`](crate::clr_backend::GLOBAL_NAMESPACE) for a type in none, and
+    /// [`TABLES`] for what no type has.
+    ///
+    /// # Errors
+    ///
+    /// If the image's debug information is damaged.
+    pub fn namespaces(&self) -> turbonop_core::Result<Vec<(u64, u64, &str)>> {
+        let parts = self.parts()?;
+        let of = |c: &Contribution| {
+            let i = (c.compiland as usize).checked_sub(parts.own)?;
+            let namespace = parts.namespaces.get(i)?;
+            Some((c.addr, c.addr.saturating_add(c.size), namespace.as_str()))
+        };
+        Ok(parts.contributions.iter().filter_map(of).collect())
+    }
+
     /// `compiland`, if it is one of the image's debug information's: a
     /// type's code is in whichever that has it in.
     pub(crate) fn own(&self, compiland: Option<u32>) -> Option<u32> {
@@ -137,7 +162,10 @@ impl<'data> NativeAotInfo<'data> {
 
     /// The method whose code `address` is in, and where it starts.
     pub fn function_at(&self, address: u64) -> Option<&Function> {
-        let i = self.extents.functions.partition_point(|f| f.start <= address);
+        let i = self
+            .extents
+            .functions
+            .partition_point(|f| f.start <= address);
         let extent = self.extents.functions.get(i.checked_sub(1)?)?;
         if address >= extent.end {
             return None;

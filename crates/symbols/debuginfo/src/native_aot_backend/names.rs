@@ -10,7 +10,11 @@ const DATA: [(&str, &str, &str); 15] = [
     ("__InterfaceDispatchMap_", "", "interface dispatch map"),
     ("__writableData", "", "writable data"),
     ("?__GCSTATICS@", "@@", "GC statics"),
-    ("?__GCSTATICS@", "@@__PreInitData", "preinitialized GC statics"),
+    (
+        "?__GCSTATICS@",
+        "@@__PreInitData",
+        "preinitialized GC statics",
+    ),
     ("?__NONGCSTATICS@", "@@", "non-GC statics"),
     ("?__THREADSTATICS@", "@@", "thread statics"),
     ("?__THREADSTATICINDEX@", "@@", "thread statics' index"),

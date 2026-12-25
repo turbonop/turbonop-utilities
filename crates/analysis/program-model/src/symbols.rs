@@ -390,6 +390,8 @@ fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
                 if let Some(text) = literal(image, debug, s) {
                     s.name = text;
                 }
+            } else if debug.native_aot().is_some_and(|n| n.is_type(s.compiland)) {
+                // (.NET's names have their signatures.)
             } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
                 let ty = turbonop_debuginfo::TypeRef(s.type_index);
                 s.name = namer.function_of(s.compiland, &s.name, ty);

@@ -7,6 +7,7 @@ use turbonop_native_aot::{NativeAot, TypeIdentity, mangled_type, section_name};
 
 use super::names::{Named, Names, is_unwind};
 use super::{Extents, Parts, TABLES};
+use crate::clr_backend::GLOBAL_NAMESPACE;
 use crate::{Compiland, Contribution, DebugInfo, Symbol, SymbolKind};
 
 /// A range of the image that is one thing.
@@ -41,7 +42,10 @@ impl Items {
             }
             let mut i = next;
             while at < item.end {
-                let known = self.all.get(i).map_or((u64::MAX, u64::MAX), |k| (k.start, k.end));
+                let known = self
+                    .all
+                    .get(i)
+                    .map_or((u64::MAX, u64::MAX), |k| (k.start, k.end));
                 let end = item.end.min(known.0);
                 if at < end {
                     added.push(Item {
@@ -57,6 +61,16 @@ impl Items {
         }
         self.all.append(&mut added);
         self.all.sort_by_key(|i| i.start);
+    }
+
+    /// [`Items::fill`], but for those of `new` that start in one: another
+    /// name for part of it.
+    fn add_new(&mut self, mut new: Vec<Item>) {
+        new.retain(|n| {
+            let known = self.all.get(self.after(n.start));
+            known.is_none_or(|k| n.start < k.start)
+        });
+        self.fill(new);
     }
 
     /// The first that ends after `address`.
@@ -115,6 +129,8 @@ struct Compilands<'a, 'd> {
     /// The file of each assembly, by its name.
     files: Map<String, String>,
     types: Map<TypeIdentity, u32>,
+    /// The namespace of each compiland that isn't the debug information's.
+    namespaces: Vec<String>,
     tables: u32,
 }
 
@@ -143,6 +159,7 @@ impl<'a, 'd> Compilands<'a, 'd> {
             all,
             files,
             types: Map::default(),
+            namespaces: vec![TABLES.into()],
             tables,
         }
     }
@@ -160,6 +177,11 @@ impl<'a, 'd> Compilands<'a, 'd> {
         self.all.push(Compiland {
             name: identity.name.clone(),
             library: file.unwrap_or(&identity.assembly).clone(),
+        });
+        self.namespaces.push(if identity.namespace.is_empty() {
+            GLOBAL_NAMESPACE.into()
+        } else {
+            identity.namespace.clone()
         });
         self.types.insert(identity.clone(), new);
         new
@@ -208,6 +230,7 @@ impl<'a, 'd> Compilands<'a, 'd> {
                 is_code: false,
             });
         }
+        let word = u64::from(program.pointer_size());
         for o in program.frozen_objects() {
             let (compiland, name) = match program.string(&o) {
                 Some(text) => (self.tables, format!("`string': {text}")),
@@ -221,7 +244,8 @@ impl<'a, 'd> Compilands<'a, 'd> {
             };
             items.push(Item {
                 start: o.start,
-                end: o.end,
+                // (What aligns the next is its own.)
+                end: o.end.next_multiple_of(word),
                 compiland,
                 name: Some(name),
                 is_code: false,
@@ -388,8 +412,8 @@ pub(super) fn parts(
     // What the debug information names besides.
     let names = compilands.names(&symbols, &functions);
     let named = named(&symbols, &names, &contributions);
-    items.fill(named);
-    items.fill(others(&symbols, &contributions, program));
+    items.add_new(named);
+    items.add_new(others(&symbols, &contributions, program));
     // What the runtime writes is in the file as it is written from.
     items.fill(dehydrated(program, &items));
     items.fill(compilands.tables());
@@ -446,6 +470,7 @@ pub(super) fn parts(
     Ok(Parts {
         compilands: compilands.all,
         own: own_count,
+        namespaces: compilands.namespaces,
         contributions,
         symbols: out,
     })
@@ -517,7 +542,10 @@ fn dehydrated(program: &NativeAot<'_>, items: &Items) -> Vec<Item> {
     let Some((start, end)) = program.hydrated() else {
         return Vec::new();
     };
-    let written = items.all.iter().filter(|i| i.start >= start && i.end <= end);
+    let written = items
+        .all
+        .iter()
+        .filter(|i| i.start >= start && i.end <= end);
     let found = written.filter_map(|item| {
         let (start, end) = program.dehydrated(item.start, item.end)?;
         let name = item.name.as_ref()?;

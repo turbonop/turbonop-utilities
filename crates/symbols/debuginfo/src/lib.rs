@@ -1642,7 +1642,9 @@ impl<'data> DebugInfo<'data> {
     /// (see [`options`]).
     pub fn compile_options(&self) -> Result<Vec<CompileOptions>> {
         match self {
-            DebugInfo::NativeAot(n) => n.extended(n.debug().compile_options()?, CompileOptions::default()),
+            DebugInfo::NativeAot(n) => {
+                n.extended(n.debug().compile_options()?, CompileOptions::default())
+            }
             DebugInfo::Pdb(p) => p.compile_options(),
             DebugInfo::StaticLibrary(l) => l.compile_options(),
             DebugInfo::Dwarf(d) => d.compile_options(),
@@ -1675,7 +1677,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::NativeAot(n) => {
                 let own = n.debug().rust_compilands();
                 n.extended(own, false).unwrap_or_default()
-            },
+            }
             DebugInfo::Pdb(p) => p.rust_compilands(),
             DebugInfo::StaticLibrary(l) => l.rust_compilands(),
             DebugInfo::Dwarf(d) => d.rust_compilands(),
@@ -1871,7 +1873,9 @@ impl<'data> DebugInfo<'data> {
     /// language's.
     pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
         match self {
-            DebugInfo::NativeAot(n) => n.debug().compiland_spelling(n.own(Some(compiland)).unwrap_or(0)),
+            DebugInfo::NativeAot(n) => n
+                .debug()
+                .compiland_spelling(n.own(Some(compiland)).unwrap_or(0)),
             DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
             DebugInfo::StaticLibrary(l) => l.compiland_spelling(compiland),
             DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),

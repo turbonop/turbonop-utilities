@@ -61,6 +61,7 @@ impl Tables for MachOFile {
             values.push(Value::number(name, value.into(), 4 + 4 * i as u64, 4));
         }
         vec![Row {
+            holds: None,
             name: "file header".into(),
             values,
         }]
@@ -81,6 +82,7 @@ impl Tables for MachOFile {
                 let at = at + first + entry * i as u64;
                 let after = at + 32 + 2 * wide;
                 out.push(Row {
+                    holds: None,
                     name: String::new(),
                     values: vec![
                         Value::new("name", "", at, 32).aside(),
@@ -114,6 +116,7 @@ impl Tables for MachOFile {
                 let at = m.load_commands().get(g.command).map_or(0, |c| c.offset) + 8;
                 let after = at + 16 + 4 * wide;
                 Row {
+                    holds: None,
                     name: text(g.name),
                     values: vec![
                         Value::new("name", "", at, 16).aside(),

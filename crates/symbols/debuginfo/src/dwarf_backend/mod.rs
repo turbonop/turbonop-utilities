@@ -130,6 +130,10 @@ struct Index {
     signatures: HashMap<u64, TypeRef>,
 }
 
+/// What a file doesn't have ([`turbonop_core::Error::what`]) that has no
+/// DWARF.
+pub const NO_DWARF: &str = "DWARF (no .debug_info)";
+
 /// DWARF debug information.
 pub struct DwarfInfo<'data> {
     data: &'data [u8],
@@ -333,7 +337,7 @@ impl<'data> DwarfInfo<'data> {
         }
         let sections = debug_sections(&image, false);
         if sections.get(Kind::Info).is_none() {
-            return Err(Error::new(ErrorKind::BadMagic, 0, "DWARF (no .debug_info)"));
+            return Err(Error::new(ErrorKind::BadMagic, 0, NO_DWARF));
         }
         // (A PE image's, MinGW's: its CodeView record's GUID and age, which
         // lld writes from its build ID, and which a separate debug file

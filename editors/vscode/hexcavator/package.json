@@ -804,6 +804,12 @@
             "filenamePattern": "*.dll"
           },
           {
+            "filenamePattern": "*.netmodule"
+          },
+          {
+            "filenamePattern": "*.winmd"
+          },
+          {
             "filenamePattern": "*.sys"
           },
           {
@@ -823,6 +829,9 @@
           },
           {
             "filenamePattern": "*.a"
+          },
+          {
+            "filenamePattern": "*.rlib"
           },
           {
             "filenamePattern": "*.ko"

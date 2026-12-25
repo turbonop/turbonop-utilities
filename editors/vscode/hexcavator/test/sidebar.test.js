@@ -79,7 +79,7 @@ test("tools: by the commands that read a file, and what it is", () => {
   const bare = h.toolsOf({ ...ANSWER, debug: null, strippable: true, commands: ANSWER.commands.filter((c) => !["dump pdb", "types", "inlines", "sourcefiles", "annotations"].includes(c)) });
   assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "signature", "relocations", "init"]);
   assert.ok(h.toolsOf({ ...ANSWER, format: "dex", constantsByUse: true }).includes("constantsByUse"));
-  assert.deepStrictEqual(h.toolsOf({ format: "elf", kind: "object", debug: null, commands: ["info", "dump", "size", "diff", "symbols", "refs", "disasm"] }), ["report", "compare", "info", "dump"]);
+  assert.deepStrictEqual(h.toolsOf({ format: "elf", kind: "object", debug: null, commands: ["info", "dump", "size", "diff", "symbols", "disasm"] }), ["report", "compare", "info", "dump", "disassemble", "everythingDiff", "query", "functionsDiff", "lenses"]);
 });
 
 test("a query that names a symbol exactly", () => {

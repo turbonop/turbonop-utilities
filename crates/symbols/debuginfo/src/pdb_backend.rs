@@ -6,6 +6,7 @@ pub(crate) mod rust_names;
 mod build;
 mod inline_sites;
 mod lines;
+mod managed;
 mod symbols;
 mod types;
 mod variables;
@@ -22,6 +23,7 @@ use turbonop_pdb::{Pdb, info};
 pub use build::{build_info, codeview_language};
 pub(crate) use inline_sites::{inlinee_name, last_component};
 pub(crate) use lines::{function_line_blocks, line_spans};
+pub(crate) use managed::{ManagedLocal, ManagedMethods};
 
 use inline_sites::{INLINEE_PENDING, RUST_PENDING, inlinee};
 use symbols::parameter_count;

@@ -137,6 +137,7 @@ impl Tables for ElfFile {
         f.number("section names' index", h.shstrndx.into(), 2)
             .layout = true;
         vec![Row {
+            holds: None,
             name: "file header".into(),
             values: f.values,
         }]
@@ -155,6 +156,7 @@ impl Tables for ElfFile {
             .map(|(x, span)| {
                 let Some(e) = elf.section(x.index + 1) else {
                     return Row {
+                        holds: None,
                         name: span.name.clone(),
                         values: Vec::new(),
                     };
@@ -181,6 +183,7 @@ impl Tables for ElfFile {
                 f.word("alignment", e.addralign);
                 f.word("entry size", e.entsize);
                 Row {
+                    holds: None,
                     name: span.name.clone(),
                     values: f.values,
                 }
@@ -226,6 +229,7 @@ impl Tables for ElfFile {
                 }
                 f.word("alignment", p.align);
                 Row {
+                    holds: None,
                     name: constant(p.kind.name(h.machine), p.kind.0.into()),
                     values: f.values,
                 }

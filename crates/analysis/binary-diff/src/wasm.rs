@@ -39,6 +39,7 @@ impl Tables for WasmFile {
             return Vec::new();
         };
         vec![Row {
+            holds: None,
             name: "file header".into(),
             values: vec![Value::number("version", m.version.into(), 4, 4)],
         }]

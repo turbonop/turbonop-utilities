@@ -21,9 +21,12 @@ use std::path::Path;
 use turbonop_image::ImageView;
 
 use turbonop_core::Arch;
+use turbonop_core::ErrorKind;
+use turbonop_debuginfo::dwarf_backend::NO_DWARF;
 use turbonop_dwarf::consts::*;
 use turbonop_dwarf::spelling;
 use turbonop_dwarf::{Abbrevs, Attr, Die, Reader, Sections, Unit, UnitSection, Value};
+
 use turbonop_mmap::Mmap;
 
 use crate::Error;
@@ -122,7 +125,7 @@ pub fn dump(
     let (path, image, debug) = match open(o, slice) {
         Ok(found) => found,
         Err(e) => {
-            return match debug_map(o, e, slice) {
+            return match several(o, e, slice) {
                 Ok(text) => out.write_all(text.as_bytes()).map(Ok),
                 Err(e) => Ok(Err(e)),
             };
@@ -139,11 +142,33 @@ pub fn dump(
 }
 
 /// A Mach-O image without a dSYM: each object file of its debug map,
-/// dumped in turn (as llvm-dwarfdump dumps each of several files).
-fn debug_map(o: &Options, why: Error, slice: turbonop_macho::SliceChoice) -> Result<String, Error> {
+/// dumped in turn (as llvm-dwarfdump dumps each of several files). And a
+/// static library: each of its objects that has DWARF.
+fn several(o: &Options, why: Error, slice: turbonop_macho::SliceChoice) -> Result<String, Error> {
     let file = o.file.as_deref().unwrap_or_default();
     if o.debug.is_some() {
         return Err(why);
+    }
+    let data = turbonop_member::open(file).map_err(Error::io(file))?;
+    if let Ok(image) = turbonop_image::AnyImage::parse_with(&data, slice)
+        && let Some(library) = image.static_library()
+    {
+        let mut out = String::new();
+        for m in library.members() {
+            let name = format!("{file}({})", m.name());
+            match dump_one(o, &name, m.image.data(), m.image.data(), None, slice) {
+                Ok((text, _)) => out.push_str(&text),
+                Err(Error::Damaged { error, .. }) if error.what == NO_DWARF => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if out.is_empty() {
+            return Err(Error::Damaged {
+                file: file.to_string(),
+                error: turbonop_core::Error::new(ErrorKind::BadMagic, 0, NO_DWARF),
+            });
+        }
+        return Ok(out);
     }
     let Ok(opened) = turbonop_program::Opened::open_with(Path::new(file), None, slice) else {
         return Err(why);

@@ -1,6 +1,7 @@
 //! Why a file couldn't be dumped.
 
 use std::fmt;
+use std::path::Path;
 
 /// Why a file couldn't be dumped. Each names the file it is about, as it
 /// was given (a library's member as `library(member)`).
@@ -74,7 +75,15 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Program(error) => error.fmt(f),
-            Error::Damaged { file, error } => write!(f, "{file}: {error}"),
+            Error::Damaged { file, error }
+                if error.what == turbonop_debuginfo::dwarf_backend::NO_DWARF =>
+            {
+                write!(f, "{file}: it has no DWARF")
+            }
+            // (In the same words as the other commands: a PDB, say.)
+            Error::Damaged { file, error } => {
+                turbonop_program::Error::format(Path::new(file))(*error).fmt(f)
+            }
             Error::Unrecognized { file } => write!(f, "{file}: unrecognized file format"),
             Error::IsPdb { file } => write!(f, "{file}: a PDB (see hexcavator dump pdb)"),
             Error::NotAPdb { file, error } => {

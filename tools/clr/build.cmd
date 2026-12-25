@@ -13,6 +13,7 @@ rem   ReadyToRun.dll        (ReadyToRun.cs) a 64-bit program that readytorun.py
 rem                         gives native code, as a ReadyToRun image has it;
 rem   Debugging.dll, .pdb   (Debugging.cs, Debugging.Linked.cs) what a portable
 rem                         PDB says besides lines, not optimized;
+rem   Windows\Debugging.dll, .pdb   the same, with a Windows PDB;
 rem   Legacy.dll            (Legacy.vb) Visual Basic's, its PDB embedded;
 rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata's
 rem                         view of a file, which the tests run on the machine's
@@ -64,6 +65,10 @@ python "%~dp0readytorun.py" il\ReadyToRun.dll ReadyToRun.dll || exit /b 1
     /reference:core="%REFS%\System.Runtime.dll" /embed:"%~dp0Debugging.cs" ^
     /sourcelink:"%~dp0Debugging.sourcelink.json" ^
     "%~dp0Debugging.cs" "%~dp0Debugging.Linked.cs" || exit /b 1
+mkdir Windows || exit /b 1
+%CS% /target:exe /optimize- /debug:full /pdb:Windows\Debugging.pdb /out:Windows\Debugging.dll ^
+    /reference:core="%REFS%\System.Runtime.dll" /sourcelink:"%~dp0Debugging.sourcelink.json" ^
+    "%~dp0Debugging.cs" "%~dp0Debugging.Linked.cs" || exit /b 1
 rem (No My namespace: its types aren't in the reference assemblies.)
 dotnet "%VBC%" /nologo /noconfig /nostdlib /nosdkpath /vbruntime- /deterministic ^
     /warnaserror+ @refs.rsp /define:_MyType=\"Empty\" /rootnamespace:Old ^
@@ -78,6 +83,8 @@ for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe ReadyToRun.dl
     copy /y %%f "%OUT%\%%f" >nul || exit /b 1
     dotnet ClrDump.dll %%f > "%OUT%\%%f.dump.txt" || exit /b 1
 )
+if not exist "%OUT%\Windows" mkdir "%OUT%\Windows"
+copy /y Windows\Debugging.* "%OUT%\Windows" >nul || exit /b 1
 dotnet ClrDump.dll -opcodes > "%OUT%\opcodes.txt" || exit /b 1
 copy /y ClrDump.dll "%OUT%\oracle\ClrDump.dll" >nul || exit /b 1
 copy /y ClrDump.runtimeconfig.json "%OUT%\oracle\ClrDump.runtimeconfig.json" >nul || exit /b 1

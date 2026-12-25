@@ -736,6 +736,24 @@ fn describe(rec: &turbonop_codeview::SymbolRecord<'_>, tf: &TypeFormatter<'_>) -
                 type_name(ty, tf)
             )
         }
+        Ok(Symbol::ManagedProcedure {
+            offset,
+            segment,
+            len,
+            token,
+            name: n,
+            ..
+        }) => format!(
+            "{name} [{segment:04X}:{offset:08X}] len {len:X} {} token {token:08X}",
+            s(n)
+        ),
+        Ok(Symbol::ManagedSlot {
+            slot,
+            token,
+            flags,
+            name: n,
+            ..
+        }) => format!("{name} {slot} {} type {token:08X} flags {flags:X}", s(n)),
         Ok(Symbol::Data {
             offset,
             segment,

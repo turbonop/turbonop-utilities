@@ -647,6 +647,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     tuples' names in a method's variables; a source file's hash, to say that
     the file on this machine is another; and other debug information's
     embedded sources (DWARF 5's `DW_LNCT_LLVM_source`).
+  - **Windows PDBs of .NET code**: their lines and locals are read; not their
+    constants (`S_MANCONSTANT`) and `using`s (`S_UNAMESPACE`).
   - **Custom attributes naming other assemblies' enums**: their
     underlying types are only known from those assemblies
     (`EnumTypes::add_assembly`); hexcavator should load the references it
@@ -1830,9 +1832,6 @@ same but for the PDB's GUID, age, and name.
   `/NOILINKCOFFGRPPAD` do. (One small x64 program's image is the same with each of the others; its
   PDB wasn't compared.) The options refused on the command line as not supported yet are
   the last arm of `config::apply`'s match.
-- **hexcavator diff, sections of one name:** two `.foo` sections pair by
-  name, so their contents are reported as differing when the images are
-  the same.
 - **LTCG: the rest** ([docs/turbonop-link-c2.md](docs/turbonop-link-c2.md),
   "turbonop-link's LTCG"). `/GL` objects, on the command line and in
   libraries, link and run as `link.exe /LTCG`'s builds do, with

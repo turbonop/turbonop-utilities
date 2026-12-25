@@ -191,18 +191,18 @@ function typedPattern(typed) {
 }
 
 /**
- * Each tool that not every file has: the command it runs, and whether it is
- * only of a linked image ("linked"), and one with debug information
- * ("debug").
+ * Each tool that not every file has: the command it runs, and whether it says
+ * little of a linked image that has no debug information ("debug"). (What an
+ * object or a library says of itself is what its commands read.)
  */
 const NEEDS = {
   dump: ["dump"],
-  disassemble: ["disasm", "linked"],
-  part: ["part", "linked"],
+  disassemble: ["disasm"],
+  part: ["part"],
   resources: ["resources"],
   deps: ["deps"],
   checksec: ["security"],
-  everythingDiff: ["diff", "linked"],
+  everythingDiff: ["diff"],
   audit: ["security", "debug"],
   signature: ["signature"],
   relocations: ["relocations"],
@@ -238,8 +238,8 @@ const NEEDS = {
 /** The tools for a file, by the `commands` hexcavator says read it, and what it is. */
 function toolsOf(info) {
   const linked = info.kind === "linked";
-  const debug = linked && !!info.debug && info.debug.kind !== "unreadable";
-  const has = ([command, only]) => info.commands.includes(command) && (only === "debug" ? debug : only !== "linked" || linked);
+  const debug = !linked || (!!info.debug && info.debug.kind !== "unreadable");
+  const has = ([command, only]) => info.commands.includes(command) && (debug || only !== "debug");
   const some = Object.keys(NEEDS).filter((id) => has(NEEDS[id]));
   return ["report", "compare", "info", ...(info.strippable ? ["stripped"] : []), ...(info.constantsByUse ? ["constantsByUse"] : []), ...some];
 }

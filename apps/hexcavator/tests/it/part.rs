@@ -406,3 +406,17 @@ In the old build: ",
         );
     }
 }
+
+/// An object's sections of one name (a COMDAT each) are one part; one of
+/// them by the number that it has in the lists.
+#[test]
+fn an_objects_sections_of_one_name() {
+    let image = "coff/objects.lib";
+    let all = part(image, &[".text$mn"]);
+    let one = part(image, &[".text$mn (2)"]);
+    assert_eq!(all["name"], ".text$mn");
+    assert_eq!(one["name"], ".text$mn (2)");
+    // (Every function's code, and one's.)
+    assert_eq!(sizes(&all), [544, 544]);
+    assert_eq!(sizes(&one), [5, 5]);
+}

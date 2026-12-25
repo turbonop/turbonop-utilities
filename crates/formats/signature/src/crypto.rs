@@ -1,6 +1,6 @@
 //! The cryptography: hashes, and checking signatures with public keys. All
-//! of it is RustCrypto's (`sha1`, `sha2`, `md-5`, `rsa`, `p256`, `p384`);
-//! here we only choose which function an algorithm's identifier names, and
+//! of it is RustCrypto's (`sha1`, `sha2`, `md-5`, `rsa`, `p256`, `p384`,
+//! `p521`, `dsa`); here we only choose which function an algorithm's identifier names, and
 //! pass it the bytes.
 
 use crate::der::{self, tag};
@@ -12,6 +12,7 @@ use crate::x509::{Algorithm, PublicKey};
 pub enum Hash {
     Md5,
     Sha1,
+    Sha224,
     Sha256,
     Sha384,
     Sha512,
@@ -23,12 +24,23 @@ impl Hash {
     pub fn of(oid: &str) -> Option<Self> {
         Some(match oid {
             oid::MD5 | oid::MD5_WITH_RSA => Hash::Md5,
-            oid::SHA1 | oid::SHA1_WITH_RSA | oid::SHA1_WITH_RSA_OIW | oid::ECDSA_WITH_SHA1 => {
-                Hash::Sha1
+            oid::SHA1
+            | oid::SHA1_WITH_RSA
+            | oid::SHA1_WITH_RSA_OIW
+            | oid::ECDSA_WITH_SHA1
+            | oid::DSA_WITH_SHA1 => Hash::Sha1,
+            oid::SHA224 | oid::SHA224_WITH_RSA | oid::ECDSA_WITH_SHA224 | oid::DSA_WITH_SHA224 => {
+                Hash::Sha224
             }
-            oid::SHA256 | oid::SHA256_WITH_RSA | oid::ECDSA_WITH_SHA256 => Hash::Sha256,
-            oid::SHA384 | oid::SHA384_WITH_RSA | oid::ECDSA_WITH_SHA384 => Hash::Sha384,
-            oid::SHA512 | oid::SHA512_WITH_RSA | oid::ECDSA_WITH_SHA512 => Hash::Sha512,
+            oid::SHA256 | oid::SHA256_WITH_RSA | oid::ECDSA_WITH_SHA256 | oid::DSA_WITH_SHA256 => {
+                Hash::Sha256
+            }
+            oid::SHA384 | oid::SHA384_WITH_RSA | oid::ECDSA_WITH_SHA384 | oid::DSA_WITH_SHA384 => {
+                Hash::Sha384
+            }
+            oid::SHA512 | oid::SHA512_WITH_RSA | oid::ECDSA_WITH_SHA512 | oid::DSA_WITH_SHA512 => {
+                Hash::Sha512
+            }
             _ => return None,
         })
     }
@@ -39,6 +51,7 @@ impl Hash {
         Some(match plain.as_str() {
             "MD5" => Hash::Md5,
             "SHA" | "SHA1" => Hash::Sha1,
+            "SHA224" => Hash::Sha224,
             "SHA256" => Hash::Sha256,
             "SHA384" => Hash::Sha384,
             "SHA512" => Hash::Sha512,
@@ -50,6 +63,7 @@ impl Hash {
         match self {
             Hash::Md5 => "MD5",
             Hash::Sha1 => "SHA-1",
+            Hash::Sha224 => "SHA-224",
             Hash::Sha256 => "SHA-256",
             Hash::Sha384 => "SHA-384",
             Hash::Sha512 => "SHA-512",
@@ -62,6 +76,7 @@ impl Hash {
         match self {
             Hash::Md5 => Hasher::Md5(md5::Md5::new()),
             Hash::Sha1 => Hasher::Sha1(sha1::Sha1::new()),
+            Hash::Sha224 => Hasher::Sha224(sha2::Sha224::new()),
             Hash::Sha256 => Hasher::Sha256(sha2::Sha256::new()),
             Hash::Sha384 => Hasher::Sha384(sha2::Sha384::new()),
             Hash::Sha512 => Hasher::Sha512(sha2::Sha512::new()),
@@ -80,6 +95,7 @@ impl Hash {
 pub enum Hasher {
     Md5(md5::Md5),
     Sha1(sha1::Sha1),
+    Sha224(sha2::Sha224),
     Sha256(sha2::Sha256),
     Sha384(sha2::Sha384),
     Sha512(sha2::Sha512),
@@ -91,6 +107,7 @@ impl Hasher {
         match self {
             Hasher::Md5(h) => h.update(data),
             Hasher::Sha1(h) => h.update(data),
+            Hasher::Sha224(h) => h.update(data),
             Hasher::Sha256(h) => h.update(data),
             Hasher::Sha384(h) => h.update(data),
             Hasher::Sha512(h) => h.update(data),
@@ -102,6 +119,7 @@ impl Hasher {
         match self {
             Hasher::Md5(h) => h.finalize().to_vec(),
             Hasher::Sha1(h) => h.finalize().to_vec(),
+            Hasher::Sha224(h) => h.finalize().to_vec(),
             Hasher::Sha256(h) => h.finalize().to_vec(),
             Hasher::Sha384(h) => h.finalize().to_vec(),
             Hasher::Sha512(h) => h.finalize().to_vec(),
@@ -152,6 +170,7 @@ pub fn verify(
     match key.algorithm.oid.as_str() {
         oid::RSA_ENCRYPTION => verify_rsa(key, hash, &hashed, signature),
         oid::EC_PUBLIC_KEY => verify_ecdsa(key, &hashed, signature),
+        oid::DSA => verify_dsa(key, &hashed, signature),
         o => Err(Failure::Unsupported(format!("{} keys", oid::display(o)))),
     }
 }
@@ -165,6 +184,7 @@ pub enum Scheme {
     /// RSASSA-PKCS1-v1_5.
     RsaPkcs1(Hash),
     Ecdsa(Hash),
+    Dsa(Hash),
 }
 
 /// Checks `signature` over `message` by `key`, exactly as `scheme` has it
@@ -178,6 +198,7 @@ pub fn verify_scheme(
     let wanted = match scheme {
         Scheme::RsaPss(..) | Scheme::RsaPkcs1(_) => oid::RSA_ENCRYPTION,
         Scheme::Ecdsa(_) => oid::EC_PUBLIC_KEY,
+        Scheme::Dsa(_) => oid::DSA,
     };
     if key.algorithm.oid != wanted {
         return Err(Failure::Invalid);
@@ -188,6 +209,7 @@ pub fn verify_scheme(
             .verify(pkcs1(hash), &hash.digest(message), signature)
             .map_err(|_| Failure::Invalid),
         Scheme::Ecdsa(hash) => verify_ecdsa(key, &hash.digest(message), signature),
+        Scheme::Dsa(hash) => verify_dsa(key, &hash.digest(message), signature),
     }
 }
 
@@ -254,6 +276,7 @@ fn verify_pss(
     match hash {
         Hash::Md5 => key.verify(Pss::<md5::Md5>::new_with_salt(salt), hashed, signature),
         Hash::Sha1 => key.verify(Pss::<sha1::Sha1>::new_with_salt(salt), hashed, signature),
+        Hash::Sha224 => key.verify(Pss::<sha2::Sha224>::new_with_salt(salt), hashed, signature),
         Hash::Sha256 => key.verify(Pss::<sha2::Sha256>::new_with_salt(salt), hashed, signature),
         Hash::Sha384 => key.verify(Pss::<sha2::Sha384>::new_with_salt(salt), hashed, signature),
         Hash::Sha512 => key.verify(Pss::<sha2::Sha512>::new_with_salt(salt), hashed, signature),
@@ -279,6 +302,7 @@ fn pkcs1(hash: Hash) -> rsa::Pkcs1v15Sign {
     match hash {
         Hash::Md5 => Pkcs1v15Sign::new::<md5::Md5>(),
         Hash::Sha1 => Pkcs1v15Sign::new::<sha1::Sha1>(),
+        Hash::Sha224 => Pkcs1v15Sign::new::<sha2::Sha224>(),
         Hash::Sha256 => Pkcs1v15Sign::new::<sha2::Sha256>(),
         Hash::Sha384 => Pkcs1v15Sign::new::<sha2::Sha384>(),
         Hash::Sha512 => Pkcs1v15Sign::new::<sha2::Sha512>(),
@@ -346,31 +370,80 @@ fn without_null(prefix: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The two numbers of an ECDSA or DSA signature (a SEQUENCE of r and s),
+/// each of `size` bytes, one after the other.
+fn pair(signature: &[u8], size: usize) -> Result<Vec<u8>, Failure> {
+    let t = der::parse(signature).map_err(|_| Failure::Invalid)?;
+    let mut r = t
+        .expect(tag::SEQUENCE, "signature")
+        .map_err(|_| Failure::Invalid)?
+        .reader();
+    let mut out = Vec::with_capacity(size * 2);
+    for _ in 0..2 {
+        let v = r
+            .take("signature")
+            .and_then(|t| t.integer())
+            .map_err(|_| Failure::Invalid)?;
+        out.extend(padded(v, size).ok_or(Failure::Invalid)?);
+    }
+    Ok(out)
+}
+
+/// The number `n` (big-endian) in `size` bytes, if it fits.
+fn padded(n: &[u8], size: usize) -> Option<Vec<u8>> {
+    let n = without_zeros(n);
+    let mut out = vec![0; size.checked_sub(n.len())?];
+    out.extend_from_slice(n);
+    Some(out)
+}
+
+/// A big-endian number without its leading zero bytes.
+fn without_zeros(n: &[u8]) -> &[u8] {
+    &n[n.iter().take_while(|&&b| b == 0).count()..]
+}
+
+fn verify_dsa(key: &PublicKey<'_>, hashed: &[u8], signature: &[u8]) -> Result<(), Failure> {
+    use dsa::signature::hazmat::PrehashVerifier;
+    use rsa::BoxedUint;
+    let unsupported = |what: &str| Failure::Unsupported(what.into());
+    if key.algorithm.params.is_none() {
+        return Err(unsupported(
+            "a DSA key that leaves p, q, and g to its issuer's",
+        ));
+    }
+    let [p, q, g, y] = key
+        .dsa()
+        .ok_or_else(|| unsupported("a malformed DSA key"))?;
+    let (p, q) = (without_zeros(p), without_zeros(q));
+    // (Of the sizes the standard has alone; and g and y as long as p, which
+    // the arithmetic takes them to be.)
+    let number = |n: &[u8], size: usize| {
+        padded(n, size)
+            .map(|n| BoxedUint::from_be_slice_vartime(&n))
+            .ok_or_else(|| unsupported("a malformed DSA key"))
+    };
+    let shape = dsa::Components::from_components(
+        number(p, p.len())?,
+        number(q, q.len())?,
+        number(g, p.len())?,
+    )
+    .map_err(|_| Failure::Unsupported(format!("the DSA key ({})", key.describe())))?;
+    let key = dsa::VerifyingKey::from_components(shape, number(y, p.len())?)
+        .map_err(|_| unsupported("a malformed DSA key"))?;
+    let rs = pair(signature, q.len())?;
+    let (r, s) = rs.split_at(q.len());
+    let signature = dsa::Signature::from_components(
+        BoxedUint::from_be_slice_vartime(r),
+        BoxedUint::from_be_slice_vartime(s),
+    )
+    .ok_or(Failure::Invalid)?;
+    key.verify_prehash(hashed, &signature)
+        .map_err(|_| Failure::Invalid)
+}
+
 fn verify_ecdsa(key: &PublicKey<'_>, hashed: &[u8], signature: &[u8]) -> Result<(), Failure> {
     use p256::ecdsa::signature::hazmat::PrehashVerifier;
-    // The signature: a SEQUENCE of r and s (parsing, ours), as the fixed
-    // r || s the curve's crate takes.
-    let rs = |size: usize| -> Result<Vec<u8>, Failure> {
-        let t = der::parse(signature).map_err(|_| Failure::Invalid)?;
-        let mut r = t
-            .expect(tag::SEQUENCE, "ecdsa signature")
-            .map_err(|_| Failure::Invalid)?
-            .reader();
-        let mut out = Vec::with_capacity(size * 2);
-        for _ in 0..2 {
-            let v = r
-                .take("ecdsa signature")
-                .and_then(|t| t.integer())
-                .map_err(|_| Failure::Invalid)?;
-            let v = &v[v.iter().take_while(|&&b| b == 0).count()..];
-            if v.len() > size {
-                return Err(Failure::Invalid);
-            }
-            out.resize(out.len() + size - v.len(), 0);
-            out.extend_from_slice(v);
-        }
-        Ok(out)
-    };
+    let rs = |size: usize| pair(signature, size);
     match key.curve().as_deref() {
         Some(oid::P256) => {
             let k = p256::ecdsa::VerifyingKey::from_sec1_bytes(key.key)
@@ -382,6 +455,12 @@ fn verify_ecdsa(key: &PublicKey<'_>, hashed: &[u8], signature: &[u8]) -> Result<
             let k = p384::ecdsa::VerifyingKey::from_sec1_bytes(key.key)
                 .map_err(|_| Failure::Unsupported("a malformed P-384 key".into()))?;
             let s = p384::ecdsa::Signature::from_slice(&rs(48)?).map_err(|_| Failure::Invalid)?;
+            k.verify_prehash(hashed, &s).map_err(|_| Failure::Invalid)
+        }
+        Some(oid::P521) => {
+            let k = p521::ecdsa::VerifyingKey::from_sec1_bytes(key.key)
+                .map_err(|_| Failure::Unsupported("a malformed P-521 key".into()))?;
+            let s = p521::ecdsa::Signature::from_slice(&rs(66)?).map_err(|_| Failure::Invalid)?;
             k.verify_prehash(hashed, &s).map_err(|_| Failure::Invalid)
         }
         Some(c) => Err(Failure::Unsupported(format!(

@@ -1,17 +1,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Builds the signed archives of testdata/signature.
 
-    python tools/signature/packages.py
+    python tools/signature/packages.py [<file>...]
 
 With the Android SDK's apksigner (the newest build-tools of ANDROID_HOME,
 ANDROID_SDK_ROOT, or the usual places) and a JDK (JAVA_HOME, or the one
 beside Android Studio). The keys are made anew each time, so the files'
-certificates and signatures change with a rebuild.
+certificates and signatures change with a rebuild; with files named, only
+those are rebuilt.
 
 - two-signers.jar: signed by jarsigner twice, by an RSA key, then by an ECDSA
   one; a file's name is long enough, and not ASCII, for its manifest's line to
   be cut within a character.
 - pss.jar: signed by jarsigner with RSASSA-PSS.
+- dsa.jar: signed by jarsigner three times, by DSA keys of 1,024 bits (with
+  SHA-1), 2,048 (with SHA-224: a q of 224 bits), and 3,072 (with SHA-256).
+- p521.jar: signed by jarsigner three times by one ECDSA P-521 key: with
+  SHA-512, and with SHA-256 and SHA-1, much shorter than the curve.
+- dsa.apk: signed by apksigner by a DSA key, with the first two schemes.
+- p521.apk: signed by apksigner by an ECDSA P-521 key.
 - v1.apk: signed by apksigner with every scheme, the first too.
 - v1-only.apk: signed by apksigner with the first scheme alone, which Android 11
   and later don't take of a package made for them: apksigner says so.
@@ -34,6 +41,7 @@ OUT = os.path.join(ROOT, "testdata", "signature")
 WORK = os.path.join(ROOT, "target", "fixtures", "signature")
 WHEN = (2026, 1, 1, 0, 0, 0)
 PASSWORD = "fixture"
+ONLY = sys.argv[1:]
 
 
 def newest(pattern):
@@ -90,6 +98,8 @@ def pack(name, files):
 
 
 def jar(name, *signers):
+    if ONLY and name not in ONLY:
+        return
     long = "docs/" + "ünïcödé-" * 8 + ".txt"
     pack(name, [("META-INF/MANIFEST.MF", b"Manifest-Version: 1.0\r\nCreated-By: fixture\r\n\r\n"),
                 ("docs/", b""), ("docs/notes.txt", b"Notes.\n" * 9), (long, b"Its name is long.\n"),
@@ -105,6 +115,8 @@ def signer(name):
 
 
 def apk(name, *options):
+    if ONLY and name not in ONLY:
+        return
     with zipfile.ZipFile(os.path.join(ROOT, "testdata", "android", "release.apk")) as z:
         manifest = z.read("AndroidManifest.xml")
     pack(name, [("AndroidManifest.xml", manifest), ("assets/notes.txt", b"Notes.\n" * 9)])
@@ -124,8 +136,16 @@ def main():
     key("ec", "EC", "-groupname", "secp384r1")
     key("old", "EC", "-groupname", "secp256r1")
     key("new", "EC", "-groupname", "secp256r1")
+    key("dsa1024", "DSA", "-keysize", "1024", "-sigalg", "SHA1withDSA")
+    key("dsa2048", "DSA", "-keysize", "2048", "-sigalg", "SHA224withDSA")
+    key("dsa3072", "DSA", "-keysize", "3072", "-sigalg", "SHA256withDSA")
+    key("p521", "EC", "-groupname", "secp521r1")
     jar("two-signers.jar", ("rsa", ["-sigalg", "SHA256withRSA"]), ("ec", []))
     jar("pss.jar", ("rsa", ["-sigalg", "RSASSA-PSS"]))
+    jar("dsa.jar", *((f"dsa{n}", ["-sigalg", f"SHA{h}withDSA"]) for n, h in ((1024, 1), (2048, 224), (3072, 256))))
+    jar("p521.jar", *(("p521", ["-sigalg", f"SHA{h}withECDSA", "-sigfile", f"P521-{h}"]) for h in (512, 256, 1)))
+    apk("dsa.apk", "--min-sdk-version", "21", "--v3-signing-enabled", "false", *signer("dsa1024"))
+    apk("p521.apk", "--min-sdk-version", "28", *signer("p521"))
     apk("v1.apk", "--min-sdk-version", "21", *signer("rsa"))
     apk("v1-only.apk", "--min-sdk-version", "21", "--v2-signing-enabled", "false", "--v3-signing-enabled", "false",
         *signer("rsa"))

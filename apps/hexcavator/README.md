@@ -368,7 +368,7 @@ hexcavator signature --root my-ca.cer app.exe           # trust another root too
 A Windows binary verifies on macOS or Linux, and a Mac binary on Windows:
 the file's hash, the signer's signature, each certificate of the chain,
 the timestamps, and what each certificate may be used for are checked here,
-with RustCrypto's hashes, RSA, and ECDSA. Trust is a bundled list of roots
+with RustCrypto's hashes, RSA, ECDSA, and DSA. Trust is a bundled list of roots
 (Microsoft's, Apple's, and the public code-signing and timestamping
 authorities; `tools/signature/roots.py` fetches and checks them), not the
 machine's, so the answer is the same everywhere. Revocation isn't checked

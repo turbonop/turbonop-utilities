@@ -5,7 +5,7 @@
 //! v3.1).
 //!
 //! The parsing (DER, X.509, CMS, Authenticode's and Apple's structures)
-//! is ours; the cryptography (hashes, RSA, ECDSA) is RustCrypto's. Trust
+//! is ours; the cryptography (hashes, RSA, ECDSA, DSA) is RustCrypto's. Trust
 //! is a bundled set of roots (Microsoft's, Apple's, and the public code
 //! signing authorities), plus any the caller adds: not the machine's, so
 //! the answer is the same wherever it's asked. Revocation isn't checked
@@ -23,9 +23,9 @@
 //! package's signers, digests of the whole file, and what keeps a newer
 //! scheme's signature from being taken out, and that its earlier keys
 //! agreed to a new one. Leaves out: revocation, catalog signatures,
-//! notarization tickets, and the machine's trust store (above), DSA and
-//! P-521 keys, and the cryptography itself
-//! (RustCrypto's).
+//! notarization tickets, and the machine's trust store (above), DSA keys
+//! of other sizes than the standard's or without their parameters, and the
+//! cryptography itself (RustCrypto's).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -47,8 +47,8 @@
 //!   (`every_bundled_root_parses_and_signs_itself`).
 //! - `jarsigner` and Android's `apksigner`: `tests/it/package.rs` (CI)
 //!   verifies what they signed (testdata/java's `fixtures.jar`,
-//!   testdata/signature's JARs and testdata/android's packages, by ECDSA,
-//!   RSA, and RSASSA-PSS), the certificates' thumbprints those that
+//!   testdata/signature's JARs and packages, and testdata/android's, by
+//!   ECDSA up to P-521, RSA, RSASSA-PSS, and DSA of each size), the certificates' thumbprints those that
 //!   `apksigner` prints; and packages changed since, in each of their
 //!   parts.
 //! - What must not be called valid: `tests/it` (CI): every byte of a

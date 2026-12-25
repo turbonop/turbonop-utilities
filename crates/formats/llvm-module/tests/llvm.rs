@@ -615,7 +615,8 @@ fn check_module(file: &str, m: &Module<'_>, ll: &Ll) {
             .count();
         assert_eq!(terminators, want.blocks, "{file}: {n} terminators");
         assert_eq!(
-            b.debug_records as usize, want.debug_records,
+            b.debug_records.len(),
+            want.debug_records,
             "{file}: {n} debug records"
         );
         let callees: BTreeSet<String> = b

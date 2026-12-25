@@ -48,7 +48,7 @@ struct Level {
 type Ranges = Vec<(u64, u64)>;
 
 /// An operand that refers to metadata: its ID plus one, or 0.
-fn reference(ops: &[u64], i: usize) -> Option<u32> {
+pub(super) fn reference(ops: &[u64], i: usize) -> Option<u32> {
     u32::try_from(ops.get(i)?.checked_sub(1)?).ok()
 }
 

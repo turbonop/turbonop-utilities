@@ -30,6 +30,7 @@ mod layouts;
 mod references;
 mod scopes;
 mod types;
+mod variables;
 
 pub use constructors::Constructor;
 pub use references::Reference;
@@ -44,7 +45,8 @@ use turbonop_llvm_module::{
 };
 
 use crate::{
-    Compiland, Contribution, Frame, InlineSites, Recorded, SourceLines, Symbol, SymbolKind,
+    Compiland, Contribution, Frame, FunctionVariables, InlineSites, Recorded, SourceLines, Symbol,
+    SymbolKind,
 };
 
 /// The library of what is no one object's: the file's tables.
@@ -227,6 +229,11 @@ impl<'data> BitcodeInfo<'data> {
     /// declares is the one another defines, if one does.
     pub fn references(&self) -> Vec<Reference> {
         references::references(self)
+    }
+
+    /// The parameters and locals of the function at `addr`.
+    pub(crate) fn variables(&self, addr: u64) -> Option<FunctionVariables> {
+        variables::variables(self, addr)
     }
 
     pub(crate) fn recorded(&self) -> Recorded {

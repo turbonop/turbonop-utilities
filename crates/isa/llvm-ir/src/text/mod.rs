@@ -34,11 +34,13 @@ use core::fmt::{self, Write as _};
 use std::collections::HashMap;
 
 use turbonop_llvm_module::types::llvm_name;
-use turbonop_llvm_module::{Attribute, Bitcode, Constant, ConstantKind, FunctionBody, Module};
+use turbonop_llvm_module::{
+    Attribute, Bitcode, Constant, ConstantKind, FunctionBody, LocalNames, Module,
+};
 
 pub use module::join;
 
-use function::Locals;
+use function::local_names;
 use numbering::Numbering;
 
 /// How to write IR.
@@ -257,7 +259,7 @@ impl<'a, 'd> ModuleText<'a, 'd> {
                 .and_then(|f| f.body)
                 .and_then(|b| self.module.bodies.get(b));
             if let Some(body) = body {
-                let locals = Locals::new(body, self.style);
+                let locals = local_names(body, self.style);
                 self.blocks.insert(f, locals.blocks);
             }
         }
@@ -270,7 +272,7 @@ impl<'a, 'd> ModuleText<'a, 'd> {
             text: self,
             body,
             body_index: index,
-            locals: body.map_or_else(Locals::default, |b| Locals::new(b, self.style)),
+            locals: body.map_or_else(LocalNames::default, |b| local_names(b, self.style)),
             out: Out::new(self.budget),
             depth: 0,
             node_depth: 0,
@@ -322,7 +324,7 @@ struct Writer<'t, 'a, 'd> {
     body: Option<&'t FunctionBody<'d>>,
     /// Its index in the module's bodies.
     body_index: Option<usize>,
-    locals: Locals,
+    locals: LocalNames,
     out: Out,
     /// How deep in constants within constants it is.
     depth: u32,

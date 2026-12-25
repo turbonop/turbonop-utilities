@@ -93,11 +93,12 @@ impl Symbols {
 
 /// Android's own.
 static PLATFORM: LazyLock<Names> = LazyLock::new(|| {
-    let text = include_str!("platform_names.txt");
-    let (resources, symbols) = text.split_once("\n\n").unwrap_or((text, ""));
+    // (The two parts have an empty line between them, whatever a checkout ends
+    // lines with.)
+    let mut lines = include_str!("platform_names.txt").lines();
     let mut names = Names::default();
     let mut attributes = BTreeMap::new();
-    for line in resources.lines() {
+    for line in lines.by_ref().take_while(|l| !l.is_empty()) {
         let mut words = line.split(' ');
         let first = words.next().and_then(|w| u32::from_str_radix(w, 16).ok());
         let (Some(first), Some(kind)) = (first, words.next()) else {
@@ -110,7 +111,7 @@ static PLATFORM: LazyLock<Names> = LazyLock::new(|| {
             names.resources.insert(id, format!("{kind}/{name}"));
         }
     }
-    for line in symbols.lines() {
+    for line in lines {
         let mut words = line.split(' ');
         let id = words.next().and_then(|name| attributes.get(name));
         let (Some(id), Some(kind)) = (id, words.next()) else {
@@ -168,12 +169,14 @@ mod tests {
     #[test]
     fn the_whole_table() {
         let text = include_str!("platform_names.txt");
-        let (resources, symbols) = text.split_once("\n\n").unwrap();
-        let count: usize = resources.lines().map(|l| l.split(' ').count() - 2).sum();
+        let lines: Vec<&str> = text.lines().collect();
+        let empty = lines.iter().position(|l| l.is_empty()).unwrap();
+        let (resources, symbols) = (&lines[..empty], &lines[empty + 1..]);
+        let count: usize = resources.iter().map(|l| l.split(' ').count() - 2).sum();
         assert_eq!(PLATFORM.resources.len(), count);
-        assert_eq!(PLATFORM.symbols.len(), symbols.lines().count());
+        assert_eq!(PLATFORM.symbols.len(), symbols.len());
         let values: usize = PLATFORM.symbols.values().map(|s| s.values.len()).sum();
-        assert_eq!(values, symbols.matches('=').count());
+        assert_eq!(values, text.matches('=').count());
         assert!(count > 3000 && values > 1000, "{count} {values}");
     }
 

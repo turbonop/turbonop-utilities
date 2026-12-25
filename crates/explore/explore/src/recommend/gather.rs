@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use turbonop_advice::cargo_profile::{Settings, is_rust_program};
-use turbonop_advice::findings;
 use turbonop_advice::recommend::{Link, Recommendation, recommend};
+use turbonop_advice::{findings, packaging};
 use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_par::join;
@@ -134,17 +134,25 @@ pub(super) fn by_its_code(
 }
 
 /// The recommendations for `program`, a .NET assembly: its field data that
-/// is there more than once. (No linker made it, and its methods are IL: what
+/// is there more than once; or a file of bytecode: what its packaging wastes. (No linker made it, and its methods are IL: what
 /// a native link or compiler could do better says nothing of it.)
-pub(super) fn of_an_assembly(session: &Session, program: &Program<'_>) -> Result<Gathered, Error> {
+pub(super) fn of_a_managed_program(
+    session: &Session,
+    program: &Program<'_>,
+) -> Result<Gathered, Error> {
     let (image, debug) = (&program.image, &program.debug);
     let symbols = program.symbols()?;
     session.check()?;
-    let duplicates = findings::duplicate_data(image, debug, symbols);
+    let recommendations = match debug.bytecode() {
+        Some(_) => packaging::recommendations(&packaging::find(image.data())),
+        None => {
+            let duplicates = findings::duplicate_data(image, debug, symbols);
+            let one = turbonop_advice::recommend::duplicate_field_data(&duplicates);
+            one.into_iter().collect()
+        }
+    };
     Ok(Gathered {
-        recommendations: turbonop_advice::recommend::duplicate_field_data(&duplicates)
-            .into_iter()
-            .collect(),
+        recommendations,
         toolchain: Toolchain::of(image, Some(debug)),
         link: None,
         judged: None,

@@ -925,6 +925,14 @@ function findingsDiff(json) {
     // (The largest change first, as hexcavator gives them.)
     unsorted: true,
   });
+  if (json.packaging) {
+    const kinds = json.packaging;
+    return {
+      summary: kinds.map((k) => ({ label: k.title, value: fromTo(formatSize(k.old || 0), formatSize(k.new || 0)) })),
+      notes: [...(json.notes || []), ...(kinds.length ? [] : ["Neither build has anything there twice, uncompressed, or for debugging."])],
+      tables: kinds.map((k) => table(k.title, "Files", k)),
+    };
+  }
   const [data, templates, virtuals] = [json.duplicateData, json.templateFamilies, json.wastefulVirtuals];
   const total = (label, found) => ({ label, value: found ? fromTo(formatSize(found.old || 0), formatSize(found.new || 0)) : "" });
   return {

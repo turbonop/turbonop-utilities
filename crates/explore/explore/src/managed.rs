@@ -56,7 +56,7 @@ pub(crate) const FINDINGS: Why = Why {
 };
 pub(crate) const RECOMMENDATIONS: Why = Why {
     dotnet: "a .NET compiler writes every member of an assembly, and no linker drops or folds any: only duplicate field data is looked for (what trimming would remove isn't measured)",
-    bytecode: "nothing is recommended for bytecode: the recommendations are of native compilers' and linkers' options (what R8 or ProGuard would remove isn't measured)",
+    bytecode: "of bytecode, only how it is packaged is looked at (what R8 or ProGuard would remove isn't measured); one file may be in several recommendations, whose savings then overlap",
 };
 pub(crate) const RELOCATIONS: Why = Why {
     dotnet: "a .NET assembly's relocations are its native entry stub's: its IL refers to everything by its place in the metadata, which nothing patches",

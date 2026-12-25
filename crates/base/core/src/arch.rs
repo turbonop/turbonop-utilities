@@ -62,6 +62,9 @@ pub enum Arch {
     Dalvik,
     /// The Java virtual machine's bytecode, in class files.
     Jvm,
+    /// LLVM's intermediate representation, in bitcode (whatever machine it is
+    /// to be compiled for).
+    LlvmIr,
     /// One a format names that isn't any of these.
     Unknown,
 }
@@ -95,6 +98,7 @@ impl Arch {
         Arch::Msil,
         Arch::Dalvik,
         Arch::Jvm,
+        Arch::LlvmIr,
         Arch::Unknown,
     ];
 
@@ -127,6 +131,7 @@ impl Arch {
             Arch::Msil => "msil",
             Arch::Dalvik => "dalvik",
             Arch::Jvm => "jvm",
+            Arch::LlvmIr => "llvm-ir",
             Arch::Unknown => "unknown",
         }
     }
@@ -157,7 +162,9 @@ impl Arch {
             | Arch::Sparc64
             | Arch::Ia64
             | Arch::Alpha64 => 64,
-            Arch::Ebc | Arch::Msil | Arch::Dalvik | Arch::Jvm | Arch::Unknown => return None,
+            Arch::Ebc | Arch::Msil | Arch::Dalvik | Arch::Jvm | Arch::LlvmIr | Arch::Unknown => {
+                return None;
+            }
         })
     }
 

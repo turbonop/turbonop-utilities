@@ -91,7 +91,9 @@ which `hexcavator licenses` prints; a test keeps it current.
   tables are generated from LLVM's headers by `tools/llvm-bitcode/tables.py`
   (`crates/formats/llvm-bitcode`), and the IR's reader follows
   `BitcodeReader.cpp`, `MetadataLoader.cpp`, and `AsmWriter.cpp`'s names
-  (`crates/isa/llvm-ir`); `.def` files and
+  (`crates/formats/llvm-module`), and IR's text `AsmWriter.cpp` and
+  `Attributes.cpp`, with names that `tools/llvm-bitcode/names.py` takes from
+  LLVM's headers (`crates/isa/llvm-ir`); `.def` files and
   import libraries port `COFFModuleDefinition.cpp` and `COFFImportFile.cpp`
   (`crates/link/moduledef`), and ARM64EC's names `Mangler.cpp`'s
   manglings (`crates/formats/coff`);

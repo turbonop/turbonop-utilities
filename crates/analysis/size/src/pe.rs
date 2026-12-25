@@ -33,7 +33,9 @@ pub const DEBUG_DATA: &str = "[PE Debug Data]";
 pub fn maps(image: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
     let Some(pe) = image.pe() else {
         return match image {
-            AnyImage::Bytecode(file) => crate::bytecode::maps(file, inputs, sources),
+            AnyImage::Bytecode(_) | AnyImage::Bitcode(_) => {
+                crate::bytecode::maps(image, inputs, sources)
+            }
             _ => Maps::default(),
         };
     };

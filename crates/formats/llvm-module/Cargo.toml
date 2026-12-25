@@ -1,0 +1,21 @@
+[package]
+name = "turbonop-llvm-module"
+description = "What LLVM bitcode's modules hold, decoded from its record stream: types, attributes, globals, functions, aliases, ifuncs, comdats, constants, metadata and debug information, and every function body's instructions (as an instruction set, and as text, they are turbonop-llvm-ir's)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "Apache-2.0 AND Apache-2.0 WITH LLVM-exception"
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+turbonop-core.workspace = true
+turbonop-llvm-bitcode.workspace = true
+turbonop-hash.workspace = true
+turbonop-par.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+turbonop-global-alloc.workspace = true

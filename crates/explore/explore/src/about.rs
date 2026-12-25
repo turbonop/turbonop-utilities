@@ -223,7 +223,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             }
         }
     };
-    response.notes = crate::session::notes(&opened);
+    response.notes = crate::session::notes_of_sizes(&opened);
     Ok(response)
 }
 

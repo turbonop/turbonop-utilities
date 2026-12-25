@@ -284,6 +284,17 @@ def tools_of(file):
     return TOOLS[file]
 
 
+def edge(arguments):
+    """Runs Edge. (On a machine that is busy with something else, one now and
+    then doesn't end: it is started again.)"""
+    for attempt in range(3):
+        try:
+            return subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise
+
+
 def render(message, then="", shot=None, vscode=False, html_page=None, budget=3000):
     # (A page's message has its file's tools, as the extension gives them.)
     if isinstance(message, dict) and "tools" not in message and isinstance(message.get("file"), str):
@@ -300,8 +311,8 @@ def render(message, then="", shot=None, vscode=False, html_page=None, budget=300
         busy = ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"]
         common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}", *busy]
         if shot:
-            subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
-        out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)
+            edge(common + [f"--screenshot={shot}", url])
+        out = edge(common + ["--dump-dom", url])
         assert refused(out.stdout) is None, f"the page's policy refused {refused(out.stdout)}"
         return out.stdout
 
@@ -629,6 +640,7 @@ def main():
     relocations_checks(exe, shot)
     managed_checks(exe, shot)
     bytecode_checks(exe, shot)
+    bitcode_checks(exe, shot)
     long_table_checks(shot)
     long_symbols_checks(shot)
     diff_checks(exe, shot)
@@ -1365,6 +1377,28 @@ def bytecode_checks(exe, shot):
                 assert variable in text(dom), f"{name}: a variable named"
             if image == dex and mode != "graph":
                 assert "catch java.lang.NumberFormatException" in text(dom), "its handlers"
+
+
+def bitcode_checks(exe, shot):
+    """The pages of LLVM bitcode: every byte drawn, a function's IR in each
+    mode, its values and callees marked, and what a page can't answer said."""
+    text = lambda dom: html.unescape(re.sub("<[^>]+>", " ", without_scripts(dom)))
+    image = os.path.join(REPO, "testdata", "llvm-bitcode", "kinds.bc")
+    report = hexcavator(exe, "size", "-d", "sections,symbols", "--json", image)
+    dom = render({"kind": "report", "file": image, "report": report}, vscode=True)
+    assert "FUNCTION_BLOCK" in text(dom), "the Symbols page"
+    relocations = hexcavator(exe, "relocations", "--json", image)
+    dom = render(None, html_page=types_page({"kind": "relocations", "file": image, "report": relocations}, script=["table.js", "relocations-view.js"]))
+    assert "bitcode has no relocations" in text(dom), "the Relocations page"
+    listing = hexcavator(exe, "disasm", "--json", image, "kinds_main")
+    for mode in ("raw", "blocks", "source", "graph"):
+        message = {"kind": "disasm", "file": image, "listing": listing, "sources": []}
+        dom = render(None, shot=shot(f"bitcode-{mode}"), html_page=disasm_page(message, vscode=True, state={"mode": mode}))
+        assert "getelementptr" in text(dom), mode
+        assert 'data-reg="%0"' in dom, f"{mode}: values light"
+        assert "@dispatch</a>" in dom, f"{mode}: a callee's link"
+        if mode == "graph":
+            assert dom.count('class="gnode') == len(listing["blocks"]), "a node per block"
 
 
 def init_checks(exe, shot):

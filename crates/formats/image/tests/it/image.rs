@@ -415,6 +415,65 @@ fn macho_object_sections_name_their_segments() {
     assert!(image.sections().iter().all(|s| !s.segment.is_empty()));
 }
 
+/// Bitcode's symbols are those llvm-nm lists: a function's or variable's
+/// name, and whether other modules see it.
+#[test]
+fn bitcode_symbols_are_llvm_nms() {
+    use turbonop_image::ImageView;
+    let read = |name: &str| {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        std::fs::read(dir.join("../../../testdata/llvm-bitcode").join(name)).unwrap()
+    };
+    for (name, prefix) in [
+        ("kinds.bc", ""),
+        ("kinds-thin.bc", ""),
+        ("shapes-linux.bc", ""),
+        ("shapes-windows.bc", ""),
+        ("every.bc", ""),
+        ("embed-darwin.bc", "_"),
+    ] {
+        let data = read(name);
+        let nm = String::from_utf8(read(&format!("{name}.nm.txt"))).unwrap();
+        let theirs: std::collections::BTreeMap<&str, bool> = nm
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            // (Undefined; and what assembly defines, which no part of the
+            // module but the text does.)
+            .filter(|(kind, name)| !matches!(*kind, "U" | "w") && *name != "module_asm_symbol")
+            .map(|(kind, name)| {
+                let is_global = kind.starts_with(|c: char| c.is_ascii_uppercase());
+                (name.strip_prefix(prefix).unwrap(), is_global)
+            })
+            .collect();
+        let image = AnyImage::parse(&data).unwrap();
+        assert_eq!(image.kind(), FileType::Object);
+        let symbols = image.symbols();
+        for s in &symbols {
+            let end = s.address + s.size.unwrap();
+            assert!(end > s.address && end <= data.len() as u64);
+        }
+        let mine: std::collections::BTreeMap<&str, bool> = symbols
+            .iter()
+            .map(|s| (std::str::from_utf8(s.name).unwrap(), s.global))
+            .collect();
+        for (symbol, is_global) in &theirs {
+            assert_eq!(mine.get(symbol), Some(is_global), "{name}: {symbol}");
+        }
+        // (llvm-nm lists no private symbols, no `llvm.` ones, and what is
+        // `available_externally` as undefined.)
+        for (symbol, is_global) in &mine {
+            let is_listed = theirs.contains_key(symbol);
+            assert!(
+                is_listed || !is_global || symbol.starts_with("llvm.") || nm.contains(symbol),
+                "{name}: {symbol}"
+            );
+        }
+        let sections = image.sections();
+        let all: u64 = sections.iter().map(|s| s.file_size).sum();
+        assert_eq!(all, data.len() as u64, "{name}");
+    }
+}
+
 /// A `/bigobj` object is read as the regular one of the same source is.
 #[test]
 fn a_bigobj_object() {

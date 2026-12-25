@@ -137,6 +137,7 @@ fn format_word(format: turbonop_image::Format) -> &'static str {
         Format::MachO => "macho",
         Format::Wasm => "wasm",
         Format::Bytecode(kind) => kind.word(),
+        Format::Bitcode => "llvm-bitcode",
     }
 }
 

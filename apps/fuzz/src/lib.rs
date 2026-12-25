@@ -642,6 +642,7 @@ fn zip(data: &[u8], s: &Scratch) {
 
 fn bitcode(data: &[u8], s: &Scratch) {
     use turbonop_llvm_bitcode::dump::{DumpOptions, analyze};
+    use turbonop_llvm_ir::text::{ModuleText, Style};
     let mut out = Vec::new();
     let _ = analyze(data, &DumpOptions::default(), Some("input"), &mut out);
     let opts = DumpOptions {
@@ -652,7 +653,7 @@ fn bitcode(data: &[u8], s: &Scratch) {
     };
     let _ = analyze(data, &opts, None, &mut out);
     let module = |data: &[u8]| {
-        let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
+        let Ok(bc) = turbonop_llvm_module::Bitcode::parse(data) else {
             return;
         };
         for m in &bc.modules {
@@ -667,7 +668,15 @@ fn bitcode(data: &[u8], s: &Scratch) {
                 let _ = (b.subprogram(m), b.callees(), b.metadata(m).files());
                 for (n, i) in b.instructions.iter().enumerate() {
                     let _ = (b.operands_of(i), i.ty.map(|t| b.type_name(m, t)));
-                    let _ = (b.flow(n), b.successors(n).count());
+                    let _ = (turbonop_llvm_ir::flow(b, n), b.successors(n).count());
+                }
+            }
+        }
+        let _ = turbonop_llvm_module::layout::regions(&bc);
+        for module in 0..bc.modules.len().min(2) {
+            for style in [Style::Assembly, Style::Names, Style::Shapes] {
+                if let Some(text) = ModuleText::new(&bc, module, style) {
+                    text.write("input", &mut |_| ());
                 }
             }
         }
@@ -676,6 +685,14 @@ fn bitcode(data: &[u8], s: &Scratch) {
         }
     };
     module(data);
+    if let Ok(info) = turbonop_debuginfo::bitcode_backend::BitcodeInfo::parse(data) {
+        let total: u64 = info.contents().parts.iter().map(|p| p.size).sum();
+        assert_eq!(total, data.len() as u64);
+        let _ = (info.references(), info.has_debug_information());
+        if let Ok(debug) = turbonop_debuginfo::DebugInfo::parse(data) {
+            let _ = (debug.source_lines(), debug.inline_sites());
+        }
+    }
     for e in turbonop_llvm_bitcode_embedded::find(data) {
         module(e.data);
     }

@@ -159,7 +159,7 @@ pub(crate) fn is_executable(ctx: &Ctx<'_>, m: usize) -> bool {
         // (A WASI command, by its _start.)
         Format::Wasm => crate::wasm::is_command(ctx, m),
         // (Not loaded.)
-        Format::Coff | Format::Bytecode(_) => false,
+        Format::Coff | Format::Bytecode(_) | Format::Bitcode => false,
     }
 }
 

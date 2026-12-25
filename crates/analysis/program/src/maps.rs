@@ -194,8 +194,9 @@ pub fn libraries_note(files: &Files<'_>, slice: SliceChoice) -> Option<String> {
 }
 
 /// What is to be said of the sizes `sources` give of the parts of a file of
-/// bytecode's classes, or of its classes, if anything is: that they are
-/// shares of what was compressed, and what couldn't be read.
+/// bytecode's classes, of its classes, or of LLVM bitcode, if anything is:
+/// that they are shares of what was compressed, that bitcode's are its
+/// IR's, and what couldn't be read.
 pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) -> Option<String> {
     let of_members =
         |s: &Source| s.is_symbols() || matches!(s, Source::Inlines | Source::SourceFiles);
@@ -212,7 +213,9 @@ pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) ->
         return None;
     }
     let data = turbonop_member::open(files.image).ok()?;
-    turbonop_image::BytecodeKind::of(&data)?;
+    if turbonop_image::BytecodeKind::of(&data).is_none() && !turbonop_image::is_bitcode(&data) {
+        return None;
+    }
     let opened = Opened::open_with(files.image, None, slice).ok()?;
     if !with_members {
         let debug = opened.debug.parse(slice).ok()?;
@@ -220,7 +223,9 @@ pub fn shares_note(files: &Files<'_>, sources: &[Source], slice: SliceChoice) ->
             return None;
         }
     }
-    opened.unread()
+    let notes = opened.sizes_note().into_iter().chain(opened.unread());
+    let notes: Vec<String> = notes.collect();
+    (!notes.is_empty()).then(|| notes.join("\n"))
 }
 
 /// Labels `maps`' `libraries` of an ELF, Mach-O, or WebAssembly file without

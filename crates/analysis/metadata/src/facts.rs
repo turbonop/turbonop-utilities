@@ -20,6 +20,8 @@ pub enum Format {
     Wasm,
     /// Java's or Android's bytecode, or an archive of it.
     Bytecode(BytecodeKind),
+    /// LLVM bitcode.
+    Bitcode,
     /// Archives (static and import libraries).
     Archive,
     Other,
@@ -35,6 +37,7 @@ impl Format {
             Format::MachO => "macho",
             Format::Wasm => "wasm",
             Format::Bytecode(kind) => kind.word(),
+            Format::Bitcode => "llvm-bitcode",
             Format::Archive => "archive",
             Format::Other => "other",
         }
@@ -131,6 +134,7 @@ impl Facts {
             Some(turbonop_image::Format::MachO) => Format::MachO,
             Some(turbonop_image::Format::Wasm) => Format::Wasm,
             Some(turbonop_image::Format::Bytecode(kind)) => Format::Bytecode(kind),
+            Some(turbonop_image::Format::Bitcode) => Format::Bitcode,
             None if coff => Format::Pe,
             None => Format::Other,
         };

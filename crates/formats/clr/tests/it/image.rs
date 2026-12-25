@@ -289,3 +289,36 @@ fn sample_pdb() {
     // methods.
     assert_eq!(md.tables().rows(TableId::StateMachineMethod), 2);
 }
+
+/// A C++/CLI program's v-table slots are what its linker's map has as
+/// `__m2mep@` and `__mep@` symbols: two for each method native code calls.
+#[test]
+fn a_mixed_image_s_slots() {
+    for name in ["Sample.dll", "Hello.exe", "ReadyToRun.dll"] {
+        let data = testdata(name);
+        let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
+        assert!(!cli.is_mixed() && cli.vtable_slots().is_empty(), "{name}");
+    }
+    let data = testdata("Mixed.exe");
+    let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
+    assert!(cli.is_mixed());
+    let slots: Vec<(u32, String)> = cli
+        .vtable_slots()
+        .into_iter()
+        .map(|(at, token)| (at, cli.metadata().member_name(token).unwrap()))
+        .collect();
+    let at: Vec<u32> = slots.iter().map(|s| s.0).collect();
+    let expected = [
+        0xb030, 0xb038, 0xb058, 0xb060, 0xb068, 0xb070, 0xb078, 0xb080, 0xb090, 0xb098, 0xb0a0,
+        0xb0a8, 0xb0b0, 0xb0b8,
+    ];
+    assert_eq!(at, expected);
+    for (pair, method) in [
+        (0, "Twice("),
+        (2, "Shape.__vecDelDtor("),
+        (4, "Square.Area("),
+    ] {
+        assert!(slots[pair].1.contains(method), "{:?}", slots[pair]);
+        assert_eq!(slots[pair].1, slots[pair + 1].1);
+    }
+}

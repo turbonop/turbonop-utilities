@@ -90,7 +90,8 @@ pub fn pe(
     let mut code: Vec<(u32, &[u8])> = Vec::new();
     for i in 0..b.nodes().len() as u32 {
         let n = b.nodes()[i as usize];
-        if !n.code {
+        // (IL is none of its machine's.)
+        if !n.code || infos[i as usize].kind == Some(SymbolKind::IlCode) {
             continue;
         }
         let len = u32::try_from(n.end - n.start).unwrap_or(u32::MAX);
@@ -109,6 +110,10 @@ pub fn pe(
     if unnamed == Unnamed::All {
         unnamed_in_code(&mut b, &mut infos, model, arch);
     }
+
+    // A mixed image's IL.
+    let has_il = infos.iter().any(|i| i.kind == Some(SymbolKind::IlCode));
+    let managed_entry = has_il.then(|| super::clr::mixed(&mut b, image, symbols));
 
     // Each vtable's RTTI slot: the pointer just before it.
     let mut rtti_slots = rustc_hash::FxHashMap::default();
@@ -291,6 +296,10 @@ pub fn pe(
     if let Some(h) = file.map(ImageFile::optional_header)
         && let Some(n) = code_at(&b, u64::from(h.address_of_entry_point()))
     {
+        roots.push((n, Root::EntryPoint));
+    }
+    // (The runtime calls a mixed program's.)
+    if let Some(n) = managed_entry.flatten() {
         roots.push((n, Root::EntryPoint));
     }
     if let Some(exports) = file.and_then(ImageFile::exports) {

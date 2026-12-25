@@ -261,8 +261,11 @@ fn items(
             .ids()
             .filter_map(|n| {
                 let node = graph.nodes()[n as usize];
-                (node.code && import(n).is_none() && folds(n, section_of(node.start)))
-                    .then(|| (n, bytes(node.start, node.end)))
+                (node.code
+                    && !x.is_il(n)
+                    && import(n).is_none()
+                    && folds(n, section_of(node.start)))
+                .then(|| (n, bytes(node.start, node.end)))
             })
             .collect();
         alike(x, &candidates, graph.nodes().len())
@@ -270,7 +273,8 @@ fn items(
         (Vec::new(), Vec::new())
     };
     let wasm = image.wasm().map(crate::wasm_fingerprint::Module::new);
-    let managed = (x.linker == crate::xref::Linker::Managed)
+    let has_il = |n: &u32| x.is_il(*n);
+    let managed = (x.linker == crate::xref::Linker::Managed || x.ids().any(|n| has_il(&n)))
         .then(|| crate::clr::Assembly::of(image))
         .flatten();
     let bytecode = match x.linker {
@@ -330,8 +334,7 @@ fn items(
         // (Never as the processor's its header names: it is IL, but for what
         // is compiled from it.)
         let arch = x.arch_of(n);
-        let is_il = x.linker == crate::xref::Linker::Managed && arch == x.arch;
-        if is_il && node.code {
+        if x.is_il(n) && node.code {
             let item = managed.as_ref().and_then(|m| m.code(node.start, graph));
             return item
                 .unwrap_or_else(|| data(bytes(node.start, node.end), node.end - node.start, &[]));

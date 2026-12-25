@@ -70,6 +70,11 @@
 //!   ahead-of-time compiler, crossgen2. `tests/it/crossgen.rs` (CI): where
 //!   each method's native code is in testdata/clr/crossgen's images, its
 //!   size, and its name, against the maps the compiler wrote of them.
+//! - Mixed images (C++/CLI's): their linker. `tests/it/image.rs` (CI): the
+//!   slots native code calls testdata/clr/Mixed.exe's methods through are
+//!   where the linker's map has their symbols; and turbonop-program-model's
+//!   `clr/tests.rs` (CI): each of its 96 IL bodies is where the PDB has a
+//!   contribution of IL, as long, and there is no other.
 //! - The machine's framework assemblies read with no errors:
 //!   `tests/framework.rs` (where there's a .NET runtime).
 //! - Each reader's parts: the unit tests in `src/`.
@@ -374,6 +379,43 @@ impl<'d> CliImage<'d> {
         let b = self.pe.bytes_at_rva(Rva(s.rva), s.size).ok()?;
         let b = &b[..b.iter().position(|&c| c == 0).unwrap_or(b.len())];
         Some(String::from_utf8_lossy(b).into_owned())
+    }
+
+    /// Whether it has native code beside its IL, as C++/CLI's images do: it
+    /// says that it isn't IL alone, and that isn't for native code compiled
+    /// from the IL (ReadyToRun).
+    pub fn is_mixed(&self) -> bool {
+        self.header.flags & header::flags::ILONLY == 0
+            && !matches!(self.ready_to_run(), Ok(Some(_)))
+    }
+
+    /// The words that the v-table fixups are of, through which native code
+    /// calls IL: the RVA of each, and the method whose address the loader
+    /// writes there.
+    pub fn vtable_slots(&self) -> Vec<(u32, Token)> {
+        let mut out = Vec::new();
+        // (No more than the image has words, whatever overlapping fixups say.)
+        let most = self.pe.data().len() / 4;
+        for f in self.vtable_fixups().unwrap_or_default() {
+            let width = if f.flags & header::vtable::BIT64 != 0 {
+                8
+            } else {
+                4
+            };
+            for i in 0..u32::from(f.count) {
+                if out.len() >= most {
+                    return out;
+                }
+                let Some(at) = f.rva.checked_add(i * width) else {
+                    break;
+                };
+                let Ok(&[a, b, c, d]) = self.pe.bytes_at_rva(Rva(at), 4) else {
+                    break;
+                };
+                out.push((at, Token(u32::from_le_bytes([a, b, c, d]))));
+            }
+        }
+        out
     }
 
     /// The v-table fixups.

@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, MethodKind};
+use turbonop_debuginfo::{DebugInfo, LineSpan, MethodKind, SourceLines};
 use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
@@ -179,7 +179,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let found = found.unwrap_or_default();
     let mut response = match found.first() {
         Some(&main) => {
-            let source = source_line(&program.debug, &files, main.addr, session.slice());
+            let source = source_line(&program.debug, &files, main, session.slice());
             let inlined = match is_code(main.kind) {
                 true => Inlined::read(&program).unwrap_or_default(),
                 false => Arc::default(),
@@ -413,6 +413,7 @@ pub fn is_code(kind: SymbolKind) -> bool {
             | SymbolKind::SeparatedBlock
             | SymbolKind::Thunk
             | SymbolKind::NativeCode
+            | SymbolKind::IlCode
             | SymbolKind::Inferred
     )
 }
@@ -498,21 +499,39 @@ pub fn placement(model: &Model, addr: u64) -> Placement {
     }
 }
 
-/// The source line the code at `addr` starts at, by the line tables (of
-/// `files`: the image, and its debug information's).
+/// The source line that the code or data `of` starts at, by the line tables
+/// (of `files`: the image, and its debug information's).
 pub fn source_line(
     debug: &DebugInfo<'_>,
     files: &[&Path],
-    addr: u64,
+    of: &Symbol,
     slice: SliceChoice,
 ) -> Option<(String, u32)> {
     let lines = turbonop_program::source_lines(debug, files, slice).ok()?;
-    let i = lines.spans.partition_point(|s| s.addr <= addr);
-    let span = i
+    let span = first_span(&lines, of.addr, of.size.vm, of.kind)?;
+    Some((lines.files.get(span.file as usize)?.clone(), span.line))
+}
+
+/// The first of the line tables' spans for the `size` bytes at `start`, a
+/// symbol's of the kind `kind`: the one the first byte is in. (IL has a
+/// header before its first instruction, which no line is of.)
+pub(crate) fn first_span(
+    lines: &SourceLines,
+    start: u64,
+    size: u64,
+    kind: SymbolKind,
+) -> Option<&LineSpan> {
+    let i = lines.spans.partition_point(|s| s.addr <= start);
+    let at_start = i
         .checked_sub(1)
         .map(|j| &lines.spans[j])
-        .filter(|s| addr < s.addr.saturating_add(s.size.max(1)))?;
-    Some((lines.files.get(span.file as usize)?.clone(), span.line))
+        .filter(|s| start < s.addr.saturating_add(s.size.max(1)));
+    let after_header = || {
+        let end = start.saturating_add(size);
+        let next = lines.spans.get(i).filter(|s| s.addr < end);
+        next.filter(|_| kind == SymbolKind::IlCode)
+    };
+    at_start.or_else(after_header)
 }
 
 /// What the class of `name` (a member function) says of it: the class,

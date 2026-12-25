@@ -94,7 +94,7 @@ impl<'data> ImageView<'data> for PeImage<'data> {
     }
 
     fn arch(&self) -> Arch {
-        self.file.machine().arch()
+        self.file.machine().of_dotnet().0.arch()
     }
 
     fn hybrid(&self) -> Option<Hybrid> {

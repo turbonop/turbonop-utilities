@@ -112,6 +112,39 @@ impl Machine {
         self.0 != Machine::UNKNOWN.0 && self.name().is_some()
     }
 
+    /// The machine a .NET image's code is for, and the system, if it isn't
+    /// Windows: one compiled ahead of time for another has its machine
+    /// changed (exclusive or) by a number of that system's.
+    pub fn of_dotnet(self) -> (Machine, Option<&'static str>) {
+        const SYSTEMS: [(u16, &str); 6] = [
+            (0x7B79, "Linux"),
+            (0x4644, "macOS"),
+            (0xADC4, "FreeBSD"),
+            (0xADC5, "OpenBSD"),
+            (0x1993, "NetBSD"),
+            (0x1992, "SunOS"),
+        ];
+        let known = |m: Machine| {
+            matches!(
+                m,
+                Machine::AMD64
+                    | Machine::ARM64
+                    | Machine::I386
+                    | Machine::ARMNT
+                    | Machine::LOONGARCH64
+                    | Machine::RISCV64
+            )
+        };
+        if self.is_known() {
+            return (self, None);
+        }
+        SYSTEMS
+            .iter()
+            .map(|&(change, name)| (Machine(self.0 ^ change), Some(name)))
+            .find(|&(m, _)| known(m))
+            .unwrap_or((self, None))
+    }
+
     /// The instruction set its code is in. (ARM64EC and ARM64X images hold
     /// ARM64 code, with x64 code beside it in places; CHPE images, x86
     /// code.)
@@ -183,6 +216,31 @@ mod tests {
         assert_eq!(Machine::ARM64X.arch(), Arch::Arm64);
         assert_eq!(Machine::RISCV64.arch(), Arch::RiscV64);
         assert_eq!(Machine(0x1234).arch(), Arch::Unknown);
+    }
+
+    #[test]
+    fn dotnets_of_other_systems() {
+        for (machine, target) in [
+            (Machine::AMD64, (Machine::AMD64, None)),
+            (Machine(0xFD1D), (Machine::AMD64, Some("Linux"))),
+            (Machine(0xEC20), (Machine::ARM64, Some("macOS"))),
+            (Machine(0x7ABD), (Machine::ARMNT, Some("Linux"))),
+            (Machine(0x1234), (Machine(0x1234), None)),
+            (Machine::UNKNOWN, (Machine::UNKNOWN, None)),
+        ] {
+            assert_eq!(machine.of_dotnet(), target);
+        }
+        // (None of the others' is one of the machines there are.)
+        for system in [0x7B79, 0x4644, 0xADC4, 0xADC5, 0x1993, 0x1992] {
+            for machine in [
+                Machine::AMD64,
+                Machine::ARM64,
+                Machine::ARMNT,
+                Machine::I386,
+            ] {
+                assert_eq!(Machine(machine.0 ^ system).of_dotnet().0, machine);
+            }
+        }
     }
 
     #[test]

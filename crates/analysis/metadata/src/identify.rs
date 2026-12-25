@@ -167,7 +167,9 @@ fn describe_mz(data: &[u8]) -> String {
             Some(turbonop_pe_image::magic::PE32_PLUS) => "PE32+",
             _ => "PE (no optional header)",
         };
-        Some(format!("{kind} image, {}", pe_machine(machine)))
+        let (machine, system) = turbonop_coff::Machine(machine).of_dotnet();
+        let system = system.map_or_else(String::new, |s| format!(", of a .NET for {s}"));
+        Some(format!("{kind} image, {}{system}", pe_machine(machine.0)))
     })();
     pe.unwrap_or_else(|| "PE (truncated)".to_string())
 }

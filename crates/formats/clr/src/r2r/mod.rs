@@ -21,7 +21,6 @@ pub mod signature;
 
 pub use image::{
     Cell, Component, ImportSection, NativeKind, NativeMethod, ReadyToRun, RuntimeFunction,
-    target_of,
 };
 
 use turbonop_core::{ErrorKind, Result};
@@ -35,8 +34,8 @@ pub const READYTORUN_SIGNATURE: u32 = 0x0052_5452;
 pub mod flags {
     /// Compiled from a platform-neutral (AnyCPU) assembly.
     pub const PLATFORM_NEUTRAL_SOURCE: u32 = 0x0000_0001;
-    /// A composite image: several assemblies' code.
-    pub const COMPOSITE: u32 = 0x0000_0002;
+    /// The compiler has checked its types: the runtime needn't.
+    pub const SKIP_TYPE_VALIDATION: u32 = 0x0000_0002;
     /// Only some methods are compiled.
     pub const PARTIAL: u32 = 0x0000_0004;
     /// P/Invoke stubs are compiled into the image.
@@ -57,7 +56,7 @@ pub mod flags {
 /// The flags' names.
 pub const FLAG_NAMES: &[(u32, &str)] = &[
     (flags::PLATFORM_NEUTRAL_SOURCE, "platform-neutral source"),
-    (flags::COMPOSITE, "composite"),
+    (flags::SKIP_TYPE_VALIDATION, "types not validated"),
     (flags::PARTIAL, "partial"),
     (flags::NONSHARED_PINVOKE_STUBS, "non-shared P/Invoke stubs"),
     (flags::EMBEDDED_MSIL, "embedded IL"),
@@ -82,6 +81,7 @@ pub mod section {
     pub const MANIFEST_METADATA: u32 = 112;
     pub const COMPONENT_ASSEMBLIES: u32 = 115;
     pub const OWNER_COMPOSITE_EXECUTABLE: u32 = 116;
+    pub const MANIFEST_ASSEMBLY_MVIDS: u32 = 118;
     pub const HOT_COLD_MAP: u32 = 120;
 }
 

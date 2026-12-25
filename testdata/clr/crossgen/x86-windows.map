@@ -1,0 +1,11 @@
+FFFFFFFF 00 5904B5B58BC305441402BC2A4A40E289
+FFFFFFFE 00 1
+FFFFFFFD 00 1
+FFFFFFFC 00 4
+FFFFFFFB 00 1
+000017E0 04 System.Int32 Compiled.Program::Add(System.Int32, System.Int32)
+000017F0 04 System.Int32 Compiled.Program::Twice(System.Int32)
+00001800 1A System.Int32 Compiled.Program::Guarded(System.Int32)
+00001820 04 System.Int32 Compiled.Program::Interpreted(System.Int32)
+00001830 20 Compiled.Program::Main()
+00001850 03 System.__Canon Compiled.Program::Same(System.__Canon)

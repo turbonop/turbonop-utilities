@@ -14,7 +14,7 @@ use std::path::Path;
 use turbonop_image::Format;
 use turbonop_macho::SliceChoice;
 
-use crate::{Ctx, Dep, DepKind, Import, ImportStatus, elf, macho, pe, wasm};
+use crate::{Ctx, Dep, DepKind, Import, ImportStatus, bytecode, elf, macho, pe, wasm};
 
 /// A module whose code is to be read for the names it loads.
 #[derive(Clone, Copy, Debug)]
@@ -209,6 +209,10 @@ pub(crate) fn extend(ctx: &mut Ctx<'_>, names: Names<'_>) {
             queue.extend(new.iter().copied());
             queue.extend(ctx.follow(new));
             debug_assert!(ctx.graph.modules.len() >= first);
+        } else if matches!(ctx.format, Format::Bytecode(_)) {
+            // (All that it loads is loaded by name: what those need is as
+            // much its own.)
+            ctx.follow(new);
         }
     }
     let new = linked..ctx.graph.modules.len();
@@ -227,7 +231,8 @@ pub(crate) fn extend(ctx: &mut Ctx<'_>, names: Names<'_>) {
                 Format::Elf => elf::exports_count(ctx, m),
                 Format::MachO => macho::exports_count(ctx, m),
                 Format::Wasm => wasm::exports_count(ctx, m),
-                Format::Coff | Format::Bytecode(_) | Format::Bitcode => 0,
+                Format::Bytecode(_) => bytecode::exports_count(ctx, m),
+                Format::Coff | Format::Bitcode => 0,
             };
         }
     }

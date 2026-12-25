@@ -32,6 +32,7 @@ test("the usual sources are asked for at once, others by name, a filter of the l
   assert.deepStrictEqual(reports.tableArgs(what, { sources: ["crates", "symbols"] }), ["size", "--table", "-d", "crates,symbols", "a.exe"]);
   assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], filter: "-x" }), ["size", "--table", "-d", "symbols", "--source-filter=-x", "a.exe"]);
   assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], stripped: true }), ["size", "--table", "--stripped", "a.exe"]);
+  assert.deepStrictEqual(reports.tableArgs(what, { sources: ["symbols"], constantsByUse: true }), ["size", "--table", "--constants-by-use", "a.exe"]);
 });
 
 test("every file, and what is given for each", () => {

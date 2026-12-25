@@ -1939,3 +1939,47 @@ fn an_arm64ec_objects_references() {
     let text = ok(&["recommend"], &object);
     assert!(text.contains("Shape::Shape() (3 copies)"), "{text}");
 }
+
+/// By an address in it, as its tools show it or relative to the image's
+/// start: the same answers as by its name.
+#[test]
+fn by_address() {
+    let image = fixture("x64");
+    let name = "dead_entry(int)";
+    let json: serde_json::Value =
+        serde_json::from_str(&ok(&["refs", name, "--json"], &image)).unwrap();
+    let rva = json["rva"].as_str().unwrap();
+    let rva = u64::from_str_radix(rva.trim_start_matches("0x"), 16).unwrap();
+    for command in ["refs", "why", "about"] {
+        let named = ok(&[command, name], &image);
+        for at in [rva, rva + 1, 0x1_4000_0000 + rva] {
+            assert_eq!(
+                ok(&[command, &format!("{at:#x}")], &image),
+                named,
+                "{command}"
+            );
+        }
+        let (found, _, why) = hexcavator(&[command, "0x7fffffffffff"], &image);
+        assert!(!found && why.contains(" at 0x7fffffffffff"), "{why}");
+    }
+}
+
+/// Of two functions of one name (a destructor's two variants), neither is
+/// chosen: each is told with its address, which is what to ask for.
+#[test]
+fn of_several_with_one_name() {
+    let image = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/linkopts/libptrs.so");
+    for command in ["refs", "why"] {
+        let (found, _, why) = hexcavator(&[command, "Shape::~Shape()"], &image);
+        assert!(!found && why.contains("could be any of 2"), "{why}");
+        let addresses: Vec<&str> = why
+            .lines()
+            .filter_map(|l| l.split_once(" at "))
+            .map(|l| l.1)
+            .collect();
+        assert_eq!(addresses.len(), 2, "{why}");
+        for at in addresses {
+            assert!(ok(&[command, at], &image).starts_with("Shape::~Shape()"));
+        }
+    }
+}

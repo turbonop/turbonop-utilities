@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
+use turbonop_program::data::address_of;
 use turbonop_references::fingerprint::{self, Fingerprints, Mode};
 use turbonop_references::xref::{Kept, Linker, Unknown, Xref};
 
@@ -353,10 +354,19 @@ pub struct SizedFunction {
 /// datum has the name asked for, or `session` was cancelled.
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let mode = matches!(request.question, Question::Identical { .. }).then_some(Mode::Foldable);
-    let graph = Graph::read(session, request.image, request.debug, mode)?;
+    let asked = match request.question {
+        Question::Of(name) | Question::Why(name) => address_of(name),
+        _ => None,
+    };
+    let graph = Graph::read(session, request.image, request.debug, mode, asked)?;
     let x = &*graph.references;
     // (A name that isn't there may be one the image doesn't say.)
-    let named = |name| match (node_named(x, name), graph.notes.first()) {
+    let node = |name| match (asked, graph.asked) {
+        (None, _) => node_named(x, name, graph.base),
+        (Some(_), Some(node)) => Ok(node),
+        (Some(at), None) => Err(Error::NotFound(format!("no function or data at {at:#x}"))),
+    };
+    let named = |name| match (node(name), graph.notes.first()) {
         (Err(Error::NotFound(why)), Some(note)) => Err(Error::NotFound(format!("{why} ({note})"))),
         (found, _) => found,
     };
@@ -387,8 +397,8 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 /// cancelled.
 pub fn compare(session: &Session, request: &ComparisonRequest<'_>) -> Result<Comparison, Error> {
     let mode = Some(Mode::Same);
-    let new = Graph::read(session, request.image, request.debug, mode)?;
-    let old = Graph::read(session, request.base.image, request.base.debug, mode)?;
+    let new = Graph::read(session, request.image, request.debug, mode, None)?;
+    let old = Graph::read(session, request.base.image, request.base.debug, mode, None)?;
     session.check()?;
     let d = fingerprint::compare(
         &old.references,
@@ -437,6 +447,10 @@ struct Graph {
     references: Arc<Xref>,
     fingerprints: Arc<Fingerprints>,
     notes: Vec<String>,
+    /// What the image's addresses are shown with added.
+    base: u64,
+    /// The node at the address asked about.
+    asked: Option<u32>,
 }
 
 impl Graph {
@@ -445,6 +459,7 @@ impl Graph {
         path: &Path,
         debug: Option<&Path>,
         mode: Option<Mode>,
+        asked: Option<u64>,
     ) -> Result<Self, Error> {
         let opened = session.open_or_infer(path, debug)?;
         let program = opened.program()?;
@@ -458,7 +473,11 @@ impl Graph {
                 identities: Vec::new(),
             }),
         };
+        let place = asked.map(|address| program.place(address)).transpose()?;
+        let asked = place.flatten().and_then(|at| references.graph.node_at(at));
         Ok(Self {
+            base: turbonop_image::ImageView::image_base(&program.image),
+            asked,
             references,
             fingerprints,
             notes: crate::session::notes(&opened),
@@ -466,11 +485,19 @@ impl Graph {
     }
 }
 
-/// The node `name` names (see `turbonop_program_model::lookup`).
-fn node_named(x: &Xref, name: &str) -> Result<u32, Error> {
+/// The node `name` names (see `turbonop_program_model::lookup`). Of several
+/// named so (functions of several files, `static`), none is it: each is told
+/// with its address, as shown with `base` added.
+fn node_named(x: &Xref, name: &str, base: u64) -> Result<u32, Error> {
     let found = x.find(name);
-    if let Some(&n) = found.first() {
-        return Ok(n);
+    let is_it = |&&n: &&u32| x.names[n as usize] == name;
+    match (found.first(), found.iter().filter(is_it).count()) {
+        (Some(&n), 0) => return Ok(n),
+        (Some(_), 1) => {
+            let it = found.iter().find(is_it);
+            return Ok(*it.unwrap_or(&found[0]));
+        }
+        _ => {}
     }
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     let ids: Vec<u32> = x.ids().collect();
@@ -480,7 +507,9 @@ fn node_named(x: &Xref, name: &str) -> Result<u32, Error> {
         |&i| (nodes[i as usize].start, x.names[i as usize].as_str()),
         |i| ids[i],
     );
-    alone.take().map_err(|e| Error::NotFound(e.to_string()))
+    alone
+        .take()
+        .map_err(|e| Error::NotFound(e.told_apart(base).to_string()))
 }
 
 fn node(x: &Xref, n: u32) -> Node {

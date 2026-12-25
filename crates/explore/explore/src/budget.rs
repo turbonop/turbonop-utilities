@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use turbonop_advice::budget::{Budget, Totals, Violation};
-use turbonop_program::maps::{Files, maps_of, source_map_for};
+use turbonop_program::maps::{Counting, Files, maps_of, source_map_for};
 use turbonop_size::sources::Source;
 
 use crate::{Error, Session};
@@ -84,7 +84,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             [] => &[Source::Sections],
             sources => sources,
         };
-        let maps = maps_of(&files, sources, request.stripped, session.slice())?;
+        let counting = Counting {
+            stripped: request.stripped,
+            ..Counting::default()
+        };
+        let maps = maps_of(&files, sources, counting, session.slice())?;
         if maps.inferred {
             notes.push(turbonop_program::inferred_note(
                 files.image,

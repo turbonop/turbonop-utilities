@@ -13,6 +13,7 @@ use turbonop_image::ImageView as _;
 use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
 use turbonop_program::classes::Classes;
+use turbonop_program::data::address_of;
 use turbonop_program_model::lookup::{Lookup, NotFound};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_program_model::templates::strip_parameters;
@@ -162,11 +163,19 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let mut files = vec![opened.path(), opened.debug_path()];
     files.extend(opened.split_paths());
-    // (By its mangled name, too.)
-    let found = find(symbols, request.name)
-        .ok()
-        .or_else(|| find(symbols, &demangled(request.name)?).ok())
-        .or_else(|| listed(&program, symbols, request.name));
+    // (By an address in it, or its mangled name, too.)
+    let found = match address_of(request.name) {
+        Some(at) => {
+            let place = program.place(at)?;
+            let around = place.map(|at| program.symbol_around(at)).transpose()?;
+            let nothing = || Error::NotFound(format!("nothing that has a name is at {at:#x}"));
+            Some(vec![around.flatten().ok_or_else(nothing)?])
+        }
+        None => find(symbols, request.name)
+            .ok()
+            .or_else(|| find(symbols, &demangled(request.name)?).ok())
+            .or_else(|| listed(&program, symbols, request.name)),
+    };
     let found = found.unwrap_or_default();
     let mut response = match found.first() {
         Some(&main) => {

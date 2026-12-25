@@ -2,6 +2,8 @@
 
 use turbonop_advice::packaging::{Group, Item, Kind, find, recommendations};
 
+use crate::archive::stored;
+
 fn testdata(name: &str) -> Vec<u8> {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../testdata/");
     std::fs::read(format!("{root}{name}")).unwrap()
@@ -10,50 +12,6 @@ fn testdata(name: &str) -> Vec<u8> {
 fn items(groups: &[Group], kind: Kind) -> Vec<Item> {
     let of = groups.iter().find(|g| g.kind == kind);
     of.map(|g| g.items.clone()).unwrap_or_default()
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    !data.iter().fold(!0u32, |mut crc, &b| {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
-        }
-        crc
-    })
-}
-
-/// An archive of `files`, stored.
-fn stored(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let (mut out, mut directory) = (Vec::new(), Vec::new());
-    let u32 = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
-    let u16 = |n: usize| u16::try_from(n).unwrap().to_le_bytes();
-    for (name, data) in files {
-        let at = out.len();
-        let mut common = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
-        common.extend(crc32(data).to_le_bytes());
-        common.extend(u32(data.len()));
-        common.extend(u32(data.len()));
-        common.extend(u16(name.len()));
-        common.extend([0; 2]);
-        out.extend(b"PK\x03\x04");
-        out.extend(&common);
-        out.extend(name.as_bytes());
-        out.extend(*data);
-        directory.extend(b"PK\x01\x02\x14\0");
-        directory.extend(&common);
-        directory.extend([0; 10]);
-        directory.extend(u32(at));
-        directory.extend(name.as_bytes());
-    }
-    let at = out.len();
-    out.extend(&directory);
-    out.extend(b"PK\x05\x06\0\0\0\0");
-    out.extend(u16(files.len()));
-    out.extend(u16(files.len()));
-    out.extend(u32(directory.len()));
-    out.extend(u32(at));
-    out.extend([0; 2]);
-    out
 }
 
 /// A library in an application, and in a web application in it: one
@@ -173,6 +131,25 @@ fn debug_information() {
     assert!(of.iter().all(|i| i.is_share));
     let dex = find(&testdata("dex/Sample-039.dex"));
     assert_eq!(items(&dex, Kind::DebugInformation)[0].size, 1224);
+}
+
+/// A constant added to a class that has none unused, and one that names it.
+#[test]
+fn constants_nothing_refers_to() {
+    let class = testdata("java/main/fixture/Color.class");
+    assert_eq!(items(&find(&class), Kind::UnusedConstants), []);
+    let file = turbonop_java::ClassFile::parse(&class).unwrap();
+    let count = u16::try_from(file.constant_pool.count()).unwrap();
+    let end = usize::try_from(file.layout().constant_pool.end).unwrap();
+    let mut more = class.clone();
+    more[8..10].copy_from_slice(&(count + 2).to_be_bytes());
+    let name = count.to_be_bytes();
+    let added = [&b"\x01\0\x06unused\x07"[..], &name].concat();
+    more.splice(end..end, added.iter().copied());
+    let found = items(&find(&more), Kind::UnusedConstants);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].size, added.len() as u64);
+    assert_eq!(found[0].detail, "2 constants");
 }
 
 #[test]

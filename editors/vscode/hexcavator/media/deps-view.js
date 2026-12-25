@@ -63,7 +63,7 @@
   // (What a module's file says of it is read when the libraries are shown.)
   const question = (command) => ({ command, system: state.system, facts: state.view === "libraries", search: state.search, dynamic: state.dynamic, follow: state.follow });
 
-  const FORMAT = { pe: "PE", elf: "ELF", macho: "Mach-O", wasm: "WebAssembly" };
+  const FORMAT = { pe: "PE", elf: "ELF", macho: "Mach-O", wasm: "WebAssembly", dex: "DEX", class: "Java class", jar: "JAR", war: "WAR", ear: "EAR", jmod: "JMOD", apk: "APK", apks: "APK set", aab: "Android App Bundle", aar: "AAR" };
   const formatOf = (m) => FORMAT[m.format] || m.format || "";
 
   const isApiSet = (name) => /^(api|ext)-/i.test(name);

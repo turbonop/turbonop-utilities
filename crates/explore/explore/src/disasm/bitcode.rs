@@ -56,6 +56,7 @@ pub(super) fn disassembly(
         text: Some(whole),
         listing,
         il: Vec::new(),
+        callees: Vec::new(),
     };
     let body = Body::Code(Box::new(code));
     Ok(Disassembly::plain(object.name.clone(), isa, body))

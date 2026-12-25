@@ -75,7 +75,7 @@ fn small_rows_fold_into_others_by_a_threshold() {
 fn percentages_print_like_bloaty() {
     assert_eq!(percent_string(100.0, false), "100.0%");
     assert_eq!(percent_string(5.25, false), "  5.2%");
-    assert_eq!(percent_string(f64::NAN, false), "  NAN%");
+    assert_eq!(percent_string(f64::NAN, false), "     -");
     assert_eq!(percent_string(0.0, true), " [ = ]");
     assert_eq!(percent_string(f64::NAN, true), " [ = ]");
     assert_eq!(percent_string(-100.0, true), " [DEL]");

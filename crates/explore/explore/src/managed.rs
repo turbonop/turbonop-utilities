@@ -101,13 +101,9 @@ pub(crate) const LAYOUTS: Why = Why {
     bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
     bitcode: Some("the types that LLVM bitcode's debug metadata describes aren't read"),
 };
-pub(crate) const LOADS: Why = Why {
-    dotnet: "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for",
-    bytecode: "a file of bytecode: the native libraries it loads by name aren't followed",
-    bitcode: Some(
-        "LLVM bitcode is compiled and linked before anything loads it: what it will look up by name isn't known",
-    ),
-};
+/// (Bytecode's are looked for.)
+pub(crate) const DOTNET_LOADS: &str = "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for";
+pub(crate) const BITCODE_LOADS: &str = "LLVM bitcode is compiled and linked before anything loads it: what it will look up by name isn't known";
 pub(crate) const RUST: Why = Why {
     dotnet: "a .NET assembly: it has no Rust",
     bytecode: "a file of bytecode: it has no Rust",

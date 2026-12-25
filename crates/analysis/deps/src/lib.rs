@@ -31,6 +31,9 @@
 //!   cache, and probing; the runtime's own files; and the native libraries
 //!   its methods are declared to be in, by the runtime's search, then
 //!   Windows'.
+//! - Bytecode (a class file, a JAR, a DEX file, an APK): the native
+//!   libraries it loads as it runs, in the package that it is or the
+//!   directories given; and what each needs, there too.
 //!
 //! Imports are checked against exports: a PE image's functions (by name or
 //! ordinal, following forwarders), an ELF object's undefined symbols (with
@@ -50,6 +53,7 @@
 use turbonop_global_alloc as _;
 
 mod assemblies;
+mod bytecode;
 mod dotnet;
 mod elf;
 mod facts;
@@ -161,6 +165,7 @@ impl Default for Options {
 pub(crate) struct Loaded {
     pub map: Mmap,
     pub range: std::ops::Range<usize>,
+    pub format: Format,
     pub arch: Option<search::Arch>,
     pub file: ModuleFile,
 }
@@ -178,12 +183,12 @@ impl Loaded {
             Format::Pe | Format::Coff => ModuleFile::Pe,
             Format::Elf => ModuleFile::Elf(Box::default()),
             Format::MachO => ModuleFile::MachO(Box::default()),
-            // (Nothing asks for the modules of a file of bytecode.)
             Format::Wasm | Format::Bytecode(_) | Format::Bitcode => ModuleFile::Wasm,
         };
         Self {
             map,
             range,
+            format,
             arch,
             file,
         }
@@ -237,6 +242,7 @@ pub(crate) struct Ctx<'o> {
     pub dotnet: dotnet::State,
     pub elf: elf::State,
     pub macho: macho::State,
+    pub bytecode: bytecode::State,
 }
 
 /// What a module names, to be found: its name, how it's loaded, and what
@@ -287,7 +293,7 @@ impl std::fmt::Display for Error {
             Error::Io { path, error } => write!(f, "{}: {error}", path.display()),
             Error::NotAnImage { path } => write!(
                 f,
-                "{}: not a PE, ELF, Mach-O, or WebAssembly image",
+                "{}: not a PE, ELF, Mach-O, or WebAssembly image, nor a file of bytecode",
                 path.display()
             ),
             Error::Order(why) => f.write_str(why),
@@ -387,6 +393,7 @@ fn build(
         dotnet: dotnet::State::default(),
         elf: elf::State::default(),
         macho: macho::State::default(),
+        bytecode: bytecode::State::default(),
     };
     match format {
         Format::Pe => {
@@ -398,7 +405,8 @@ fn build(
         }
         Format::Elf => ctx.elf = elf::State::new(&mut ctx),
         Format::MachO => ctx.macho = macho::State::new(&mut ctx),
-        Format::Wasm | Format::Coff | Format::Bytecode(_) | Format::Bitcode => {}
+        Format::Bytecode(_) => ctx.bytecode = bytecode::State::new(&loaded),
+        Format::Wasm | Format::Coff | Format::Bitcode => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -437,7 +445,7 @@ fn build(
     let missing = |m: &Module| matches!(m.status, Status::Missing { .. });
     if options.program.is_none()
         && !ctx.graph.process.program
-        && format != Format::Wasm
+        && !matches!(format, Format::Wasm | Format::Bytecode(_))
         && ctx.graph.modules.iter().any(missing)
     {
         ctx.note(
@@ -449,6 +457,7 @@ fn build(
     }
     if let Some(names) = names {
         run_time::extend(&mut ctx, names);
+        bytecode::missing_for_some(&mut ctx);
     }
     ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
     if options.facts {
@@ -481,7 +490,8 @@ impl Ctx<'_> {
             Format::MachO => macho::wanted(self, m),
             Format::Wasm => wasm::wanted(self, m),
             // (Nothing loads a COFF object: a root is an image.)
-            Format::Coff | Format::Bytecode(_) | Format::Bitcode => Vec::new(),
+            Format::Bytecode(_) => bytecode::wanted(self, m),
+            Format::Coff | Format::Bitcode => Vec::new(),
         }
     }
 
@@ -560,7 +570,8 @@ impl Ctx<'_> {
             Format::Elf => elf::resolve(self, loader, name, kind),
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
-            Format::Coff | Format::Bytecode(_) | Format::Bitcode => {
+            Format::Bytecode(_) => bytecode::resolve(self, loader, name, kind),
+            Format::Coff | Format::Bitcode => {
                 Resolved::Other(Status::Missing { tried: Vec::new() })
             }
         }
@@ -642,6 +653,9 @@ impl Ctx<'_> {
             elf::loaded(self, i, name, kind);
             self.graph.modules[i].by_processor = elf::for_other_processors(self, i);
         }
+        if new && matches!(self.format, Format::Bytecode(_)) {
+            self.graph.modules[i].by_processor = bytecode::for_other_processors(self, i);
+        }
         (i, new)
     }
 
@@ -690,7 +704,7 @@ impl Ctx<'_> {
             Resolved::Module(m) => return m,
         };
         let (format, arch) = match &loaded {
-            Some(l) => (Some(self.format), l.arch.as_ref().map(|a| a.name.clone())),
+            Some(l) => (Some(l.format), l.arch.as_ref().map(|a| a.name.clone())),
             None => (None, None),
         };
         // (A found module is named by its file.)

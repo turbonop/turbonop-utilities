@@ -1153,6 +1153,7 @@ dependencies = [
  "turbonop-pe-image",
  "turbonop-wasm",
  "turbonop-windows-settings",
+ "turbonop-zip",
 ]
 
 [[package]]

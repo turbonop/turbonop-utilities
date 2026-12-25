@@ -140,7 +140,7 @@ impl std::fmt::Display for Unknown {
                 "it is a .NET assembly: reflection, the runtime, and overrides use methods no instruction names"
             }
             Unknown::Bytecode => {
-                "it is bytecode: reflection, the virtual machine, and overrides use methods no instruction names"
+                "it is bytecode: reflection, the virtual machine, and other files' classes whose methods it overrides use methods no instruction names"
             }
         })
     }

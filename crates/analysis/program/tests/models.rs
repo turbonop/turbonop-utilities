@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_program::Opened;
-use turbonop_program::maps::{Files, maps_of, model_of_map};
+use turbonop_program::maps::{Counting, Files, maps_of, model_of_map};
 use turbonop_program_model::symbols::Symbol;
 use turbonop_program_model::{Model, NO_GROUP, Size};
 use turbonop_size::sources::Source;
@@ -145,7 +145,8 @@ impl Record {
                 continue;
             }
             // (One that needs debug information there is none of: no maps.)
-            let Ok(maps) = maps_of(files, &[source], false, Default::default()) else {
+            let Ok(maps) = maps_of(files, &[source], Counting::default(), Default::default())
+            else {
                 continue;
             };
             let mut out = String::new();

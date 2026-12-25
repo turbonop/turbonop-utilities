@@ -9,10 +9,11 @@ use turbonop_dex::value::{EncodedValue, parse_array_sized};
 use turbonop_dex::{ClassDef, Dex, MapItemType, NO_INDEX, mutf8, reader, text};
 
 use super::contents::{Class, Contents, DEX_GROUP, Field, Method, Other, Owner};
+use super::dex_users;
 use super::units::{Found, Stored, Unit};
 use super::{
-    At, Body, Control, Handler, Instruction, Line, Local, Named, Reference, index, java_type,
-    method_name, package_of, source_path,
+    At, Body, Charge, Control, Handler, Instruction, Line, Local, Named, Reference, index,
+    java_type, method_name, package_of, source_path,
 };
 
 /// `AccessFlags`' `ACC_STATIC`.
@@ -23,7 +24,7 @@ const STATIC: u32 = 0x8;
 /// # Errors
 ///
 /// If it isn't one, or is damaged.
-pub(super) fn found(data: &[u8]) -> turbonop_core::Result<Found> {
+pub(super) fn found(data: &[u8], charge: Charge) -> turbonop_core::Result<Found> {
     let all = Dex::parse_all(data)?;
     let len = data.len() as u64;
     let unit = |dex: &Dex<'_>| Unit {
@@ -39,7 +40,7 @@ pub(super) fn found(data: &[u8]) -> turbonop_core::Result<Found> {
     };
     Ok(Found {
         units: all.iter().map(unit).collect(),
-        contents: contents(&all, data),
+        contents: contents(&all, data, charge),
         ..Found::default()
     })
 }
@@ -49,21 +50,37 @@ pub(super) fn found(data: &[u8]) -> turbonop_core::Result<Found> {
 /// What several classes share (an annotation, a method's debug information)
 /// is the first's that refers to it, in class definition order, as
 /// `turbonop_dex::size::class_sizes` counts it.
-fn contents(all: &[Dex<'_>], data: &[u8]) -> Contents {
+fn contents(all: &[Dex<'_>], data: &[u8], charge: Charge) -> Contents {
     let mut c = Contents::default();
     let mut seen = turbonop_hash::Set::default();
+    let mut members = dex_users::Members::default();
     for (unit, dex) in all.iter().enumerate() {
         for (i, class) in dex.class_defs().enumerate() {
             let at = u64::from(dex.header().class_defs_off) + 32 * i as u64;
-            if let Err(e) = add_class(&mut c, dex, index(unit), &class, at, &mut seen) {
+            let id = index(c.classes.len());
+            members.classes.insert((index(unit), index(i)), id);
+            if let Err(e) = add_class(
+                &mut c,
+                dex,
+                index(unit),
+                &class,
+                at,
+                &mut seen,
+                &mut members,
+            ) {
                 let name = descriptor(dex, class.class_idx);
                 c.unread.push(format!("{}: {e}", java_type(&name)));
             }
         }
     }
+    // (Of which the tables' ids and strings are added already.)
+    let charged = match charge {
+        Charge::ToTables => vec![false; all.len()],
+        Charge::ToUsers => dex_users::charge(&mut c, all, &members),
+    };
     let mut kinds: Vec<(u64, MapItemType)> = Vec::new();
-    for dex in all {
-        tables(&mut c, dex, &mut kinds);
+    for (dex, is_charged) in all.iter().zip(charged) {
+        tables(&mut c, dex, &mut kinds, is_charged);
     }
     kinds.sort_by_key(|k| k.0);
     let len = data.len() as u64;
@@ -106,7 +123,7 @@ fn rest(data: &[u8], kinds: &[(u64, MapItemType)], start: u64, end: u64) -> Vec<
 }
 
 /// What a part of the map holds.
-fn plural(kind: MapItemType) -> &'static str {
+pub(super) fn plural(kind: MapItemType) -> &'static str {
     use MapItemType as I;
     match kind {
         I::HeaderItem => "header",
@@ -135,8 +152,9 @@ fn plural(kind: MapItemType) -> &'static str {
 }
 
 /// The parts of `dex` that are no class's: its header, its tables of ids,
-/// its strings, its map.
-fn tables(c: &mut Contents, dex: &Dex<'_>, kinds: &mut Vec<(u64, MapItemType)>) {
+/// its strings, its map. (Of the ids and what they name, nothing, if they
+/// were charged to what uses them.)
+fn tables(c: &mut Contents, dex: &Dex<'_>, kinds: &mut Vec<(u64, MapItemType)>, is_charged: bool) {
     use MapItemType as I;
     let add = |c: &mut Contents, at: u64, size: u64, kind: I| {
         let owner = c.other(DEX_GROUP, &format!("[{}]", plural(kind)));
@@ -149,6 +167,29 @@ fn tables(c: &mut Contents, dex: &Dex<'_>, kinds: &mut Vec<(u64, MapItemType)>) 
         u64::from(h.header_size),
         I::HeaderItem,
     );
+    if h.link_size > 0 {
+        let owner = c.other(DEX_GROUP, "[link data]");
+        c.part(u64::from(h.link_off), u64::from(h.link_size), owner);
+    }
+    for i in dex.map().unwrap_or_default() {
+        kinds.push((u64::from(i.offset), i.kind));
+        let count = u64::from(i.size);
+        let size = match i.kind {
+            I::CallSiteIdItem if !is_charged => count * 4,
+            I::MethodHandleItem if !is_charged => count * 8,
+            I::MapList => dex.map().map_or(0, |m| 4 + 12 * m.len() as u64),
+            I::HiddenapiClassDataItem => {
+                let at = i.offset as usize;
+                let size = dex.data().get(at..).and_then(|d| d.first_chunk::<4>());
+                size.map_or(0, |s| u64::from(u32::from_le_bytes(*s)))
+            }
+            _ => continue,
+        };
+        add(c, u64::from(i.offset), size, i.kind);
+    }
+    if is_charged {
+        return;
+    }
     for (at, count, size, kind) in [
         (h.string_ids_off, h.string_ids_size, 4, I::StringIdItem),
         (h.type_ids_off, h.type_ids_size, 4, I::TypeIdItem),
@@ -158,20 +199,9 @@ fn tables(c: &mut Contents, dex: &Dex<'_>, kinds: &mut Vec<(u64, MapItemType)>) 
     ] {
         add(c, u64::from(at), u64::from(count) * size, kind);
     }
-    if h.link_size > 0 {
-        let owner = c.other(DEX_GROUP, "[link data]");
-        c.part(u64::from(h.link_off), u64::from(h.link_size), owner);
-    }
     // The strings: one run, most often.
     let mut strings: Vec<(u64, u64)> = (0..dex.string_count())
-        .filter_map(|i| {
-            let at = dex.string_data_offset(i).ok()?;
-            let (_, bytes) = dex.string_data(i).ok()?;
-            // (Its length's own bytes, and the zero that ends it.)
-            let rest = dex.data().get(at as usize..)?;
-            let (_, length) = reader::decode_uleb128(rest)?;
-            Some((u64::from(at), (length + bytes.len() + 1) as u64))
-        })
+        .filter_map(|i| dex_users::string_data(dex, i))
         .collect();
     strings.sort_unstable();
     strings.dedup();
@@ -204,22 +234,6 @@ fn tables(c: &mut Contents, dex: &Dex<'_>, kinds: &mut Vec<(u64, MapItemType)>) 
         {
             add(c, u64::from(at), u64::from(size), I::EncodedArrayItem);
         }
-    }
-    for i in dex.map().unwrap_or_default() {
-        kinds.push((u64::from(i.offset), i.kind));
-        let count = u64::from(i.size);
-        let size = match i.kind {
-            I::CallSiteIdItem => count * 4,
-            I::MethodHandleItem => count * 8,
-            I::MapList => dex.map().map_or(0, |m| 4 + 12 * m.len() as u64),
-            I::HiddenapiClassDataItem => {
-                let at = i.offset as usize;
-                let size = dex.data().get(at..).and_then(|d| d.first_chunk::<4>());
-                size.map_or(0, |s| u64::from(u32::from_le_bytes(*s)))
-            }
-            _ => continue,
-        };
-        add(c, u64::from(i.offset), size, i.kind);
     }
 }
 
@@ -278,6 +292,7 @@ fn add_class(
     class: &ClassDef,
     at: u64,
     seen: &mut turbonop_hash::Set<u32>,
+    members: &mut dex_users::Members,
 ) -> turbonop_core::Result<()> {
     let data = dex.data();
     let own = descriptor(dex, class.class_idx);
@@ -315,8 +330,6 @@ fn add_class(
         let size = list.byte_size() as u64;
         c.part(u64::from(class.interfaces_off), size, owner);
     }
-    let mut methods = turbonop_hash::Map::<u32, u32>::default();
-    let mut fields = turbonop_hash::Map::<u32, u32>::default();
     if let Some(cd) = dex.class_data(class)? {
         let mut numbers = Numbers {
             data,
@@ -332,7 +345,7 @@ fn add_class(
                 .unwrap_or_else(|| "?".into());
             let ty = found.map_or_else(|| "?".into(), |r| descriptor(dex, u32::from(r.type_idx)));
             let i = index(c.fields.len());
-            fields.insert(f.field_idx, i);
+            members.fields.insert((id, f.field_idx), i);
             c.fields.push(Field {
                 name: format!("{name}.{simple}"),
                 simple,
@@ -353,7 +366,7 @@ fn add_class(
             let proto =
                 found.map_or_else(|| "()?".into(), |r| prototype(dex, u32::from(r.proto_idx)));
             let i = index(c.methods.len());
-            methods.insert(m.method_idx, i);
+            members.methods.insert((id, m.method_idx), i);
             let mut method = Method {
                 name: method_name(&name, &simple, &proto),
                 simple,
@@ -405,8 +418,18 @@ fn add_class(
         }
     }
     if class.annotations_off != 0 {
-        let of_method = |m: u32| methods.get(&m).map_or(owner, |&i| Owner::Method(i));
-        let of_field = |f: u32| fields.get(&f).map_or(owner, |&i| Owner::Field(i));
+        let of_method = |m: u32| {
+            members
+                .methods
+                .get(&(id, m))
+                .map_or(owner, |&i| Owner::Method(i))
+        };
+        let of_field = |f: u32| {
+            members
+                .fields
+                .get(&(id, f))
+                .map_or(owner, |&i| Owner::Field(i))
+        };
         annotations(
             c,
             data,
@@ -474,7 +497,7 @@ fn annotations(
 }
 
 /// An address in code units as an offset in bytes.
-fn bytes(units: u32) -> u32 {
+pub(super) fn bytes(units: u32) -> u32 {
     units.saturating_mul(2)
 }
 
@@ -642,6 +665,16 @@ fn without_target(i: &insn::Instruction) -> String {
     }
 }
 
+/// What `f` makes of what the method reference `method` names.
+pub(super) fn named<T>(dex: &Dex<'_>, method: u32, f: impl FnOnce(&Named<'_>) -> T) -> Option<T> {
+    let r = dex.method(method).ok()?;
+    Some(f(&Named {
+        class: internal(&descriptor(dex, u32::from(r.class_idx))),
+        name: &dex.string(r.name_idx).ok()?,
+        descriptor: &prototype(dex, u32::from(r.proto_idx)),
+    }))
+}
+
 /// What `method`'s instructions refer to.
 pub(super) fn references(
     dex: &Dex<'_>,
@@ -652,17 +685,7 @@ pub(super) fn references(
     let Ok(code) = dex.code_item(method.code_off) else {
         return Vec::new();
     };
-    let to_method = |m: u32| {
-        let r = dex.method(m).ok()?;
-        resolve(
-            method,
-            &Named {
-                class: internal(&descriptor(dex, u32::from(r.class_idx))),
-                name: &dex.string(r.name_idx).ok()?,
-                descriptor: &prototype(dex, u32::from(r.proto_idx)),
-            },
-        )
-    };
+    let to_method = |m: u32| named(dex, m, |named| resolve(method, named))?;
     let to_field = |f: u32| {
         let r = dex.field(f).ok()?;
         resolve(

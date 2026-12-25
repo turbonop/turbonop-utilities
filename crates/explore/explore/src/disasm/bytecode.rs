@@ -1,5 +1,6 @@
 //! A method's bytecode, Java's or Android's, as a listing.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use turbonop_debuginfo::DebugInfo;
@@ -67,6 +68,13 @@ pub(super) fn disassembly(
         }
         variables = Some(all);
     }
+    let calls: HashMap<u32, &str> = info
+        .calls(method)
+        .into_iter()
+        .map(|(offset, callee)| (offset, callee.name.as_str()))
+        .collect();
+    let callee = |i: &Instruction| calls.get(&i.offset).map(ToString::to_string);
+    let callees = body.instructions.iter().map(callee).collect();
     let text = (labels != Labels::Blocks)
         .then(|| text(info.is_of_dex(method), &body, &name, places.as_ref()));
     let code = Code {
@@ -74,6 +82,7 @@ pub(super) fn disassembly(
         sources: places,
         variables,
         text,
+        callees,
         ..Code::of(listing, body.start, body.bytes.len())
     };
     Ok(Disassembly::plain(name, isa, Body::Code(Box::new(code))))

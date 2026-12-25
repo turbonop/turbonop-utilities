@@ -90,8 +90,8 @@ pub(super) fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>, size: usize) -
                     Some(left) if out.len() < MAX_ITEMS => left,
                     _ => {
                         return Resources {
-                            items: out,
                             cut: true,
+                            ..out.into()
                         };
                     }
                 };
@@ -111,15 +111,10 @@ pub(super) fn pe_items<'d>(pe: &turbonop_pe_image::ImageFile<'d>, size: usize) -
                     _ => View::Hex,
                 };
                 out.push(Item {
-                    id,
-                    group: group.clone(),
-                    name: name.clone(),
                     language: Some(lang),
-                    data,
-                    view,
                     type_id,
                     name_id,
-                    pairs: Vec::new(),
+                    ..Item::new(id, &group, &name, data, view)
                 });
             }
         }

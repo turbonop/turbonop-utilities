@@ -402,7 +402,7 @@ function sidebarFor(entry, caps) {
     items.push(t("dependencies", "Dependencies", "library", "what it loads: where its loader finds each library, and what's missing", { run: "deps" }));
   }
   if (can(caps, "resources")) {
-    items.push(t("resources", "Resources", "file-media", "what it holds besides its code: version, manifest, icons, dialogs, strings; Info.plist, entitlements; notes", { run: "resources" }));
+    items.push(t("resources", "Resources", "file-media", "what it holds besides its code: version, manifest, icons, dialogs, strings; Info.plist, entitlements; notes; a package's files", { run: "resources" }));
   }
   if (can(caps, "relocations")) {
     items.push(t("relocations", "Relocations", "references", "what the loader patches when it loads it: by type, section, the data each patches, and what each points to", { run: "relocations" }));

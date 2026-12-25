@@ -154,7 +154,7 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             kind,
             BytecodeKind::Dex | BytecodeKind::Class | BytecodeKind::RuntimeImage
         ) {
-            all.push("signature");
+            all.extend(["resources", "signature"]);
         }
         return all;
     }

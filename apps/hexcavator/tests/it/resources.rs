@@ -451,3 +451,136 @@ fn saved_as_json() {
     assert_eq!(v["size"], size);
     assert_eq!(size, show(id)["size"].as_u64().unwrap());
 }
+
+/// The package `name` of testdata, listed: each item's ID and summary.
+fn listed(name: &str) -> (String, Vec<(String, String, String)>) {
+    let path = testdata(name).to_str().unwrap().to_string();
+    let list = json(&[&path]);
+    let items = list["items"].as_array().unwrap().iter().map(|i| {
+        let of = |m: &str| i[m].as_str().unwrap().to_string();
+        (of("group"), of("id"), of("summary"))
+    });
+    let items = items.collect();
+    (path, items)
+}
+
+/// What `items` has of the ID `id`: its group, and its line.
+fn line<'i>(items: &'i [(String, String, String)], id: &str) -> (&'i str, &'i str) {
+    let found = items.iter().find(|i| i.1 == id);
+    let found = found.unwrap_or_else(|| panic!("{id} in {items:?}"));
+    (&found.0, &found.2)
+}
+
+/// An APK: its manifest and layouts as XML, with the names its table has;
+/// the table's values; and no code.
+#[test]
+fn an_android_package() {
+    let (apk, items) = listed("android/debug.apk");
+    assert_eq!(items[0].1, "AndroidManifest.xml");
+    assert!(
+        line(&items, "AndroidManifest.xml")
+            .1
+            .starts_with("<manifest>, ")
+    );
+    let layout = line(&items, "res/layout/main.xml");
+    assert_eq!(layout, ("Resources", "<LinearLayout>, 3 elements"));
+    assert!(
+        !items
+            .iter()
+            .any(|i| i.1.ends_with(".dex") || i.1.ends_with(".so"))
+    );
+
+    let text = json(&["-show", "res/layout/main.xml", &apk]);
+    assert_eq!(
+        (&text["view"], &text["isFile"]),
+        (&"text".into(), &true.into())
+    );
+    let text = text["text"].as_str().unwrap();
+    for expected in [
+        "<LinearLayout\n    xmlns:android=\"http://schemas.android.com/apk/res/android\"\n",
+        "    android:id=\"@id/root\"\n",
+        "    app:shade=\"2\"\n",
+        "    style=\"@style/Sample.Dark\">\n    <TextView\n",
+        "        android:text=\"@string/app_name\"\n",
+        "        android:textColor=\"?0x01010036\"\n",
+        "        android:text=\"Two &amp; three\"/>\n</LinearLayout>\n",
+    ] {
+        assert!(text.contains(expected), "{expected} in {text}");
+    }
+
+    let strings = json(&["-show", "resources.arsc/string", &apk]);
+    let pairs = strings["pairs"].as_array().unwrap();
+    let pair = |name: &str| {
+        let found = pairs.iter().find(|p| p["name"] == name);
+        found.unwrap_or_else(|| panic!("{name}"))["value"].clone()
+    };
+    assert_eq!(pair("app_name"), "\"Sample\"");
+    assert_eq!(pair("app_name (de)"), "\"Beispiel\"");
+    assert_eq!(pair("alias"), "@string/app_name");
+    let arrays = ok(&["-show", "resources.arsc/array", &apk]);
+    assert!(
+        arrays.contains("(array) size=3: [\"one\", \"two\", @string/app_name]"),
+        "{arrays}"
+    );
+
+    // Compiled XML is written out as XML.
+    let out = std::env::temp_dir().join(format!("hexcavator-layout-{}.xml", std::process::id()));
+    ok(&[
+        "-show",
+        "res/layout/main.xml",
+        "-save",
+        out.to_str().unwrap(),
+        &apk,
+    ]);
+    let saved = std::fs::read_to_string(&out).unwrap();
+    std::fs::remove_file(&out).unwrap();
+    assert_eq!(saved, text);
+}
+
+/// An app bundle's XML is in protocol buffers; an AAR's manifest is text;
+/// a JAR's is its own kind.
+#[test]
+fn other_packages() {
+    let (aab, items) = listed("android/app.aab");
+    let manifest = "base/manifest/AndroidManifest.xml";
+    assert_eq!(line(&items, manifest).0, "Manifest");
+    let text = ok(&["-show", manifest, &aab]);
+    assert!(text.contains("package=\"org.turbonop.sample\""), "{text}");
+    assert!(text.trim_end().ends_with("</manifest>"), "{text}");
+
+    let (_, items) = listed("android/library.aar");
+    assert_eq!(line(&items, "AndroidManifest.xml").0, "Manifest");
+    assert!(!items.iter().any(|i| i.1.ends_with(".jar")));
+
+    let (_, items) = listed("java/program.jar");
+    let (group, summary) = line(&items, "META-INF/MANIFEST.MF");
+    assert_eq!(group, "Manifest");
+    assert!(summary.starts_with("Manifest-Version: 1.0; "), "{summary}");
+    assert!(!items.iter().any(|i| i.1.ends_with(".class")));
+}
+
+/// A file of a package that is damaged is listed, and said to be so; the
+/// others are read all the same.
+#[test]
+fn a_damaged_file_in_a_package() {
+    let jar = std::fs::read(testdata("java/program.jar")).unwrap();
+    let archive = turbonop_zip::Archive::parse(&jar).unwrap();
+    let entry = archive.find("META-INF/MANIFEST.MF").unwrap();
+    let start = archive.local_header(entry).unwrap().data_offset;
+    let mut damaged = jar.clone();
+    damaged[usize::try_from(start).unwrap()] ^= 0xFF;
+    let path = std::env::temp_dir().join(format!("hexcavator-damaged-{}.jar", std::process::id()));
+    std::fs::write(&path, damaged).unwrap();
+    let path = path.to_str().unwrap();
+    let shown = json(&["-show", "META-INF/MANIFEST.MF", path]);
+    let all = json(&["-all", path]);
+    let (code, _, err) = hexcavator(&["-show", "META-INF/MANIFEST.MF", "-save", path, path]);
+    std::fs::remove_file(path).unwrap();
+    assert!(shown["damaged"].is_string(), "{shown}");
+    assert_eq!(
+        all["items"].as_array().unwrap().len(),
+        listed("java/program.jar").1.len()
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("META-INF/MANIFEST.MF"), "{err}");
+}

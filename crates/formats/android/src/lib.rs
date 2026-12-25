@@ -5,7 +5,8 @@
 //!   layouts, drawables): elements, attributes with their resource ids and
 //!   typed values, namespaces, text; [`proto`] reads the same out of the
 //!   protocol buffers an Android App Bundle has instead. Both are an
-//!   [`xml::Document`].
+//!   [`xml::Document`], which writes itself as `aapt2` dumps it, or as XML
+//!   again.
 //! - [`table`]: `resources.arsc`: packages, types, configurations
 //!   ([`config`]), and every resource's values ([`value`]), also in the
 //!   compact and sparse encodings; what a reference comes to by default.
@@ -33,6 +34,11 @@
 //!   tools/android/build.py) as `aapt2 dump xmltree` and `aapt2 dump
 //!   resources` do, line for line; and compares the manifest's facts with
 //!   `aapt2 dump badging`'s.
+//!   The values in a line each ([`Table::listed`]) are compared with the same
+//!   text, and what each byte is for ([`Table::spans`]) with the sizes `aapt2
+//!   dump chunks` gives. XML written again ([`Document::to_xml`]) has no
+//!   oracle: it is compared with the sources tools/android builds from, by
+//!   eye, and a few lines of it in hexcavator's tests.
 //!   Once by hand too, of the resource table of Android 16's platform
 //!   (291,700 lines) and a sample of its compiled XML: the same.
 //! - `apksigner`: the same, for the schemes and the certificates' digests.
@@ -51,6 +57,7 @@ pub mod config;
 pub mod manifest;
 pub mod proto;
 pub mod signing;
+mod source;
 pub mod strings;
 pub mod table;
 mod text;

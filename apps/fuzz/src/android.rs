@@ -16,7 +16,7 @@ pub(crate) fn is_package(_: &Path, d: &[u8]) -> bool {
 /// Archives of bytecode: every entry's data as each of Android's formats,
 /// as it is and damaged (what is compressed is only read if it is whole);
 /// the signing block; every byte one part's; `info`, `size`, `symbols`, `signature`,
-/// `dump`.
+/// `resources`, `dump`.
 pub(crate) fn android(data: &[u8], s: &Scratch) {
     formats(data);
     if let Ok(a) = turbonop_zip::Archive::parse(data) {
@@ -54,6 +54,7 @@ pub(crate) fn android(data: &[u8], s: &Scratch) {
     for command in ["info", "size", "symbols", "signature"] {
         crate::hexcavator(&[command, &f]);
     }
+    crate::hexcavator(&["resources", "--all", &f]);
     crate::hexcavator(&["dump", "/all", &f]);
 }
 
@@ -61,10 +62,16 @@ fn formats(data: &[u8]) {
     let table = Table::parse(data).ok();
     if let Some(t) = &table {
         let _ = t.render();
+        for p in &t.packages {
+            for of in p.type_ids() {
+                let _ = t.listed(p, of).count();
+            }
+        }
     }
     let documents = [Document::parse(data), Document::parse_proto(data)];
     for d in documents.iter().flatten() {
         let _ = d.render();
+        let _ = d.to_xml(|_| None);
         let _ = Manifest::of(d, table.as_ref());
     }
 }

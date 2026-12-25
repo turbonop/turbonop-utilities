@@ -54,6 +54,72 @@ fn resource_tables_as_aapt2_dumps_them() {
     }
 }
 
+/// Each value in a line of its own, as `aapt2` has it.
+#[test]
+fn values_listed_as_aapt2_dumps_them() {
+    for apk in ["debug.apk", "qualifiers.apk", "sparse.apk", "compact.apk"] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let archive = Archive::parse(&data).unwrap();
+        let table = entry(&archive, "resources.arsc");
+        let table = Table::parse(&table).unwrap();
+        let mut ours = Vec::new();
+        for p in &table.packages {
+            for of in p.type_ids() {
+                for l in table.listed(p, of) {
+                    let kind = p.type_name(of).unwrap();
+                    ours.push(format!("{:#010x} {kind}/{}", l.id, l.name));
+                    // (What is in several lines there: the first.)
+                    let first = match l.value.split_once(": ") {
+                        Some((first, _)) if l.value.starts_with('(') => first,
+                        _ => &l.value,
+                    };
+                    ours.push(format!("({}) {first}", l.config));
+                }
+            }
+        }
+        let mut theirs = Vec::new();
+        let mut resource = String::new();
+        for line in text(&format!("{apk}.resources.txt")).lines().map(corrected) {
+            if let Some(of) = line.strip_prefix("    resource ") {
+                resource = of.trim_end_matches(" PUBLIC").to_string();
+            } else if line.starts_with("      (") {
+                theirs.push(resource.clone());
+                theirs.push(line.trim().to_string());
+            }
+        }
+        assert_eq!(ours, theirs, "{apk}");
+        assert!(!ours.is_empty());
+    }
+}
+
+/// The sizes are those `aapt2 dump chunks` gives.
+#[test]
+fn what_each_byte_of_a_table_is_for() {
+    let data = std::fs::read(testdata("debug.apk")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    let data = entry(&archive, "resources.arsc");
+    let table = Table::parse(&data).unwrap();
+    let size = |name: &str| -> u64 {
+        let of = table.spans().iter().filter(|s| s.name == name);
+        of.map(|s| s.size).sum()
+    };
+    for (name, expected) in [
+        ("[strings]", 356),
+        ("[names]", 292 + 416),
+        ("string", 184),
+        ("string (de)", 120),
+        ("string [flags]", 36),
+        ("color (v31)", 108),
+        ("style", 184),
+    ] {
+        assert_eq!(size(name), expected, "{name}");
+    }
+    // The rest is the table's own header, and its package's.
+    let all: u64 = table.spans().iter().map(|s| s.size).sum();
+    assert_eq!(data.len(), 4092);
+    assert_eq!(all, 4092 - 12 - 288);
+}
+
 /// The value of `name:'...'` or `name='...'` in a badging.
 fn badge<'t>(badging: &'t str, name: &str) -> Option<&'t str> {
     let at = [":'", "='"]

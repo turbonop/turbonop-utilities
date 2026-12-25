@@ -131,8 +131,13 @@ pub(crate) fn check(ctx: &mut Ctx<'_>) {
             }
         }
     }
-    // (With a library not found, what it would define isn't known.)
-    if ctx.graph.modules.iter().any(|m| m.status.path().is_none()) {
+    // (With a library not found, what it would define isn't known. The .NET
+    // application that a program is the host of is no library.)
+    let own = ctx.graph.modules[0].deps.iter();
+    let mut own = own.filter(|d| d.kind == DepKind::Application);
+    let application = own.next().map(|d| d.module);
+    let mut modules = ctx.graph.modules.iter().enumerate();
+    if modules.any(|(i, m)| m.status.path().is_none() && Some(i) != application) {
         ctx.graph
             .notes
             .push("symbols weren't checked: not every library was found".into());

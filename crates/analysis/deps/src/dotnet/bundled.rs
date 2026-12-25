@@ -27,6 +27,22 @@ impl Bundled {
         })
     }
 
+    /// That of the program whose file `path` is a file in
+    /// (`app.exe!/app.dll`); none, if it is in none.
+    pub fn around(path: &Path) -> Option<Result<Self, String>> {
+        let (program, _) = turbonop_member::split(path)?;
+        let data = turbonop_member::open(&program).ok()?;
+        match host(&data)? {
+            bundle::Host::Alone => None,
+            bundle::Host::WithBundle(header) => Some(Self::new(&program, &data, header)),
+        }
+    }
+
+    /// The file of the program it is in.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
     /// Why its list of files ends before all of them.
     pub fn damage(&self) -> Option<String> {
         self.bundle.damage.as_ref().map(ToString::to_string)

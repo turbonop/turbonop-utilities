@@ -631,7 +631,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     and macOS (its names there, `lib<name>.so`, are said not to be known);
     WinRT components' metadata (`.winmd`).
   - **Applications in one file** (`dotnet publish /p:PublishSingleFile=true`):
-    `deps` follows only Windows' hosts. The sizes stop at each file:
+    `deps` of another system's host says only that it is one, and which path
+    has the application's own answer. The sizes stop at each file:
     `hexcavator size app.exe!/app.dll` has what is in one.
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
     import cells, and fixups are read): what was inlined where

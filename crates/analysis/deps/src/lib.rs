@@ -403,8 +403,14 @@ fn build(
                 ctx.pe.set_program_directory(directory);
             }
         }
-        Format::Elf => ctx.elf = elf::State::new(&mut ctx),
-        Format::MachO => ctx.macho = macho::State::new(&mut ctx),
+        Format::Elf => {
+            ctx.elf = elf::State::new(&mut ctx);
+            ctx.dotnet = dotnet::of_another_system(root, &loaded);
+        }
+        Format::MachO => {
+            ctx.macho = macho::State::new(&mut ctx);
+            ctx.dotnet = dotnet::of_another_system(root, &loaded);
+        }
         Format::Bytecode(_) => ctx.bytecode = bytecode::State::new(&loaded),
         Format::Wasm | Format::Coff | Format::Bitcode => {}
     }
@@ -484,7 +490,11 @@ impl Ctx<'_> {
         if self.loaded.get(m).is_none_or(Option::is_none) && !framework {
             return Vec::new();
         }
-        match self.format {
+        let application = match m {
+            0 => self.dotnet.wanted_elsewhere(),
+            _ => None,
+        };
+        let mut wanted = match self.format {
             Format::Pe => pe::wanted(self, m),
             Format::Elf => elf::wanted(self, m),
             Format::MachO => macho::wanted(self, m),
@@ -492,7 +502,9 @@ impl Ctx<'_> {
             // (Nothing loads a COFF object: a root is an image.)
             Format::Bytecode(_) => bytecode::wanted(self, m),
             Format::Coff | Format::Bitcode => Vec::new(),
-        }
+        };
+        wanted.extend(application);
+        wanted
     }
 
     /// Reads what `modules` load, and what that loads in turn: the modules
@@ -565,6 +577,11 @@ impl Ctx<'_> {
 
     /// Where `name` is, as `loader` loads it.
     fn resolve(&mut self, loader: usize, name: &str, kind: DepKind) -> Resolved {
+        if kind == DepKind::Application
+            && let Some(why) = self.dotnet.why_elsewhere()
+        {
+            return Resolved::Other(Status::Unknown { why: why.into() });
+        }
         match self.format {
             Format::Pe => pe::resolve(self, loader, name, kind),
             Format::Elf => elf::resolve(self, loader, name, kind),

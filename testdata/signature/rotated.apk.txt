@@ -1,0 +1,27 @@
+Verifies
+Verified using v1 scheme (JAR signing): true
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): true
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) certificate DN: CN=fixture new
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-256 digest: 539a1aa58b2d0891e2ce0f1c355ac406591d23cd147f5a7776e3b6eb9f5faa9a
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) certificate SHA-1 digest: 43ebf43ee1a411578a437409098153e8921ec45d
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) certificate MD5 digest: 61a9fe9d83edfa45bd1315552f121a8b
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) key algorithm: EC
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) key size (bits): 256
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) public key SHA-256 digest: c97b13944e485980d00e10b21026601f65b89d2453b223d6aaf88c54ae4faa41
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) public key SHA-1 digest: 435c0a96290d27d45a9d1f082b6ae69bd5668509
+V3.1 Signer: (minSdkVersion=33, maxSdkVersion=2147483647) public key MD5 digest: 51baccf635519cb5b8a9b9ddf74fbfe9
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) certificate DN: CN=fixture old
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: dff5a9eae2fbdd425b5654eea134cdb9f9825410830d8b9ed82b4a18eba1cb00
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) certificate SHA-1 digest: 60ccfb98dda5a7b974a3396d4430355382743bad
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) certificate MD5 digest: 6fe2f8586c1434ad434686797d86708d
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) key algorithm: EC
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) key size (bits): 256
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) public key SHA-256 digest: 76fe16deb9b59b6a76472bc40ff86118029da832fb3a0a6360e79690a3c0eca6
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) public key SHA-1 digest: 1ec66d4fbca5b74e1024c9f58bd7e6441a9cacf5
+V3.0 Signer: (minSdkVersion=24, maxSdkVersion=32) public key MD5 digest: 8ab9584e89b01a50640c132636346721

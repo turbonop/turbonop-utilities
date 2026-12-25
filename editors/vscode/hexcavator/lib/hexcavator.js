@@ -204,6 +204,7 @@ const NEEDS = {
   checksec: ["security"],
   everythingDiff: ["diff", "linked"],
   audit: ["security", "debug"],
+  signature: ["signature"],
   relocations: ["relocations"],
   init: ["init"],
   generics: ["generics"],
@@ -408,6 +409,11 @@ function sidebarFor(entry, caps) {
   }
   if (tool("checksec")) {
     items.push(t("buildinfo", "Build Information", "tools", "how it was built: its security options, the options its parts differ in, and each object's command line", { run: "buildinfo" }));
+  }
+  // (Of what has no security options of its own, as a JAR; the Build
+  // Information page has the others' signatures.)
+  if (can(caps, "signature") && !tool("checksec")) {
+    items.push(t("signature", "Signature", "verified", "who signed it, with what, and whether it's unchanged since", { run: "signature" }));
   }
   if (tool("dotnet")) {
     items.push(tool("dotnet"));

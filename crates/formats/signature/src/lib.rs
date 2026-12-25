@@ -1,6 +1,8 @@
 //! Code signatures, read and verified the same on every platform: a PE
-//! image's Authenticode signatures, and a Mach-O image's Apple code
-//! signature (each architecture's, in a universal file).
+//! image's Authenticode signatures, a Mach-O image's Apple code
+//! signature (each architecture's, in a universal file), a signed JAR's,
+//! and an Android package's (the APK Signature Schemes v1, v2, v3, and
+//! v3.1).
 //!
 //! The parsing (DER, X.509, CMS, Authenticode's and Apple's structures)
 //! is ours; the cryptography (hashes, RSA, ECDSA) is RustCrypto's. Trust
@@ -8,16 +10,22 @@
 //! signing authorities), plus any the caller adds: not the machine's, so
 //! the answer is the same wherever it's asked. Revocation isn't checked
 //! (it needs the network), nor are signatures kept outside the file (a
-//! Windows catalog's, an app bundle's notarization ticket).
+//! Windows catalog's, an app bundle's notarization ticket, scheme v4's
+//! beside an Android package). Android asks for no authority's word: a
+//! package's certificate isn't judged by the roots.
 //!
 //! # Evidence
 //!
 //! Covers Authenticode in PE images (nested signatures, timestamps,
 //! certificate chains to the bundled roots) and Apple's code signature
 //! (code directories, page hashes, requirements, entitlements, its CMS
-//! signature). Leaves out: revocation, catalog signatures, notarization
-//! tickets, and the machine's trust store (above), and the cryptography
-//! itself (RustCrypto's).
+//! signature); a JAR's signature files, blocks, and digests; an Android
+//! package's signers, digests of the whole file, and what keeps a newer
+//! scheme's signature from being taken out, and that its earlier keys
+//! agreed to a new one. Leaves out: revocation, catalog signatures,
+//! notarization tickets, and the machine's trust store (above), digests by
+//! a hash tree, DSA and P-521 keys, and the cryptography itself
+//! (RustCrypto's).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -37,6 +45,12 @@
 //!   of "abc"; requirements as `codesign -d -r-` writes them
 //!   (`identifier_and_anchor`); every bundled root parses and signs itself
 //!   (`every_bundled_root_parses_and_signs_itself`).
+//! - `jarsigner` and Android's `apksigner`: `tests/it/package.rs` (CI)
+//!   verifies what they signed (testdata/java's `fixtures.jar`,
+//!   testdata/signature's JARs and testdata/android's packages, by ECDSA,
+//!   RSA, and RSASSA-PSS), the certificates' thumbprints those that
+//!   `apksigner` prints; and packages changed since, in each of their
+//!   parts.
 //! - What must not be called valid: `tests/it` (CI): every byte of a
 //!   signature changed, and every place it can be cut; tables that overlap,
 //!   lie elsewhere, or hold more than they say; hashes of too few bytes, or
@@ -58,6 +72,7 @@ pub mod crypto;
 pub mod der;
 pub mod info;
 pub mod oid;
+pub mod package;
 pub mod requirement;
 pub mod roots;
 pub mod verify;
@@ -71,13 +86,16 @@ pub use verify::{CertInfo, Chain, Check, Link, Signer, Status, Timestamp};
 /// A file's signatures.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// "pe" or "macho".
+    /// "pe", "macho", "jar", or "apk".
     pub format: &'static str,
     /// A PE image's Authenticode signatures (the primary first, then those
     /// nested in it).
     pub authenticode: Vec<Signature>,
     /// A Mach-O image's code signatures, one per architecture.
     pub apple: Vec<CodeSignature>,
+    /// An archive's signatures: an Android package's by each scheme, the
+    /// newest first, and a JAR's, one per signer.
+    pub packages: Vec<Signature>,
     /// What it says it is: its company, product, versions, ... (a PE
     /// image's version resource; a Mach-O image's versions and Info.plist).
     pub info: info::Details,
@@ -86,20 +104,20 @@ pub struct Report {
 impl Report {
     /// Whether it has any signature.
     pub fn signed(&self) -> bool {
-        !self.authenticode.is_empty() || !self.apple.is_empty()
+        !self.authenticode.is_empty() || !self.apple.is_empty() || !self.packages.is_empty()
     }
 }
 
-/// The signatures of the file `data` (a PE or Mach-O image, or a
-/// universal file), `roots` trusted.
+/// The signatures of the file `data` (a PE or Mach-O image, a universal
+/// file, a JAR, or an Android package), `roots` trusted.
 pub fn of_file(data: &[u8], roots: &Roots) -> Result<Report, String> {
     if data.starts_with(b"MZ") {
         let pe = turbonop_pe_image::ImageFile::parse(data).map_err(|e| e.to_string())?;
         return Ok(Report {
             format: "pe",
             authenticode: authenticode::pe(&pe, roots),
-            apple: Vec::new(),
             info: info::pe(&pe),
+            ..Report::default()
         });
     }
     if let Some(archs) = turbonop_macho::fat_archs(data) {
@@ -124,9 +142,9 @@ pub fn of_file(data: &[u8], roots: &Roots) -> Result<Report, String> {
         }
         return Ok(Report {
             format: "macho",
-            authenticode: Vec::new(),
             apple,
             info: details.unwrap_or_default(),
+            ..Report::default()
         });
     }
     if let Ok(m) = turbonop_macho::MachO::parse(data) {
@@ -134,10 +152,13 @@ pub fn of_file(data: &[u8], roots: &Roots) -> Result<Report, String> {
         let name = h.cputype.arch_name(h.cpusubtype);
         return Ok(Report {
             format: "macho",
-            authenticode: Vec::new(),
             apple: apple::macho(&m, name, roots).into_iter().collect(),
             info: info::macho(&m),
+            ..Report::default()
         });
     }
-    Err("signatures are read from PE and Mach-O images".into())
+    if turbonop_zip::is_zip(data) {
+        return package::of_archive(data, roots);
+    }
+    Err("signatures are read from PE and Mach-O images, JARs, and Android packages".into())
 }

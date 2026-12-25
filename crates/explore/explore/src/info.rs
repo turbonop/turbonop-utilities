@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use turbonop_image::AnyImage;
+use turbonop_image::{AnyImage, BytecodeKind};
 use turbonop_metadata::{Bytecode, DebugKind, Facts, Format, Kind};
 use turbonop_pe_image::directory;
 use turbonop_program::Opened;
@@ -129,7 +129,7 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
     all.extend(["dump", "size"]);
     // (Its loader, protections, and types' layouts are its virtual
     // machine's to say.)
-    if matches!(facts.format, Format::Bytecode(_)) {
+    if let Format::Bytecode(kind) = facts.format {
         all.extend([
             "diff",
             "symbols",
@@ -149,6 +149,10 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
             "budget",
             "deps",
         ]);
+        // (Each of the others is an archive.)
+        if !matches!(kind, BytecodeKind::Dex | BytecodeKind::Class) {
+            all.push("signature");
+        }
         return all;
     }
     let linked = facts.kind == Kind::Linked;

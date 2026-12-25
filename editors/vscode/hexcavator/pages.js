@@ -63,6 +63,7 @@ const KINDS = {
   types: plain("hexcTypes", ["list.js", "types-view.js"], { title: ({ file }) => `Types: ${path.basename(file)}`, open: typesPage }),
   layout: plain("hexcLayout", ["list.js", "layout-view.js"], { title: ({ name }) => `Layout: ${name}`, open: layoutPage }),
   build: plain("hexcBuildInfo", ["list.js", "buildinfo-view.js"], { title: ({ file }) => `Build Information: ${path.basename(file)}`, open: buildPage }),
+  signature: plain("hexcSignature", ["list.js", "buildinfo-view.js"], { title: ({ file }) => `Signature: ${path.basename(file)}`, open: signaturePage }),
   deps: plain("hexcDeps", ["list.js", "table.js", "deps-view.js"], { title: ({ file }) => `Dependencies: ${path.basename(file)}`, open: depsPage }),
   init: plain("hexcInit", ["list.js", "init-view.js"], { title: ({ file }) => `Initialization: ${path.basename(file)}`, open: initPage }),
   relocations: plain("hexcRelocations", ["list.js", "table.js", "relocations-view.js"], { title: ({ file }) => `Relocations: ${path.basename(file)}`, open: relocationsPage }),
@@ -899,6 +900,18 @@ function buildPage(visit) {
         return { kind: "build", file, report: report.files[0], signature: await signature };
       }),
     on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
+  };
+}
+
+/** Signature: a file's signatures alone, as Build Information shows them. */
+function signaturePage(visit) {
+  const { file } = visit.what;
+  return {
+    load: () =>
+      visit.show(async () => {
+        const answer = await visit.run(`Verifying the signatures of ${path.basename(file)}…`, ["signature", "--json", file]);
+        return { kind: "build", file, report: null, signature: answer.files[0] };
+      }),
   };
 }
 

@@ -149,6 +149,14 @@ test("a .NET assembly's metadata, and its portable PDB", () => {
   assert.ok(h.toolsOf({ ...ANSWER, commands: ["info", "dump dotnet"] }).includes("dotnet"));
 });
 
+test("the signatures of a file with no security options", () => {
+  const of = (tools) => h.sidebarFor({ file: "app.apk" }, { format: "apk", tools: ["report", "compare", "info", ...tools] }).items;
+  assert.strictEqual(of(["signature"]).find((x) => x.id === "signature").run, "signature");
+  // (Build Information has them.)
+  assert.ok(!of(["signature", "checksec"]).some((x) => x.id === "signature"));
+  assert.ok(!of([]).some((x) => x.id === "signature"));
+});
+
 test("tools that ask", () => {
   const tools = h.toolsFor({ file: "a.exe" }, IMAGE).flatMap((g) => g.tools);
   const tool = (id) => tools.find((t) => t.id === id);

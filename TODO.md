@@ -665,9 +665,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
   - **The runtime image** (`lib/modules`, jimage: its own format).
-  - **Signatures verified**: a signed JAR's digests (the manifest's
-    against the entries, the `.SF`'s against the manifest) and its PKCS #7
-    block (turbonop-signature has the cryptography).
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
     its own under crates/isa, on turbonop-isa's interface, as MSIL's is
     (turbonop-msil).
@@ -676,8 +673,11 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
   - **Packages**: a resource table's parts by type and configuration in
     `size`; `resources` (its values, and compiled XML as text); an AAR's
-    manifest, which is text; the signatures verified (`signature`), and
-    scheme v4's, which is a file beside the APK.
+    manifest, which is text.
+  - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's,
+    and digests by a hash tree (fs-verity); source stamps; DSA and P-521
+    keys (a JAR's too); that Android 11 and later want scheme v2 or newer
+    of a package whose target SDK is 30 or more.
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.

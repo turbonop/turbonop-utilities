@@ -522,18 +522,7 @@ fn cms_signature(
     let mut checks = Vec::new();
     let Some(s) = sd.signers.first() else {
         // (Ad hoc signatures carry an empty CMS.)
-        return Signature {
-            kind: "Apple",
-            status: Status::Warn,
-            summary: "no signer (ad hoc)".into(),
-            program: None,
-            url: None,
-            file_digest: None,
-            checks,
-            signer: None,
-            timestamps: Vec::new(),
-            certificates: Vec::new(),
-        };
+        return Signature::new("Apple", Status::Warn, "no signer (ad hoc)".into());
     };
     let mut signer = verify::signer(&sd, s, Some(primary), roots);
     let timestamps = verify::timestamps(&sd, s, roots);
@@ -589,16 +578,11 @@ fn cms_signature(
     }
     let (status, summary) = summarize(&checks, Some(&signer), &timestamps);
     Signature {
-        kind: "Apple",
-        status,
-        summary,
-        program: None,
-        url: None,
-        file_digest: None,
         checks,
         signer: Some(signer),
         timestamps,
         certificates: sd.certificates.iter().map(CertInfo::of).collect(),
+        ..Signature::new("Apple", status, summary)
     }
 }
 

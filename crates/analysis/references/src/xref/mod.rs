@@ -440,6 +440,7 @@ fn unnamed_functions(
                 _ => How::Address,
             },
             from: r.from,
+            t32: None,
         })
         .collect();
     let mut covered: Vec<(u64, u64)> = b.nodes().iter().map(|n| (n.start, n.end)).collect();

@@ -331,6 +331,16 @@ impl<'data> AnyImage<'data> {
                     .is_some_and(|e| e.header().kind == turbonop_elf::FileType::Executable))
     }
 
+    /// Says which code of a stripped 32-bit ARM ELF image is T32, once its
+    /// functions were found, as how they're reached shows: what
+    /// [`ThumbCode::of`] gives from then on. (The first to say it is taken
+    /// at its word; of another image, nothing is kept.)
+    pub fn settle_thumb(&self, thumb: ThumbCode) {
+        if let AnyImage::Elf(elf) = self {
+            let _ = elf.settled_thumb().set(thumb);
+        }
+    }
+
     /// Whether 32-bit ARM code that no symbol says the encoding of is taken
     /// to be Thumb's (T32), not A32: Windows's always is; an ELF image's is
     /// if its entry point is, or, with none (a library), if most of the

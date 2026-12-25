@@ -15,7 +15,7 @@
 //! One with no name is called `sub_` and its address, `sub_1400012a0`; a
 //! WebAssembly module's, by its place among the module's own, `func[3]`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use turbonop_image::{AnyImage, Arch, ExportTarget, ImageView, SymbolKind as ImageKind};
 use turbonop_pe_image::exception::{Arm64PackedUnwind, Arm64Xdata, RuntimeFunction};
@@ -23,6 +23,10 @@ use turbonop_xref::{CodeRef, Memory, Via};
 
 use crate::Section;
 use crate::symbols::SymbolKind;
+
+mod bytes;
+
+use bytes::{arm_branch_to, arm_padding, before_zeros, ends_before_padding, x86_padding};
 
 /// A function no symbol gives the extent of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +59,8 @@ pub struct Reference {
     pub how: How,
     /// Where it is.
     pub from: u64,
+    /// Whether it goes there as to T32 code, if it's 32-bit ARM's and says.
+    pub t32: Option<bool>,
 }
 
 /// How something refers to an address: the surest that it is a function's
@@ -102,9 +108,14 @@ pub fn functions(
     match wanted {
         Wanted::All => {
             search.starts = recorded;
+            for start in search.starts.keys().copied().collect::<Vec<u64>>() {
+                search.settle(start, None);
+            }
             references.extend(pointers_in_place(image, sections));
             let mut ranges: Vec<(u64, u64)> = covered.to_vec();
-            ranges.extend(search.starts.keys().map(|&s| (s, search.end_of(s))));
+            // (What a call may yet say of how it's read, once none does.)
+            let sure = search.starts.keys().filter(|&s| !search.unsure.contains(s));
+            ranges.extend(sure.map(|&s| (s, search.end_of(s))));
             references.extend(search.scan(&ranges));
         }
         Wanted::ReferredTo(more) => {
@@ -137,6 +148,11 @@ pub fn functions(
             search.jumps.sort_unstable();
             references.retain(|r| !search.jumped_over(r.to));
         }
+        if references.is_empty() && !search.unsure.is_empty() {
+            let unsure = std::mem::take(&mut search.unsure);
+            let ranges: Vec<(u64, u64)> = unsure.iter().map(|&s| (s, search.end_of(s))).collect();
+            references = search.scan(&ranges);
+        }
         if references.is_empty() && matches!(wanted, Wanted::All) {
             // (Then what nothing refers to: which may refer to more.)
             if looked != Some(search.starts.len()) {
@@ -154,6 +170,13 @@ pub fn functions(
         references = search.scan(&ranges);
     }
     let starts: Vec<u64> = search.starts.keys().copied().collect();
+    if image.arch() == Arch::Arm && matches!(wanted, Wanted::All) {
+        let found = starts.iter().map(|&start| {
+            let end = search.trimmed(start, search.end_of(start));
+            (start, end, search.is_t32(start))
+        });
+        image.settle_thumb(search.thumb.clone().with(found));
+    }
     let mut out: Vec<Function> = Vec::with_capacity(starts.len());
     // (A module's functions are known by index.)
     let indices: BTreeMap<u64, usize> = image
@@ -187,20 +210,33 @@ fn image_references(image: &AnyImage<'_>) -> Vec<Reference> {
         to,
         how: How::Call,
         from: u64::MAX,
+        t32: odd(image, to),
     };
     let mut out: Vec<Reference> = image.entry().map(called).into_iter().collect();
+    // (ELF's entry point has the bit if it is T32's, and only then.)
+    if let (Arch::Arm, Some(elf), [entry]) = (image.arch(), image.elf(), &mut out[..]) {
+        entry.t32 = Some(elf.header().entry & 1 != 0);
+    }
     out.extend(image.tls_callbacks().into_iter().map(called));
     for list in image.initializers() {
         out.extend(list.entries.iter().map(|e| called(e.1)));
     }
     out.extend(image.pointer_slots().into_iter().filter_map(|s| {
+        let to = s.target?;
         Some(Reference {
-            to: s.target?,
+            to,
             how: How::Pointer,
             from: s.address,
+            t32: odd(image, to),
         })
     }));
     out
+}
+
+/// Whether the code `address` points to is T32, if its low bit says so. (If
+/// it isn't set, it may be the address of a part of a function.)
+fn odd(image: &AnyImage<'_>, address: u64) -> Option<bool> {
+    (image.arch() == Arch::Arm && address & 1 != 0).then_some(true)
 }
 
 /// The pointers in the data of an image linked at its address, which has no
@@ -227,6 +263,7 @@ fn pointers_in_place(image: &AnyImage<'_>, sections: &[Section]) -> Vec<Referenc
         to,
         how: How::Pointer,
         from,
+        t32: odd(image, to),
     })
     .collect()
 }
@@ -249,8 +286,12 @@ struct Search<'a, 'd> {
     scanned: BTreeMap<u64, u64>,
     /// The jumps read: where each is, and where it goes.
     jumps: Vec<(u64, u64)>,
-    /// Which of 32-bit ARM's code is T32.
+    /// Which of 32-bit ARM's code is T32, as the image says; and which
+    /// functions found are, by start.
     thumb: turbonop_image::ThumbCode,
+    t32: BTreeMap<u64, bool>,
+    /// Those of them, not read yet, whose code only looks so.
+    unsure: BTreeSet<u64>,
 }
 
 /// The range of `ranges` (by address, apart) that `at` is in.
@@ -311,6 +352,55 @@ impl<'a, 'd> Search<'a, 'd> {
             scanned: BTreeMap::new(),
             jumps: Vec::new(),
             thumb: turbonop_image::ThumbCode::of(image),
+            t32: BTreeMap::new(),
+            unsure: BTreeSet::new(),
+        }
+    }
+
+    /// Whether the function at `start` is T32 (of another architecture's:
+    /// no).
+    fn is_t32(&self, start: u64) -> bool {
+        let found = self.t32.get(&start).copied();
+        found.unwrap_or_else(|| self.thumb.at(start))
+    }
+
+    /// Settles which set 32-bit ARM's function found at `start` is of: as
+    /// the image says; as it was reached, `said`; or as its code looks:
+    /// nearly all of A32's instructions are unconditional, and say so in
+    /// their upper four bits, where T32's have anything.
+    fn settle(&mut self, start: u64, said: Option<bool>) {
+        if self.arch != Arch::Arm {
+            return;
+        }
+        let looks = || {
+            if !start.is_multiple_of(4) {
+                return Some(true);
+            }
+            // (Not to its end, where its constants are.)
+            const LOOKED_AT: u64 = 64;
+            let len = self.end_of(start).saturating_sub(start).min(LOOKED_AT);
+            let code = self.image.bytes_at(start, len & !3)?;
+            let top = if self.mode.arm_big_code { 0 } else { 3 };
+            let words = code.as_chunks::<4>().0.iter().filter(|w| **w != [0; 4]);
+            let of = words.clone().count();
+            let always = words.filter(|w| w[top] >> 4 == 0xE).count();
+            // (Some may be a table's, among A32's; T32's say it by chance: in
+            // between, as most of the image's.)
+            match (3 * always >= 2 * of, 5 * always <= of) {
+                _ if of == 0 => None,
+                (true, _) => Some(false),
+                (_, true) => Some(true),
+                _ => Some(self.thumb.at(start)),
+            }
+        };
+        let known = self.thumb.known(start).or(said);
+        if let Some(t32) = known.or_else(looks) {
+            self.t32.insert(start, t32);
+        }
+        if known.is_some() {
+            self.unsure.remove(&start);
+        } else {
+            self.unsure.insert(start);
         }
     }
 
@@ -413,11 +503,15 @@ impl<'a, 'd> Search<'a, 'd> {
     }
 
     /// Takes what `r` refers to as a function's start, if it is one not
-    /// found before.
+    /// found before: to be read now, if it's sure how.
     fn accept(&mut self, r: &Reference) -> Option<u64> {
         let at = self.uncovered(r.to)?;
         if self.starts.contains_key(&at) {
-            return None;
+            if r.t32.is_none() || !self.unsure.contains(&at) {
+                return None;
+            }
+            self.settle(at, r.t32);
+            return Some(at);
         }
         // The function it is in, if it is in one: recorded, that is the
         // function's own; else the function may end before.
@@ -450,7 +544,8 @@ impl<'a, 'd> Search<'a, 'd> {
         }
         let start = self.recorded.remove(&at).unwrap_or_default();
         self.starts.insert(at, start);
-        Some(at)
+        self.settle(at, r.t32);
+        (!self.unsure.contains(&at)).then_some(at)
     }
 
     /// Whether the code at `at` may be a function's start, by what is before
@@ -500,6 +595,7 @@ impl<'a, 'd> Search<'a, 'd> {
                     to: start,
                     how: How::Pointer,
                     from: u64::MAX,
+                    t32: None,
                 });
             }
         }
@@ -538,6 +634,7 @@ impl<'a, 'd> Search<'a, 'd> {
                         to: at,
                         how: How::Pointer,
                         from: u64::MAX,
+                        t32: None,
                     });
                 }
             }
@@ -586,7 +683,7 @@ impl<'a, 'd> Search<'a, 'd> {
                 }
             }
             Arch::Arm => {
-                let t32 = self.thumb.at(start);
+                let t32 = self.is_t32(start);
                 while let Some(n) = arm_padding(&code[..len], t32, self.mode.arm_big_code) {
                     len -= n;
                 }
@@ -672,7 +769,8 @@ impl<'a, 'd> Search<'a, 'd> {
         if self.image.wasm().is_some() {
             return Vec::new();
         }
-        let mut pieces: Vec<(u64, &'d [u8])> = Vec::new();
+        // (And whether each is T32.)
+        let mut pieces: Vec<(u64, &'d [u8], bool)> = Vec::new();
         for &(start, end) in ranges {
             let read = self.scanned.range(..=start).next_back();
             let Some(section) = range_at(&self.code, start) else {
@@ -685,20 +783,21 @@ impl<'a, 'd> Search<'a, 'd> {
             if let Some(code) = self.image.bytes_at(start, end - start) {
                 // (A long run of code, by parts: what symbols cover is one.)
                 const PART: usize = 1 << 16;
+                let t32 = self.is_t32(start);
                 for (i, part) in code.chunks(PART).enumerate() {
-                    pieces.push((start + (i * PART) as u64, part));
+                    pieces.push((start + (i * PART) as u64, part, t32));
                 }
             }
         }
         let this = &*self;
         let image_base = this.image.pe().map(|_| 0);
-        let found = turbonop_par::map_balanced(&pieces, 16, |&(start, code)| {
+        let found = turbonop_par::map_balanced(&pieces, 16, |&(start, code, t32)| {
             let mut refs: Vec<CodeRef> = Vec::new();
             let read = turbonop_xref::scan_with(
                 this.arch,
                 this.mode,
                 code,
-                this.thumb.entry(start),
+                start | u64::from(t32),
                 image_base,
                 this.bias,
                 &Memory::NONE,
@@ -716,10 +815,19 @@ impl<'a, 'd> Search<'a, 'd> {
                         _ => return None,
                     };
                     let to = this.uncovered(this.global_entry(r.to))?;
+                    let t32 = match how {
+                        How::Call | How::Jump if this.arch == Arch::Arm => {
+                            let at = r.from.wrapping_sub(start) as usize;
+                            let code = code.get(at..).unwrap_or_default();
+                            arm_branch_to(code, t32, this.mode.arm_big_code)
+                        }
+                        _ => odd(this.image, r.to),
+                    };
                     Some(Reference {
                         to,
                         how,
                         from: r.from,
+                        t32,
                     })
                 })
                 .collect::<Vec<Reference>>();
@@ -727,7 +835,7 @@ impl<'a, 'd> Search<'a, 'd> {
         });
         // (As far as it was read: what is past data among the code is read
         // when something refers to it.)
-        for (&(start, _), (read, _)) in pieces.iter().zip(&found) {
+        for (&(start, ..), (read, _)) in pieces.iter().zip(&found) {
             self.scanned.insert(start, *read);
         }
         let found: Vec<Reference> = found.into_iter().flat_map(|f| f.1).collect();
@@ -735,109 +843,6 @@ impl<'a, 'd> Search<'a, 'd> {
         self.jumps.extend(jumps.map(|r| (r.from, r.to)));
         found
     }
-}
-
-/// How many bytes of padding 32-bit ARM's code `code` ends with, at least: a
-/// `nop`, LLVM's linker's trap, or zeros.
-fn arm_padding(code: &[u8], t32: bool, big: bool) -> Option<usize> {
-    let word = |at: usize| -> Option<u32> {
-        let b = *code.get(at..)?.first_chunk::<4>()?;
-        Some(if big {
-            u32::from_be_bytes(b)
-        } else {
-            u32::from_le_bytes(b)
-        })
-    };
-    let half = |at: usize| -> Option<u16> {
-        let b = *code.get(at..)?.first_chunk::<2>()?;
-        Some(if big {
-            u16::from_be_bytes(b)
-        } else {
-            u16::from_le_bytes(b)
-        })
-    };
-    // (Not all there is: a function has an instruction.)
-    let at = |n: usize| code.len().checked_sub(n).filter(|&at| at > 0);
-    if !t32 {
-        // (`nop`, and `mov r0, r0`, as it was before ARMv6K.)
-        return matches!(word(at(4)?)?, 0 | 0xE320_F000 | 0xE1A0_0000 | 0xD4D4_D4D4).then_some(4);
-    }
-    // (Not the second half of an instruction of four bytes.)
-    let whole = |at: usize| at.checked_sub(2).and_then(half).is_none_or(|h| h < 0xE800);
-    let last = at(2)?;
-    match half(last)? {
-        0 | 0xD4D4 => Some(2),
-        0xBF00 if whole(last) => Some(2),
-        // (`nop.w`)
-        0x8000 if half(last.checked_sub(2)?)? == 0xF3AF => at(4).map(|_| 4),
-        _ => None,
-    }
-}
-
-/// How much of x86 code `code` is before the zeros it is padded with at the
-/// end. (A few can be an instruction's: the last of a call's or a jump's
-/// offset, or of what a return takes off the stack.)
-fn before_zeros(code: &[u8]) -> usize {
-    let zeros = code.iter().rev().take_while(|&&b| b == 0).count();
-    let len = code.len() - zeros;
-    if zeros < 4 {
-        return code.len();
-    }
-    let own = match &code[..len] {
-        [.., 0xE8 | 0xE9] => 4,
-        [.., 0xE8 | 0xE9, _] => 3,
-        [.., 0xE8 | 0xE9, _, _] => 2,
-        [.., 0xE8 | 0xE9, _, _, _] | [.., 0xC2, _] => 1,
-        _ => 0,
-    };
-    len + own
-}
-
-/// Whether x86 code `code` ends with padding after an instruction that
-/// doesn't go on to what follows: a return, a jump, or a trap (or
-/// anything, before an `int3`).
-fn ends_before_padding(mut code: &[u8]) -> bool {
-    let mut padded = false;
-    while let Some(n) = x86_padding(code) {
-        if code.last() == Some(&0xCC) {
-            return true;
-        }
-        padded = true;
-        code = &code[..code.len() - n];
-    }
-    padded
-        && matches!(
-            code,
-            [.., 0xC3]
-                | [.., 0xC2, _, _]
-                | [.., 0xEB, _]
-                | [.., 0xE9, _, _, _, _]
-                | [.., 0x0F, 0x0B]
-        )
-}
-
-/// How many bytes the padding instruction `code` ends with takes: `int3`,
-/// or a `nop` of any length (`nop dword [rax + rax + 0]`, with prefixes).
-fn x86_padding(code: &[u8]) -> Option<usize> {
-    let mut n = match code {
-        [.., 0xCC] => return Some(1),
-        [.., 0x90] => 1,
-        [.., 0x0F, 0x1F, 0x84, 0, 0, 0, 0, 0] => 8,
-        [.., 0x0F, 0x1F, 0x80, 0, 0, 0, 0] => 7,
-        [.., 0x0F, 0x1F, 0x44, 0, 0] => 5,
-        [.., 0x0F, 0x1F, 0x40, 0] => 4,
-        [.., 0x0F, 0x1F, 0] => 3,
-        _ => return None,
-    };
-    while let Some(0x66 | 0x2E) = code
-        .len()
-        .checked_sub(n + 1)
-        .and_then(|i| code.get(i))
-        .filter(|_| n < 15)
-    {
-        n += 1;
-    }
-    Some(n)
 }
 
 /// The functions the image's tables describe: each one's start, and its end

@@ -29,6 +29,7 @@ pub struct ElfImage<'data> {
     sections: OnceLock<Vec<Section<'data>>>,
     segments: OnceLock<Vec<Segment<'data>>>,
     unwind: OnceLock<Vec<UnwindTable<'data>>>,
+    thumb: OnceLock<crate::ThumbCode>,
 }
 
 impl<'data> ElfImage<'data> {
@@ -38,12 +39,18 @@ impl<'data> ElfImage<'data> {
             sections: OnceLock::new(),
             segments: OnceLock::new(),
             unwind: OnceLock::new(),
+            thumb: OnceLock::new(),
         }
     }
 
     /// The image's reader.
     pub fn file(&self) -> &ImageFile<'data> {
         &self.file
+    }
+
+    /// See [`crate::AnyImage::settle_thumb`].
+    pub(crate) fn settled_thumb(&self) -> &OnceLock<crate::ThumbCode> {
+        &self.thumb
     }
 }
 

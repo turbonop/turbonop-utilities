@@ -19,6 +19,10 @@ use crate::{AnyImage, ImageView};
 ///   shared libraries).
 /// - Mach-O: a symbol's `N_ARM_THUMB_DEF`, and a function start's low bit.
 /// - PE: all of it.
+///
+/// A stripped image says it by how its functions are reached: whoever finds
+/// them that way gives them back ([`AnyImage::settle_thumb`]), for all who
+/// read its code after.
 #[derive(Clone, Debug, Default)]
 pub struct ThumbCode {
     /// Where each stretch starts, and which it is, by address: known from
@@ -36,6 +40,11 @@ impl ThumbCode {
     pub fn of(image: &AnyImage<'_>) -> ThumbCode {
         if image.arch() != Arch::Arm {
             return ThumbCode::default();
+        }
+        if let AnyImage::Elf(elf) = image
+            && let Some(settled) = elf.settled_thumb().get()
+        {
+            return settled.clone();
         }
         let mut out = ThumbCode {
             otherwise: image.is_thumb(),
@@ -126,19 +135,34 @@ impl ThumbCode {
         out
     }
 
+    /// It, and what is known of more functions: (start, end, whether T32).
+    #[must_use]
+    pub fn with(mut self, functions: impl IntoIterator<Item = (u64, u64, bool)>) -> Self {
+        // (What symbols say comes first.)
+        self.functions.extend(functions);
+        self.functions.sort_by_key(|f| f.0);
+        self.functions.dedup_by_key(|f| f.0);
+        self
+    }
+
     /// Whether the code at `address` is T32.
     pub fn at(&self, address: u64) -> bool {
+        self.known(address).unwrap_or(self.otherwise)
+    }
+
+    /// Whether the code at `address` is T32, if anything says.
+    pub fn known(&self, address: u64) -> Option<bool> {
         let address = address & !1;
         let before = |k: usize| k.checked_sub(1);
         let f = before(self.functions.partition_point(|f| f.0 <= address))
             .and_then(|k| self.functions.get(k))
             .filter(|f| f.0 == address || address < f.1);
         if let Some(f) = f {
-            return f.2;
+            return Some(f.2);
         }
         before(self.marks.partition_point(|m| m.0 <= address))
             .and_then(|k| self.marks.get(k))
-            .map_or(self.otherwise, |m| m.1)
+            .map(|m| m.1)
     }
 
     /// `address`, its low bit set if the code there is T32: as symbols and

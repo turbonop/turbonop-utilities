@@ -20,8 +20,6 @@ leave this list when they ship.
     read, but not to find functions).
   - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
     aren't told from other pointers.
-  - 32-bit ARM code is read as the entry point's instruction set: a
-    stripped program that mixes A32 and T32 loses the other's references.
   - Findings, types, and source lines still need debug information.
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move

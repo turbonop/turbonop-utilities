@@ -44,7 +44,7 @@ use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
-use turbonop_program_model::symbols::{self, Symbol};
+use turbonop_program_model::symbols::{self, Symbol, SymbolKind};
 use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
 use turbonop_references::xref::{self, Xref};
@@ -971,6 +971,14 @@ impl Opened {
     }
 }
 
+/// A program's symbols, and which of 32-bit ARM's code is T32: for a
+/// stripped program, finding its functions says it.
+#[derive(Default)]
+struct Named {
+    symbols: Arc<Vec<Symbol>>,
+    thumb: Option<turbonop_image::ThumbCode>,
+}
+
 /// A loaded program: its image and debug information, and what is built
 /// from them on first use.
 pub struct Program<'a> {
@@ -991,7 +999,7 @@ pub struct Program<'a> {
     /// A universal file's image: the one chosen.
     pub slice: SliceChoice,
     model: OnceLock<Arc<Model>>,
-    symbols: OnceLock<Arc<Vec<Symbol>>>,
+    symbols: OnceLock<Arc<Named>>,
     references: OnceLock<Arc<Xref>>,
 }
 
@@ -1068,19 +1076,35 @@ impl Program<'_> {
     /// If the debug information is damaged.
     pub fn symbols(&self) -> Result<&[Symbol], Error> {
         if let Some(s) = self.symbols.get() {
-            return Ok(s);
+            return Ok(&s.symbols);
         }
         let model = self.model()?;
-        let build = || {
-            cache::indexed(self.path, &self.debug_files(), self.slice, || {
+        let arm = self.image.arch() == turbonop_core::Arch::Arm;
+        let build = || -> Result<Named, Error> {
+            let built = std::cell::Cell::new(false);
+            let build = || {
+                built.set(true);
                 symbols::build(&self.image, &self.debug, model)
                     .map_err(Error::format(self.debug_path))
+            };
+            let mut symbols = cache::indexed(self.path, &self.debug_files(), self.slice, build)?;
+            // (An index file doesn't say which are T32: finding them does.)
+            if arm && !built.get() && symbols.iter().any(|s| s.kind == SymbolKind::Inferred) {
+                symbols = build()?;
+            }
+            let thumb = arm.then(|| turbonop_image::ThumbCode::of(&self.image));
+            Ok(Named {
+                symbols: Arc::new(symbols),
+                thumb,
             })
         };
         // (The model is built first: building symbols must not wait for it
         // while holding their place.)
         let s = cache::remember(&self.files(), self.slice, "symbols", build)?;
-        Ok(self.symbols.get_or_init(|| s))
+        if let Some(thumb) = &s.thumb {
+            self.image.settle_thumb(thumb.clone());
+        }
+        Ok(&self.symbols.get_or_init(|| s).symbols)
     }
 
     /// What refers to what in it, and what keeps each part of it (its
@@ -1176,6 +1200,6 @@ impl Program<'_> {
         // (Both are built now.)
         let model = self.model.take().unwrap_or_default();
         let symbols = self.symbols.take().unwrap_or_default();
-        Ok((model, symbols))
+        Ok((model, Arc::clone(&symbols.symbols)))
     }
 }

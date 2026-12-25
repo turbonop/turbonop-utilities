@@ -28,6 +28,9 @@ rem dumpbin's view of each object's symbol table (hexcavator dump -symbols match
 for %%o in (objects.obj objects-big.obj) do (
   dumpbin /nologo /symbols %%o > %%o.symbols.txt || exit /b 1
 )
+rem dumpbin's view of an import library (hexcavator dump matches, but that it
+rem names each member).
+dumpbin /nologo /headers /exports /symbols imports.lib > imports.lib.dump.txt || exit /b 1
 rem LTCG objects, and the tools' views of them: dumpbin's /headers (which
 rem hexcavator dump matches), lib's symbol index (which the symbols hexcavator dump ltcg finds
 rem as public definitions hold), and the directives of the same source

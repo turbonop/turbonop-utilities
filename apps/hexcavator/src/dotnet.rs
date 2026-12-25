@@ -82,7 +82,7 @@ pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
             Ok(Ok(())) => {}
             Ok(Err(e)) => {
                 let _ = out.flush();
-                ereport!("hexcavator: {e}");
+                ereport!("hexcavator dump dotnet: {e}");
                 ok = false;
             }
             Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(ExitCode::SUCCESS),

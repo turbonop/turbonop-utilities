@@ -348,6 +348,61 @@ pub(crate) fn exports(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part {
     p
 }
 
+/// Objects' relocations, by what each is in and what it refers to: how many
+/// of the one refer to the other, wherever in it they are. (Of what only
+/// one of the two has, nothing: that it has it is another part's to say.)
+fn references(
+    p: &mut Part,
+    (a, x): (&Side<'_, '_>, &turbonop_image::Placement<'_>),
+    (b, y): (&Side<'_, '_>, &turbonop_image::Placement<'_>),
+) {
+    let counted = |s: &Side<'_, '_>, placement: &turbonop_image::Placement<'_>| {
+        // (Without how far into what it is: that is its own difference.)
+        let name = |at: u64| match s.all.at(at) {
+            Some((n, _)) => n.name.clone(),
+            None => s
+                .section_at(at)
+                .map_or_else(|| s.describe(at), |x| x.name.clone()),
+        };
+        let mut m: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for r in &placement.references {
+            // (Not known from the relocation alone: its bytes tell.)
+            let Some(to) = r.symbol.or(r.target) else {
+                continue;
+            };
+            let to = name(to);
+            *m.entry((name(r.address), to)).or_insert(0) += 1;
+        }
+        m
+    };
+    if x.references.len() != y.references.len() {
+        p.note(format!(
+            "{} relocations | {}",
+            x.references.len(),
+            y.references.len()
+        ));
+    }
+    let (ma, mb) = (counted(a, x), counted(b, y));
+    let either: std::collections::BTreeSet<_> = ma.keys().chain(mb.keys()).collect();
+    let has = |s: &Side<'_, '_>| -> turbonop_hash::Set<String> {
+        let names = s.all.list.iter().map(|n| n.name.clone());
+        names
+            .chain(s.sections.iter().map(|x| x.name.clone()))
+            .collect()
+    };
+    let (in_a, in_b) = (has(a), has(b));
+    for key in either {
+        if !in_a.contains(&key.0) || !in_b.contains(&key.0) {
+            continue;
+        }
+        let count = |m: &BTreeMap<_, usize>| m.get(key).copied().unwrap_or(0);
+        let (n, m) = (count(&ma), count(&mb));
+        if n != m {
+            p.add_with(|| format!("{} refers to {}: {n} | {m}", key.0, key.1));
+        }
+    }
+}
+
 pub(crate) fn relocations(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part {
     let title = if a.is_pe() {
         "Base relocations"
@@ -355,6 +410,10 @@ pub(crate) fn relocations(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Pa
         "Relocations"
     };
     let mut p = Part::new("relocations", title, o.rows);
+    if let (Some(x), Some(y)) = (a.image.placement(), b.image.placement()) {
+        references(&mut p, (a, x), (b, y));
+        return p;
+    }
     let tables = tables::of(a.image);
     let (ra, rb) = (tables.relocations(a), tables.relocations(b));
     let (pa, pb) = (tables.relocation_pages(a), tables.relocation_pages(b));

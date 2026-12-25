@@ -255,6 +255,26 @@ pub(crate) fn of_program(
             .unwrap_or_default()
             .to_owned()
     };
+    // (What an object refers to and doesn't define, where it is laid out.)
+    let mut raw: Vec<Raw> = raw;
+    if let Some(placement) = image.placement() {
+        let mut demangler = turbonop_demangle::Demangler::new();
+        let flags = {
+            use turbonop_demangle::msvc::flags::*;
+            NO_ACCESS_SPECIFIERS
+                | NO_MEMBER_TYPE
+                | NO_FUNCTION_RETURNS
+                | NO_MS_KEYWORDS
+                | NO_THISTYPE
+                | NO_ECSU
+                | NO_PTR64
+        };
+        raw.extend(placement.symbols.iter().map(|s| {
+            let name = String::from_utf8_lossy(s.name);
+            let name = demangler.source_name(&name, flags, image.symbol_prefix());
+            (s.address, s.size.max(1), name, None)
+        }));
+    }
     let objects = &program.model()?.compilands;
     Ok(Names {
         contribs: contributions(program, sections),

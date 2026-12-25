@@ -75,6 +75,17 @@ fn is_code(s: &Side<'_, '_>, address: u64) -> bool {
     s.in_code(address) && !data
 }
 
+/// Whether `s` has code (or, not `code`, data) of its own at `address`: not
+/// what an object only refers to, nor its lists of functions for control-flow
+/// guard, whose numbers are places in its symbol table.
+fn has(s: &Side<'_, '_>, address: u64, code: bool) -> bool {
+    const LISTS: [&str; 4] = [".gfids", ".giats", ".gljmp", ".gehcont"];
+    let listed = s.image.placement().is_some()
+        && s.section_at(address)
+            .is_some_and(|x| LISTS.iter().any(|l| x.name.starts_with(l)));
+    !listed && !s.is_outside(address) && is_code(s, address) == code
+}
+
 fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part {
     let mut p = if code {
         Part::new("functions", "Functions, by name", o.rows)
@@ -98,7 +109,7 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         .filter(|(name, x)| {
             !is_structure(name)
                 && mb.contains_key(*name)
-                && x.first().is_some_and(|x| is_code(a, x.address) == code)
+                && x.first().is_some_and(|x| has(a, x.address, code))
         })
         .map(|(name, _)| *name)
         .collect();
@@ -226,9 +237,10 @@ fn nothing_to_compare(a: &Side<'_, '_>, b: &Side<'_, '_>) -> Option<String> {
 
 /// Whether a name is the debug information's for one of the image's own
 /// structures ("[PE Directory] Debug" and the like): other parts compare
-/// those.
+/// those. Or for a function's entry in an object's exception table: it says
+/// where the function is, and its unwind data, compared themselves.
 fn is_structure(name: &str) -> bool {
-    name.starts_with('[')
+    name.starts_with('[') || name.starts_with("function table entry of ")
 }
 
 /// What `s` alone names, of `mine` and the other image's names.
@@ -244,7 +256,7 @@ fn named_alone(
         .filter(|(name, x)| {
             !is_structure(name)
                 && !other.contains_key(*name)
-                && x.first().is_some_and(|x| is_code(s, x.address) == code)
+                && x.first().is_some_and(|x| has(s, x.address, code))
         })
         .flat_map(|(_, x)| if o.equivalent { &x[..1] } else { &x[..] })
         .map(|x| (*x).clone())

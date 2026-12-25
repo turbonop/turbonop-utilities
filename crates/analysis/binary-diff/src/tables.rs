@@ -218,30 +218,27 @@ pub(crate) trait Tables: Sync {
     fn more_of_headers(&self, _: &Side<'_, '_>, _: &Side<'_, '_>, _: &Options, _: &mut Part) {}
 }
 
-/// The parts every image has.
-const COMMON: &[(&str, Compare)] = &[
-    ("bytes", crate::layout::bytes),
-    ("headers", crate::layout::headers),
-    ("sections", crate::layout::sections),
-    ("libraries", crate::linkage::libraries),
-    ("imports", crate::linkage::imports),
-    ("exports", crate::linkage::exports),
-    ("relocations", crate::linkage::relocations),
-    ("exceptions", crate::runtime::exceptions),
-    ("initializers", crate::runtime::initializers),
-    ("tls", crate::runtime::tls),
-    ("functions", crate::contents::functions),
-    ("data", crate::contents::data),
-];
-
 /// A file whose format has no tables here: an object, a dump.
 struct Other;
 
 impl Tables for Other {
     fn parts(&self) -> &'static [(&'static str, Compare)] {
-        COMMON
+        OF_OBJECTS
     }
 }
+
+/// Those of an object, which nothing has linked: the rest aren't in one
+/// (its exception data is some of its data, each function's named).
+const OF_OBJECTS: &[(&str, Compare)] = &[
+    ("bytes", crate::layout::bytes),
+    ("headers", crate::layout::headers),
+    ("sections", crate::layout::sections),
+    ("imports", crate::linkage::imports),
+    ("relocations", crate::linkage::relocations),
+    ("initializers", crate::runtime::initializers),
+    ("functions", crate::contents::functions),
+    ("data", crate::contents::data),
+];
 
 /// The tables of `image`'s format.
 pub(crate) fn of(image: &AnyImage<'_>) -> &'static dyn Tables {

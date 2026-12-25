@@ -2,6 +2,7 @@
 
 use turbonop_global_alloc as _;
 
+mod bundle;
 mod crossgen;
 mod debugging;
 mod framework;

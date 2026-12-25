@@ -94,6 +94,10 @@ the command line; 3, it couldn't be done).
   the methods and the metadata are named beside them (kind `il-code`). `disasm`
   lists each as what it is, and `why` and `refs` follow a call from managed code
   to native code and back.
+- .NET applications in one file (`PublishSingleFile`): `info` lists the files in
+  the program, `size` charges each its bytes, as stored, and `deps` follows the
+  assemblies among them as .NET's host does. Each opens in every command by the
+  program's path, `!/`, and its own: `hexcavator size app.exe!/app.dll`.
 - `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
   metadata, each row of its tables with what it names; methods' IL; resources,
   with the values in `.resources` files; the native code of one compiled ahead

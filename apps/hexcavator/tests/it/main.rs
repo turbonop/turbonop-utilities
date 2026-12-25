@@ -12,6 +12,7 @@ mod about;
 mod alike;
 mod batch;
 mod bitcode;
+mod bundle;
 mod bytecode;
 mod bytecode_dump;
 mod data;

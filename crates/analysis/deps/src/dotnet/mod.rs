@@ -29,39 +29,36 @@
 //! like; environment variables that change the host's search.
 
 mod assembly;
+mod bundled;
 mod framework;
 mod host;
+mod members;
 mod versions;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use turbonop_clr::bundle;
 use turbonop_coff::Machine;
 use turbonop_pe_image::ImageFile;
 
 use crate::search::{Reject, directory_of, is_relative_name};
 use crate::{Ctx, DepKind, Found, Import, ImportStatus, Loaded, Resolved, Status, Wanted};
-use assembly::{Assembly, Identity, Reference, Spelling, dotted};
+use assembly::{Assembly, Identity, dotted};
+use bundled::Bundled;
 use framework::Framework;
 use host::{Host, RUNTIME_FRAMEWORK};
 use versions::FrameworkVersion;
 
 pub(crate) use assembly::{is_for_any_processor, is_il_only};
+pub(crate) use members::{exported_types, function_names, look_up_function, look_up_type};
 
 /// `DllImportSearchPath.AssemblyDirectory`.
 const ASSEMBLY_DIRECTORY: u32 = 0x2;
 /// Those of its values that are `LoadLibraryEx`'s, for a name.
 const LOAD_LIBRARY_FLAGS: u32 = 0x1E00;
-/// The most type forwarders followed in a chain.
-const MAX_FORWARDS: usize = 32;
 /// The assembly .NET's runtime starts with.
 const CORE_LIBRARY: &str = "System.Private.CoreLib.dll";
-/// What says that a program is .NET's host for an application, in its data:
-/// the marker of a bundle, whose header's place in the file is before it.
-const BUNDLE_MARKER: [u8; 32] = [
-    0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38, 0x72, 0x7b, 0x93, 0x02, 0x14, 0xd7, 0xa0, 0x32,
-    0x13, 0xf5, 0xb9, 0xe6, 0xef, 0xae, 0x33, 0x18, 0xee, 0x3b, 0x2d, 0xce, 0x24, 0xb3, 0x6a, 0xae,
-];
 
 /// The runtime a program has.
 #[derive(Default)]
@@ -83,6 +80,8 @@ pub(crate) struct State {
     system: &'static str,
     /// The program's directory.
     directory: PathBuf,
+    /// Its files that are in its host's own.
+    bundled: Option<Bundled>,
     /// Its assembly's file name, without its extension.
     name: String,
     /// The application of the native host that the root is.
@@ -105,8 +104,8 @@ enum Kind {
     Assembly,
     /// .NET's native host for the application beside it.
     Host,
-    /// The same, with its application in it.
-    Bundle,
+    /// The same, with its application in it: where its bundle's header is.
+    Bundle(u64),
 }
 
 fn kind_of(loaded: &Loaded) -> Option<Kind> {
@@ -122,12 +121,9 @@ fn kind_of(loaded: &Loaded) -> Option<Kind> {
     let start = usize::try_from(data.pointer_to_raw_data.get()).ok()?;
     let length = usize::try_from(data.size_of_raw_data.get()).ok()?;
     let bytes = loaded.data().get(start..start.checked_add(length)?)?;
-    let at = memchr::memmem::find(bytes, &BUNDLE_MARKER)?;
-    let header = at.checked_sub(8).and_then(|start| bytes.get(start..at))?;
-    Some(if header.iter().all(|&b| b == 0) {
-        Kind::Host
-    } else {
-        Kind::Bundle
+    Some(match bundled::host(bytes)? {
+        bundle::Host::Alone => Kind::Host,
+        bundle::Host::WithBundle(header) => Kind::Bundle(header),
     })
 }
 
@@ -244,13 +240,32 @@ impl State {
         let mut own = read(image);
         match kind {
             Kind::Assembly => {}
-            Kind::Bundle => {
-                ctx.note(format!(
-                    "{} is a .NET application in one file: the assemblies in it aren't read",
-                    path.display()
-                ));
-                return state;
-            }
+            Kind::Bundle(header) => match Bundled::new(path, image.data(), header) {
+                Ok(bundled) => {
+                    if let Some(why) = bundled.damage() {
+                        let path = path.display();
+                        ctx.note(format!(
+                            "{path}: not all of the .NET application in it can be read: {why}"
+                        ));
+                    }
+                    state.name = bundled.name().unwrap_or(state.name);
+                    let name = format!("{}.dll", state.name);
+                    let application = bundled.path(&name);
+                    let application = application.and_then(|p| ctx.search.open_assembly(&p).ok());
+                    own = application.as_ref().and_then(read);
+                    if path == root {
+                        state.application = Some(name);
+                    }
+                    state.bundled = Some(bundled);
+                }
+                Err(why) => {
+                    let path = path.display();
+                    ctx.note(format!(
+                        "{path}: the .NET application in it can't be read: {why}"
+                    ));
+                    return state;
+                }
+            },
             Kind::Host => {
                 let name = format!("{}.dll", state.name);
                 let application = ctx.search.open_assembly(&state.directory.join(&name)).ok();
@@ -261,14 +276,16 @@ impl State {
             }
         }
         let own = own.unwrap_or_default();
-        let config = state
-            .directory
-            .join(format!("{}.runtimeconfig.json", state.name));
+        let config = format!("{}{}", state.name, bundled::CONFIGURATION);
+        let is_configured = match &state.bundled {
+            Some(b) if b.path(&config).is_some() => true,
+            _ => state.directory.join(config).is_file(),
+        };
         let is_exe = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
         let core = match made_for(&own) {
-            _ if kind == Kind::Host || config.is_file() => {
+            _ if kind != Kind::Assembly || is_configured => {
                 Some(made_for(&own).and_then(Result::ok))
             }
             Some(Ok(version)) if own.target.is_some() || !is_exe => Some(Some(version)),
@@ -282,7 +299,7 @@ impl State {
         let arch = ctx.search.arch.as_ref().map_or("", |a| a.name.as_str());
         let arch = arch.to_string();
         match core {
-            Some(made_for) => state.with_host(ctx, &arch, made_for, config.is_file()),
+            Some(made_for) => state.with_host(ctx, &arch, made_for, is_configured),
             None => {
                 let mut config = path.as_os_str().to_os_string();
                 config.push(".config");
@@ -319,6 +336,7 @@ impl State {
         let runtimes = host::runtime_identifiers(system, arch, major);
         let host = Host::new(&host::Program {
             directory: &self.directory,
+            bundled: self.bundled.as_ref(),
             name: &self.name,
             runtimes: &runtimes,
             dotnet: dotnet.as_deref(),
@@ -350,13 +368,19 @@ impl State {
             if (system == "win" || part == CORE_LIBRARY)
                 && let Some(directory) = host.runtime_directory(&self.directory)
             {
-                let how = if host.self_contained {
-                    Found::AppDir
-                } else {
-                    Found::SharedFramework
+                let bundled = self.bundled.as_ref().and_then(|b| b.path(&part));
+                let place = match bundled.filter(|_| host.self_contained) {
+                    Some(path) => (path, Found::Bundle),
+                    None if host.self_contained => (directory.join(&part), Found::AppDir),
+                    None => (directory.join(&part), Found::SharedFramework),
                 };
-                self.parts
-                    .insert(part.to_lowercase(), (directory.join(&part), how));
+                // (The host of an application in one file has in it what of
+                // the runtime isn't there.)
+                let is_linked = self.bundled.is_some()
+                    && matches!(&place, (path, Found::AppDir) if !path.is_file());
+                if !is_linked {
+                    self.parts.insert(part.to_lowercase(), place);
+                }
             }
         }
         let resolver = if host.self_contained {
@@ -365,7 +389,9 @@ impl State {
             let directory = dotnet.as_deref().and_then(host::resolver_directory);
             directory.map(|d| (d, Found::RuntimeDir))
         };
+        let is_linked = host.self_contained && self.bundled.is_some();
         if system == "win"
+            && !is_linked
             && let Some((directory, how)) = resolver
         {
             let part = self.native_part("hostfxr");
@@ -455,11 +481,17 @@ fn wanted_by_program(ctx: &Ctx<'_>) -> Vec<Wanted> {
     let mut out = Vec::new();
     match &state.runtime {
         Runtime::Core(host) => {
-            out.push(plain(state.native_part("hostfxr"), DepKind::Runtime));
+            // (A host with the runtime linked into it loads none.)
+            let is_linked = host.self_contained && state.bundled.is_some();
+            if !is_linked {
+                out.push(plain(state.native_part("hostfxr"), DepKind::Runtime));
+            }
             let frameworks = host.frameworks.iter();
             out.extend(frameworks.map(|f| plain(f.label(), DepKind::Framework)));
             if host.self_contained {
                 let parts = state.runtime_parts().into_iter();
+                let is_there = |p: &String| state.parts.contains_key(&p.to_lowercase());
+                let parts = parts.filter(|p| !is_linked || is_there(p));
                 out.extend(parts.map(|p| plain(p, DepKind::Runtime)));
             }
         }
@@ -558,8 +590,12 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         DepKind::Framework => framework(ctx, name),
         DepKind::Runtime => part(ctx, name),
         DepKind::Application => {
-            let path = ctx.dotnet.directory.join(name);
-            open(ctx, vec![(path, Found::AppDir)], None)
+            let bundled = ctx.dotnet.bundled.as_ref().and_then(|b| b.path(name));
+            let place = match bundled {
+                Some(path) => (path, Found::Bundle),
+                None => (ctx.dotnet.directory.join(name), Found::AppDir),
+            };
+            open(ctx, vec![place], None)
         }
         DepKind::Reference => {
             let wanted = ctx.dotnet.assemblies.get(&loader).and_then(|a| {
@@ -755,7 +791,15 @@ fn native(ctx: &mut Ctx<'_>, loader: usize, name: &str) -> Resolved {
     if search.is_none_or(|s| s & ASSEMBLY_DIRECTORY != 0)
         && let Some(path) = ctx.graph.modules[loader].status.path()
     {
-        directories.push((directory_of(path), Found::AssemblyDir));
+        let directory = directory_of(path);
+        let bundled = ctx.dotnet.bundled.as_ref();
+        let is_bundled = bundled.is_some_and(|b| directory.starts_with(b.directory()));
+        let how = if is_bundled {
+            Found::Bundle
+        } else {
+            Found::AssemblyDir
+        };
+        directories.push((directory, how));
     }
     let mut tried = Vec::new();
     let mut other = None;
@@ -827,168 +871,4 @@ pub(crate) fn directory_beside(ctx: &Ctx<'_>, loader: usize) -> Option<PathBuf> 
         at = ctx.parent.get(m).copied().flatten();
     }
     None
-}
-
-/// Whether the native library `m` has the function `import`, which is that
-/// at `at` of those `loader` declares to be in `library`.
-pub(crate) fn look_up_function(
-    ctx: &mut Ctx<'_>,
-    (loader, library, at): (usize, &str, usize),
-    m: usize,
-    import: &Import,
-) -> ImportStatus {
-    let forwarder = DepKind::DelayForwarder;
-    let Some(name) = &import.name else {
-        return crate::pe::lookup(ctx, m, import, forwarder);
-    };
-    let function = functions(ctx, loader, library).get(at);
-    let names = function.filter(|(n, _)| n == name);
-    let names = names.map_or_else(|| vec![name.clone()], |(n, spelling)| spelling.names(n));
-    for name in names {
-        let asked = Import {
-            name: Some(name),
-            ..import.clone()
-        };
-        let status = crate::pe::lookup(ctx, m, &asked, forwarder);
-        if status != ImportStatus::Missing {
-            return status;
-        }
-    }
-    // (32-bit x86: `_Name@8`, by the size of its arguments.)
-    if crate::pe::has_decorated(ctx, m, name) {
-        return ImportStatus::Found;
-    }
-    ImportStatus::Missing
-}
-
-/// The types that the assembly `loaded` has for others, in its tables'
-/// order: each one's name, and where it is, if in another. None, for
-/// another image.
-pub(crate) fn exported_types(loaded: &Loaded) -> Vec<(String, Option<String>)> {
-    let image = loaded.image();
-    let types = image.as_ref().and_then(|i| assembly::types(i.pe()?));
-    let types = types.unwrap_or_default().into_iter().filter(|t| t.public);
-    types
-        .map(|t| {
-            let to = t.forwarded_to.map(|to| format!("{}.{}", to.name, t.name));
-            (t.name, to)
-        })
-        .collect()
-}
-
-/// The functions that `loader` declares to be in `library`.
-fn functions<'c>(ctx: &'c Ctx<'_>, loader: usize, library: &str) -> &'c [(String, Spelling)] {
-    let assembly = ctx.dotnet.assemblies.get(&loader);
-    let library = assembly.and_then(|a| a.libraries.iter().find(|l| l.name == library));
-    library.map_or(&[], |l| &l.functions)
-}
-
-/// The names that the function `name`, that `loader` declares to be in
-/// `library`, is looked up by, the first first.
-pub(crate) fn function_names(
-    ctx: &Ctx<'_>,
-    loader: usize,
-    library: &str,
-    name: &str,
-) -> Vec<String> {
-    let functions = functions(ctx, loader, library).iter();
-    let mut names: Vec<String> = Vec::new();
-    for name in functions
-        .filter(|(n, _)| *n == name)
-        .flat_map(|(n, spelling)| spelling.names(n))
-    {
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    names
-}
-
-/// Whether the assembly `m` has the type `import`, or forwards it to one
-/// that has.
-pub(crate) fn look_up_type(ctx: &mut Ctx<'_>, m: usize, import: &Import) -> ImportStatus {
-    let Some(name) = &import.name else {
-        return ImportStatus::Unchecked;
-    };
-    let mut at = m;
-    let mut first: Option<String> = None;
-    let mut seen = HashSet::from([m]);
-    for _ in 0..MAX_FORWARDS {
-        let Some(types) = types(ctx, at) else {
-            return match first {
-                Some(to) => ImportStatus::Unfollowed(to),
-                None => ImportStatus::Unchecked,
-            };
-        };
-        let forward = match (types.get(name), first.take()) {
-            (Some(None), None) => return ImportStatus::Found,
-            (Some(None), Some(to)) => return ImportStatus::Forwarded(to),
-            (None, None) => return ImportStatus::Missing,
-            (None, Some(to)) => return ImportStatus::Broken(to),
-            (Some(Some(next)), to) => {
-                let next = next.clone();
-                first = Some(to.unwrap_or_else(|| format!("{}.{name}", next.name)));
-                next
-            }
-        };
-        let to = || first.clone().unwrap_or_default();
-        // The assembly it is forwarded to, which this one refers to.
-        let Some(next) = forwarded_to(ctx, at, &forward) else {
-            return ImportStatus::Unfollowed(to());
-        };
-        if ctx.loaded[next].is_none() {
-            return if ctx.graph.modules[next].status.is_problem() {
-                ImportStatus::Broken(to())
-            } else {
-                ImportStatus::Unfollowed(to())
-            };
-        }
-        if !seen.insert(next) {
-            return ImportStatus::Circular(to());
-        }
-        at = next;
-    }
-    ImportStatus::Unchecked
-}
-
-/// The types module `m` has, read once.
-fn types<'c>(ctx: &'c mut Ctx<'_>, m: usize) -> Option<&'c HashMap<String, Option<Identity>>> {
-    if !ctx.dotnet.types.contains_key(&m) {
-        let image = ctx.loaded[m].as_ref().and_then(Loaded::image);
-        let types = image.as_ref().and_then(|i| assembly::types(i.pe()?))?;
-        ctx.graph.modules[m].exports += types.iter().filter(|t| t.public).count();
-        // (Of two of a name, the first.)
-        let types = types.into_iter().rev().map(|t| (t.name, t.forwarded_to));
-        let types: HashMap<String, Option<Identity>> = types.collect();
-        ctx.dotnet.types.insert(m, types);
-    }
-    ctx.dotnet.types.get(&m)
-}
-
-/// The module that `m` forwards types to by `to`: a reference of its, added
-/// to the graph if that of `m` weren't read.
-fn forwarded_to(ctx: &mut Ctx<'_>, m: usize, to: &Identity) -> Option<usize> {
-    let label = to.label();
-    let deps = ctx.graph.modules[m].deps.iter();
-    let known = deps
-        .filter(|d| d.kind == DepKind::Reference)
-        .find(|d| d.name == label);
-    if let Some(dep) = known {
-        return Some(dep.module);
-    }
-    let own = ctx.dotnet.assemblies.entry(m).or_default();
-    if !own.references.iter().any(|r| r.to == *to) {
-        own.references.push(Reference {
-            to: to.clone(),
-            types: Vec::new(),
-        });
-    }
-    let (module, _) = ctx.find(m, &label, DepKind::Reference);
-    ctx.graph.modules[m].deps.push(crate::Dep {
-        name: label,
-        kind: DepKind::Reference,
-        module,
-        imports: Vec::new(),
-    });
-    Some(module)
 }

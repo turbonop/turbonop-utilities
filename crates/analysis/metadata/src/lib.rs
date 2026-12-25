@@ -7,6 +7,7 @@
 //!   of itself; and [`Package`], what an Android package does;
 //! - [`resources`]: its resources, notes, and custom sections, decoded.
 
+mod application;
 mod bytecode;
 mod facts;
 mod identify;
@@ -15,6 +16,7 @@ mod package;
 pub mod resources;
 mod summary;
 
+pub use application::{Application, ApplicationFile};
 pub use bytecode::{ArchiveContents, Bytecode, Class, ClassVersion, DexHeader, JarContents};
 pub use facts::{Debug, DebugKind, Facts, Format, Kind};
 pub use identify::describe;

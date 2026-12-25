@@ -17,6 +17,7 @@ use turbonop_image::{AnyImage, Arch, ImageView};
 use turbonop_listing::disasm::Reference;
 use turbonop_program_model::frames;
 
+use crate::attached::Attached;
 use crate::charging::{self, LeaveOut, Named};
 use crate::crates::Crates;
 use crate::dwarf_units::{self, DwarfInput};
@@ -67,6 +68,11 @@ pub(crate) trait Format<'d> {
 
     /// The library it is, or that says there is none, where a file says.
     fn library(&self) -> Option<&str> {
+        None
+    }
+
+    /// The files after an image, in its file.
+    fn attached(&self) -> Option<Attached> {
         None
     }
 
@@ -386,6 +392,7 @@ struct Builder<'a, 'd> {
     len: u64,
     labels: Labels,
     base: DualMap,
+    attached: Option<Attached>,
     /// See [`Maps::inferred`].
     inferred: bool,
 }
@@ -408,6 +415,16 @@ fn add_file(
             map.add_file(start, end, label, b);
         }
         None => map.file.add(start, end, label),
+    }
+}
+
+/// Adds the bytes of `attached`, as one, to `map`, which is the base or what
+/// names its bytes.
+fn attached_into(attached: Option<&Attached>, labels: &mut Labels, map: &mut DualMap, len: u64) {
+    if let Some(attached) = attached {
+        attached.parts(None, &mut |name, bytes| {
+            add_file(map, bytes, labels.intern(name), None, len);
+        });
     }
 }
 
@@ -467,7 +484,7 @@ impl<'d> Builder<'_, 'd> {
                     }
                 }
                 self.part_into(Part::Fallback, &mut map);
-                self.unmapped_into(&mut map);
+                self.unmapped_into(source, &mut map);
                 return map;
             }
             _ => self.part_into(Part::Archive, &mut map),
@@ -475,7 +492,7 @@ impl<'d> Builder<'_, 'd> {
         match source {
             Source::Segments => {
                 self.part_into(Part::Segments, &mut map);
-                self.unmapped_into(&mut map);
+                self.unmapped_into(source, &mut map);
                 return map;
             }
             Source::Sections => self.part_into(Part::Sections, &mut map),
@@ -502,11 +519,17 @@ impl<'d> Builder<'_, 'd> {
             }
         }
         self.part_into(Part::Fallback, &mut map);
-        self.unmapped_into(&mut map);
+        self.unmapped_into(source, &mut map);
         map
     }
 
-    fn unmapped_into(&mut self, map: &mut DualMap) {
+    fn unmapped_into(&mut self, source: Source, map: &mut DualMap) {
+        if let Some(attached) = &self.attached {
+            attached.parts(Some(source), &mut |name, bytes| {
+                let l = self.labels.intern(name);
+                add_file(map, bytes, l, Some(&self.base), self.len);
+            });
+        }
         let l = self.labels.intern(UNMAPPED);
         add_file(map, (0, self.len), l, Some(&self.base), self.len);
     }
@@ -627,6 +650,7 @@ impl<'d> Builder<'_, 'd> {
                 self.len,
             );
         }
+        attached_into(self.attached.as_ref(), &mut self.labels, &mut map, self.len);
         let unmapped = self.labels.intern(UNMAPPED);
         map.file.add(0, self.len, unmapped);
         map
@@ -848,6 +872,8 @@ pub(crate) fn maps(
     for part in [Part::Archive, Part::Segments, Part::Unsegmented] {
         part_into(format, part, &mut labels, &mut base, None, len);
     }
+    let attached = format.attached();
+    attached_into(attached.as_ref(), &mut labels, &mut base, len);
     let unmapped = labels.intern(UNMAPPED);
     base.file.add(0, len, unmapped);
     base.vm.compress();
@@ -886,6 +912,7 @@ pub(crate) fn maps(
         len,
         labels,
         base,
+        attached,
         inferred: false,
     };
     let sources = sources

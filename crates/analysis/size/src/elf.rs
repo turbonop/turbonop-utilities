@@ -61,6 +61,7 @@ use turbonop_elf_image::{ImageFile, Segment};
 
 use turbonop_listing::disasm::Arch;
 
+use crate::attached::Attached;
 use crate::builder::{self, Architecture, At, Entry, Extent, Input, Loaded, Name, Part, Place};
 use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
@@ -484,6 +485,16 @@ impl<'d> builder::Format<'d> for ElfInput<'d> {
                 self.segments(true, add);
             }
         }
+    }
+
+    fn attached(&self) -> Option<Attached> {
+        let [file] = self.files.as_slice() else {
+            return None;
+        };
+        let sections = file.elf().sections().iter();
+        let data = sections.filter(|s| s.name == b".data");
+        let places = data.map(|s| s.offset..s.offset.saturating_add(s.size));
+        Attached::find(file.elf().data(), places)
     }
 
     fn inputs(&self) -> Vec<Input<'_, 'd>> {

@@ -347,7 +347,9 @@ impl Search {
         }
         // (A directory is there, and is no image; a pipe or a device isn't
         // opened.)
+        let member = turbonop_member::split(path).is_some();
         match std::fs::metadata(path) {
+            _ if member => {}
             Ok(m) if m.is_file() => {}
             Ok(m) if m.is_dir() => return Err(Reject::NotAnImage("a directory".into())),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -355,7 +357,14 @@ impl Search {
             }
             Ok(_) | Err(_) => return Err(Reject::Absent),
         }
-        let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
+        let map = match member {
+            true => match turbonop_member::open(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Reject::Absent),
+                opened => opened,
+            },
+            false => Mmap::open_named(path),
+        };
+        let map = map.map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
         let Some(identified) = identify(&map, cputype, self.slice) else {
             // (A universal file without the root's slice: another

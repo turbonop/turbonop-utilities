@@ -75,6 +75,11 @@
 //!   where the linker's map has their symbols; and turbonop-program-model's
 //!   `clr/tests.rs` (CI): each of its 96 IL bodies is where the PDB has a
 //!   contribution of IL, as long, and there is no other.
+//! - Applications in one file: the .NET SDK's own bundler
+//!   (Microsoft.NET.HostModel), of versions 1, 2, and 6 of the format.
+//!   `tests/it/bundle.rs` (CI): each file is where the list it wrote of
+//!   testdata/clr/bundle's says, of the kind it says, and as long, and has
+//!   the bytes that were put in.
 //! - The machine's framework assemblies read with no errors:
 //!   `tests/framework.rs` (where there's a .NET runtime).
 //! - Each reader's parts: the unit tests in `src/`.
@@ -90,6 +95,7 @@ use turbonop_global_alloc as _;
 
 pub mod attributes;
 pub mod body;
+pub mod bundle;
 pub mod header;
 pub mod heaps;
 pub mod identity;

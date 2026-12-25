@@ -1,0 +1,6 @@
+Unknown a00 3072 0 Lib.dll
+Unknown 1600 708 0 app.deps.json
+Unknown 18c4 4096 0 app.dll
+Unknown 28c4 329 0 app.runtimeconfig.json
+Unknown 2a0d 281 0 data/notes.txt
+Unknown 2b26 2048 0 nat.dll

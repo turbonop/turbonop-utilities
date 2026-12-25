@@ -107,8 +107,8 @@ pub mod spelling;
 pub use definitions::{
     Class, CompressionType, DynamicTag, FileType, OsAbi, PN_XNUM, SectionType, SegmentType,
     SymbolBinding, SymbolType, SymbolVisibility, dynamic_flags, dynamic_flags_1,
-    endian_from_identification, file_kind, gnu_property, group_flags, identification, note_type,
-    section_flags, section_index, segment_flags, symbol_info,
+    endian_from_identification, file_kind, gnu_property, group_flags, header_flags, identification,
+    note_type, section_flags, section_index, segment_flags, symbol_info,
 };
 pub use machine::Machine;
 

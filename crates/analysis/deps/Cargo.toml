@@ -12,6 +12,7 @@ repository.workspace = true
 memchr.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+turbonop-android.workspace = true
 turbonop-clr.workspace = true
 turbonop-core.workspace = true
 turbonop-elf.workspace = true

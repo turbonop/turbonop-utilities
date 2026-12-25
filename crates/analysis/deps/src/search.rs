@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use turbonop_coff::Machine;
+use turbonop_elf::header_flags;
 
 use turbonop_image::{AnyImage, Format, ImageView};
 use turbonop_macho::{CpuSubtype, CpuType};
@@ -30,6 +31,8 @@ enum Key {
         wide: bool,
         machine: turbonop_elf::Machine,
         big: bool,
+        /// Its header's (`e_flags`): what glibc compares on some machines.
+        flags: u32,
     },
     MachO {
         cputype: CpuType,
@@ -81,7 +84,58 @@ impl Arch {
             (Key::MachO { .. }, Key::MachO { .. }) => self
                 .cputype()
                 .is_some_and(|image| root.macho_rank(image).is_some()),
+            (
+                Key::Elf {
+                    wide, machine, big, ..
+                },
+                Key::Elf {
+                    wide: root_wide,
+                    machine: root_machine,
+                    big: root_big,
+                    ..
+                },
+            ) => (wide, machine, big) == (root_wide, root_machine, root_big),
             (a, b) => a == b,
+        }
+    }
+
+    /// How an ELF image of `self` differs from what glibc's process of
+    /// `root`'s loads, where its loader passes one over that does: by its
+    /// ABI, of the same machine.
+    pub(crate) fn other_abi(&self, root: &Arch) -> Option<&'static str> {
+        let (Key::Elf { machine, flags, .. }, Key::Elf { flags: own, .. }) = (self.key, root.key)
+        else {
+            return None;
+        };
+        let differs = |bits: u32| (flags ^ own) & bits != 0;
+        match machine {
+            turbonop_elf::Machine::RISCV if differs(header_flags::RISCV_FLOAT_ABI) => {
+                Some(header_flags::riscv_float_abi(flags))
+            }
+            turbonop_elf::Machine::MIPS if differs(header_flags::MIPS_ABI2) => {
+                Some(if flags & header_flags::MIPS_ABI2 != 0 {
+                    "N32"
+                } else {
+                    "O32"
+                })
+            }
+            turbonop_elf::Machine::MIPS if differs(header_flags::MIPS_NAN2008) => {
+                Some(if flags & header_flags::MIPS_NAN2008 != 0 {
+                    "2008's NaNs"
+                } else {
+                    "old NaNs"
+                })
+            }
+            turbonop_elf::Machine::MIPS if flags & header_flags::MIPS_FP64 != 0 => Some("FP64"),
+            _ => None,
+        }
+    }
+
+    /// An ELF image's machine.
+    pub(crate) fn elf_machine(&self) -> Option<turbonop_elf::Machine> {
+        match self.key {
+            Key::Elf { machine, .. } => Some(machine),
+            _ => None,
         }
     }
 
@@ -226,6 +280,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                     wide: h.class == turbonop_elf::Class::Elf64,
                     machine: h.machine,
                     big: h.endian == turbonop_core::Endian::Big,
+                    flags: h.flags,
                 },
             })
         }

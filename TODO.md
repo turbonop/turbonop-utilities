@@ -770,8 +770,6 @@ bitcode file. What's left:
   section to `size`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
-- **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
-  is only pointed at.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges

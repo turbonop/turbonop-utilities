@@ -104,6 +104,44 @@ fn what_does_not_apply_says_why() {
     }
 }
 
+/// What runs before `main` is what `@llvm.global_ctors` lists, with what it
+/// calls.
+#[test]
+fn initializers_are_the_list_s() {
+    let phases = |image: &str| json("init", &["--calls", image])["phases"].clone();
+    let linux = phases(LINUX);
+    assert_eq!(linux.as_array().unwrap().len(), 1, "{linux}");
+    assert_eq!(linux[0]["name"], "@llvm.global_ctors, priority 65535");
+    let entries = linux[0]["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "_GLOBAL__sub_I_shapes.cpp");
+    // (Its list is there, and empty.)
+    assert_eq!(phases(WINDOWS), Value::Array(Vec::new()));
+    // By priority, not as listed.
+    let several = phases(testdata!("constructors.bc"));
+    let all: Vec<(&str, Vec<&str>)> = several
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            let entries = p["entries"].as_array().unwrap().iter();
+            let names = entries.map(|e| e["name"].as_str().unwrap());
+            (p["name"].as_str().unwrap(), names.collect())
+        })
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("@llvm.global_ctors, priority 0", vec!["very_first"]),
+            (
+                "@llvm.global_ctors, priority 101",
+                vec!["first", "also_first"]
+            ),
+            ("@llvm.global_ctors, priority 65535", vec!["last"]),
+        ]
+    );
+}
+
 /// The types debug metadata describes, C++'s and Rust's, are those the DWARF
 /// of the object it compiles to does.
 #[test]

@@ -847,7 +847,7 @@ impl<'a, 'd> Search<'a, 'd> {
 
 /// The functions the image's tables describe: each one's start, and its end
 /// if the table says.
-fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
+pub(crate) fn tables(image: &AnyImage<'_>) -> Vec<(u64, Option<u64>)> {
     let mut out: Vec<(u64, Option<u64>)> = Vec::new();
     if let Some(pe) = image.pe() {
         out.extend(pdata(pe));

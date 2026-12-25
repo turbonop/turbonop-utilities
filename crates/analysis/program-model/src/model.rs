@@ -28,7 +28,9 @@ pub fn model(image: &AnyImage<'_>, debug: &DebugInfo<'_>) -> Result<Model> {
     }
     // (An object's CodeView is read as a PDB, too.)
     let has_pdb = is_pe(image) && debug.pdb().is_some();
-    let identity = if has_pdb {
+    let identity = if debug.native_aot().is_some() {
+        Identity::ByNameInCase
+    } else if has_pdb {
         Identity::ByName
     } else {
         Identity::AsListed

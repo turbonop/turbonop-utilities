@@ -49,6 +49,7 @@ use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
+use turbonop_program_model::native_aot;
 use turbonop_program_model::symbols::{self, Symbol, SymbolKind};
 use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
@@ -479,7 +480,7 @@ impl Opened {
             ));
         }
         if self.missing.is_some() {
-            return Ok(DebugInfo::none(image));
+            return Ok(native_aot::joined(image, DebugInfo::none(image)));
         }
         let mut debug = if self.objects.is_empty() {
             self.debug
@@ -490,7 +491,7 @@ impl Opened {
         };
         add_splits(&mut debug, &self.splits);
         let Some(pe) = managed_pe(image) else {
-            return Ok(debug);
+            return Ok(native_aot::joined(image, debug));
         };
         let ids = image.debug_ids();
         let is_its = ids.is_empty() || ids.iter().any(|id| debug.matches(id));

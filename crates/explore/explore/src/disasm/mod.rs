@@ -12,7 +12,7 @@ use std::path::Path;
 
 use serde::{Serialize, Serializer};
 use turbonop_debuginfo::{DebugInfo, SymbolKind, TypeRef};
-use turbonop_image::ImageView as _;
+use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_listing::disasm::{self, Arch, Function, Labels, Listing};
 use turbonop_listing::linediff::{self, Line};
 use turbonop_mmap::Mmap;
@@ -514,13 +514,14 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if bytecode::is_bytecode(&data) {
         return bytecode::disassembly(session, request, labels, sources);
     }
-    if data.starts_with(b"MZ") {
+    let by_symbols = AnyImage::parse_with(&data, session.slice()).is_ok_and(|image| {
+        image.pe().is_some() || image.coff_object().is_some() || image.static_library().is_some()
+    });
+    if by_symbols {
         return pe::disassembly(session, request, &data, labels, sources);
     }
     let f = unix_function(&data, function)
-        .unwrap_or_else(|| {
-            Err("disasm reads PE images, ELF and Mach-O files, and WebAssembly modules".into())
-        })
+        .unwrap_or_else(|| Err("no file of code that disasm reads".into()))
         .map_err(of_file(path))?;
     let mut found = decoded(&f, labels);
     // Its source lines and variables, if its debug information is found.

@@ -329,7 +329,7 @@ impl<'data> ImageView<'data> for MachOObject<'data> {
     }
 
     fn extent(&self) -> Option<(u64, u64)> {
-        crate::common::object_extent(self.sections())
+        crate::common::object_extent(self.format(), self.sections())
     }
 
     fn code_id(&self) -> Option<CodeId<'data>> {

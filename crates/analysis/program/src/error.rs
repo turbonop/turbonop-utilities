@@ -81,7 +81,7 @@ impl fmt::Display for Error {
                 write!(f, "{}: ", path.display())?;
                 match error.what {
                     turbonop_image::STATIC_LIBRARY => f.write_str(
-                        "a static library, not an image: give an object in it, as LIBRARY!/OBJECT, or the image it is linked into",
+                        "a static library with no object in it that is read (an import library, a thin one, or one of a compiler's intermediate language)",
                     ),
                     turbonop_image::PDB => {
                         f.write_str("a PDB, not an image: give the image it was written with")

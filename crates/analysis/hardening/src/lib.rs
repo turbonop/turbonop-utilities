@@ -15,6 +15,7 @@ mod elf;
 mod evidence;
 mod macho;
 mod pe;
+mod static_library;
 pub mod toolchain;
 mod wasm;
 
@@ -86,6 +87,7 @@ pub struct Check {
 #[must_use]
 pub fn check(image: &AnyImage<'_>) -> (&'static str, Vec<Check>) {
     let (format, mut checks) = match image {
+        AnyImage::StaticLibrary(library) => return static_library::checks(library),
         AnyImage::Pe(pe) => ("pe", pe::pe_checks(image, pe.file())),
         AnyImage::CoffObject(_) => (
             "pe",

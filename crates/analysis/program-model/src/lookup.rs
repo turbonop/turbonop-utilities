@@ -46,6 +46,8 @@ pub struct NotFound {
     name: String,
     /// The first of the names it could be, if it could be several.
     pub candidates: Vec<String>,
+    /// The addresses (or what was offered as them) of those.
+    addresses: Vec<u64>,
     /// How many it could be.
     pub count: usize,
 }
@@ -150,23 +152,43 @@ impl<'n, T> Lookup<'n, T> {
             return Ok(item);
         }
         let listed = self.found.into_iter().take(LISTED);
+        let (addresses, candidates) = listed.map(|f| (f.0, f.1)).unzip();
         Err(NotFound {
             name: self.name.to_string(),
-            candidates: listed.map(|f| f.1).collect(),
+            candidates,
+            addresses,
             count,
         })
     }
 }
 
 impl NotFound {
+    /// With the address of each candidate that another is named as: what is
+    /// left to tell them apart (functions of several files, `static`, or a
+    /// static library's objects' copies of one). `base` is what an address
+    /// is shown with added.
+    #[must_use]
+    pub fn told_apart(mut self, base: u64) -> Self {
+        let names = self.candidates.clone();
+        for (name, address) in self.candidates.iter_mut().zip(&self.addresses) {
+            if names.iter().filter(|n| *n == name).count() > 1 {
+                let address = base.wrapping_add(*address);
+                name.push_str(&format!(" at {address:#x}"));
+            }
+        }
+        self
+    }
+
     /// As text, `kind` being what was looked for (`function`).
     pub fn describe(&self, kind: &str) -> String {
         if self.candidates.is_empty() {
             return format!("no {kind} named '{}'", self.name);
         }
+        let addressed = self.candidates.iter().any(|c| c.contains(" at 0x"));
+        let or_address = if addressed { ", or its address" } else { "" };
         let mut out = format!(
-            "'{}' could be any of {}: give more of its name:",
-            self.name, self.count
+            "'{}' could be any of {}: give more of its name{}:",
+            self.name, self.count, or_address
         );
         for c in &self.candidates {
             out.push_str("\n  ");

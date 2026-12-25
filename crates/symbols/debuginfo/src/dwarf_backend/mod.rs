@@ -50,6 +50,7 @@ pub use debugmap::AddrMap;
 pub use entries::{CodeRanges, UnitNumber, UnitSummary};
 pub use packages::{package_paths, split_paths};
 use sections::{Contents, DebugSections, Kind};
+pub(crate) use types::{basic, distinct_classes};
 use units::{Parents, Threads, balanced};
 
 use crate::{

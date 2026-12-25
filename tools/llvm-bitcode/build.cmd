@@ -1,6 +1,7 @@
 @echo off
 rem Builds the LLVM bitcode fixtures in testdata\llvm-bitcode from kinds.c,
-rem shapes.cpp, embed.c, every.ll, and rare.ll, with clang and the LLVM tools in
+rem shapes.cpp, layouts.cpp, enums.rs, embed.c, every.ll, and rare.ll, with
+rem clang and the LLVM tools in
 rem %LLVM_BIN% (by default an LLVM build at
 rem C:\jm\dev\llvm-project\build-release\bin), and writes the oracles'
 rem outputs beside them with oracle.py: llvm-dis's IR (.ll),
@@ -25,6 +26,14 @@ rem Plain bitcode (clang -c -emit-llvm), at -O1 and -O0, with debug info.
 "%CC%" %LINUX% -O0 -g -c -emit-llvm "%SRC%shapes.cpp" -o shapes-linux.bc || exit /b 1
 rem Windows: exceptions are funclets (catchswitch, catchpad, cleanuppad).
 "%CC%" --target=x86_64-pc-windows-msvc -O1 -g -fexceptions -fcxx-exceptions -c -emit-llvm "%SRC%shapes.cpp" -o shapes-windows.bc || exit /b 1
+rem Types in debug information, of C++ and Rust, and the objects those very
+rem modules compile to: their DWARF says the same types. (rustc's LLVM is its
+rem own, whose bitcode ours reads.)
+"%CC%" %LINUX% -std=c++17 -O1 -g -c -emit-llvm "%SRC%layouts.cpp" -o layouts.bc || exit /b 1
+"%LLVM_BIN%\llc.exe" -filetype=obj -O1 -relocation-model=pic layouts.bc -o layouts.o || exit /b 1
+for /f "delims=" %%s in ('rustc --print sysroot') do set "SYSROOT=%%s"
+rustc --crate-type=lib --edition=2024 --target=x86_64-unknown-linux-musl -Cpanic=abort -Cdebuginfo=2 -Copt-level=1 -Ccodegen-units=1 --remap-path-prefix "%SYSROOT%=/rust" --emit=llvm-bc=enums.bc "%SRC%enums.rs" || exit /b 1
+"%LLVM_BIN%\llc.exe" -filetype=obj -O1 -relocation-model=pic enums.bc -o enums.o || exit /b 1
 rem ThinLTO's object: a summary, a string table, and a symbol table.
 "%CC%" %LINUX% -O2 -flto=thin -c "%SRC%kinds.c" -o kinds-thin.bc || exit /b 1
 rem Every instruction, type, and constant clang doesn't make, assembled by
@@ -50,6 +59,6 @@ rem optimization remarks (RMRK), with BLOCKINFO naming their blocks.
 if not exist warn.dia exit /b 1
 "%CC%" %LINUX% -O2 -c "%SRC%embed.c" -o remarks.o -fsave-optimization-record=bitstream -foptimization-record-file=embed.opt.bitstream || exit /b 1
 
-for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc kinds-thin.bc every.bc rare.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
+for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc layouts.bc layouts.o enums.bc enums.o kinds-thin.bc every.bc rare.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
 python "%SRC%oracle.py" "%LLVM_BIN%" "%OUT%" || exit /b 1
 exit /b 0

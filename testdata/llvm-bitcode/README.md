@@ -11,6 +11,8 @@ crate's tests (`crates/formats/llvm-bitcode/tests`) compare against those.
 | `kinds.bc` | `kinds.c` at `-O1 -g` (Linux): every kind of instruction clang makes from C (varargs, vectors, a switch, computed goto, atomics, casts, a struct return, select, intrinsics, inline assembly, fneg), and globals of each kind (an alias, an ifunc, TLS, a section, a weak function, a pointer into an array). Debug information in the functions' own metadata blocks. |
 | `shapes-linux.bc` | `shapes.cpp` at `-O0 -g` (Linux): classes with virtual functions, a template, exceptions (`invoke`, `landingpad`, `resume`), a static initializer, calls through pointers. |
 | `shapes-windows.bc` | `shapes.cpp` at `-O1 -g` for Windows: the funclets (`catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret`), MSVC's mangling and RTTI, unnamed globals (`@0`). |
+| `layouts.bc`, `layouts.o` | `layouts.cpp`, `clang -std=c++17 -O1 -g`, and the ELF object `llc` makes of that very module: its DWARF describes the same types. |
+| `enums.bc`, `enums.o` | `enums.rs`, `rustc -Cdebuginfo=2 -Copt-level=1` for musl, and the object of it. |
 | `kinds-thin.bc` | `kinds.c` at `-O2 -flto=thin`: a ThinLTO summary, a symbol table (`irsymtab`), and the string table. |
 | `every.bc` | `every.ll`, assembled by `opt`: every instruction, type, constant, linkage, comdat kind, and global property clang doesn't make, and a symbol table. |
 | `rare.bc` | `rare.ll`, assembled by `opt`: allocations in the data layout's address space, scalable vectors of one number, AVR's calling conventions, module-level assembly for several targets, types only debug records name, one source location in two functions, and a number LLVM cuts short. |

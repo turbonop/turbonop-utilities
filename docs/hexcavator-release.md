@@ -21,7 +21,7 @@ release, and nothing is published to crates.io until we decide to.
 4. UI: links, diffs, search, accessibility, the Marketplace's material.
 5. The remaining crate splits, each when its commands are touched.
 6. After all of that: every command and page answers of LLVM bitcode files
-   (done), but for `dump` and types; of .NET assemblies (done), with the
+   (done), but for `dump`; of .NET assemblies (done), with the
    native code of those compiled ahead of time; and of Java class files, JARs,
    DEX files, and packages (APKs, app bundles, AARs, WARs, EARs, JMODs, the
    Java runtime's image).

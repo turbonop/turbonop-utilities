@@ -473,6 +473,8 @@ fn what_an_objects_relocations_refer_to() {
             "56 relocations | 55",
         ]
     );
+    // (Its own, not a PDB's.)
+    assert!(told.contains(&"names from: the debug information | the debug information"));
     // What only a linked image has isn't said to be the same.
     assert!(r.parts.iter().all(|p| p.key != "exports"));
 }

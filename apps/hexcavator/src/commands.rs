@@ -321,6 +321,16 @@ static COMMANDS: &[Command] = &[
         run: Run::Parsed(crate::ltcg::run),
     },
     Command {
+        name: "dump dotnet",
+        group: Group::Look,
+        operands: &[FILE.many()],
+        summary: ".NET metadata, IL, resources, native code, and portable PDBs",
+        about: crate::dotnet::ABOUT,
+        options: crate::dotnet::OPTIONS,
+        compares: false,
+        run: Run::Parsed(crate::dotnet::run),
+    },
+    Command {
         name: "resources",
         group: Group::Look,
         operands: &[IMAGE],

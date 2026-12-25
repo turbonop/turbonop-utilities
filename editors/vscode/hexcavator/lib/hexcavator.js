@@ -231,6 +231,7 @@ const NEEDS = {
   annotations: ["annotations"],
   pdb: ["dump pdb"],
   dwarf: ["dump dwarf"],
+  dotnet: ["dump dotnet"],
 };
 
 /** The tools for a file, by the `commands` hexcavator says read it, and what it is. */
@@ -364,6 +365,7 @@ function toolsFor(entry, caps, baseCaps) {
           t("audit", "Build Options Audit", "checklist", "the compilers and options its parts were built with, and the parts that differ", { run: "text", args: ["security", "--audit", file] }),
           t("dump", "Headers", "list-tree", "the file's headers, as dumpbin, readelf, or otool show them", { run: "text", args: ["dump", "--headers", file] }),
           t("dwarf", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "--summary", file] }),
+          t("dotnet", ".NET Metadata", "symbol-class", "its metadata's tables, each row with what it names; its resources; the strings its code loads", { run: "text", args: ["dump", "dotnet", "--headers", "--tables", "--resources", "--strings", file] }),
           t("info", "File Format", "info", "what kind of file it is", { run: "text", args: ["info", file] }),
         ],
         has
@@ -407,9 +409,14 @@ function sidebarFor(entry, caps) {
   if (tool("checksec")) {
     items.push(t("buildinfo", "Build Information", "tools", "how it was built: its security options, the options its parts differ in, and each object's command line", { run: "buildinfo" }));
   }
+  if (tool("dotnet")) {
+    items.push(tool("dotnet"));
+  }
   const debug = caps.debug || null;
   if (debug && debug.kind === "pdb" && debug.path) {
     items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its PDB: ${debug.path}`, { run: "text", args: ["dump", "pdb", "--summary", debug.path] }));
+  } else if (debug && debug.kind === "portable-pdb" && debug.path) {
+    items.push(t("debuginfo", "Debug Information", "symbol-namespace", `its portable PDB: ${debug.path}`, { run: "text", args: ["dump", "dotnet", "--headers", "--tables", debug.path] }));
   } else if (can(caps, "dwarf")) {
     items.push(t("debuginfo", "Debug Information", "symbol-namespace", "its DWARF: units, lines, and frames, as llvm-dwarfdump shows them", { run: "text", args: ["dump", "dwarf", "--summary", file] }));
   }
@@ -443,7 +450,7 @@ function sidebarFor(entry, caps) {
   // (Not Recommendations and type layouts by padding either: the Findings
   // and Types pages have them; nor code by source file: the Sources page.)
   // (Annotations either: few binaries have any; hexcavator annotations shows them.)
-  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "types", "disassemble", "layout", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
+  const shown = new Set(["report", "compare", "dump", "info", "dwarf", "dotnet", "types", "disassemble", "layout", "why", "refs", "checksec", "audit", "sourcefiles", "findings", "annotations"]);
   const misc = all.filter((x) => !shown.has(x.id));
   return { items, misc };
 }
@@ -459,7 +466,7 @@ function isTable(tool) {
 /** A command's arguments with these options too (after its command's name). */
 function withOptions(args, ...options) {
   // (A command's name is one word, or two: `dump pdb`.)
-  const name = args[0] === "dump" && ["pdb", "dwarf", "ltcg"].includes(args[1]) ? 2 : 1;
+  const name = args[0] === "dump" && ["pdb", "dwarf", "ltcg", "dotnet"].includes(args[1]) ? 2 : 1;
   return [...args.slice(0, name), ...options, ...args.slice(name)];
 }
 

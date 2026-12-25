@@ -14,6 +14,7 @@ turbonop-coff.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-par.workspace = true
 turbonop-hash.workspace = true
+sha1.workspace = true
 
 [lints]
 workspace = true

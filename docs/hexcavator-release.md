@@ -63,7 +63,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-listing` | `crates/analysis` | disassembly listings and their comparison (from `turbonop-size`) (done) |
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
-| `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`: 11,300 lines, 39% of the app |
+| `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`, `dotnet`: 11,300 lines, 39% of the app |
 | `turbonop-explore` | `crates/explore` | a typed request and response for each command but `dump` (`about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
@@ -95,7 +95,7 @@ MCP server's schemas, and the editor's list of tools.
 
 | Group | Commands |
 | --- | --- |
-| Look | `info`, `dump` (with `dwarf`, `pdb`, `ltcg`), `resources`, `signature` |
+| Look | `info`, `dump` (with `dwarf`, `pdb`, `ltcg`, `dotnet`), `resources`, `signature` |
 | Size | `size` (with `inlines`, `sourcefiles`), `findings` (with `recommend`), `budget` |
 | Code and data | `symbols` (was `query`), `about`, `disasm`, `data`, `types`, `vtables`, `why`, `refs`, `part`, `export` |
 | Compare | `diff`: sizes, symbols, functions, types, findings, bytes |

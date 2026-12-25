@@ -43,7 +43,7 @@ they record are `R:\...`):
   forward to any newer runtime; the tests run it on the machine's
   framework assemblies when there's a `dotnet`.
 - `*.dump.txt`: the oracle's dump of each fixture, which
-  `crates/formats/clr/tests/oracle.rs` reproduces from turbonop-clr (and
+  `crates/explore/dump/tests/it/dotnet.rs` reproduces from turbonop-clr (and
   its IL from turbonop-msil) line for line; `opcodes.txt`, Reflection.Emit's
   CIL opcode table, which `crates/isa/msil/tests/it/reflection.rs` checks.
 

@@ -244,7 +244,7 @@ impl<'data> ClrInfo<'data> {
     ///
     /// If it is neither, or is damaged.
     pub fn parse(data: &'data [u8]) -> Result<Self> {
-        if data.starts_with(b"BSJB") {
+        if turbonop_clr::pdb::is_metadata_file(data) {
             let md = Metadata::parse(data)?;
             if !pdb::is_pdb(&md) {
                 return Err(Error::new(ErrorKind::Unsupported, 0, "not a portable PDB"));

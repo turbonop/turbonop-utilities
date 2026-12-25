@@ -189,7 +189,9 @@ pub(crate) fn identify(
 fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
     match image.format() {
         Format::Pe | Format::Coff => {
-            let machine = image.coff()?.machine();
+            // (A .NET image compiled for another system says its own machine
+            // with the system's number in it.)
+            let (machine, _) = turbonop_clr::r2r::target_of(image.coff()?.machine());
             Some(Arch {
                 name: machine.short_name().to_string(),
                 key: Key::Pe {

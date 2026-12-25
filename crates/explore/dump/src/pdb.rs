@@ -689,12 +689,18 @@ fn pdb_of(
     if debug.is_none() && Pdb::parse(&map).is_ok() {
         return Ok(map);
     }
+    if turbonop_clr::pdb::is_metadata_file(&map) {
+        return Err(Error::PortablePdb { file: show(path) });
+    }
     let image =
         turbonop_image::AnyImage::parse_with(&map, slice).map_err(|error| Error::NotAPdb {
             file: show(path),
             error,
         })?;
     let (found, pdb) = turbonop_program::find_debug(path, &image, debug, slice)?;
+    if turbonop_clr::pdb::is_metadata_file(&pdb) {
+        return Err(Error::PortablePdb { file: show(&found) });
+    }
     if Pdb::parse(&pdb).is_err() {
         return Err(Error::DebugNotAPdb {
             file: show(path),

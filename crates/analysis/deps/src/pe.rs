@@ -486,7 +486,8 @@ fn system_machine_and_build(windows: &Path) -> Option<(Machine, Option<u16>)> {
 
 /// The architecture of the process of `root`, a .NET assembly for any
 /// processor, though its header says x86: its program's (the one given), or
-/// that of the system in `windows`. (`None` of any other image.)
+/// that of the system in `windows`, or without one, of the .NET installed
+/// here. (`None` of any other image.)
 pub(crate) fn process_arch(
     root: &Loaded,
     options: &crate::Options,
@@ -495,7 +496,10 @@ pub(crate) fn process_arch(
     if !is_for_any_processor(root.image()?.pe()?) {
         return None;
     }
-    let system = || windows.and_then(system_machine).map(Arch::pe);
+    let system = || match windows {
+        Some(windows) => system_machine(windows).map(Arch::pe),
+        None => crate::dotnet::installed_machine(options).map(Arch::pe),
+    };
     let program = options.program.as_deref();
     let map = program.and_then(|p| turbonop_mmap::Mmap::open_named(p).ok());
     match map.as_ref().and_then(|m| ImageFile::parse(m).ok()) {

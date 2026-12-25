@@ -293,7 +293,10 @@ impl Opened {
             // debug map names, if any are found.
             Err(e @ Error::NoDebug { .. }) if !given => {
                 let objects = open_debug_map(path, &image);
-                if objects.is_empty() {
+                // (.NET's programs compiled ahead of time name their own
+                // methods and types.)
+                let is_named = objects.is_empty() && native_aot::is_program(&image);
+                if objects.is_empty() && !is_named {
                     return Err(e);
                 }
                 // (An image fetched into memory has no file to map again.)
@@ -308,7 +311,7 @@ impl Opened {
                     objects,
                     member_pdbs: Vec::new(),
                     slice,
-                    missing: None,
+                    missing: is_named.then_some(e),
                     placed: OnceLock::new(),
                 });
             }

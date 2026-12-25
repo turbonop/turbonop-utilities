@@ -14,6 +14,12 @@ use turbonop_pe_image::exception::{RuntimeFunction, arm_xdata_extent};
 
 use crate::inferred;
 
+/// Whether .NET compiled `image` ahead of time: it then names its own
+/// methods and types, with debug information or without.
+pub fn is_program(image: &AnyImage<'_>) -> bool {
+    NativeAot::find(image).is_some()
+}
+
 /// `debug`, the debug information of `image`, with what the image keeps for
 /// .NET's runtime, if .NET compiled it ahead of time.
 pub fn joined<'d>(image: &AnyImage<'d>, debug: DebugInfo<'d>) -> DebugInfo<'d> {

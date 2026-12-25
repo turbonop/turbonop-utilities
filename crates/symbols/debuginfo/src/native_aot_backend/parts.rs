@@ -579,7 +579,7 @@ mod tests {
         let mut items = Items::default();
         items.fill(vec![item(10, 20, 1), item(15, 25, 2), item(40, 50, 3)]);
         items.fill(vec![item(0, 60, 4), item(45, 70, 5)]);
-        let all: Vec<_> = items.all.iter().map(|i| (i.start, i.end, i.compiland));
+        let all = items.all.iter().map(|i| (i.start, i.end, i.compiland));
         assert_eq!(
             all.collect::<Vec<_>>(),
             [

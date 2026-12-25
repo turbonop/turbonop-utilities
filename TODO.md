@@ -642,11 +642,16 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     which reads the assemblies beside it for their names: the other commands
     could.
   - **Native AOT programs** (`turbonop-native-aot` reads the runtime's
-    header, metadata, and tables; `info` and `dump dotnet` show them). Not
-    yet: their names and types in the other commands, which know them by
-    what the PDB calls their symbols. Checked with .NET 8's and 9's
-    compilers' programs for Windows; those of .NET 10 and 11 are read as
-    their sources write them, and no such program has been.
+    header, metadata, and tables; `turbonop_debuginfo::native_aot_backend`
+    names their methods, types, and data as .NET does, with their PDB or
+    without). Not yet: `types`' names and the sizes of reference types (the
+    PDB has the compiler's names, and says that each is a reference's size);
+    `vtables` of their method tables; `findings`' and `recommend`'s advice on
+    generics, which is C++'s; `size` of an ELF or Mach-O image, whose symbols
+    are the symbol table's; and what a method table's interface dispatch map
+    says. Checked with .NET 8's and 9's compilers' programs for Windows;
+    those of .NET 10 and 11, and for other systems, are read as their
+    sources write them, and no such program has been.
   - **Portable PDBs, what is read but not used**: `dynamic` locals' and
     tuples' names in a method's variables; a source file's hash, to say that
     the file on this machine is another; and other debug information's

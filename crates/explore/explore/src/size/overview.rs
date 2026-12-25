@@ -52,6 +52,9 @@ pub enum DebugSource {
     /// A Mach-O image's own debug map: what each object has of it. (The
     /// objects themselves, which have its debug information, aren't found.)
     DebugMap(PathBuf),
+    /// What a .NET program compiled ahead of time keeps for its runtime, with
+    /// no other debug information found.
+    NativeAot(PathBuf),
 }
 
 /// A section, or one of its COFF groups.
@@ -199,7 +202,9 @@ fn with_model<T>(
     let model = program.model()?;
     session.check()?;
     let debug = opened.debug_path().to_path_buf();
-    let debug = if opened.missing_debug().is_some() {
+    let debug = if opened.missing_debug().is_some() && program.debug.native_aot().is_some() {
+        DebugSource::NativeAot(debug)
+    } else if opened.missing_debug().is_some() {
         DebugSource::DebugMap(debug)
     } else if program.debug.pdb().is_some() {
         DebugSource::Pdb(debug)

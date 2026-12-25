@@ -15,9 +15,11 @@
 //! (and, for a table of a base other than the first, the class hierarchy
 //! says which base): so a table with no symbol of its own (a lambda's
 //! `std::function`'s, whose names a stripped PDB leaves out) is found and
-//! named by its RTTI, and a table before it ends there. Without RTTI, the
-//! inferred length is an upper bound: a table with no symbol that follows
-//! one directly is read as more of it.
+//! named by its RTTI, and a table before it ends there. Without RTTI, a
+//! table ends where something else has its address taken: a class's
+//! constructors take its table's (and an object initialized in the image
+//! holds it), and nothing takes that of a slot inside one. A table with no
+//! symbol that nothing refers to, right after one, is read as more of it.
 //!
 //! Identical functions folded into one (`/OPT:ICF`) leave a slot with
 //! several names. Names of the table's own class come first; when more than
@@ -28,6 +30,7 @@ use std::cell::RefCell;
 use std::sync::Arc;
 
 use turbonop_hash::{Map, Set};
+use turbonop_program_model::Size;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
 use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
@@ -247,14 +250,77 @@ pub struct RttiTable {
     pub name: String,
 }
 
+/// The addresses of `slots` that `image`'s code takes, or its data holds:
+/// where a table, or whatever else has pointers, starts. A PE image's, code
+/// read function by function (as `symbols` say where each starts).
+fn taken(
+    image: &AnyImage<'_>,
+    symbols: &[Symbol],
+    slots: &[PointerSlot],
+    sections: &[(String, Span)],
+) -> Vec<u64> {
+    let is_slot = |at: &u64| slots.binary_search_by_key(at, |s| s.address).is_ok();
+    // (Among them 32-bit x86 code's, whose instructions hold addresses.)
+    let mut out: Vec<u64> = slots
+        .iter()
+        .filter_map(|s| s.target)
+        .filter(is_slot)
+        .collect();
+    let mut starts: Vec<u64> = sections
+        .iter()
+        .filter(|(_, s)| s.executable)
+        .flat_map(|(_, s)| [s.addr, s.addr.saturating_add(s.size)])
+        .chain(
+            symbols
+                .iter()
+                .map(|s| s.addr)
+                .filter(|&a| in_code(sections, a)),
+        )
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let pieces: Vec<(u64, u64)> = starts
+        .windows(2)
+        .map(|w| (w[0], w[1] - w[0]))
+        .filter(|&(at, _)| in_code(sections, at))
+        .collect();
+    let (arch, base) = (image.arch(), image.image_base());
+    let sections = image.sections();
+    // (What the file holds of it: a section's code ends before its last
+    // page does.)
+    let code = |at: u64, size: u64| {
+        let of = sections
+            .iter()
+            .find(|s| at >= s.address && at - s.address < s.vm_size)?;
+        let from = usize::try_from(at - of.address).ok()?;
+        let held = image.section_data(of)?.get(from..)?;
+        Some(&held[..held.len().min(usize::try_from(size).ok()?)])
+    };
+    let refs = turbonop_par::map(&pieces, 256, |&(at, size)| {
+        let mut refs = Vec::new();
+        if let Some(code) = code(at, size) {
+            let mode = turbonop_isa_code::Mode::default();
+            turbonop_xref::scan_absolute(arch, mode, code, at, Some(0), base, &mut refs);
+        }
+        refs.retain(|r| r.via == turbonop_xref::Via::AddressOf && is_slot(&r.to));
+        refs
+    });
+    out.extend(refs.iter().flatten().map(|r| r.to));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The tables among `symbols`, their slots read from `slots` (sorted by
 /// address), code told by `sections`; and those of `rtti` that no symbol
-/// names. Without `words`, MSVC's tables only.
+/// names. One of no known size ends before the next of `taken`, where
+/// something else starts ([`taken`]). Without `words`, MSVC's tables only.
 fn find(
     symbols: &[Symbol],
     slots: &[PointerSlot],
     sections: &[(String, Span)],
     rtti: &[RttiTable],
+    taken: &[u64],
     words: Option<&itanium::Words<'_>>,
 ) -> Vec<Vtable> {
     // Every name at each address (folded ones too), for naming targets.
@@ -266,6 +332,7 @@ fn find(
         .filter(|s| !s.folded)
         .map(|s| s.addr)
         .chain(rtti.iter().map(|t| t.addr))
+        .chain(taken.iter().copied())
         .collect();
     starts.sort_unstable();
     starts.dedup();
@@ -566,7 +633,17 @@ impl Program<'_> {
             thumb: arch == Arch::Arm,
             endian: self.image.endian(),
         };
-        let mut out = find(symbols, &slots, &sections, &rtti, Some(&words));
+        let unsized_table = |s: &Symbol| {
+            is_table_kind(s.kind) && s.size == Size::default() && class_of(&s.name).is_some()
+        };
+        let taken = if self.image.pe().is_some()
+            && (!rtti.is_empty() || symbols.iter().any(unsized_table))
+        {
+            taken(&self.image, symbols, &slots, &sections)
+        } else {
+            Vec::new()
+        };
+        let mut out = find(symbols, &slots, &sections, &rtti, &taken, Some(&words));
         // Those of the Itanium ABI, and Rust's, that no symbol names. (Where its data's
         // pointers are: as its relocations say, or, in one linked in place,
         // as its words do.)
@@ -624,7 +701,6 @@ impl Program<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use turbonop_program_model::Size;
 
     fn sym(addr: u64, size: u64, kind: SymbolKind, name: &str, folded: bool) -> Symbol {
         Symbol {
@@ -747,7 +823,7 @@ mod tests {
             slot(0x2020, 0x2800),
             slot(0x2040, 0x1020),
         ];
-        let t = find(&symbols, &slots, &sections(), &[], None);
+        let t = find(&symbols, &slots, &sections(), &[], &[], None);
         assert_eq!(t.len(), 2);
         let c = &t[0];
         assert!(!c.sized);
@@ -811,8 +887,68 @@ mod tests {
             slot(0x2008, 0x1010),
             slot(0x2010, 0x1020),
         ];
-        let t = find(&symbols, &slots, &sections(), &[], None);
+        let t = find(&symbols, &slots, &sections(), &[], &[], None);
         assert_eq!(t[0].slots.len(), 2);
+    }
+
+    /// Without RTTI: a table ends where something else, no symbol says
+    /// what, has its address taken.
+    #[test]
+    fn an_unsized_table_ends_where_an_address_is_taken() {
+        let symbols = [
+            sym(0x2000, 0, SymbolKind::Public, "const C::`vftable'", false),
+            sym(0x1000, 0, SymbolKind::Public, "C::f", false),
+        ];
+        let slots = [0x2000, 0x2008, 0x2010, 0x2018].map(|at| slot(at, 0x1000));
+        let of = |taken: &[u64]| find(&symbols, &slots, &sections(), &[], taken, None);
+        assert_eq!(of(&[])[0].slots.len(), 4);
+        assert_eq!(of(&[0x2000, 0x2010])[0].slots.len(), 2);
+    }
+
+    /// Where a program's tables start, by the code that takes their
+    /// addresses alone: no RTTI, and no symbols, on each instruction set.
+    #[test]
+    fn where_tables_start_without_rtti() {
+        for (arch, tables) in [
+            ("x64", [0x3228, 0x3248, 0x3260, 0x3280, 0x32B0, 0x32E0]),
+            ("arm64", [0x3240, 0x3260, 0x3278, 0x3298, 0x32C8, 0x32F8]),
+            ("x86", [0x3100, 0x3114, 0x3120, 0x3134, 0x314C, 0x3164]),
+        ] {
+            let file = format!(
+                "{}/../../../testdata/vtables/vtables-nortti-{arch}.exe",
+                env!("CARGO_MANIFEST_DIR")
+            );
+            let data = std::fs::read(file).unwrap();
+            let image = AnyImage::parse(&data).unwrap();
+            let mut slots = image.pointer_slots();
+            slots.sort_by_key(|p| p.address);
+            assert!(rtti_tables(&image, &slots).is_empty());
+            let sections = vec![
+                (
+                    ".text".into(),
+                    Span {
+                        addr: 0x1000,
+                        size: 0x2000,
+                        executable: true,
+                    },
+                ),
+                (
+                    ".rdata".into(),
+                    Span {
+                        addr: 0x3000,
+                        size: 0x1000,
+                        executable: false,
+                    },
+                ),
+            ];
+            let taken = taken(&image, &[], &slots, &sections);
+            let (first, last) = (tables[0], tables[5] + 48);
+            let among: Vec<u64> = taken
+                .into_iter()
+                .filter(|a| (first..last).contains(a))
+                .collect();
+            assert_eq!(among, tables, "{arch}");
+        }
     }
 
     #[test]
@@ -829,7 +965,7 @@ mod tests {
             slot(0x2008, 0x1008),
             slot(0x2010, 0x1000),
         ];
-        let t = find(&symbols, &slots, &sections(), &[], None);
+        let t = find(&symbols, &slots, &sections(), &[], &[], None);
         assert_eq!(t.len(), 1);
         assert!(t[0].sized);
         assert_eq!(t[0].aliases, ["B::`vftable'"]);

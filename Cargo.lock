@@ -2080,6 +2080,7 @@ dependencies = [
  "turbonop-global-alloc",
  "turbonop-hash",
  "turbonop-image",
+ "turbonop-isa-code",
  "turbonop-linkmap",
  "turbonop-macho",
  "turbonop-macho-image",
@@ -2093,6 +2094,7 @@ dependencies = [
  "turbonop-size",
  "turbonop-symbol-server",
  "turbonop-wasm",
+ "turbonop-xref",
 ]
 
 [[package]]

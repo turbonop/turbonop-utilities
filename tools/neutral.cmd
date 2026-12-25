@@ -6,6 +6,8 @@ rem directories. The fixture build scripts run themselves through this:
 rem
 rem   if /i not "%~d0"=="R:" (call "%~dp0..\neutral.cmd" "%~f0" & exit /b)
 rem
+rem (An argument after the script is the script's.)
+rem
 rem Their work directories are under R:\target\fixtures.
 setlocal
 for %%r in ("%~dp0..") do set "ROOT=%%~fr"
@@ -14,7 +16,7 @@ call set "REL=%%SCRIPT:%ROOT%\=%%"
 if "%REL%"=="%SCRIPT%" (echo %SCRIPT% is not in %ROOT% 1>&2 & exit /b 2)
 if exist R:\ (echo R: is in use: free it ^(subst R: /d^) for the build 1>&2 & exit /b 1)
 subst R: "%ROOT%" || exit /b 1
-call "R:\%REL%"
+call "R:\%REL%" %2
 set CODE=%ERRORLEVEL%
 subst R: /d
 exit /b %CODE%

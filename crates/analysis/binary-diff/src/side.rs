@@ -500,6 +500,16 @@ impl<'p, 'd> Side<'p, 'd> {
         Cow::Owned(v)
     }
 
+    /// How many of the `len` bytes at `address` the file has.
+    pub fn bytes_in_file(&self, address: u64, len: u64) -> u64 {
+        let Some(s) = self.section_at(address) else {
+            return 0;
+        };
+        let at = address - s.address;
+        let to_end = (self.data.len() as u64).saturating_sub(s.file_offset.saturating_add(at));
+        len.min(s.file_size.saturating_sub(at)).min(to_end)
+    }
+
     /// Whether the file holds the image's code (a debug file apart from its
     /// program describes it without).
     pub fn holds_code(&self) -> bool {

@@ -119,7 +119,9 @@ impl<'data> NativeCode<'data> {
             return 0..0;
         };
         let next = || all.get(index + 1).map(|f| f.start);
-        u64::from(start)..u64::from(end.or_else(next).unwrap_or(start))
+        // (A damaged one's may end before it starts.)
+        let end = end.or_else(next).unwrap_or(start).max(start);
+        u64::from(start)..u64::from(end)
     }
 
     /// The function whose code `address` is in.

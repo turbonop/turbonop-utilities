@@ -253,3 +253,51 @@ fn layouts_that_want_names_end() {
         .recv_timeout(std::time::Duration::from_mins(2))
         .expect("the layouts, in time");
 }
+
+/// A source file's text in the PDB, and where the others are.
+#[test]
+fn embedded_sources() {
+    let pdb = fixture("Debugging.pdb");
+    let debug = DebugInfo::parse(&pdb).unwrap();
+    let path = r"R:\tools\clr\Debugging.cs";
+    assert_eq!(debug.embedded_sources(), [path]);
+    let text = debug.embedded_source(path).unwrap();
+    let source = include_str!("../../../../../tools/clr/Debugging.cs");
+    assert_eq!(String::from_utf8(text).unwrap(), source.replace('\r', ""));
+    assert_eq!(
+        debug.embedded_source(r"R:\tools\clr\Debugging.Linked.cs"),
+        None
+    );
+    assert_eq!(debug.source_links().len(), 1);
+    // One without them.
+    let pdb = fixture("Sample.pdb");
+    let debug = DebugInfo::parse(&pdb).unwrap();
+    assert!(debug.embedded_sources().is_empty() && debug.source_links().is_empty());
+}
+
+/// A Windows PDB's source links: the linker's streams `sourcelink$1` and so
+/// on. (This one has only the empty one that ends them, so the natvis files
+/// that it has are said to be links.)
+#[test]
+fn a_windows_pdb_s_source_links() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../testdata/sizebench/bin/"
+    );
+    let mut pdb =
+        std::fs::read(format!("{path}sizebenchv2_analysisengine_tests_rust.pdb")).unwrap();
+    assert!(DebugInfo::parse(&pdb).unwrap().source_links().is_empty());
+    let (is, said) = (b"/src/files/c:", b"sourcelink$9\0");
+    let places: Vec<usize> = (0..pdb.len() - is.len())
+        .filter(|&at| pdb[at..].starts_with(is))
+        .collect();
+    for at in places {
+        pdb[at..at + said.len()].copy_from_slice(said);
+    }
+    let links = DebugInfo::parse(&pdb).unwrap().source_links();
+    assert!(!links.is_empty());
+    for link in links {
+        let text = String::from_utf8_lossy(&link);
+        assert!(text.contains("<AutoVisualizer"), "{text}");
+    }
+}

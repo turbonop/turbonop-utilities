@@ -20,6 +20,7 @@ pub use turbonop_clr::pdb::is_metadata_file;
 
 use crate::Error;
 
+mod beside;
 mod bodies;
 mod native;
 mod pdb;
@@ -47,6 +48,9 @@ pub struct Options {
     pub strings: bool,
     /// A ReadyToRun image's native methods, and what each needs.
     pub native: bool,
+    /// After an assembly, its portable PDB: the one embedded in it, or
+    /// beside it.
+    pub pdb: bool,
 }
 
 impl Options {
@@ -60,6 +64,7 @@ impl Options {
             resources: true,
             strings: true,
             native: true,
+            pdb: true,
         }
     }
 
@@ -83,6 +88,7 @@ impl Options {
             // (What is asked for is under these tables' rows.)
             (true, TableId::MethodDef) => self.tables || self.il,
             (true, TableId::ManifestResource) => self.tables || self.resources,
+            (true, _) if turbonop_clr::pdb::is_table(table) => self.tables || self.pdb,
             (true, _) => self.tables,
         }
     }
@@ -116,7 +122,13 @@ pub fn dump(
 ) -> io::Result<Result<(), Error>> {
     if is_metadata_file(data) {
         return match Metadata::parse(data) {
-            Ok(metadata) => dump_metadata(out, options, path, None, &metadata).map(Ok),
+            Ok(metadata) => {
+                let assembly = beside::assembly(path, &metadata);
+                let assembly = assembly.as_ref().map(|a| CliImage::parse_bytes(a));
+                let assembly = assembly.and_then(|a| a.ok().flatten());
+                let types = assembly.as_ref().map(CliImage::metadata);
+                dump_metadata(out, options, path, None, &metadata, types).map(Ok)
+            }
             Err(e) => Ok(Err(Error::damaged(path)(e))),
         };
     }
@@ -125,7 +137,7 @@ pub fn dump(
             if options.headers {
                 out.write_all(header(&cli).as_bytes())?;
             }
-            dump_metadata(out, options, path, Some(&cli), cli.metadata()).map(Ok)
+            dump_metadata(out, options, path, Some(&cli), cli.metadata(), None).map(Ok)
         }
         // (A composite image needn't have a CLI header.)
         Ok(None) => match composite(data) {
@@ -225,11 +237,12 @@ fn dump_metadata(
     path: &str,
     cli: Option<&CliImage<'_>>,
     md: &Metadata<'_>,
+    types: Option<&Metadata<'_>>,
 ) -> io::Result<()> {
     if options.headers {
         out.write_all(streams(md).as_bytes())?;
     }
-    tables::dump(out, options, cli, md)?;
+    tables::dump(out, options, cli, md, types)?;
     if options.strings {
         let mut text = String::new();
         for (offset, s) in md.user_strings().iter() {
@@ -246,6 +259,11 @@ fn dump_metadata(
             Ok(None) => {}
             Err(e) => writeln!(out, "ReadyToRun undecodable: {e}")?,
         }
+    }
+    if options.pdb
+        && let Some(cli) = cli
+    {
+        beside::dump_pdb(out, options, path, cli.pe(), md)?;
     }
     Ok(())
 }

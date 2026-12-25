@@ -350,6 +350,26 @@ static class ClrDump
         {
             var v = md.GetImportScope(h);
             Out.WriteLine($"ImportScope[{Rid(h)}] parent={Tok(v.Parent)} imports={Hex(md.GetBlobBytes(v.ImportsBlob))}");
+            foreach (var i in v.GetImports())
+            {
+                // (A target of another kind than its own throws.)
+                string type = "", name = "";
+                switch (i.Kind)
+                {
+                    case ImportDefinitionKind.ImportType:
+                    case ImportDefinitionKind.AliasType:
+                        type = Tok(i.TargetType);
+                        break;
+                    case ImportDefinitionKind.ImportAssemblyReferenceAlias:
+                    case ImportDefinitionKind.AliasAssemblyReference:
+                        break;
+                    default:
+                        name = Encoding.UTF8.GetString(md.GetBlobBytes(i.TargetNamespace));
+                        break;
+                }
+                string alias = i.Alias.IsNil ? "" : Encoding.UTF8.GetString(md.GetBlobBytes(i.Alias));
+                Out.WriteLine($"  using {(int)i.Kind} alias={alias} assembly={Tok(i.TargetAssembly)} type={type} namespace={name}");
+            }
         }
         foreach (var h in md.CustomDebugInformation)
         {

@@ -21,6 +21,11 @@ const COMPOSITE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/crossgen/composite/composite.r2r.dll"
 );
+/// One whose PDB has more than lines (tools/clr/Debugging.cs).
+const DEBUGGING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/Debugging.dll"
+);
 /// One for a system other than Windows.
 const MACOS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -549,4 +554,70 @@ fn another_systems_image_says_so() {
         "PE32+ image, ARM64, of a .NET for macOS"
     );
     assert_eq!(file["arch"], "arm64");
+}
+
+/// Source files' text, where the PDB has it; else, where it says they are.
+#[test]
+fn source_files_text() {
+    let source = include_str!("../../../../tools/clr/Debugging.cs").replace('\r', "");
+    let (ok, out, err) = run(&["sourcefiles", "--text", r"Debugging\.cs$", DEBUGGING]);
+    assert!(ok, "{err}");
+    assert_eq!(out, source);
+    let of = json("sourcefiles", &["--text", r"Debugging\.cs$", DEBUGGING]);
+    assert_eq!(of["text"], source);
+    let url = "https://example.com/turbonop/raw/0123abcd/tools/clr/Debugging.Linked.cs";
+    let of = json("sourcefiles", &["--text", "Linked", DEBUGGING]);
+    assert_eq!((&of["text"], &of["url"]), (&Value::Null, &url.into()));
+    let (ok, _, err) = run(&["sourcefiles", "--text", "Linked", DEBUGGING]);
+    assert!(
+        !ok && err.contains("doesn't have the text") && err.contains(url),
+        "{err}"
+    );
+    // (Neither, of another PDB.)
+    let (ok, _, err) = run(&["sourcefiles", "--text", "Sample", SAMPLE]);
+    assert!(!ok && err.trim_end().ends_with("Sample.cs"), "{err}");
+
+    let all = json("sourcefiles", &[DEBUGGING]);
+    let files = all["files"].as_array().unwrap();
+    let embedded: Vec<bool> = files.iter().map(|f| f["isEmbedded"] == true).collect();
+    assert_eq!(embedded, [true, false], "{all}");
+    assert_eq!(files[1]["url"], url);
+    let listing = json("disasm", &[DEBUGGING, "Debugging.Program::Constants"]);
+    assert_eq!(listing["embeddedSources"], listing["sources"]);
+    let listing = json("disasm", &[DEBUGGING, "Debugging.Program::Triple"]);
+    assert!(listing["embeddedSources"].is_null(), "{listing}");
+}
+
+/// What a listing says of a method that the source has otherwise: an async
+/// method or an iterator, whose code is another's; and constants.
+#[test]
+fn a_listing_says_what_the_source_had() {
+    let heading = |method| {
+        let listing = json("disasm", &[DEBUGGING, method]);
+        let lines = listing["heading"].as_array().unwrap().clone();
+        let lines: Vec<String> = lines.iter().map(|l| l.as_str().unwrap().into()).collect();
+        lines.join("\n")
+    };
+    let of = heading("Debugging.Program::SumAsync");
+    let code =
+        "async method: this starts it; its code is in Debugging.Program/<SumAsync>d__2::MoveNext()";
+    assert!(of.contains(code), "{of}");
+    let of = heading("<SumAsync>d__2::MoveNext");
+    assert!(
+        of.contains("the code of the async method Debugging.Program::SumAsync("),
+        "{of}"
+    );
+    let fields = "locals in fields (total IL_0000-IL_01b0, task IL_0041-IL_0145, each IL_0052-IL_013e)\n.try ";
+    assert!(of.contains(fields), "{of}");
+    let of = heading("<Words>d__3::MoveNext");
+    assert!(
+        of.contains("the code of the iterator Debugging.Program::Words(string)"),
+        "{of}"
+    );
+    let of = heading("Debugging.Program::Constants");
+    assert!(of.contains("constants (bool yes = true, "), "{of}");
+    // (As text, too: what the metadata says.)
+    let (ok, out, err) = run(&["disasm", DEBUGGING, "Debugging.Program::SumAsync"]);
+    assert!(ok, "{err}");
+    assert!(out.contains(&format!("  // {code}\n")), "{out}");
 }

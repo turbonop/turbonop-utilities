@@ -38,6 +38,11 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
         "a ReadyToRun image's native code: each method's functions, what the runtime must \
          resolve before it runs, and the IL its code is of; and the cells the runtime fills in",
     ),
+    options::flag(
+        &["pdb"],
+        "an assembly's portable PDB, embedded in it or beside it: its documents, lines, \
+         scopes, locals, constants, imports, and what else the compiler says there",
+    ),
     options::flag(&["all"], "everything above"),
 ];
 
@@ -54,6 +59,7 @@ pub(crate) fn run(args: &Arguments, _: &Session) -> Outcome {
         ("resources", &mut o.resources),
         ("strings", &mut o.strings),
         ("native", &mut o.native),
+        ("pdb", &mut o.pdb),
     ] {
         *on |= args.has(name);
     }

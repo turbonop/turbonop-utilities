@@ -1,7 +1,7 @@
 //! What the sweep knows as it goes: what registers hold, and what of it
 //! isn't reported yet; and how it is told to read an instruction set.
 
-use turbonop_isa::Register;
+use turbonop_isa::{Assignments, Destination, Register};
 
 use crate::scan::{CodeRef, Part, Via};
 
@@ -42,6 +42,14 @@ pub(super) enum Kind {
 }
 
 impl Known {
+    /// An ABI's base.
+    pub(super) fn base(value: u64) -> Self {
+        Known {
+            value,
+            kind: Kind::Base,
+        }
+    }
+
     /// Whether adding a constant to it makes an address.
     pub(super) fn completes(self) -> bool {
         // (Null is no address; but the first page is a page, and a GOT's
@@ -313,6 +321,48 @@ pub(super) fn storage<R: Register>(r: R, count: usize) -> Option<usize> {
 /// A register an instruction sets: its value, and the address it holds
 /// unreported.
 pub(super) type Set<R> = (R, Option<Known>, Option<Pending>, Parts);
+
+/// An assignment being followed: the registers its value is made of, and
+/// how it uses them.
+pub(super) struct Building<I: Assignments> {
+    pub(super) destination: Destination<I::Register>,
+    pub(super) used: I::RegisterSet,
+    pub(super) how: Use,
+    /// Whether it's an address to report, weak if a GOT entry's.
+    pub(super) report: Option<bool>,
+    /// What a word it may be the address of is less, if it is one.
+    pub(super) word: Option<u64>,
+}
+
+/// What of the control flow matters past an instruction.
+pub(super) struct Control<R> {
+    /// A call's clobbers, after its delay slot; and what's past an
+    /// instruction control doesn't fall through, after its.
+    pub(super) clobber_next: bool,
+    pub(super) forget_next: bool,
+    pub(super) restore_next: bool,
+    /// The register the next instruction puts the PC in, and it; and the one
+    /// that holds the base made of it, to a function's end.
+    pub(super) popped: Option<(R, u64)>,
+    pub(super) position: Option<(R, Known)>,
+    /// Where a call just past itself lands: over a literal.
+    pub(super) resume: Option<u64>,
+    pub(super) keeps: Keeps,
+}
+
+impl<R> Default for Control<R> {
+    fn default() -> Self {
+        Control {
+            clobber_next: false,
+            forget_next: false,
+            restore_next: false,
+            popped: None,
+            position: None,
+            resume: None,
+            keeps: Keeps::default(),
+        }
+    }
+}
 
 /// How an assignment's value uses the registers it reads.
 #[derive(Clone, Copy, PartialEq, Eq)]

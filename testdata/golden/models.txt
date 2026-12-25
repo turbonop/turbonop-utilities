@@ -2,9 +2,9 @@
 # and its hash (crates/analysis/program/tests/models.rs).
 android/app.aab sections 10 0x2863 0x2863 daad51b58cb89626
 android/app.aab groups 0 0x0 0x0 cbf29ce484222325
-android/app.aab compilands 41 0x0 0x0 87158c2576118330
-android/app.aab pieces 265 0x2863 0x2863 ec9fc66fd9bff476
-android/app.aab symbols 263 0x2863 0x2863 5ed1a82bba451120
+android/app.aab compilands 59 0x0 0x0 6b668d04af120153
+android/app.aab pieces 286 0x2863 0x2863 48842f800cf2a925
+android/app.aab symbols 284 0x2863 0x2863 1d408b33c0003aa9
 android/compact.apk sections 3 0x558 0x558 e01fae1788029de4
 android/compact.apk groups 0 0x0 0x0 cbf29ce484222325
 android/compact.apk compilands 8 0x0 0x0 2add9de228f29abd

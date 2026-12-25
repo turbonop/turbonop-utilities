@@ -30,6 +30,7 @@ fn walk(data: &[u8]) {
         let _ = (d.render(), Manifest::of(&d, None));
     }
     let _ = turbonop_android::proto_table::listed(data);
+    let _ = turbonop_android::proto_table::spans(data);
     if let Ok(t) = Table::parse(data) {
         let _ = t.render();
     }

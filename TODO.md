@@ -672,8 +672,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
-  - **Packages**: the parts of an app bundle's resource table in `size`, as an
-    APK's.
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's;
     source stamps; DSA and P-521
     keys (a JAR's too).

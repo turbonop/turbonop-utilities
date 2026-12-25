@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use turbonop_android::Table;
+use turbonop_android::table::Span;
+use turbonop_android::{Table, proto_table};
 use turbonop_core::Arch;
 use turbonop_java::{ClassFile, Jar};
 use turbonop_zip::{Archive, CENTRAL_HEADER_SIZE, Entry, method};
@@ -42,6 +43,8 @@ enum Read {
     Native,
     /// An Android package's resource table.
     Table,
+    /// That of one of an app bundle's modules.
+    BundleTable,
     /// Not at all.
     Other,
 }
@@ -61,6 +64,8 @@ fn read_as(entry: &Entry<'_>, class: Option<Option<u32>>) -> Read {
         Read::Dex
     } else if name == "resources.arsc" {
         Read::Table
+    } else if name.split('/').skip(1).eq(["resources.pb"]) {
+        Read::BundleTable
     } else if ends_with(
         &name,
         &["jar", "war", "ear", "rar", "aar", "apk", "jmod", "hpi"],
@@ -94,7 +99,7 @@ fn not_read(
             Read::Class(_) if e.uncompressed_size > LARGEST_CLASS => {
                 Some("not read: too large for a class file")
             }
-            Read::Table if e.uncompressed_size > LARGEST_TABLE => {
+            Read::Table | Read::BundleTable if e.uncompressed_size > LARGEST_TABLE => {
                 Some("not read: too large for a resource table")
             }
             Read::Dex | Read::Archive if e.method != method::STORED => {
@@ -252,7 +257,10 @@ impl EntryReader<'_, '_> {
                 Ok(None) => {
                     if !own.contents.classes.is_empty() {
                         owner = Some(Owner::Class(0));
-                    } else if self.kind == Read::Table {
+                    } else if matches!(self.kind, Read::Table | Read::BundleTable)
+                        && !own.contents.others.is_empty()
+                    {
+                        // (Its own headers', which are the first.)
                         owner = Some(Owner::Other(0));
                     }
                 }
@@ -359,7 +367,15 @@ impl EntryReader<'_, '_> {
             Read::Table => {
                 let data = archive.read(entry).map_err(said)?;
                 let table = Table::parse(&data).map_err(said)?;
-                add_table(&mut own.contents, &table, &entry.name(), place);
+                add_table(&mut own.contents, table.spans(), &entry.name(), place);
+                Ok(None)
+            }
+            Read::BundleTable => {
+                let data = archive.read(entry).map_err(said)?;
+                // (What isn't one after all is a file like others.)
+                if let Ok(spans) = proto_table::spans(&data) {
+                    add_table(&mut own.contents, &spans, &entry.name(), place);
+                }
                 Ok(None)
             }
             Read::Other => Ok(None),
@@ -367,14 +383,14 @@ impl EntryReader<'_, '_> {
     }
 }
 
-/// Adds the resource table `path`: its own headers first, and then each
-/// type's values for each configuration, and its strings.
-fn add_table(c: &mut Contents, table: &Table<'_>, path: &str, place: &Place) {
+/// Adds the resource table `path`, whose bytes are `spans`: its own headers
+/// first, and then each type's values for each configuration, and its strings.
+fn add_table(c: &mut Contents, spans: &[Span], path: &str, place: &Place) {
     let group = RESOURCES_GROUP;
     let headers = c.other(group, path);
     let mut known: BTreeMap<String, Owner> = BTreeMap::new();
     let mut at = 0;
-    for s in table.spans() {
+    for s in spans {
         let owner = *known
             .entry(s.name.clone())
             .or_insert_with_key(|name| c.other(group, &format!("{path}!/{name}")));

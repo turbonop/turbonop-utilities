@@ -41,7 +41,8 @@
 //!   `aapt2 dump badging`'s.
 //!   The values in a line each ([`Table::listed`]) are compared with the same
 //!   text, and what each byte is for ([`Table::spans`]) with the sizes `aapt2
-//!   dump chunks` gives. XML written again ([`Document::to_xml`]) has no
+//!   dump chunks` gives. (Of a bundle's, [`proto_table::spans`], the sizes are
+//!   compared with those of the fields as a few lines of Python find them.) XML written again ([`Document::to_xml`]) has no
 //!   oracle: it is compared with the sources tools/android builds from, by
 //!   eye, and a few lines of it in hexcavator's tests.
 //!   Once by hand too, of the resource table of Android 16's platform

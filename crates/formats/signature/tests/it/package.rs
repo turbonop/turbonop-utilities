@@ -187,7 +187,7 @@ fn packages_as_signed() {
     ]
     .map(|p| (p.to_string(), format!("{p}.signatures.txt")))
     .into_iter()
-    .chain(["v1", "rotated", "verity"].map(|n| {
+    .chain(["v1", "rotated", "verity", "dsa", "p521"].map(|n| {
         (
             format!("signature/{n}.apk"),
             format!("signature/{n}.apk.txt"),

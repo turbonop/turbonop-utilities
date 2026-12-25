@@ -87,6 +87,9 @@ fn a_modules_text_is_llvm_diss() {
         "every.bc",
         "rare.bc",
         "linked.bc",
+        "summary.bc",
+        "vtables.bc",
+        "vtables-full.bc",
         "constructors.bc",
         "shapes-linux.bc",
         "shapes-windows.bc",
@@ -94,9 +97,7 @@ fn a_modules_text_is_llvm_diss() {
         "embed-darwin.bc",
     ] {
         let theirs = String::from_utf8(fixture(&format!("{name}.ll"))).unwrap();
-        // (A ThinLTO summary isn't written.)
-        let end = theirs.find("\n^0 = ").unwrap_or(theirs.len());
-        let theirs = theirs[..end].trim_end();
+        let theirs = theirs.trim_end();
         let ours = text(&fixture(name), name, Style::Assembly);
         let (count, shown) = differences(
             &with_attributes_in_place(&ours),
@@ -285,7 +286,7 @@ fn a_functions_text_by_name() {
 /// Damaged files' texts are written, or not, but always end.
 #[test]
 fn damaged_files() {
-    for name in ["kinds.bc", "every.bc", "shapes-windows.bc"] {
+    for name in ["kinds.bc", "every.bc", "shapes-windows.bc", "vtables.bc"] {
         let data = fixture(name);
         for i in (0..data.len()).step_by(data.len() / 40 + 1) {
             for damage in [1u8, 0x40, 0xFF] {

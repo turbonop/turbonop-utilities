@@ -10,8 +10,9 @@
 //! What it leaves out of llvm-dis's text: the comments LLVM adds to some
 //! intrinsics' arguments (`/* nan */ i32 3`), to `gc.relocate`, and to an `llvm.*`
 //! function it doesn't know (`; Unknown intrinsic`), use-list orders
-//! (`uselistorder`, which llvm-dis writes only when asked), and ThinLTO
-//! summaries (`^0 = ...`). Old bitcode is written as it is: LLVM's reader
+//! (`uselistorder`, which llvm-dis writes only when asked), and what a
+//! summary (`^0 = ...`) has of parameters and memory profiles
+//! (a comment says how many records aren't written). Old bitcode is written as it is: LLVM's reader
 //! upgrades some of it (intrinsics, attributes, typed pointers) first, and
 //! gives every intrinsic's declaration its own version's attributes.
 
@@ -25,6 +26,7 @@ mod module;
 mod names;
 mod number;
 mod numbering;
+mod summary;
 mod types;
 
 use alloc::format;

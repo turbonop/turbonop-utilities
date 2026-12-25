@@ -4,7 +4,8 @@
 //! [`Bitcode`] is a bitcode file's IR: each module's identification,
 //! triple, data layout, types, attributes, globals, functions, aliases,
 //! ifuncs, comdats, constants, metadata (with the debug information that
-//! names sources and functions), operand bundle tags and sync scopes;
+//! names sources and functions), operand bundle tags and sync scopes,
+//! and its summary for link-time optimization;
 //! every function body's instructions, decoded (relative value IDs,
 //! forward references, types), with what each calls and refers to and the
 //! size of its block; and the file's symbol table (the `irsymtab` LTO
@@ -82,6 +83,7 @@ mod ir;
 pub mod layout;
 mod metadata;
 mod records;
+mod summary;
 pub mod types;
 
 pub use function::{
@@ -95,6 +97,10 @@ pub use ir::{
 };
 pub use metadata::{CompileUnit, DiFile, Metadata, MetadataNode, MetadataView, Subprogram};
 pub use records::{FunctionRecords, Record};
+pub use summary::{
+    FUNCTION_FLAGS, Summary, SummaryCall, SummaryEntry, SummaryKind, TypeUses, VirtualCall,
+    VtableType,
+};
 pub use types::{Type, TypeTable};
 
 #[cfg(test)]

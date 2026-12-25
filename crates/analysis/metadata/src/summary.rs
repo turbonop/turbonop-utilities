@@ -199,15 +199,8 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
                 text(u.producer)
             ));
         }
-        if let Some(id) = m.summary {
-            out.push(format!(
-                "{indent}{} summary",
-                if id == turbonop_llvm_bitcode::tables::GLOBALVAL_SUMMARY_BLOCK_ID {
-                    "ThinLTO"
-                } else {
-                    "full LTO"
-                }
-            ));
+        if let Some(summary) = &m.summary {
+            out.push(format!("{indent}{}", lto_summary(summary)));
         }
     }
     let file = bc.files.first();
@@ -228,6 +221,46 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
         ));
     }
     out
+}
+
+/// What a module's summary for link-time optimization has.
+fn lto_summary(summary: &turbonop_llvm_module::Summary<'_>) -> String {
+    use turbonop_llvm_module::SummaryKind;
+    let (mut functions, mut variables, mut aliases) = (0, 0, 0);
+    let mut instructions = 0u64;
+    for e in &summary.entries {
+        match &e.kind {
+            SummaryKind::Function {
+                instructions: n, ..
+            } => {
+                functions += 1;
+                instructions = instructions.saturating_add(*n);
+            }
+            SummaryKind::Variable { .. } => variables += 1,
+            SummaryKind::Alias { .. } => aliases += 1,
+        }
+    }
+    let kept = summary.entries.iter().filter(|e| e.is_not_importable());
+    let kept = match kept.count() {
+        0 => String::new(),
+        n => format!("; other modules can't import {} of them", num(n)),
+    };
+    format!(
+        "{} summary: {} ({}), {}, {}{kept}",
+        if summary.is_full {
+            "full LTO"
+        } else {
+            "ThinLTO"
+        },
+        count(functions, "function", "functions"),
+        count(
+            usize::try_from(instructions).unwrap_or(usize::MAX),
+            "instruction",
+            "instructions"
+        ),
+        count(variables, "variable", "variables"),
+        count(aliases, "alias", "aliases")
+    )
 }
 
 /// The bitcode in a library (its members) or an object (`-fembed-bitcode`,

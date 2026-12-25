@@ -33,7 +33,11 @@
 //! (llvm-dis's text, assembled again). All are alike but one, where LLVM
 //! renames a block called `phi.constexpr`, a name its reader keeps for
 //! itself. The text of old bitcode as it is, not upgraded, isn't checked:
-//! llvm-dis can't write it.
+//! llvm-dis can't write it. And the summaries LLVM makes of its ThinLTO, LTO,
+//! and Bitcode tests' inputs, and of those of the passes that use them
+//! (`opt -module-summary`): 869 modules' are alike, and 75 have memory
+//! profiles, which aren't written. Relative frequencies of calls (`relbf`)
+//! are in none of them.
 //!
 //! # Provenance
 //!

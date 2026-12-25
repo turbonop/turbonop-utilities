@@ -1169,6 +1169,7 @@ dependencies = [
  "memchr",
  "serde_json",
  "sha2",
+ "turbonop-android",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
@@ -1229,6 +1230,7 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-msil",
  "turbonop-mz",
+ "turbonop-native-aot",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -1360,6 +1362,7 @@ dependencies = [
  "turbonop-metadata",
  "turbonop-mmap",
  "turbonop-msil",
+ "turbonop-native-aot",
  "turbonop-object",
  "turbonop-object-any",
  "turbonop-par",
@@ -1490,6 +1493,7 @@ dependencies = [
  "turbonop-msdelta",
  "turbonop-msil",
  "turbonop-mz",
+ "turbonop-native-aot",
  "turbonop-ne",
  "turbonop-object",
  "turbonop-object-any",
@@ -1894,6 +1898,7 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-mz",
+ "turbonop-native-aot",
  "turbonop-ne",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -1969,6 +1974,21 @@ version = "0.0.7"
 dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
+]
+
+[[package]]
+name = "turbonop-native-aot"
+version = "0.0.7"
+dependencies = [
+ "memchr",
+ "turbonop-clr",
+ "turbonop-codeview",
+ "turbonop-core",
+ "turbonop-global-alloc",
+ "turbonop-hash",
+ "turbonop-image",
+ "turbonop-par",
+ "turbonop-pdb",
 ]
 
 [[package]]

@@ -100,9 +100,11 @@ fn is_core(_: &Path, d: &[u8]) -> bool {
     starts(d, b"\x7fELF") && (d.get(16..18) == Some(&[4, 0]) || d.get(16..18) == Some(&[0, 4]))
 }
 fn is_clr(_: &Path, d: &[u8]) -> bool {
-    // Managed PE images (a CLI header), portable PDBs, and applications in
-    // one file.
+    // Managed PE images (a CLI header), portable PDBs, applications in one
+    // file, and programs compiled ahead of time.
     starts(d, b"BSJB")
+        || turbonop_image::AnyImage::parse(d)
+            .is_ok_and(|image| turbonop_native_aot::NativeAot::find(&image).is_some())
         || bundle_of(d).is_some()
         || (starts(d, b"MZ")
             && turbonop_pe_image::ImageFile::parse(d).is_ok_and(|pe| pe.clr().is_some()))
@@ -844,6 +846,14 @@ fn clr(data: &[u8], s: &Scratch) {
         hexcavator(&["dump", "dotnet", "--all", &f]);
         hexcavator(&["info", &f]);
         return;
+    }
+    if let Ok(image) = turbonop_image::AnyImage::parse(data)
+        && let Some(program) = turbonop_native_aot::NativeAot::find(&image)
+    {
+        program.walk();
+        let f = s.file("input-aot.bin", data);
+        hexcavator(&["info", &f]);
+        hexcavator(&["dump", "dotnet", "--all", &f]);
     }
     if let Ok(Some(cli)) = CliImage::parse_bytes(data) {
         metadata(cli.metadata());
@@ -2639,7 +2649,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "clr",
-        about: ".NET assemblies and portable PDBs: metadata, signatures, IL, attributes, resources",
+        about: ".NET assemblies and portable PDBs: metadata, signatures, IL, attributes, resources; Native AOT programs",
         seeds: is_clr,
         run: clr,
     },

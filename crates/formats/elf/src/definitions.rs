@@ -279,6 +279,8 @@ newtype! {
         GNU_STACK = 0x6474_E551;
         GNU_RELRO = 0x6474_E552;
         GNU_PROPERTY = 0x6474_E553;
+        /// MIPS: which ABI its objects are of.
+        MIPS_ABIFLAGS = 0x7000_0003;
     }
 }
 
@@ -510,6 +512,35 @@ pub mod dynamic_flags_1 {
     /// The default directories aren't searched for what it needs.
     pub const NODEFLIB: u64 = 0x800;
     pub const PIE: u64 = 0x0800_0000;
+}
+
+/// The file header's flags (`e_flags`, `EF_*`): what each says is its
+/// machine's. Those read here.
+pub mod header_flags {
+    /// ARM: the version of the EABI.
+    pub const ARM_EABI_MASK: u32 = 0xFF00_0000;
+    pub const ARM_EABI_VERSION_5: u32 = 0x0500_0000;
+    pub const ARM_ABI_FLOAT_SOFT: u32 = 0x200;
+    pub const ARM_ABI_FLOAT_HARD: u32 = 0x400;
+
+    /// MIPS: the N32 ABI.
+    pub const MIPS_ABI2: u32 = 0x20;
+    /// MIPS: 64-bit floating-point registers, in the O32 ABI.
+    pub const MIPS_FP64: u32 = 0x200;
+    /// MIPS: NaNs as IEEE 754-2008 encodes them.
+    pub const MIPS_NAN2008: u32 = 0x400;
+
+    pub const RISCV_FLOAT_ABI: u32 = 0x6;
+
+    /// How a RISC-V object of these flags passes floating-point values.
+    pub const fn riscv_float_abi(flags: u32) -> &'static str {
+        match flags & RISCV_FLOAT_ABI {
+            0x0 => "soft float",
+            0x2 => "single float",
+            0x4 => "double float",
+            _ => "quad float",
+        }
+    }
 }
 
 /// GNU properties (`NT_GNU_PROPERTY_TYPE_0`'s `pr_type`): what each says

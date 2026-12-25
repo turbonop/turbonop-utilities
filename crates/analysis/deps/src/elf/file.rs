@@ -225,6 +225,19 @@ pub(crate) fn c_library(ctx: &Ctx<'_>) -> CLibrary {
             CLibrary::Other
         };
     }
+    // (Android's tools leave a note of theirs in what they link.)
+    let root = ctx.loaded.first().and_then(|l| l.as_ref()?.image());
+    if let Some(root) = root.as_ref().and_then(|i| i.elf_image())
+        && root
+            .segments()
+            .iter()
+            .filter(|s| s.kind == SegmentType::NOTE)
+            .filter_map(|s| root.segment_data(s))
+            .flat_map(|d| root.elf().notes_in(d))
+            .any(|n| n.name == b"Android")
+    {
+        return CLibrary::Bionic;
+    }
     let needs = |test: fn(&str) -> bool| {
         (0..ctx.graph.modules.len())
             .filter_map(|m| file(ctx, m))

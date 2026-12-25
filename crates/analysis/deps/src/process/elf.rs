@@ -5,8 +5,8 @@
 //! What glibc does was seen by running glibc 2.43 (its shadow stacks on a
 //! processor and kernel pretended by single-stepping it), and is in its
 //! manual (tunables) and release announcements; what musl does, in 1.2.5's
-//! source, and seen. ARM64's marks are from the manual and the ABI's
-//! specification only.
+//! source, and seen. What other machines' marks do, and Android's linker,
+//! is from docs/loader-questions.md (10 to 14), and wasn't seen.
 
 use turbonop_elf::{
     DynamicTag, FileType, GnuProperties, Machine, SegmentType, dynamic_flags, gnu_property,
@@ -14,9 +14,14 @@ use turbonop_elf::{
 };
 use turbonop_elf_image::ImageFile;
 
-use super::{Judge, Protection, Reason, Requirement, Verdict, lacks, prevents};
+use super::{Judge, Protection, Requirement, Verdict, lacks, prevents};
 use crate::Loaded;
 use crate::elf::CLibrary;
+
+mod float;
+mod stack;
+
+use float::Float;
 
 /// What an object says of itself.
 struct Marks {
@@ -32,7 +37,7 @@ struct Marks {
     fixed: bool,
     /// How it passes floating-point arguments, where its machine has
     /// several ways and its header says.
-    float: Option<&'static str>,
+    float: Option<Float>,
     /// The newest `GLIBC_2.x` it needs.
     glibc: Option<(u32, u32)>,
 }
@@ -52,18 +57,7 @@ fn marks(image: &ImageFile<'_>) -> Marks {
             .then(|| segment(SegmentType::TLS).map_or(0, |s| s.memsz)),
         kernel: kernel(image),
         fixed: header.kind == FileType::Executable,
-        float: match header.machine {
-            // (`EF_ARM_ABI_FLOAT_*`, `EF_RISCV_FLOAT_ABI_*`.)
-            Machine::ARM if header.flags & 0x400 != 0 => Some("hard float"),
-            Machine::ARM if header.flags & 0x200 != 0 => Some("soft float"),
-            Machine::RISCV => Some(match header.flags & 0x6 {
-                0x0 => "soft float",
-                0x2 => "single float",
-                0x4 => "double float",
-                _ => "quad float",
-            }),
-            _ => None,
-        },
+        float: float::of(image),
         glibc: image
             .version_needs()
             .iter()
@@ -162,7 +156,10 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
         program: j.process.program,
         alone: j.process.program && interpreter.is_none(),
     };
-    executable_stack(j, &seen);
+    if seen.library == CLibrary::Bionic {
+        refused_by_android(j);
+    }
+    stack::judge(j, &seen);
     match machine {
         Machine::X86_64 | Machine::I386 => {
             shadow_stacks(j, &seen);
@@ -181,159 +178,24 @@ pub(super) fn judge(j: &mut Judge<'_, '_>) {
     c_library_version(j, &seen);
     kernel_version(j, &seen);
     static_storage(j, &seen);
-    float(j, &seen);
+    float::judge(j, &seen);
 }
 
-const ASKS: &str = "asks for an executable stack (PT_GNU_STACK)";
-const NO_STACK: &str = "has no PT_GNU_STACK, which the loader takes for asking for an executable \
-                        stack";
-
-fn executable_stack(j: &mut Judge<'_, '_>, seen: &Seen) {
-    let Some(root) = seen.root() else { return };
-    let x86 = matches!(seen.machine, Machine::X86_64 | Machine::I386);
-    let musl = seen.library == CLibrary::Musl;
-    let mut reasons: Vec<Reason> = Vec::new();
-    // What isn't known, if anything isn't.
-    let mut unknown: Option<String> = None;
-    for (m, k) in &seen.marks {
-        if *m == 0 && seen.program {
+/// What Android's linker refuses, of what the process starts with.
+fn refused_by_android(j: &mut Judge<'_, '_>) {
+    for m in j.process.startup.clone() {
+        // (The system's own are its affair.)
+        if j.ctx.graph.modules[m].system {
             continue;
         }
-        let reason = |why: &str| {
-            if musl {
-                lacks(*m, "asks for an executable stack, which musl doesn't heed")
-            } else {
-                prevents(*m, why)
-            }
-        };
-        match k.executable_stack {
-            Some(true) => reasons.push(reason(ASKS)),
-            None if x86 && !musl => reasons.push(reason(NO_STACK)),
-            None if !musl => {
-                unknown.get_or_insert_with(|| {
-                    format!(
-                        "{} has no PT_GNU_STACK, and what the loader makes of that on this \
-                         machine isn't known",
-                        j.name(*m)
-                    )
-                });
-            }
-            _ => {}
+        let image = j.ctx.loaded[m].as_ref().and_then(Loaded::image);
+        let image = image.as_ref().and_then(|i| i.elf_image());
+        let why = image.map_or_else(Vec::new, |i| crate::elf::refusals(i, None));
+        for (severity, why) in why {
+            let message = format!("{} won't load: {why}", j.name(m));
+            j.problem(severity, m, message);
         }
     }
-    let prevented = reasons.iter().any(|r| r.prevents);
-    let because = |j: &Judge<'_, '_>, reasons: &[Reason]| {
-        j.names(reasons.iter().filter(|r| r.prevents).map(|r| r.module))
-    };
-    let known = matches!(seen.library, CLibrary::Glibc(_) | CLibrary::Musl);
-    let (verdict, why) = if seen.program {
-        match root.executable_stack {
-            Some(true) => {
-                reasons.insert(0, prevents(0, ASKS));
-                (
-                    Verdict::No,
-                    "the program asks for an executable stack (PT_GNU_STACK)".into(),
-                )
-            }
-            None if seen.machine == Machine::I386 => {
-                reasons.insert(0, prevents(0, "has no PT_GNU_STACK"));
-                (
-                    Verdict::No,
-                    "the program has no PT_GNU_STACK, and Linux gives such an i386 program an \
-                     executable stack (and makes all it can read executable)"
-                        .into(),
-                )
-            }
-            None if seen.machine == Machine::X86_64 => (
-                Verdict::Yes,
-                "the program has no PT_GNU_STACK; an x86-64 program's stack isn't executable \
-                 then, whatever its libraries ask for"
-                    .into(),
-            ),
-            None => (
-                Verdict::Unknown,
-                "the program has no PT_GNU_STACK, and what Linux does then on this machine \
-                 isn't known"
-                    .into(),
-            ),
-            Some(false) if seen.alone => (
-                Verdict::Yes,
-                "the program doesn't ask for an executable stack (PT_GNU_STACK), and loads \
-                 nothing"
-                    .into(),
-            ),
-            Some(false) if musl => (
-                Verdict::Yes,
-                "the program doesn't ask for an executable stack (PT_GNU_STACK), and musl looks \
-                 at no library's"
-                    .into(),
-            ),
-            Some(false) if !known => (
-                Verdict::Unknown,
-                "the program doesn't ask for an executable stack, but what its loader does when \
-                 a library does isn't known"
-                    .into(),
-            ),
-            Some(false) if prevented => (
-                Verdict::No,
-                format!(
-                    "the program doesn't ask for an executable stack, but {} does, and glibc \
-                     gives it to the whole process",
-                    because(j, &reasons)
-                ),
-            ),
-            Some(false) => match unknown.take().or_else(|| j.unread()) {
-                Some(why) => (
-                    Verdict::Unknown,
-                    format!("nothing read asks for an executable stack, but {why}"),
-                ),
-                None => (
-                    Verdict::Yes,
-                    "neither the program nor a library it starts with asks for an executable \
-                     stack"
-                        .into(),
-                ),
-            },
-        }
-    } else if prevented {
-        (
-            Verdict::No,
-            format!(
-                "a program that loads this library at startup gets an executable stack, \
-                 for {}",
-                because(j, &reasons)
-            ),
-        )
-    } else {
-        (
-            Verdict::Allowed,
-            "its program decides, and that program's other libraries".into(),
-        )
-    };
-    let later = match (seen.library, seen.glibc_since(41)) {
-        (CLibrary::Musl, _) => Some("musl loads such a library, and the stack stays as it is"),
-        (CLibrary::Glibc(_), Some(true)) => Some(
-            "glibc (2.41 on) refuses to load a library that asks for an executable stack, \
-             unless the process already has one",
-        ),
-        (CLibrary::Glibc(_), Some(false)) => Some(
-            "this glibc (before 2.41) makes the process's stack executable when a library that \
-             asks for it is loaded",
-        ),
-        (CLibrary::Glibc(_), None) => Some(
-            "glibc 2.41 on refuses to load a library that asks for an executable stack, unless \
-             the process already has one; before, it made the stack executable",
-        ),
-        _ => None,
-    };
-    j.add(Protection {
-        key: "no-execute-stack".into(),
-        name: "Stack not executable".into(),
-        verdict,
-        why,
-        without: reasons,
-        later: later.filter(|_| !seen.alone).map(Into::into),
-    });
 }
 
 /// What the modules without a mark, all of which must have it, make of a
@@ -385,10 +247,21 @@ fn shadow_stacks(j: &mut Judge<'_, '_>, seen: &Seen) {
         )
     } else if seen.library == CLibrary::Musl {
         (Verdict::No, "musl doesn't turn them on".into())
+    } else if seen.library == CLibrary::Bionic {
+        (Verdict::No, "Android doesn't turn them on".into())
+    } else if seen.alone && !without.is_empty() {
+        (
+            Verdict::No,
+            "a program without a loader has them only if it asks Linux itself, and no C \
+             library does for one that isn't marked"
+                .into(),
+        )
     } else if seen.alone {
         (
             Verdict::Unknown,
-            "a program without a loader turns them on itself, or doesn't: that isn't recorded"
+            "the program is marked, and has no loader: if its C library is glibc (2.39 on) built \
+             for them (--enable-cet), which isn't recorded, it turns them on when asked to \
+             (GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK)"
                 .into(),
         )
     } else if !matches!(seen.library, CLibrary::Glibc(_)) {
@@ -452,22 +325,17 @@ fn branch_tracking(j: &mut Judge<'_, '_>, seen: &Seen) {
     });
 }
 
-/// Whether the C library is one whose manual says what it does with
-/// ARM64's marks; else a verdict for the others.
+/// What the C library makes of ARM64's marks, where that isn't as glibc
+/// `since` 2.x has it.
 fn arm_loader(seen: &Seen, since: u32) -> Option<(Verdict, String)> {
-    if seen.alone {
-        return Some((
-            Verdict::Unknown,
-            "what a program without a loader does itself isn't recorded".into(),
-        ));
-    }
     match seen.library {
         CLibrary::Glibc(Some(v)) if v < (2, since) => Some((
             Verdict::No,
             format!("this glibc is older than 2.{since}, the first with them"),
         )),
         CLibrary::Glibc(_) => None,
-        _ => Some((
+        CLibrary::Musl => Some((Verdict::No, "musl doesn't turn them on".into())),
+        CLibrary::Bionic | CLibrary::Other => Some((
             Verdict::Unknown,
             "what its loader does with its modules' marks isn't known".into(),
         )),
@@ -476,7 +344,24 @@ fn arm_loader(seen: &Seen, since: u32) -> Option<(Verdict, String)> {
 
 fn guarded_control_stacks(j: &mut Judge<'_, '_>, seen: &Seen) {
     let without = seen.without(|m| m.properties.has(gnu_property::AARCH64_FEATURE_GCS));
-    let (verdict, why) = arm_loader(seen, 41).unwrap_or_else(|| {
+    let own = match (seen.library, seen.alone, without.is_empty()) {
+        (CLibrary::Bionic, ..) => Some((Verdict::No, "Android doesn't turn them on".into())),
+        (_, true, true) => Some((
+            Verdict::Unknown,
+            "the program is marked, and has no loader: if its C library is glibc (2.41 on), which \
+             isn't recorded, it turns them on when asked to (the tunable glibc.cpu.aarch64_gcs)"
+                .into(),
+        )),
+        (_, true, false) => Some((
+            Verdict::No,
+            "a program without a loader has them only if it asks Linux itself, and glibc does \
+             for one that isn't marked only when told to all the same \
+             (glibc.cpu.aarch64_gcs=3)"
+                .into(),
+        )),
+        _ => arm_loader(seen, 41),
+    };
+    let (verdict, why) = own.unwrap_or_else(|| {
         every_module(
             j,
             seen,
@@ -545,7 +430,13 @@ fn module_by_module(
 
 fn branch_targets(j: &mut Judge<'_, '_>, seen: &Seen) {
     let without = seen.without(|m| m.properties.has(gnu_property::AARCH64_FEATURE_BTI));
-    let (verdict, why) = arm_loader(seen, 32).unwrap_or_else(|| {
+    // (Linux itself does it for a program without a loader; and Android's
+    // linker as glibc does.)
+    let own = match (seen.alone, seen.library) {
+        (true, _) | (_, CLibrary::Bionic) => None,
+        _ => arm_loader(seen, 32),
+    };
+    let (verdict, why) = own.unwrap_or_else(|| {
         module_by_module(
             seen,
             j,
@@ -562,11 +453,15 @@ fn branch_targets(j: &mut Judge<'_, '_>, seen: &Seen) {
             .iter()
             .map(|&m| lacks(m, "not marked BTI in its GNU properties"))
             .collect(),
-        later: matches!(seen.library, CLibrary::Glibc(_)).then(|| {
-            "an unmarked library loads without it, unless glibc (2.43 on) is told to refuse it \
-             (glibc.cpu.aarch64_bti=1)"
-                .into()
-        }),
+        later: match seen.library {
+            CLibrary::Glibc(_) => Some(
+                "an unmarked library loads without it, unless glibc (2.43 on) is told to refuse \
+                 it (glibc.cpu.aarch64_bti=1)"
+                    .into(),
+            ),
+            CLibrary::Bionic => Some("an unmarked library loads without it".into()),
+            CLibrary::Musl | CLibrary::Other => None,
+        },
     });
 }
 
@@ -610,17 +505,16 @@ fn riscv(j: &mut Judge<'_, '_>, seen: &Seen) {
         j.add(Protection {
             key: key.into(),
             name: name.into(),
-            verdict: Verdict::Unknown,
-            why: if without.is_empty() {
-                "every module read is marked, but what Linux's loaders do with the marks isn't \
-                 known"
-                    .into()
-            } else {
-                format!(
-                    "what Linux's loaders do with the marks isn't known; {} without",
-                    crate::plural(without.len(), "module")
-                )
-            },
+            verdict: Verdict::No,
+            why: format!(
+                "no loader turns them on yet, marked or not (glibc through 2.44, musl through \
+                 1.2.6, Android through 17), and Linux only for a process that asks; {}",
+                if without.is_empty() {
+                    "every module read is marked".into()
+                } else {
+                    format!("{} without", crate::plural(without.len(), "module"))
+                }
+            ),
             without: without.iter().map(|&m| lacks(m, mark)).collect(),
             later: None,
         });
@@ -798,32 +692,5 @@ fn static_storage(j: &mut Judge<'_, '_>, seen: &Seen) {
                 )
             })
             .collect(),
-    });
-}
-
-fn float(j: &mut Judge<'_, '_>, seen: &Seen) {
-    let Some(root) = seen.root().and_then(|r| r.float) else {
-        return;
-    };
-    let others: Vec<Reason> = seen
-        .marks
-        .iter()
-        .filter_map(|(m, k)| Some((*m, k.float?)))
-        .filter(|(_, f)| *f != root)
-        .map(|(m, f)| lacks(m, format!("{f} (its header's flags)")))
-        .collect();
-    if others.is_empty() {
-        return;
-    }
-    j.process.requirements.push(Requirement {
-        key: "float-abi".into(),
-        name: "Floating-point calls".into(),
-        needs: root.into(),
-        why: format!(
-            "{} passes floating-point values another way: calls between them go wrong; whether \
-             the loader refuses it isn't known",
-            j.names(others.iter().map(|r| r.module))
-        ),
-        by: others,
     });
 }

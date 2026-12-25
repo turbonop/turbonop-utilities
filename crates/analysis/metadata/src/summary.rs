@@ -5,7 +5,7 @@
 use turbonop_core::text::{date_time, thousands as num};
 use turbonop_elf::{DynamicTag, FileType, SegmentType};
 
-use crate::{Application, Bytecode};
+use crate::{Application, Bytecode, NativeAot};
 
 /// What `data`, a file's contents, holds, a line each (without a line for
 /// what it is: see [`crate::describe`]).
@@ -28,9 +28,18 @@ pub fn details_and_bytecode(data: &[u8]) -> (Vec<String>, Bytecode) {
     }
     let mut out = of_its_format(data, &mut bytecode);
     bytecode.application = Application::of(data);
+    // (An assembly's code is its IL.)
+    if bytecode.managed.is_none() && is_image(data) {
+        bytecode.native_aot = NativeAot::of(data);
+    }
     out.extend(bytecode.lines(data));
     out.extend(embedded_bitcode(data));
     (out, bytecode)
+}
+
+/// Whether `data` starts as a PE, ELF, or Mach-O file does.
+fn is_image(data: &[u8]) -> bool {
+    data.starts_with(b"MZ") || data.starts_with(b"\x7fELF") || turbonop_macho::is_macho(data)
 }
 
 /// [`details`], as the first format that reads `data` has them; or, if it

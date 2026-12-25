@@ -102,6 +102,10 @@ the command line; 3, it couldn't be done).
   that nothing is seen to use, and what they take: what trimming
   (`PublishTrimmed`) would take away. Of a library, `--importers` gives the
   assemblies that use it.
+- Programs that .NET compiled ahead of time without their IL (Native AOT):
+  `info` says so, with the runtime's version and the assemblies they are made
+  of, and `hexcavator dump dotnet` shows the types, members, strings,
+  functions, and method tables they keep, stripped or not.
 - .NET applications in one file (`PublishSingleFile`): `info` lists the files in
   the program, `size` charges each its bytes, as stored, and `deps` follows the
   assemblies among them as .NET's host does. Each opens in every command by the

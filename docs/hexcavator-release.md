@@ -218,8 +218,10 @@ follows; each rule has a test. What's left is under each:
    loads a library (`--program`) count. Left:
    - dyld's, answered by a clean-room researcher (docs/loader-questions.md)
      and never seen running: to run on macOS;
-   - Android's linker (the native libraries an Android package loads are
-     found in it, and Android's own known by the NDK's list);
+   - Android's linker, answered likewise: which names a device's modules
+     share where its configuration isn't given (all, here), and an
+     application's own namespace (its package's libraries, and Android's own
+     by the NDK's list);
    - the known DLLs, a list in our source (Windows 11's);
    - compatibility shims (`AcGenral.dll`, `AcLayers.dll`), which Windows
      loads into some programs, and `deps` doesn't know of.
@@ -235,7 +237,7 @@ follows; each rule has a test. What's left is under each:
      what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
-     rules.
+     rules; Android's namespaces, by a device's configuration.
    - macOS: [x] re-exported and upward libraries, a universal file's own
      image, the fallback directories by the SDK, the platform, dyld's
      variables (`--environment`, and those a program carries itself),
@@ -249,10 +251,7 @@ follows; each rule has a test. What's left is under each:
    static thread-local storage, the C library's and the kernel's versions.
    Windows: shadow stacks, Control Flow Guard, address randomization, data
    execution, integrity checks, the system's version. macOS: library
-   validation, pointer authentication, the oldest system. Left, each said
-   not to be known: what an ARM64 machine with `GCS` does; RISC-V's shadow
-   stacks and landing pads; the floating-point ABIs of ARM, MIPS, and
-   RISC-V.
+   validation, pointer authentication, the oldest system.
 4. [x] **What it says of each module** (`deps --modules`): version, link
    time, checksum recorded and real, subsystem, preferred base, size,
    symbols; and circular forwarding, which is an error, apart from circular
@@ -289,8 +288,8 @@ follows; each rule has a test. What's left is under each:
      libraries unloaded and loaded again (listed once); a button on the page
      to run the program, which would have to ask first.
 
-What `deps` still needs to know of the loaders is asked in
-[loader-questions.md](loader-questions.md).
+What `deps` had to know of the loaders beyond their documentation, and how each
+answer was found, is in [loader-questions.md](loader-questions.md).
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it

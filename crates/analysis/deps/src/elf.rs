@@ -17,6 +17,9 @@
 //!   object and of all its loaders, then `/etc/ld-musl-<machine>.path`, or
 //!   the directories built in. The first file there is taken, whatever it
 //!   is. The C library's own names are the loader itself.
+//!
+//! Android's are as `android` has them; what glibc and musl do on machines
+//! that weren't tried is from docs/loader-questions.md (12 and 15).
 
 use std::cell::OnceCell;
 use std::collections::HashMap;
@@ -36,10 +39,13 @@ use crate::search::Reject;
 use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
 };
+
+mod android;
 mod configuration;
 mod file;
 mod found;
 mod places;
+mod refusals;
 mod symbols;
 mod tokens;
 
@@ -50,6 +56,7 @@ use file::{Dynamic, Links, file, symbols_of};
 pub(crate) use found::{for_other_processors, resolve};
 pub(crate) use places::searched;
 use places::{Place, places};
+pub(crate) use refusals::refusals;
 pub(crate) use symbols::{check, check_loaded_later, exports_count, has_symbol, users};
 use tokens::{expand, expand_from, origin, origin_of};
 
@@ -94,6 +101,8 @@ pub(crate) struct State {
     /// The modules loaded, by the names that find them again: those they
     /// were loaded by, and (glibc's) their `DT_SONAME`s.
     names: HashMap<String, usize>,
+    /// Android's linker's own.
+    android: android::State,
 }
 
 impl State {
@@ -212,6 +221,9 @@ pub(crate) fn already(
     if matches!(kind, DepKind::Interpreter | DepKind::Audit) || name.contains('/') {
         return None;
     }
+    if rules(ctx) == Rules::Bionic {
+        return android::already(ctx, loader, name);
+    }
     if rules(ctx) == Rules::Musl {
         // (musl's loader is its C library, by any of these names.)
         let own = ["c", "pthread", "rt", "m", "dl", "util", "xnet"];
@@ -236,6 +248,13 @@ pub(crate) fn already(
 pub(crate) fn loaded(ctx: &mut Ctx<'_>, m: usize, name: &str, kind: DepKind) {
     // (An audit library is loaded apart, for the loader's own use.)
     if kind == DepKind::Audit {
+        return;
+    }
+    if rules(ctx) == Rules::Bionic {
+        // (The linker is found apart.)
+        if kind != DepKind::Interpreter {
+            android::loaded(ctx, m, name);
+        }
         return;
     }
     if rules(ctx) != Rules::Musl

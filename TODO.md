@@ -641,8 +641,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     assembly and token (`[System.Linq]0x06000012`), but by `dump dotnet`,
     which reads the assemblies beside it for their names: the other commands
     could.
-  - **Native AOT images** (no CLI header: .NET's own metadata, the
-    `__ReadyToRunHeader` of the runtime's type manager).
+  - **Native AOT programs** (`turbonop-native-aot` reads the runtime's
+    header, metadata, and tables; `info` and `dump dotnet` show them). Not
+    yet: their names and types in the other commands, which know them by
+    what the PDB calls their symbols. Checked with .NET 8's and 9's
+    compilers' programs for Windows; those of .NET 10 and 11 are read as
+    their sources write them, and no such program has been.
   - **Portable PDBs, what is read but not used**: `dynamic` locals' and
     tuples' names in a method's variables; a source file's hash, to say that
     the file on this machine is another; and other debug information's
@@ -803,6 +807,9 @@ bitcode file. What's left:
 Every command should be as fast as the hardware allows (on clang.exe,
 175 MB with a 1.1 GB PDB, as measured). What's left:
 
+- **`hexcavator types` and `about`, slower than a week before**: the nightly
+  benchmark of 2026-12-25 on hexcavator.exe has `types` at 734 ms from 248,
+  and `about` at 989 ms from 653. (On the WebAssembly build both are faster.)
 - **A program's symbols** (1.1 s under most commands on clang.exe): the
   PDB's symbols read (0.43 s, on every core), then named (0.15 s, on
   every core) and resolved (0.45 s); what is left is a few sequential

@@ -15,30 +15,6 @@ of internal functions or variables, and no paraphrase that follows the code
 line by line. If the answer differs by version or by architecture, say how.
 "It isn't settled in the source" is an answer too.
 
-### macOS (dyld, and the kernel where it decides)
-
-1. Does an arm64e process load a library that has only an arm64 image, and
-   an arm64 process one that has only an arm64e image?
-2. Is a library refused if the oldest macOS it says it supports
-   (`LC_BUILD_VERSION`'s `minos`) is newer than the system?
-3. Does library validation apply to a program that is signed ad hoc with
-   the hardened runtime? Which libraries may it load?
-4. The fallback directories (`DYLD_FALLBACK_LIBRARY_PATH`'s defaults) differ
-   for programs from before fall 2023. How is that decided: by the SDK the
-   program was built with, its `minos`, or something else, and which value?
-5. Does a program's `MH_ALLOW_STACK_EXECUTION` flag do anything on x86-64
-   and on arm64?
-6. A library that is linked weakly is there, but one that it needs itself
-   (not weakly) is missing. Does the program start, as if the first were
-   missing?
-7. Are `@loader_path` and `@executable_path` the directory of the path the
-   file was opened by, or of the file after symbolic links are followed?
-8. Does today's dyld refuse a library whose compatibility version is older
-   than the one the program recorded? If only sometimes, when?
-9. Does an `LC_DYLD_ENVIRONMENT` in the program count in the search for
-   libraries? Which variables may it set, and does the environment's own
-   setting win over it?
-
 ### Linux (glibc, the kernel, musl, and Android's linker)
 
 10. On ARM64 hardware that has them, what do guarded control stacks (GCS)
@@ -61,6 +37,46 @@ line by line. If the answer differs by version or by architecture, say how.
 
 ## Answered
 
+1 to 9 are macOS's: by a clean-room researcher, from what Apple publishes of
+its loader and kernel, with another reviewing what was passed on (2026-12-25).
+None was tried on a Mac. They are macOS 26.5's, and hold back to 13.0 unless
+they say otherwise.
+
+1. **arm64 and arm64e.** An arm64e process loads only arm64e images, of the
+   ABI that has a version, which is 0. An arm64 process takes the arm64e image
+   of a universal file if it has one, else the arm64 one. (Some of Apple's own
+   programs, which load others' code, take arm64 images and then don't
+   authenticate pointers.)
+2. **`minos`** refuses no library. The platform does: a library must be for
+   the process's (macOS's do for Mac Catalyst and iOS programs too).
+3. **Library validation of a program signed ad hoc** with the hardened
+   runtime: it loads only Apple's own libraries. (By Apple's engineers in its
+   forums; how the policy decides isn't published.)
+4. **The fallback directories** are looked in for what an image names if that
+   image was built with an SDK before macOS 14.0 (iOS, tvOS, and Mac Catalyst
+   17.0, watchOS 10.0, visionOS 2.0). Which they are is by the program's
+   platform. macOS: `/usr/local/lib` and `/usr/lib`; for frameworks,
+   `/Library/Frameworks` and `/System/Library/Frameworks`. iOS, tvOS, and
+   watchOS: the same without `/Library/Frameworks`. Mac Catalyst and
+   simulators: `/usr/local/lib` and `/System/Library/Frameworks`. DriverKit:
+   none. A `DYLD_FALLBACK_` variable takes the place of its list.
+5. **`MH_ALLOW_STACK_EXECUTION`** does nothing: no stack is executable.
+6. **A weakly linked library that is there but lacks one of its own**: the
+   program doesn't start.
+7. **`@loader_path` and `@executable_path`** are the directory of the file
+   itself, symbolic links followed. An image built with an SDK before macOS
+   13.0 in a framework's `Versions/A` finds its libraries from the framework's
+   top directory too.
+8. **Compatibility versions** refuse no library, from macOS 12 on.
+9. **`LC_DYLD_ENVIRONMENT`** counts, where the program's signature allows it
+   (Apple doesn't publish when). What the environment lists comes first, then
+   what the program does. Each name is looked for in `DYLD_FRAMEWORK_PATH` if
+   it is a framework's (`X.framework/.../X`), else in `DYLD_LIBRARY_PATH`;
+   then the newer library that `DYLD_VERSIONED_LIBRARY_PATH` or
+   `DYLD_VERSIONED_FRAMEWORK_PATH` has for exactly that name, which ends the
+   search; then where it says, or in the run paths; then in the fallback
+   directories. `DYLD_IMAGE_SUFFIX` has each place looked in for the name with
+   the suffix first, and run paths all with it, then all without.
 17. **Without a publisher policy**, the highest version with the same major
     and minor version is chosen, if it isn't lower than the one asked for:
     so for each of 118 assemblies installed on Windows 11 24H2 that has none

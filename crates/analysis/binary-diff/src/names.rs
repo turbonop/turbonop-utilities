@@ -20,7 +20,13 @@ pub(crate) struct Named {
     /// Whether the size is the debug information's (else it runs to the
     /// next name, or to its section's end).
     pub sized: bool,
+    /// The object (or source file) it is of, one of [`Names::objects`].
+    pub object: Option<u32>,
 }
+
+/// A name as read: its address, its size (0: not known), itself, and its
+/// object.
+type Raw = (u64, u64, String, Option<u32>);
 
 /// An image's names, by address.
 #[derive(Clone, Debug, Default)]
@@ -34,9 +40,17 @@ pub(crate) struct Names {
     /// ordinal among that module's (alike in two links of the same inputs,
     /// however laid out).
     pub contribs: Vec<(u64, u64, String)>,
+    /// The name of each object (or source file) there is, without the
+    /// folders it is in, which another build has elsewhere.
+    pub objects: Vec<String>,
 }
 
 impl Names {
+    /// The name of the object `n` is of, if that is known.
+    pub fn object(&self, n: &Named) -> Option<&str> {
+        self.objects.get(n.object? as usize).map(String::as_str)
+    }
+
     /// The name holding `address`, and how far into it.
     pub fn at(&self, address: u64) -> Option<(&Named, u64)> {
         let i = self.list.partition_point(|n| n.address <= address);
@@ -112,6 +126,7 @@ impl Names {
             list,
             source: self.source.clone(),
             contribs: self.contribs.clone(),
+            objects: self.objects.clone(),
         }
     }
 
@@ -183,8 +198,8 @@ pub(crate) fn of_map(
 ) -> Result<Names, turbonop_program::Error> {
     let text = std::fs::read(path).map_err(turbonop_program::Error::io(path))?;
     let list = read_map(&String::from_utf8_lossy(&text));
-    let raw = list.into_iter().map(|(r, n)| (r, 0, n)).collect();
-    Ok(finish(raw, "the map", Vec::new(), sections))
+    let raw = list.into_iter().map(|(r, n)| (r, 0, n, None)).collect();
+    Ok(finish(raw, "the map", sections))
 }
 
 /// `program`'s names: its debug information's, or, where it has none, its
@@ -231,21 +246,25 @@ pub(crate) fn of_program(
             if pe && u32::try_from(address).is_err() {
                 return None;
             }
-            Some((address, s.size.vm, s.name.clone()))
+            Some((address, s.size.vm, s.name.clone(), s.compiland))
         })
         .collect();
-    let contribs = contributions(program, sections);
-    Ok(finish(raw, source, contribs, sections))
+    let leaf = |path: &str| {
+        path.rsplit(['/', '\\'])
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let objects = &program.model()?.compilands;
+    Ok(Names {
+        contribs: contributions(program, sections),
+        objects: objects.iter().map(|c| leaf(&c.name)).collect(),
+        ..finish(raw, source, sections)
+    })
 }
 
-/// The names `raw` (address, size or 0, name), sorted, and their sizes
-/// known.
-fn finish(
-    mut raw: Vec<(u64, u64, String)>,
-    source: &str,
-    contribs: Vec<(u64, u64, String)>,
-    sections: &[(u64, u64)],
-) -> Names {
+/// The names `raw`, sorted, and their sizes known.
+fn finish(mut raw: Vec<Raw>, source: &str, sections: &[(u64, u64)]) -> Names {
     raw.sort_by(|a, b| (a.0, &a.2).cmp(&(b.0, &b.2)));
     raw.dedup_by(|a, b| a.0 == b.0 && a.2 == b.2);
     // Sizes not known: to the next address in the section, or its end.
@@ -260,7 +279,7 @@ fn finish(
     let list = raw
         .into_iter()
         .zip(nexts)
-        .map(|((address, known, name), next)| {
+        .map(|((address, known, name, object), next)| {
             let size = if known > 0 {
                 known
             } else {
@@ -273,13 +292,14 @@ fn finish(
                 size,
                 name,
                 sized: known > 0,
+                object,
             }
         })
         .collect();
     Names {
         list,
         source: source.to_owned(),
-        contribs,
+        ..Names::default()
     }
 }
 

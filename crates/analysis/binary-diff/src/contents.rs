@@ -118,13 +118,14 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         .map(|(name, _)| *name)
         .collect();
     names.sort_unstable();
+    let objects = [&a.all, &b.all].map(|n| n.objects.iter().map(String::as_str).collect());
     // Which of one image's places of a name is which of the other's.
     let paired = turbonop_par::map(&names, 256, |name| match (&ma[name][..], &mb[name][..]) {
         // (Comparing for equivalence, the first of each: every place must
         // be told the same, and several aren't told apart.)
         ([x, ..], [y, ..]) if o.equivalent => (vec![Pair::new(x, y)], Vec::new()),
         ([x], [y]) => (vec![Pair::new(x, y)], Vec::new()),
-        (x, y) => images.assign(x, y),
+        (x, y) => images.assign(x, y, &objects),
     });
     let mut common: Vec<(&str, Pair)> = Vec::new();
     let mut only: Vec<String> = Vec::new();
@@ -133,11 +134,17 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         common.extend(pairs.iter().map(|&p| (name, p)));
         for &(side, n) in extra {
             lone[side] += 1;
-            let which = if side == 0 { "a" } else { "b" };
+            let (all, which) = if side == 0 {
+                (&a.all, "a")
+            } else {
+                (&b.all, "b")
+            };
+            let object = all.object(n);
             only.push(format!(
-                "{name}: {} | {} of that name; one ({}) only in {which}",
+                "{name}: {} | {} of that name; one ({}{}) only in {which}",
                 ma[name].len(),
                 mb[name].len(),
+                object.map_or_else(String::new, |o| format!("{o}'s, ")),
                 bytes(n.size)
             ));
         }
@@ -217,14 +224,33 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
             Same::Different(_) => {
                 different += 1;
                 let ([sa, sb], [ra, rb]) = (r.size, pair.at);
+                // (Of several of one name, whose this one is.)
+                let several = ma[name].len().max(mb[name].len()) > 1;
+                let whose = || {
+                    let object =
+                        [(&a.all, &ma[name], ra), (&b.all, &mb[name], rb)].map(|(s, all, at)| {
+                            let n = all.iter().find(|n| n.address == at);
+                            n.and_then(|n| s.object(n))
+                        });
+                    match object {
+                        [Some(x), Some(y)] if x == y => format!(" ({x})"),
+                        [Some(x), Some(y)] => format!(" ({x} | {y})"),
+                        _ => String::new(),
+                    }
+                };
+                let name = || {
+                    let whose = if several { whose() } else { String::new() };
+                    format!("{name}{whose}")
+                };
                 p.add_with(|| match &r.first {
                     Some((at, x, y, refers)) if sa == sb => {
                         let refers = refers
                             .as_ref()
                             .map_or_else(String::new, |r| format!("; {r}"));
+                        let name = name();
                         format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y}{refers})")
                     }
-                    _ => format!("{name}: size {sa:#x} | {sb:#x}"),
+                    _ => format!("{}: size {sa:#x} | {sb:#x}", name()),
                 });
             }
         }
@@ -321,13 +347,46 @@ const MOST_ALIKE: usize = 32;
 
 impl Images<'_, '_, '_, '_, '_> {
     /// Which of a name's places in one image, `x`, is which of its places in
-    /// the other, `y`: those with the same contents, then the rest in order
-    /// (each link's, by address); and those left over, each with its side.
-    fn assign<'n>(&self, x: &[&'n Named], y: &[&'n Named]) -> (Vec<Pair>, Vec<(usize, &'n Named)>) {
+    /// the other, `y`: those of one object, then those with the same
+    /// contents, then the rest in order (each link's, by address); and those
+    /// left over, each with its side. `objects`: each image's.
+    fn assign<'n>(
+        &self,
+        x: &[&'n Named],
+        y: &[&'n Named],
+        objects: &[turbonop_hash::Set<&str>; 2],
+    ) -> (Vec<Pair>, Vec<(usize, &'n Named)>) {
         let mut pairs = Vec::new();
         let mut left: Vec<&Named> = Vec::new();
         let mut free: Vec<&Named> = y.to_vec();
+        // (An object of this name alone, on both sides, and with one of the
+        // name each.)
+        type ByObject<'o, 'n> = turbonop_hash::Map<&'o str, Vec<&'n Named>>;
+        fn by_object<'o, 'n>(s: &'o Side<'_, '_>, list: &[&'n Named]) -> ByObject<'o, 'n> {
+            let mut of = ByObject::default();
+            for &n in list {
+                if let Some(object) = s.all.object(n) {
+                    of.entry(object).or_default().push(n);
+                }
+            }
+            of
+        }
+        let (of_x, of_y) = (by_object(self.a, x), by_object(self.b, y));
+        let its = |p: &Named| {
+            let object = self.a.all.object(p)?;
+            match (&of_x[object][..], &of_y.get(object)?[..]) {
+                ([_], [q]) => Some(q.address),
+                _ => None,
+            }
+        };
+        let mut rest: Vec<&Named> = Vec::new();
         for &p in x {
+            match its(p).and_then(|at| free.iter().position(|q| q.address == at)) {
+                Some(i) => pairs.push(Pair::new(p, free.remove(i))),
+                None => rest.push(p),
+            }
+        }
+        for p in rest {
             let same = |q: &&Named| {
                 matches!(
                     self.alike(p.name.as_str(), &Pair::new(p, q)).0,
@@ -342,12 +401,24 @@ impl Images<'_, '_, '_, '_, '_> {
                 None => left.push(p),
             }
         }
+        // One whose object the other image has too, without it, isn't
+        // another object's.
+        let (lone_x, left): (Vec<&Named>, Vec<&Named>) = left.into_iter().partition(|p| {
+            let object = self.a.all.object(p);
+            object.is_some_and(|o| objects[1].contains(o) && !of_y.contains_key(o))
+        });
+        let (lone_y, free): (Vec<&Named>, Vec<&Named>) = free.into_iter().partition(|q| {
+            let object = self.b.all.object(q);
+            object.is_some_and(|o| objects[0].contains(o) && !of_x.contains_key(o))
+        });
         let n = left.len().min(free.len());
         pairs.extend(left.iter().zip(&free).map(|(p, q)| Pair::new(p, q)));
         let extra = left[n..]
             .iter()
             .map(|&p| (0, p))
             .chain(free[n..].iter().map(|&q| (1, q)))
+            .chain(lone_x.into_iter().map(|p| (0, p)))
+            .chain(lone_y.into_iter().map(|q| (1, q)))
             .collect();
         (pairs, extra)
     }
@@ -393,6 +464,7 @@ impl Images<'_, '_, '_, '_, '_> {
                         size,
                         name: String::new(),
                         sized: true,
+                        object: None,
                     });
                 }
             }

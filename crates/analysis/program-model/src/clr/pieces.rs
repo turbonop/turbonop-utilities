@@ -21,6 +21,8 @@ pub(super) enum What {
     Native(u32),
     /// The unwind and garbage collection information of a function.
     Unwind(u32),
+    /// A method's exception clauses: its first function's index.
+    Clauses(u32),
     /// A function's entry in the table of them.
     Entry(u32),
     /// A cell the runtime fills in: its index.

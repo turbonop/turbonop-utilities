@@ -295,6 +295,7 @@ fn a_ready_to_run_image_s_native_code() {
          \u{20} function 0x6050+0x1a unwind=0x8090\n\
          \u{20} needs type [System.Console]System.Console\n\
          \u{20} needs string \"done\"\n\
+         \u{20} try +0x4..+0xa finally handler +0x20..+0x3a\n\
          \u{20} at +0x0 prolog\n\
          \u{20} at +0x4 IL_0000\n\
          \u{20} at +0xa IL_0001 call\n",

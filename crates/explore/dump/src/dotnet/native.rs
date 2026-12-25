@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::ops::Range;
 
 use turbonop_clr::r2r::names::Namer;
-use turbonop_clr::r2r::{self, Cell, NativeMethod, ReadyToRun, debug};
+use turbonop_clr::r2r::{self, Cell, NativeMethod, ReadyToRun, debug, exceptions};
 use turbonop_clr::tables::AssemblyRefRow;
 use turbonop_clr::{CliImage, Metadata};
 use turbonop_mmap::Mmap;
@@ -184,6 +184,30 @@ impl Native<'_, '_> {
             }
             Err(e) => {
                 let _ = writeln!(out, "  needs undecodable: {e}");
+            }
+        }
+        match exceptions::clauses(self.image, m) {
+            Ok(clauses) => {
+                for c in clauses {
+                    if c.is_copy() {
+                        let Range { start, end } = c.handler;
+                        let _ = writeln!(out, "  copy of a finally +0x{start:x}..+0x{end:x}");
+                        continue;
+                    }
+                    let _ = writeln!(
+                        out,
+                        "  try +0x{:x}..+0x{:x} {} handler +0x{:x}..+0x{:x}{}",
+                        c.block.start,
+                        c.block.end,
+                        self.namer.handled(&m.method, c.kind),
+                        c.handler.start,
+                        c.handler.end,
+                        if c.repeated { " (again)" } else { "" }
+                    );
+                }
+            }
+            Err(e) => {
+                let _ = writeln!(out, "  exception clauses undecodable: {e}");
             }
         }
         let Ok(bounds) = debug::bounds(self.image, m.functions.start) else {

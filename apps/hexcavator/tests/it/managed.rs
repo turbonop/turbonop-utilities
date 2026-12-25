@@ -16,6 +16,12 @@ const COMPILED: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/ReadyToRun.dll"
 );
+/// One whose methods handle exceptions (tools/clr/Handlers.cs), compiled
+/// ahead of time.
+const HANDLERS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/crossgen/handlers/x64-windows.dll"
+);
 /// Several assemblies' native code in one image (tools/clr/crossgen.cmd).
 const COMPOSITE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -409,6 +415,35 @@ fn native_code_is_listed_beside_its_il() {
     );
     assert_eq!(named["isa"], "x86-64");
     assert_eq!(json("disasm", &[COMPILED, "0x140006016"]), named);
+}
+
+/// Native code's exception handlers are said as its IL's are, by address; and
+/// their list's bytes are the method's.
+#[test]
+fn native_code_says_its_exception_handlers() {
+    let name = "[native] Handlers.Program::Caught(string)";
+    let l = json("disasm", &[HANDLERS, name]);
+    let heading = l["heading"].as_array().unwrap().iter();
+    let clauses: Vec<&str> = heading
+        .filter_map(|l| l.as_str()?.strip_prefix(".try "))
+        .collect();
+    assert_eq!(
+        clauses,
+        [
+            "0x18000180a to 0x180001813, handler 0x18000181c to 0x180001833: \
+             catch [System.Runtime]System.FormatException",
+            "0x18000180a to 0x180001813, handler 0x180001833 to 0x18000184a: \
+             catch Handlers.Refused",
+        ]
+    );
+    let (ok, out, err) = run(&["size", "-d", "symbols", "-n", "0", "--csv", HANDLERS]);
+    assert!(ok, "{err}");
+    // (Two, of 24 bytes each.)
+    let row = format!("{name} [exception clauses],48,48");
+    assert!(out.lines().any(|l| l == row), "{out}");
+    let (ok, out, err) = run(&["dump", "dotnet", "--native", HANDLERS]);
+    let filter = "  try +0xd..+0x16 filter +0x1f handler +0x4d..+0x64\n";
+    assert!(ok && out.contains(filter), "{err}{out}");
 }
 
 /// A generic method's IL is one; its native code is of its instantiations.

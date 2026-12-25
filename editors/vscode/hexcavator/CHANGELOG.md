@@ -73,7 +73,7 @@ the command line; 3, it couldn't be done).
   of them: their addresses are listed.
 - .NET assemblies (and netmodules) in every command and page:
   methods, types, and fields' data by their metadata; source lines and locals'
-  names from a portable PDB, beside the assembly or in it; IL by block, by
+  names from their PDBs, portable or Windows; IL by block, by
   source line, and as a graph; references as IL's tokens name them. What an
   assembly can't have, or its runtime decides (a layout, virtual function
   tables, inlining), is said, not shown as none. `hexcavator diff` compares

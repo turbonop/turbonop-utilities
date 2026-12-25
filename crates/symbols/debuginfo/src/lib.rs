@@ -1268,7 +1268,7 @@ pub enum DebugInfo<'data> {
     Pdb(Box<pdb_backend::PdbInfo<'data>>),
     /// DWARF (in the image, or a separate debug file).
     Dwarf(Box<dwarf_backend::DwarfInfo<'data>>),
-    /// A .NET assembly's metadata, with its portable PDB (or either alone).
+    /// A .NET assembly's metadata, with its PDB (or a portable PDB alone).
     Clr(Box<clr_backend::ClrInfo<'data>>),
     /// A file of Java's or Android's bytecode, which says itself what is in
     /// it.
@@ -1863,7 +1863,7 @@ impl<'data> DebugInfo<'data> {
     pub fn source_links(&self) -> Vec<Vec<u8>> {
         match self {
             DebugInfo::Pdb(p) => p.source_links(),
-            DebugInfo::Clr(c) => c.source_link().into_iter().collect(),
+            DebugInfo::Clr(c) => c.source_links(),
             _ => Vec::new(),
         }
     }

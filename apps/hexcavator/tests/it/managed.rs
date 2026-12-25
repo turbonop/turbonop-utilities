@@ -31,7 +31,7 @@ const MACOS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/crossgen/arm64-osx.dll"
 );
-/// One with a Windows PDB, whose lines aren't read.
+/// One of no code, whose Windows PDB so has no lines.
 const WINDOWS_PDB: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/sizebench/bin/SizeBenchV2.AnalysisEngine.Tests.Dllx64Managed.dll"
@@ -218,11 +218,12 @@ fn what_it_cant_have_is_said_not_none() {
 }
 
 #[test]
-fn a_windows_pdb_isnt_said_to_have_no_lines() {
-    for command in ["sourcefiles", "symbols", "refs"] {
+fn a_windows_pdb_without_code_has_no_lines() {
+    let v = json("sourcefiles", &[WINDOWS_PDB]);
+    assert!(notes(&v).contains("records no"), "{v}");
+    for command in ["symbols", "refs"] {
         let v = json(command, &[WINDOWS_PDB]);
-        assert!(notes(&v).contains("is a Windows PDB"), "{command}: {v}");
-        assert!(!notes(&v).contains("records no"), "{command}: {v}");
+        assert_eq!(notes(&v), "", "{command}: {v}");
     }
 }
 
@@ -620,4 +621,30 @@ fn a_listing_says_what_the_source_had() {
     let (ok, out, err) = run(&["disasm", DEBUGGING, "Debugging.Program::SumAsync"]);
     assert!(ok, "{err}");
     assert!(out.contains(&format!("  // {code}\n")), "{out}");
+}
+
+/// A Windows PDB of .NET code has its lines and locals, as a portable one.
+#[test]
+fn a_windows_pdb_has_lines_and_locals() {
+    const WINDOWS: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/clr/Windows/Debugging.dll"
+    );
+    let (ok, out, err) = run(&["sourcefiles", WINDOWS]);
+    let (_, portable, _) = run(&["sourcefiles", DEBUGGING]);
+    assert!(ok && err.is_empty(), "{err}");
+    assert_eq!(out, portable.replace(" (embedded)", ""));
+    let all = json("sourcefiles", &[WINDOWS]);
+    let url = "https://example.com/turbonop/raw/0123abcd/tools/clr/Debugging.Linked.cs";
+    assert_eq!(all["files"][1]["url"], url, "{all}");
+    let method = "Debugging.Program::Constants";
+    let of = |image| json("disasm", &[image, method]);
+    let (windows, portable) = (of(WINDOWS), of(DEBUGGING));
+    assert!(
+        windows["lines"].is_array() || windows["sources"].is_array(),
+        "{windows}"
+    );
+    assert_eq!(windows["sources"], portable["sources"]);
+    assert_eq!(windows["variables"], portable["variables"]);
+    assert!(windows["variables"].is_array(), "{windows}");
 }

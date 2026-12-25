@@ -167,7 +167,7 @@ pub fn find_debug_file(
     // (An image with its own DWARF: ELF's, Mach-O's, WebAssembly's, and
     // a PE image MinGW built. A PE image's own isn't a PDB.)
     // A managed (.NET) image's metadata is its debug information; its
-    // portable PDB has the lines: in it, or a file found as any PDB is.
+    // PDB has the lines: in it (a portable one), or a file found as any PDB is.
     let managed = managed_pe(image);
     if let Some(pdb) = managed.and_then(clr_backend::embedded_pdb) {
         return Ok((image_path.to_path_buf(), DebugFile::Mapped(Mmap::from(pdb))));
@@ -565,8 +565,7 @@ impl Opened {
     }
 
     /// What of a managed (.NET) image isn't read, if anything isn't: the
-    /// native code of a mixed one (C++/CLI's), and the lines a Windows PDB
-    /// has of IL.
+    /// native code of a mixed one (C++/CLI's).
     pub fn unread(&self) -> Option<String> {
         let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
         if image.bytecode().is_some() {
@@ -586,13 +585,7 @@ impl Opened {
                 "{path}: native and managed (.NET) code together (C++/CLI's): only what its .NET metadata describes is named, not its native code and data"
             ));
         }
-        let windows = matches!(self.debug.parse(self.slice), Ok(DebugInfo::Pdb(_)));
-        windows.then(|| {
-            format!(
-                "{path}: its PDB ({}) is a Windows PDB, whose source lines of .NET code aren't read (a portable PDB's are)",
-                self.debug_path.display()
-            )
-        })
+        None
     }
 
     /// What is to be known of a file of bytecode's sizes: that a JAR's are
@@ -834,10 +827,10 @@ impl Opened {
                 let joined = c.join(pe).map_err(Error::format(&self.path))?;
                 DebugInfo::Clr(Box::new(joined))
             }
-            // (A Windows PDB: see `Opened::unread`.)
-            DebugInfo::Pdb(_) if is_its => {
+            // (A Windows PDB: the lines and locals of the metadata's methods.)
+            DebugInfo::Pdb(pdb) if is_its => {
                 let metadata = ClrInfo::of_image(pe).map_err(Error::format(&self.path))?;
-                DebugInfo::Clr(Box::new(metadata))
+                DebugInfo::Clr(Box::new(metadata.with_windows_pdb(pdb)))
             }
             debug => debug,
         })

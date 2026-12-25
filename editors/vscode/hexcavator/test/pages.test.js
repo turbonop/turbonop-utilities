@@ -17,7 +17,7 @@ function event() {
   return { on: (f) => (all.push(f), { dispose() {} }), fire: (x) => Promise.all(all.map((f) => f(x))) };
 }
 
-const made = { copied: null, saveAs: null, open: [], saved: [], wrote: [], uris: null, panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {} };
+const made = { copied: null, saveAs: null, open: [], saved: [], wrote: [], uris: null, panels: [], watchers: [], serializers: {}, context: {}, errors: [], commands: {}, documents: {}, shown: [], warned: [], answer: undefined, browsed: [] };
 
 function panel(viewType, title, viewColumn) {
   const [message, state, dispose] = [event(), event(), event()];
@@ -78,7 +78,7 @@ class CancellationTokenSource {
 }
 
 const vscode = {
-  env: { shell: "bash", uriScheme: "vscode", clipboard: { writeText: async (t) => void (made.copied = t) } },
+  env: { shell: "bash", uriScheme: "vscode", openExternal: async (u) => void made.browsed.push(u.text), clipboard: { writeText: async (t) => void (made.copied = t) } },
   ProgressLocation: { Notification: 15 },
   CancellationTokenSource,
   RelativePattern: class {
@@ -86,7 +86,12 @@ const vscode = {
       this.file = path.join(base.fsPath, pattern);
     }
   },
-  Uri: { file: (p) => ({ fsPath: p }) },
+  Uri: { file: (p) => ({ fsPath: p }), from: (u) => u, parse: (text) => ({ text }) },
+  Range: class {
+    constructor(line) {
+      this.line = line;
+    }
+  },
   ViewColumn: { Active: -1, Beside: -2, One: 1 },
   StatusBarAlignment: { Right: 2 },
   EventEmitter: class {},
@@ -97,6 +102,8 @@ const vscode = {
     registerWebviewPanelSerializer: (type, s) => (made.serializers[type] = s),
     showErrorMessage: (m) => void made.errors.push(m),
     showInformationMessage: () => {},
+    showWarningMessage: async (m) => (made.warned.push(m), made.answer),
+    showTextDocument: async (doc, { selection }) => void made.shown.push([doc, selection.line]),
     showSaveDialog: async () => made.saveAs && { fsPath: made.saveAs },
     showOpenDialog: async () => made.open.map((f) => ({ fsPath: f })),
     withProgress: (_options, f) => f({}, undefined),
@@ -104,6 +111,14 @@ const vscode = {
     setStatusBarMessage: () => {},
   },
   workspace: {
+    registerTextDocumentContentProvider: (scheme, provider) => void (made.documents[scheme] = provider),
+    openTextDocument: async (uri) => {
+      const provider = made.documents[uri.scheme];
+      if (!provider) {
+        throw new Error("no such file");
+      }
+      return { name: uri.path, text: await provider.provideTextDocumentContent(uri) };
+    },
     fs: { writeFile: async (to, bytes) => void made.saved.push([to.fsPath, String(bytes)]) },
     getConfiguration: () => ({ get: () => undefined }),
     createFileSystemWatcher: ({ file }) => {
@@ -160,6 +175,7 @@ const usual = {
   disasm: (args) => ({ name: args[args.length - 1], files: [], lines: [] }),
   data: (args) => ({ name: args[args.length - 1] }),
   init: { phases: [] },
+  signature: { files: [{}] },
   about: (args) => ({ name: args[args.length - 1] }),
   part: (args) => ({ name: args[args.length - 1] }),
 };
@@ -839,6 +855,36 @@ test("nothing is said before the page listens, and all of it again if it is load
   await p.listens();
   assert.deepStrictEqual(p.posted.map((m) => m.kind), ["visits", ...all]);
   made.starting = false;
+  p.dispose();
+});
+
+test("a source file that isn't here: the debug information's text, or its address", async () => {
+  const [has, linked, gone] = ["R:\\src\\has.cs", "R:\\src\\linked.cs", "R:\\src\\gone.cs"];
+  const url = "https://example.com/linked.cs";
+  answers.disasm = () => ({ name: "main", sources: [has, linked, __filename], embeddedSources: [has], lines: [] });
+  answers.sourcefiles = (args) => ({ source: args[3], text: args[3] === has ? "one\r\ntwo" : null, url: args[3] === linked ? url : null });
+  asked.length = 0;
+  await pages.openDisassembly("/b/a.dll", "main");
+  const p = last();
+  const [first, second, here] = p.of("disasm")[0].sources;
+  assert.deepStrictEqual([first, second], [{ path: has, lines: ["one", "two"] }, { path: linked, lines: null }]);
+  assert.ok(here.lines.length > 100, "one that is here is read");
+  assert.deepStrictEqual(asked.filter((a) => a[0] === "sourcefiles"), [["sourcefiles", "--json", "--text", has, "/b/a.dll"]]);
+
+  await p.says({ command: "openSource", file: has, line: 2 });
+  assert.deepStrictEqual(made.shown, [[{ name: "/has.cs", text: "one\r\ntwo" }, 1]]);
+  // Only the user opens a page of the Web.
+  await p.says({ command: "openSource", file: linked, line: 1 });
+  assert.ok(made.warned[0].includes(url));
+  assert.deepStrictEqual(made.browsed, []);
+  made.answer = "Open in Browser";
+  await p.says({ command: "openSource", file: linked, line: 1 });
+  assert.deepStrictEqual(made.browsed, [url]);
+  await p.says({ command: "openSource", file: gone, line: 1 });
+  assert.strictEqual(made.warned.pop(), `${gone} is not on this machine.`);
+  answers.sourcefiles = () => Promise.reject(new Error("no debug information"));
+  await p.says({ command: "openSource", file: has, line: 1 });
+  assert.strictEqual(made.warned.pop(), `${has} is not on this machine.`);
   p.dispose();
 });
 

@@ -98,6 +98,10 @@ impl Record {
         out.clear();
         for c in &m.compilands {
             let library = &m.libraries[c.library as usize].name;
+            // (The fixture itself, if it is one: by its name, not where it
+            // is on this machine.)
+            let own = library.replace('\\', "/").ends_with(&self.name);
+            let library = if own { &self.name } else { library };
             let _ = writeln!(out, "{} [{} {library}]", c.name, c.library);
         }
         self.add("compilands", &out, Size::default());

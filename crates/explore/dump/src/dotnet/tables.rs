@@ -17,6 +17,8 @@ pub(super) struct Context<'a, 'd> {
     options: &'a Options,
     cli: Option<&'a CliImage<'d>>,
     pub(super) metadata: &'a Metadata<'d>,
+    /// Of a PDB's: its assembly's metadata, if that is at hand.
+    pub(super) types: Option<&'a Metadata<'a>>,
     enums: EnumTypes,
 }
 
@@ -50,17 +52,20 @@ const TABLES: [(TableId, WriteRow); 22] = [
     (TableId::MethodSpec, method_spec),
 ];
 
-/// Every row that `options` asks for.
+/// Every row that `options` asks for. (`types`: of a PDB's, its assembly's
+/// metadata.)
 pub(super) fn dump(
     out: &mut dyn Write,
     options: &Options,
     cli: Option<&CliImage<'_>>,
     metadata: &Metadata<'_>,
+    types: Option<&Metadata<'_>>,
 ) -> io::Result<()> {
     let cx = Context {
         options,
         cli,
         metadata,
+        types,
         enums: EnumTypes::of(metadata),
     };
     let listed = || TABLES.iter().chain(&super::pdb::TABLES);

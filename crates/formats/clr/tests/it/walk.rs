@@ -5,6 +5,8 @@
 
 use turbonop_clr::attributes::{self, EnumTypes};
 use turbonop_clr::pdb;
+use turbonop_clr::pdb::constants::Constant;
+use turbonop_clr::pdb::custom::{Custom, Value};
 use turbonop_clr::resources;
 use turbonop_clr::signature;
 use turbonop_clr::tables::*;
@@ -155,6 +157,29 @@ pub fn metadata_with(md: &Metadata<'_>, enums: EnumTypes, e: &mut Errors) {
     for rid in 1..=md.tables().rows(TableId::LocalScope) {
         let _ = md.scope_variables(rid).count();
         let _ = md.scope_constants(rid).count();
+    }
+    for (_, c) in md.tables().iter::<LocalConstantRow>() {
+        // (Of no assembly: a PDB alone.)
+        let read = Constant::parse(md, None, c.signature);
+        if let Some(c) = e.note("local constant", read) {
+            let _ = (c.type_name(Some(md)), c.value.to_string());
+        }
+    }
+    for (_, s) in md.tables().iter::<ImportScopeRow>() {
+        let read = md.blob(s.imports).and_then(pdb::imports::imports);
+        for i in e.note("imports", read).into_iter().flatten() {
+            let _ = i.text(md, Some(md));
+        }
+    }
+    for rid in 1..=md.tables().rows(TableId::CustomDebugInformation) {
+        if let Some(c) = Custom::of_row(md, rid)
+            && let Some(kind) = c.kind
+        {
+            e.note(kind.name(), Value::parse(kind, c.blob));
+        }
+    }
+    for rid in 1..=md.tables().rows(TableId::MethodDef) {
+        let _ = (md.state_machine_of(rid), md.state_machine_in(rid));
     }
     let _ = (md.assembly_name(), md.assembly_version(), md.module_name());
 }

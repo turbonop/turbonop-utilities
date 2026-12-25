@@ -474,8 +474,14 @@ impl<'p, 'd> Side<'p, 'd> {
         let at = address - s.address;
         // (No more zeros than a section of the largest images, past what the
         // file really has: a section's sizes, in memory and in the file, are
-        // what a damaged file says they are.)
-        const MOST_ZEROS: u64 = 1 << 26;
+        // what a damaged file says they are. Of code, no more than a page:
+        // each two of its zeros would be read as an instruction.)
+        let code = [SectionFlags::CODE, SectionFlags::EXECUTE];
+        let most_zeros: u64 = if code.iter().any(|&f| s.flags.contains(f)) {
+            1 << 12
+        } else {
+            1 << 26
+        };
         let raw = s.file_size.saturating_sub(at).min(len);
         let range = || {
             let start = usize::try_from(s.file_offset.checked_add(at)?).ok()?;
@@ -483,7 +489,7 @@ impl<'p, 'd> Side<'p, 'd> {
                 .get(start..start.checked_add(usize::try_from(raw).ok()?)?)
         };
         let have = range().unwrap_or(&[]);
-        let most = (have.len() as u64).saturating_add(MOST_ZEROS);
+        let most = (have.len() as u64).saturating_add(most_zeros);
         let len = len.min(s.extent() - at).min(most);
         let len = usize::try_from(len).unwrap_or(0);
         if have.len() == len {
@@ -492,6 +498,16 @@ impl<'p, 'd> Side<'p, 'd> {
         let mut v = have.to_vec();
         v.resize(len, 0);
         Cow::Owned(v)
+    }
+
+    /// How many of the `len` bytes at `address` the file has.
+    pub fn bytes_in_file(&self, address: u64, len: u64) -> u64 {
+        let Some(s) = self.section_at(address) else {
+            return 0;
+        };
+        let at = address - s.address;
+        let to_end = (self.data.len() as u64).saturating_sub(s.file_offset.saturating_add(at));
+        len.min(s.file_size.saturating_sub(at)).min(to_end)
     }
 
     /// Whether the file holds the image's code (a debug file apart from its

@@ -42,6 +42,9 @@ fn fixtures_read_without_errors() {
         "Sample.Extra.netmodule",
         "Hello.exe",
         "ReadyToRun.dll",
+        "Debugging.dll",
+        "Debugging.pdb",
+        "Legacy.dll",
     ] {
         let mut e = walk::Errors::default();
         walk::file(&testdata(name), &mut e);
@@ -85,7 +88,7 @@ fn mutate(data: &[u8], seed: u64) -> Vec<u8> {
 
 #[test]
 fn mutated_fixtures_never_panic() {
-    for name in ["Sample.dll", "Sample.pdb", "Hello.exe"] {
+    for name in ["Sample.dll", "Sample.pdb", "Debugging.pdb", "Hello.exe"] {
         let data = testdata(name);
         let seeds: Vec<u64> = (0..3000).collect();
         turbonop_par::map(&seeds, 16, |&seed| {

@@ -13,7 +13,7 @@ use crate::code::refers_elsewhere;
 use crate::fields::{self, Same};
 use crate::layout::hex;
 use crate::masked::{self, Wasm};
-use crate::names::Named;
+use crate::names::{Named, Names};
 use crate::places;
 use crate::side::{Side, same_place};
 use crate::{Options, Part, code};
@@ -92,20 +92,8 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
     } else {
         Part::new("data", "Data, by name", o.rows)
     };
-    if a.all.list.is_empty() || b.all.list.is_empty() {
-        let which = match (a.all.list.is_empty(), b.all.list.is_empty()) {
-            (true, true) => "neither image, nor anything given with it, names any",
-            (true, false) => "a, and what was given with it, names none",
-            _ => "b, and what was given with it, names none",
-        };
-        p.not_compared = Some(format!(
-            "{which} (--debug and --base-debug, or --map and --base-map, give names)"
-        ));
-        return p;
-    }
-    if !a.holds_code() || !b.holds_code() {
-        p.not_compared =
-            Some("a file of debug information, apart from its image, doesn't hold them".into());
+    if let Some(why) = nothing_to_compare(a, b) {
+        p.not_compared = Some(why);
         return p;
     }
     p.note(format!("names from: {} | {}", a.all.source, b.all.source));
@@ -116,15 +104,10 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         code,
     };
     let (ma, mb) = (a.names.by_name(), b.names.by_name());
-    // (Not the debug information's names for the image's own structures,
-    // "[PE Directory] Debug" and the like: other parts compare those. Nor an
-    // object's functions' entries in the exception table: each says where
-    // its function is, and its unwind data, compared themselves.)
-    let own = |name: &str| name.starts_with('[') || name.starts_with("function table entry of ");
     let mut names: Vec<&str> = ma
         .iter()
         .filter(|(name, x)| {
-            !own(name)
+            !is_structure(name)
                 && mb.contains_key(*name)
                 && x.first().is_some_and(|x| has(a, x.address, code))
         })
@@ -167,48 +150,15 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
     // Names one has and the other doesn't (a map's statics, or what one
     // linker kept and the other didn't).
     let (fa, fb) = (a.all.by_name(), b.all.by_name());
-    let alone = |s: &Side<'_, '_>,
-                 mine: &turbonop_hash::Map<&str, Vec<&Named>>,
-                 other: &turbonop_hash::Map<&str, Vec<&Named>>|
-     -> Vec<Named> {
-        let mut v: Vec<Named> = mine
-            .iter()
-            .filter(|(name, x)| {
-                !own(name)
-                    && !other.contains_key(*name)
-                    && x.first().is_some_and(|x| has(s, x.address, code))
-            })
-            .flat_map(|(_, x)| if o.equivalent { &x[..1] } else { &x[..] })
-            .map(|x| (*x).clone())
-            .collect();
-        v.sort_by(|x, y| (&x.name, x.address).cmp(&(&y.name, y.address)));
-        v
-    };
-    let (mut in_a, mut in_b) = (alone(a, &fa, &fb), alone(b, &fb, &fa));
-    let renamed = if o.equivalent {
+    let (mut in_a, mut in_b) = (
+        named_alone(a, &fa, &fb, o, code),
+        named_alone(b, &fb, &fa, o, code),
+    );
+    let renames = if o.equivalent {
         Vec::new()
     } else {
-        images.renamed(&in_a, &in_b)
+        take_renamed(&images, &mut in_a, &mut in_b)
     };
-    let mut renames: Vec<(String, String)> = Vec::new();
-    if !renamed.is_empty() {
-        let taken =
-            |side: usize| -> BTreeSet<u64> { renamed.iter().map(|r| [r.0, r.1][side]).collect() };
-        for &(x, y) in &renamed {
-            let name = |v: &[Named], at: u64| {
-                v.iter()
-                    .filter(|n| n.address == at)
-                    .map(|n| n.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" = ")
-            };
-            renames.push((name(&in_a, x), name(&in_b, y)));
-        }
-        let (ta, tb) = (taken(0), taken(1));
-        in_a.retain(|n| !ta.contains(&n.address));
-        in_b.retain(|n| !tb.contains(&n.address));
-        renames.sort();
-    }
     for (side, which, v) in [(0, "a", &in_a), (1, "b", &in_b)] {
         lone[side] += v.len();
         for n in v {
@@ -236,35 +186,7 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
             Same::Unnamed => unnamed += 1,
             Same::Different(_) => {
                 different += 1;
-                let ([sa, sb], [ra, rb]) = (r.size, pair.at);
-                // (Of several of one name, whose this one is.)
-                let several = ma[name].len().max(mb[name].len()) > 1;
-                let whose = || {
-                    let object =
-                        [(&a.all, &ma[name], ra), (&b.all, &mb[name], rb)].map(|(s, all, at)| {
-                            let n = all.iter().find(|n| n.address == at);
-                            n.and_then(|n| s.object(n))
-                        });
-                    match object {
-                        [Some(x), Some(y)] if x == y => format!(" ({x})"),
-                        [Some(x), Some(y)] => format!(" ({x} | {y})"),
-                        _ => String::new(),
-                    }
-                };
-                let name = || {
-                    let whose = if several { whose() } else { String::new() };
-                    format!("{name}{whose}")
-                };
-                p.add_with(|| match &r.first {
-                    Some((at, x, y, refers)) if sa == sb => {
-                        let refers = refers
-                            .as_ref()
-                            .map_or_else(String::new, |r| format!("; {r}"));
-                        let name = name();
-                        format!("{name}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y}{refers})")
-                    }
-                    _ => format!("{}: size {sa:#x} | {sb:#x}", name()),
-                });
+                p.add_with(|| difference([&a.all, &b.all], name, [&ma[name], &mb[name]], pair, r));
             }
         }
     }
@@ -292,6 +214,118 @@ fn by_name(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options, code: bool) -> Part 
         common.len()
     ));
     p
+}
+
+/// Why the two images' functions and data can't be compared by name, if they
+/// can't.
+fn nothing_to_compare(a: &Side<'_, '_>, b: &Side<'_, '_>) -> Option<String> {
+    let which = match (a.all.list.is_empty(), b.all.list.is_empty()) {
+        (true, true) => "neither image, nor anything given with it, names any",
+        (true, false) => "a, and what was given with it, names none",
+        (false, true) => "b, and what was given with it, names none",
+        (false, false) if a.holds_code() && b.holds_code() => return None,
+        (false, false) => {
+            return Some(
+                "a file of debug information, apart from its image, doesn't hold them".into(),
+            );
+        }
+    };
+    Some(format!(
+        "{which} (--debug and --base-debug, or --map and --base-map, give names)"
+    ))
+}
+
+/// Whether a name is the debug information's for one of the image's own
+/// structures ("[PE Directory] Debug" and the like): other parts compare
+/// those. Or for a function's entry in an object's exception table: it says
+/// where the function is, and its unwind data, compared themselves.
+fn is_structure(name: &str) -> bool {
+    name.starts_with('[') || name.starts_with("function table entry of ")
+}
+
+/// What `s` alone names, of `mine` and the other image's names.
+fn named_alone(
+    s: &Side<'_, '_>,
+    mine: &turbonop_hash::Map<&str, Vec<&Named>>,
+    other: &turbonop_hash::Map<&str, Vec<&Named>>,
+    o: &Options,
+    code: bool,
+) -> Vec<Named> {
+    let mut v: Vec<Named> = mine
+        .iter()
+        .filter(|(name, x)| {
+            !is_structure(name)
+                && !other.contains_key(*name)
+                && x.first().is_some_and(|x| has(s, x.address, code))
+        })
+        .flat_map(|(_, x)| if o.equivalent { &x[..1] } else { &x[..] })
+        .map(|x| (*x).clone())
+        .collect();
+    v.sort_by(|x, y| (&x.name, x.address).cmp(&(&y.name, y.address)));
+    v
+}
+
+/// Takes out of what each image alone names what has only been renamed: its
+/// two names, sorted.
+fn take_renamed(
+    images: &Images<'_, '_, '_, '_, '_>,
+    in_a: &mut Vec<Named>,
+    in_b: &mut Vec<Named>,
+) -> Vec<(String, String)> {
+    let renamed = images.renamed(in_a, in_b);
+    let name = |v: &[Named], at: u64| {
+        v.iter()
+            .filter(|n| n.address == at)
+            .map(|n| n.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" = ")
+    };
+    let mut renames: Vec<(String, String)> = renamed
+        .iter()
+        .map(|&(x, y)| (name(in_a, x), name(in_b, y)))
+        .collect();
+    renames.sort();
+    let taken: [BTreeSet<u64>; 2] = [
+        renamed.iter().map(|r| r.0).collect(),
+        renamed.iter().map(|r| r.1).collect(),
+    ];
+    in_a.retain(|n| !taken[0].contains(&n.address));
+    in_b.retain(|n| !taken[1].contains(&n.address));
+    renames
+}
+
+/// A line of how the two copies of `name` at `pair` differ, `all` being each
+/// image's places of that name.
+fn difference(
+    named: [&Names; 2],
+    name: &str,
+    all: [&[&Named]; 2],
+    pair: &Pair,
+    r: &Compared,
+) -> String {
+    let ([sa, sb], [ra, rb]) = (r.size, pair.at);
+    // (Of several of one name, whose this one is.)
+    let several = all.iter().any(|x| x.len() > 1);
+    let object = |side: usize| {
+        let n = all[side].iter().find(|n| n.address == pair.at[side])?;
+        named[side].object(n)
+    };
+    let whose = match (several, object(0), object(1)) {
+        (true, Some(x), Some(y)) if x == y => format!(" ({x})"),
+        (true, Some(x), Some(y)) => format!(" ({x} | {y})"),
+        _ => String::new(),
+    };
+    match &r.first {
+        Some((at, x, y, refers)) if sa == sb => {
+            let refers = refers
+                .as_ref()
+                .map_or_else(String::new, |r| format!("; {r}"));
+            format!(
+                "{name}{whose}: contents differ ({sa:#x} bytes at {ra:#x} | {rb:#x}; from +{at:#x}: {x} | {y}{refers})"
+            )
+        }
+        _ => format!("{name}{whose}: size {sa:#x} | {sb:#x}"),
+    }
 }
 
 fn bytes(n: u64) -> String {

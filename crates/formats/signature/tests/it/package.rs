@@ -187,7 +187,7 @@ fn packages_as_signed() {
     ]
     .map(|p| (p.to_string(), format!("{p}.signatures.txt")))
     .into_iter()
-    .chain(["v1", "rotated"].map(|n| {
+    .chain(["v1", "rotated", "verity"].map(|n| {
         (
             format!("signature/{n}.apk"),
             format!("signature/{n}.apk.txt"),
@@ -366,4 +366,23 @@ fn the_first_scheme_alone() {
     for holds in ["Manifest", "Files", "Signature"] {
         assert_eq!(status(s, holds), Some(Status::Pass), "{holds}");
     }
+}
+
+/// A package signed by the digest of a tree too: a changed byte is found by
+/// it as well.
+#[test]
+fn a_digest_by_a_tree() {
+    let data = testdata("signature/verity.apk");
+    let count = |data: &[u8], status: Status| {
+        let found = report(data);
+        let of = found.packages.iter().filter(|s| s.kind.contains(" v2"));
+        let checks = of.flat_map(|s| &s.checks);
+        let trees = checks.filter(|c| c.name == "File hash" && c.detail.contains("hash tree"));
+        trees.filter(|c| c.status == status).count()
+    };
+    assert_eq!(count(&data, Status::Pass), 1);
+    let mut changed = data.clone();
+    let at = directory(&changed) + 40;
+    changed[at] ^= 1;
+    assert_eq!(count(&changed, Status::Fail), 1);
 }

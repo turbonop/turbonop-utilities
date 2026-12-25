@@ -23,8 +23,8 @@
 //! package's signers, digests of the whole file, and what keeps a newer
 //! scheme's signature from being taken out, and that its earlier keys
 //! agreed to a new one. Leaves out: revocation, catalog signatures,
-//! notarization tickets, and the machine's trust store (above), digests by
-//! a hash tree, DSA and P-521 keys, and the cryptography itself
+//! notarization tickets, and the machine's trust store (above), DSA and
+//! P-521 keys, and the cryptography itself
 //! (RustCrypto's).
 //!
 //! Its oracles, and how they're checked:

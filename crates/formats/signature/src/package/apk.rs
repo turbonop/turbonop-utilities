@@ -18,6 +18,9 @@ const MAX_SIGNERS: usize = 10;
 /// A digest is of digests: of each run of so many bytes.
 const CHUNK: usize = 1 << 20;
 
+/// A tree's leaves are of runs of so many bytes, as its nodes are.
+const BLOCK: usize = 4096;
+
 /// A v2 signer's attribute: the package is signed by a newer scheme too.
 const STRIPPING_PROTECTION: u32 = 0xBEEF_F00D;
 /// A v3 signer's: a newer key signs the package by scheme v3.1, for the
@@ -40,8 +43,18 @@ struct Algorithm {
 enum Digest {
     /// Of digests of chunks.
     Chunks(Hash),
-    /// The root of a tree of digests, as fs-verity makes one.
+    /// The root of a tree of SHA-256 digests, as fs-verity makes one, and
+    /// the size of what it is of.
     Tree,
+}
+
+impl Digest {
+    fn name(self) -> String {
+        match self {
+            Self::Chunks(hash) => hash.name().into(),
+            Self::Tree => format!("{} hash tree", Hash::Sha256.name()),
+        }
+    }
 }
 
 fn algorithm(number: u32) -> Option<Algorithm> {
@@ -89,6 +102,61 @@ impl<'d> Signed<'d> {
         })
     }
 
+    /// The digest of the kind `kind`.
+    fn digest_as(&self, kind: Digest) -> Vec<u8> {
+        match kind {
+            Digest::Chunks(hash) => self.digest(hash),
+            Digest::Tree => self.tree(),
+        }
+    }
+
+    /// The root of its tree, and its size: each block's digest (of eight
+    /// zeros and it, the last filled up with zeros), the digests in blocks
+    /// of their own, those blocks' digests, and so on, to one block.
+    fn tree(&self) -> Vec<u8> {
+        let parts = [self.parts[0], self.parts[1], self.end.as_slice()];
+        let size: usize = parts.iter().map(|p| p.len()).sum();
+        // (Blocks go on from one part to the next.)
+        let block = |index: usize| {
+            let mut out = [0; BLOCK];
+            let (mut from, mut filled) = (index * BLOCK, 0);
+            for p in parts {
+                if let Some(rest) = p.get(from..) {
+                    let count = rest.len().min(BLOCK - filled);
+                    out[filled..filled + count].copy_from_slice(&rest[..count]);
+                    filled += count;
+                    from = 0;
+                } else {
+                    from -= p.len();
+                }
+            }
+            out
+        };
+        let digest = |block: &[u8; BLOCK]| {
+            let mut h = Hash::Sha256.hasher();
+            h.update(&[0; 8]);
+            h.update(block);
+            h.finish()
+        };
+        let runs: Vec<usize> = (0..size.div_ceil(BLOCK)).step_by(256).collect();
+        let leaves = turbonop_par::map(&runs, 1, |&first| {
+            let all = first..(first + 256).min(size.div_ceil(BLOCK));
+            all.flat_map(|i| digest(&block(i))).collect::<Vec<u8>>()
+        });
+        let mut level = leaves.concat();
+        let node = |of: &[u8]| {
+            let mut block = [0; BLOCK];
+            block[..of.len()].copy_from_slice(of);
+            digest(&block)
+        };
+        while level.len() > BLOCK {
+            level = level.chunks(BLOCK).flat_map(node).collect();
+        }
+        let mut out = node(&level);
+        out.extend((size as u64).to_le_bytes());
+        out
+    }
+
     /// Its digest: of a byte, how many chunks there are, and each's own
     /// (of another byte, its size, and it).
     fn digest(&self, hash: Hash) -> Vec<u8> {
@@ -129,7 +197,7 @@ pub(super) fn signatures(
         }
     };
     let signed = Signed::of(data, &block, archive);
-    let mut digests: Vec<(Hash, Vec<u8>)> = Vec::new();
+    let mut digests: Vec<(Digest, Vec<u8>)> = Vec::new();
     let has = |id: u32| block.part(id).is_some();
     for (id, kind) in SCHEMES {
         if !has(id) {
@@ -147,13 +215,13 @@ pub(super) fn signatures(
             }
         };
         for signer in signers.iter().take(MAX_SIGNERS) {
-            let mut computed = |hash: Hash| {
+            let mut computed = |kind: Digest| {
                 let signed = signed.as_ref()?;
-                if let Some((_, known)) = digests.iter().find(|d| d.0 == hash) {
+                if let Some((_, known)) = digests.iter().find(|d| d.0 == kind) {
                     return Some(known.clone());
                 }
-                let digest = signed.digest(hash);
-                digests.push((hash, digest.clone()));
+                let digest = signed.digest_as(kind);
+                digests.push((kind, digest.clone()));
                 Some(digest)
             };
             out.push(one(kind, signer, &mut computed, &has, roots));
@@ -165,7 +233,7 @@ pub(super) fn signatures(
 fn one(
     kind: &'static str,
     signer: &signing::Signer<'_>,
-    computed: &mut dyn FnMut(Hash) -> Option<Vec<u8>>,
+    computed: &mut dyn FnMut(Digest) -> Option<Vec<u8>>,
     has: &dyn Fn(u32) -> bool,
     roots: &Roots,
 ) -> Signature {
@@ -180,14 +248,10 @@ fn one(
     // The file, by each digest.
     let mut file_digest = None;
     for &(number, signed) in &signer.digests {
-        let Some(Algorithm {
-            digest: Digest::Chunks(hash),
-            ..
-        }) = algorithm(number)
-        else {
+        let Some(Algorithm { digest, .. }) = algorithm(number) else {
             continue;
         };
-        let Some(found) = computed(hash) else {
+        let Some(found) = computed(digest) else {
             checks.push(check(
                 "File hash",
                 Status::Fail,
@@ -202,7 +266,7 @@ fn one(
                 Status::Pass,
                 format!(
                     "the file's {} matches the signed hash: it hasn't changed since it was signed",
-                    hash.name()
+                    digest.name()
                 ),
             )
         } else {
@@ -211,17 +275,17 @@ fn one(
                 Status::Fail,
                 format!(
                     "the file's {} isn't the signed hash: it was changed after it was signed",
-                    hash.name()
+                    digest.name()
                 ),
             )
         });
-        file_digest = Some((hash.name().to_string(), hex(signed), Some(hex(&found))));
+        file_digest = Some((digest.name(), hex(signed), Some(hex(&found))));
     }
     if file_digest.is_none() && checks.is_empty() {
         checks.push(check(
             "File hash",
             Status::Unknown,
-            "no digest that can be computed (a tree's isn't)",
+            "no digest of a kind that is known",
         ));
     }
     let numbers = |list: &[(u32, &[u8])]| list.iter().map(|d| d.0).collect::<Vec<_>>();

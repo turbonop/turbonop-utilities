@@ -6,7 +6,7 @@ use super::*;
 
 /// What an item says, in a line.
 pub(super) fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
-    let data = item.data;
+    let data = &*item.data;
     match item.view {
         View::Version => match turbonop_pe_image::version::VersionInfo::parse(data) {
             Some(v) => {
@@ -27,12 +27,19 @@ pub(super) fn summary(item: &Item<'_>, items: &[Item<'_>]) -> String {
             }
             None => "(not a version resource)".into(),
         },
+        // (A package's compiled XML has to be read whole: by its caller.)
+        View::Xml => String::new(),
+        View::Picture => package::picture_summary(data),
         View::Text => {
             let text = text_of(data);
             if item.group == "MANIFEST" {
                 manifest_summary(&text)
             } else if text.contains("<plist") {
                 plist_summary(&text)
+            } else if item.name.eq_ignore_ascii_case("META-INF/MANIFEST.MF") {
+                // (The JAR's own attributes, before those of its entries.)
+                let own = text.lines().take_while(|l| !l.trim().is_empty());
+                one_line(&own.collect::<Vec<_>>().join("; "))
             } else {
                 one_line(&text)
             }

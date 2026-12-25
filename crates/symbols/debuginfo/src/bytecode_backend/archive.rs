@@ -1,6 +1,9 @@
 //! What the archives that bytecode is shipped in hold: JARs, APKs, app
 //! bundles; and the archives in them.
 
+use std::collections::BTreeMap;
+
+use turbonop_android::Table;
 use turbonop_core::Arch;
 use turbonop_java::{ClassFile, Jar};
 use turbonop_zip::{Archive, CENTRAL_HEADER_SIZE, Entry, method};
@@ -15,6 +18,9 @@ use super::{Charge, class, dex};
 /// The largest class file read: far more than a compiler writes (a method's
 /// code is at most 64 KB), and little enough for every core to hold one.
 const LARGEST_CLASS: u64 = 64 << 20;
+
+/// The largest resource table read (whole, but not kept).
+const LARGEST_TABLE: u64 = 512 << 20;
 
 /// How deep archives in archives are read: a JAR in a web application in an
 /// enterprise application is two deep.
@@ -34,6 +40,8 @@ enum Read {
     Dex,
     Archive,
     Native,
+    /// An Android package's resource table.
+    Table,
     /// Not at all.
     Other,
 }
@@ -51,6 +59,8 @@ fn read_as(entry: &Entry<'_>, class: Option<Option<u32>>) -> Read {
         Read::Other
     } else if ends_with(&name, &["dex"]) {
         Read::Dex
+    } else if name == "resources.arsc" {
+        Read::Table
     } else if ends_with(
         &name,
         &["jar", "war", "ear", "rar", "aar", "apk", "jmod", "hpi"],
@@ -83,6 +93,9 @@ fn not_read(
         match kind {
             Read::Class(_) if e.uncompressed_size > LARGEST_CLASS => {
                 Some("not read: too large for a class file")
+            }
+            Read::Table if e.uncompressed_size > LARGEST_TABLE => {
+                Some("not read: too large for a resource table")
             }
             Read::Dex | Read::Archive if e.method != method::STORED => {
                 kept = kept.saturating_add(e.uncompressed_size);
@@ -239,6 +252,8 @@ impl EntryReader<'_, '_> {
                 Ok(None) => {
                     if !own.contents.classes.is_empty() {
                         owner = Some(Owner::Class(0));
+                    } else if self.kind == Read::Table {
+                        owner = Some(Owner::Other(0));
                     }
                 }
                 Err(e) => own.contents.unread.push(format!("{path}: {e}")),
@@ -341,9 +356,36 @@ impl EntryReader<'_, '_> {
                 });
                 Ok(None)
             }
+            Read::Table => {
+                let data = archive.read(entry).map_err(said)?;
+                let table = Table::parse(&data).map_err(said)?;
+                add_table(&mut own.contents, &table, &entry.name(), place);
+                Ok(None)
+            }
             Read::Other => Ok(None),
         }
     }
+}
+
+/// Adds the resource table `path`: its own headers first, and then each
+/// type's values for each configuration, and its strings.
+fn add_table(c: &mut Contents, table: &Table<'_>, path: &str, place: &Place) {
+    let group = RESOURCES_GROUP;
+    let headers = c.other(group, path);
+    let mut known: BTreeMap<String, Owner> = BTreeMap::new();
+    let mut at = 0;
+    for s in table.spans() {
+        let owner = *known
+            .entry(s.name.clone())
+            .or_insert_with_key(|name| c.other(group, &format!("{path}!/{name}")));
+        let (from, size) = place.run(at, s.start.saturating_sub(at));
+        c.part(from, size, headers);
+        let (from, size) = place.run(s.start, s.size);
+        c.part(from, size, owner);
+        at = at.max(s.start.saturating_add(s.size));
+    }
+    let (from, size) = place.run(at, place.whole.saturating_sub(at));
+    c.part(from, size, headers);
 }
 
 fn zip(c: &mut Contents, at: u64, size: u64, owner: Owner) {

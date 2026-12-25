@@ -4,7 +4,7 @@
 //! accelerators, icons, cursors, bitmaps); a Mach-O image's Info.plist,
 //! entitlements, and versions; an ELF image's notes and `.comment`; a
 //! WebAssembly module's producers and custom sections; a 16-bit (NE)
-//! image's resources.
+//! image's resources; a package's manifest, resource table, and files.
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -27,6 +27,10 @@ What a binary holds besides its code, and what it says of itself:
   ELF: its notes (build ID, ABI tag, package metadata, ...) and .comment.
   WebAssembly: its producers, target features, and custom sections.
   16-bit (NE): its resources.
+  Packages (JARs, APKs, app bundles, AARs, ...): the manifest; an APK's or
+      app bundle's resource table, each type's values by configuration; and
+      every file that isn't code or a package of its own, compiled XML as
+      XML.
 
 Without options, a list: each with its size and what it says, in a line.";
 
@@ -39,7 +43,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["all"], "all of them, decoded in full"),
     options::output(
         &["save"],
-        "with --show: write it to the file instead: an icon or cursor group as an .ico or .cur file, a bitmap as a .bmp file, the rest as stored",
+        "with --show: write it to the file instead: an icon or cursor group as an .ico or .cur file, a bitmap as a .bmp file, compiled XML as XML, the rest as stored",
     ),
     options::value(
         &["max"],
@@ -161,6 +165,9 @@ fn detail(item: &Item) -> String {
             for (name, value) in pairs {
                 let _ = writeln!(out, "{name:<22} {value}");
             }
+        }
+        Decoded::Damaged { damaged } => {
+            let _ = writeln!(out, "(it can't be read: {damaged})");
         }
         Decoded::Hex { bytes, .. } => hex_text(&mut out, bytes, entry.size),
     }
@@ -303,6 +310,7 @@ mod tests {
             language: None,
             size: 10_000,
             summary: String::new(),
+            is_file: false,
             view: View::Hex,
         };
         let shown = |bytes: usize| {

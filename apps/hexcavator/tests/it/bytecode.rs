@@ -490,8 +490,18 @@ fn info_of_a_package() {
     assert_eq!(schemes(RELEASE_APK), ["v2"]);
     assert_eq!(schemes(APK), ["v1", "v2", "v3"]);
     let (_, text, _) = run(&["info", BUNDLE]);
+    // (Its manifest names the resource alone.)
+    assert!(text.contains("version 1.2.3"), "{text}");
     assert!(text.contains("not signed"), "{text}");
     assert!(text.contains("Android App Bundle"), "{text}");
+    // A library's manifest is text.
+    let library = json("info", &[AAR]);
+    let package = &library["files"][0]["package"];
+    assert_eq!(package["name"], "org.turbonop.shared");
+    assert_eq!(package["minSdk"], "24");
+    assert_eq!(package["nativeLibraries"].as_array().unwrap().len(), 3);
+    let (_, text, _) = run(&["info", AAR]);
+    assert!(!text.contains("not signed"), "{text}");
 }
 
 /// Native libraries are what they are for, and open as files do.

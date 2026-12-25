@@ -17,6 +17,8 @@ from the sources there:
 - `qualifiers.apk`, `sparse.apk`, `compact.apk`: nothing but a resource
   table: a value for every qualifier; and entries in the two encodings that
   `aapt2` has beside the ordinary one.
+- `qualifiers.pb`: the table of `qualifiers.apk` as an app bundle has it, by
+  `aapt2 convert`.
 - `library.aar`: an Android library: `classes.jar`, and native libraries.
 - `web.war`, `suite.ear`: a web application, with a JAR in it; and an
   enterprise application, with that (stored) and a JAR (compressed).

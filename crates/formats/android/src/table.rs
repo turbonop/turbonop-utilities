@@ -47,6 +47,7 @@ pub struct Table<'d> {
     pub strings: StringPool<'d>,
     /// Its packages (an application's has one).
     pub packages: Vec<Package<'d>>,
+    spans: Vec<Span>,
 }
 
 /// A package of a table.
@@ -101,6 +102,31 @@ pub struct Entry {
     pub content: Content,
 }
 
+/// A resource's value for one configuration, as text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    /// The resource's id.
+    pub id: u32,
+    /// Its name, without its type's: `app_name`.
+    pub name: String,
+    /// The configuration, as `aapt2` names it (nothing: by default).
+    pub config: String,
+    /// The value, in a line.
+    pub value: String,
+}
+
+/// A run of a table's bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Span {
+    /// What it is: a type's values for one configuration (`string (de)`),
+    /// or in brackets what the table has besides (`[strings]`).
+    pub name: String,
+    /// Where it is in the table.
+    pub start: u64,
+    /// Its size.
+    pub size: u64,
+}
+
 /// What a resource is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
@@ -130,18 +156,33 @@ impl<'d> Table<'d> {
         }
         let mut strings = None;
         let mut packages = Vec::new();
+        let mut spans = Vec::new();
         for c in whole.children() {
             let c = c?;
             match c.kind {
-                kind::STRING_POOL if strings.is_none() => strings = Some(StringPool::of(&c)?),
-                kind::PACKAGE => packages.push(Package::of(&c)?),
+                kind::STRING_POOL if strings.is_none() => {
+                    strings = Some(StringPool::of(&c)?);
+                    spans.push(span("[strings]", &c));
+                }
+                kind::PACKAGE => {
+                    let p = Package::of(&c)?;
+                    p.spans(&c, &mut spans);
+                    packages.push(p);
+                }
                 _ => {}
             }
         }
         Ok(Self {
             strings: strings.unwrap_or_default(),
             packages,
+            spans,
         })
+    }
+
+    /// What each byte of the table is for, in order; what no run has is the
+    /// headers of what holds the others.
+    pub fn spans(&self) -> &[Span] {
+        &self.spans
     }
 
     /// The packages whose id is the resource `id`'s (the system's table has
@@ -202,7 +243,37 @@ impl<'d> Table<'d> {
     }
 }
 
+fn span(name: impl Into<String>, chunk: &Chunk<'_>) -> Span {
+    Span {
+        name: name.into(),
+        start: chunk.offset as u64,
+        size: chunk.data.len() as u64,
+    }
+}
+
 impl<'d> Package<'d> {
+    /// What each of the package's own chunks (`chunk` is all of it) is for.
+    fn spans(&self, chunk: &Chunk<'_>, out: &mut Vec<Span>) {
+        let type_name = |id: u8| self.type_name(id).unwrap_or_else(|| format!("{id:#04x}"));
+        // (Those that didn't read ended the package's reading before this.)
+        for c in chunk.children().flatten() {
+            let name = match c.kind {
+                kind::STRING_POOL => "[names]".into(),
+                kind::TYPE_SPEC => match c.u8(8, "") {
+                    Ok(id) => format!("{} [flags]", type_name(id)),
+                    Err(_) => continue,
+                },
+                kind::TYPE => match Type::of(&c) {
+                    Ok(t) if t.config.is_default() => type_name(t.id),
+                    Ok(t) => format!("{} ({})", type_name(t.id), t.config),
+                    Err(_) => continue,
+                },
+                _ => continue,
+            };
+            out.push(span(name, &c));
+        }
+    }
+
     fn of(chunk: &Chunk<'d>) -> Result<Self> {
         let what = "package";
         /// Where the fields after its name are.
@@ -322,8 +393,13 @@ impl<'d> Type<'d> {
         self.chunk.data.len() as u64
     }
 
+    /// How many entries it lists.
+    pub(crate) fn listed_count(&self) -> u32 {
+        self.entry_count
+    }
+
     /// The place of the listed entry `i`, and where it is among the entries.
-    fn listed(&self, i: u32) -> Option<(u16, usize)> {
+    pub(crate) fn listed(&self, i: u32) -> Option<(u16, usize)> {
         let table = self.chunk.header_size;
         let two = |at: usize| self.chunk.u16(at, "").ok();
         if self.flags & SPARSE != 0 {
@@ -357,7 +433,7 @@ impl<'d> Type<'d> {
         Some(self.read(index, found.1))
     }
 
-    fn read(&self, index: u16, at: usize) -> Result<Entry> {
+    pub(crate) fn read(&self, index: u16, at: usize) -> Result<Entry> {
         let what = "resource";
         let c = &self.chunk;
         let at = self.entries_start.saturating_add(at);

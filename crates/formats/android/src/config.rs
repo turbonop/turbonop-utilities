@@ -136,6 +136,30 @@ impl Config {
         Some(out)
     }
 
+    /// Sets the locale to `tag`, as BCP 47 writes it: `pt-BR`,
+    /// `sr-Latn`, `de-DE-1901`, `ar-u-nu-latn`.
+    pub(crate) fn set_locale(&mut self, tag: &str) {
+        fn padded<const N: usize>(text: &str) -> [u8; N] {
+            let mut bytes = text.bytes();
+            std::array::from_fn(|_| bytes.next().unwrap_or(0))
+        }
+        let (tag, numbers) = tag.split_once("-u-nu-").unwrap_or((tag, ""));
+        self.numbering_system = padded(numbers);
+        let mut parts = tag.split('-');
+        self.language = packed(parts.next().unwrap_or_default(), b'a');
+        for part in parts {
+            let is_number = part.bytes().all(|b| b.is_ascii_digit());
+            match part.len() {
+                2 => self.region = packed(part, b'0'),
+                3 if is_number => self.region = packed(part, b'0'),
+                4 if !part.starts_with(|c: char| c.is_ascii_digit()) => {
+                    self.script = padded(part);
+                }
+                _ => self.variant = padded(part),
+            }
+        }
+    }
+
     /// What it asks of a device, each as its qualifier.
     fn qualifiers(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -276,6 +300,18 @@ fn unpacked(packed: [u8; 2], base: u8) -> String {
     .map(|v| char::from(base + v))
     .iter()
     .collect()
+}
+
+/// [`unpacked`]'s other way.
+fn packed(text: &str, base: u8) -> [u8; 2] {
+    match *text.as_bytes() {
+        [a, b] => [a, b],
+        [a, b, c] => {
+            let [a, b, c] = [a, b, c].map(|v| v.wrapping_sub(base) & 0x1F);
+            [0x80 | c << 2 | b >> 3, (b & 7) << 5 | a]
+        }
+        _ => [0; 2],
+    }
 }
 
 #[cfg(test)]

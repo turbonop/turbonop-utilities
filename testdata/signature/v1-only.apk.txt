@@ -1,0 +1,2 @@
+DOES NOT VERIFY
+ERROR: Target SDK version 36 requires a minimum of signature scheme v2; the APK is not signed with this or a later signature scheme

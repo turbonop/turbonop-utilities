@@ -1038,8 +1038,10 @@ function resourcesPage(visit) {
         // (A name for the file: the resource's, and what it'll be.)
         const ext = m.view === "group" || m.view === "image" ? (/CURSOR/.test(m.id) ? "cur" : "ico") : SAVED_AS[m.view] || "bin";
         const stem = String(m.name || m.id).replace(/^#/, "").replace(/[^\w.-]+/g, "_") || "resource";
+        // (A package's file has a name of its own.)
+        const own = m.isFile ? path.posix.basename(String(m.id)).replace(/[^\w.-]+/g, "_") : "";
         const target = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.file(path.join(path.dirname(file), `${stem}.${ext}`)),
+          defaultUri: vscode.Uri.file(path.join(path.dirname(file), own || `${stem}.${ext}`)),
           title: `Save ${m.id}`,
         });
         if (!target) {

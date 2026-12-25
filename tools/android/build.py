@@ -236,6 +236,11 @@ def tables():
             pack(f"{name}.apk", [(i.filename, z.read(i)) for i in z.infolist()])
         shutil.copy(os.path.join(WORK, f"{name}.apk"), OUT)
         dump(f"{name}.apk.resources.txt", android("aapt2"), "dump", "resources", os.path.join(OUT, f"{name}.apk"))
+    # The qualifiers' table as an app bundle has it.
+    run(android("aapt2"), "convert", "--output-format", "proto", "-o", "qualifiers.proto.apk", "qualifiers.apk")
+    with zipfile.ZipFile(os.path.join(WORK, "qualifiers.proto.apk")) as z:
+        with open(os.path.join(OUT, "qualifiers.pb"), "wb") as f:
+            f.write(z.read("resources.pb"))
 
 
 def nested():

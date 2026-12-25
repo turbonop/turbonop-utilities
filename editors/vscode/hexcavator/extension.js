@@ -277,6 +277,7 @@ function activate(context) {
     },
     openTypes: (file) => pages.openPage("types", { file }),
     openBuildInfo: (file) => pages.openPage("build", { file }),
+    openSignature: (file) => pages.openPage("signature", { file }),
     openDeps: (file) => pages.openPage("deps", { file }),
     openInit: (file) => pages.openPage("init", { file }),
     openResources: (file) => pages.openPage("resources", { file }),

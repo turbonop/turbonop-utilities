@@ -77,7 +77,7 @@ test("tools: by the commands that read a file, and what it is", () => {
   assert.ok(all.includes("pdb") && all.includes("audit") && !all.includes("stripped") && !all.includes("constantsByUse") && !all.includes("generics") && !all.includes("dwarf"));
   // Without debug information, what only that says is left out.
   const bare = h.toolsOf({ ...ANSWER, debug: null, strippable: true, commands: ANSWER.commands.filter((c) => !["dump pdb", "types", "inlines", "sourcefiles", "annotations"].includes(c)) });
-  assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "relocations", "init"]);
+  assert.deepStrictEqual(bare, ["report", "compare", "info", "stripped", "dump", "disassemble", "part", "resources", "deps", "checksec", "everythingDiff", "signature", "relocations", "init"]);
   assert.ok(h.toolsOf({ ...ANSWER, format: "dex", constantsByUse: true }).includes("constantsByUse"));
   assert.deepStrictEqual(h.toolsOf({ format: "elf", kind: "object", debug: null, commands: ["info", "dump", "size", "diff", "symbols", "disasm"] }), ["report", "compare", "info", "dump", "disassemble", "everythingDiff", "query", "functionsDiff", "lenses"]);
 });
@@ -147,6 +147,14 @@ test("a .NET assembly's metadata, and its portable PDB", () => {
   assert.deepStrictEqual(item("debuginfo").args, ["dump", "dotnet", "--headers", "--tables", "a.pdb"]);
   assert.ok(!misc.some((x) => x.id === "dotnet"));
   assert.ok(h.toolsOf({ ...ANSWER, commands: ["info", "dump dotnet"] }).includes("dotnet"));
+});
+
+test("the signatures of a file with no security options", () => {
+  const of = (tools) => h.sidebarFor({ file: "app.apk" }, { format: "apk", tools: ["report", "compare", "info", ...tools] }).items;
+  assert.strictEqual(of(["signature"]).find((x) => x.id === "signature").run, "signature");
+  // (Build Information has them.)
+  assert.ok(!of(["signature", "checksec"]).some((x) => x.id === "signature"));
+  assert.ok(!of([]).some((x) => x.id === "signature"));
 });
 
 test("tools that ask", () => {

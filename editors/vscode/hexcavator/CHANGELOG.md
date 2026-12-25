@@ -126,6 +126,11 @@ the command line; 3, it couldn't be done).
 - `refs` and `at` of a method of a Java class or a DEX file say which methods of the
   file override it, and which it overrides; in the listing, a call of a method of
   the file is a link to its listing.
+- `hexcavator signature` of a JAR or an Android package (and **Signature**, in the
+  sidebar): each signer, its certificate, and whether the package is unchanged:
+  each file's digest, and the files changed, missing, or not signed; an Android
+  package's by the APK Signature Schemes v1, v2, v3, and v3.1, with the earlier
+  keys that agreed to a new one.
 - `hexcavator deps` of a class file, a JAR, a DEX file, or an Android package: the
   native libraries its code loads by name (`System.loadLibrary`), which of them the
   package holds and for which processors, and what those load in turn.

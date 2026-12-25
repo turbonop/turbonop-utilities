@@ -1054,6 +1054,14 @@ def build_checks(exe, shot):
     assert "SHA-256 thumbprint" in dom and sig["authenticode"][1]["certificates"][0]["sha256"] in dom, "a certificate's details"
     assert "File hash" in dom and "Chain" in dom, "the checks"
     assert f"own list of {sig['rootCount']} roots" in dom, "how many roots are trusted"
+    # A package's signatures, alone: nothing else to say of how it was built.
+    jar = os.path.join(repo, "testdata", "signature", "two-signers.jar")
+    sig = json.loads(subprocess.run([exe, "signature", "--json", jar], capture_output=True, text=True).stdout)["files"][0]
+    sig["packages"][0]["signedContents"]["changedFiles"] = ["a/Changed.class"]
+    dom = render(None, html_page=types_page({"kind": "build", "file": jar, "report": None, "signature": sig}, script="buildinfo-view.js"))
+    assert "fixture rsa" in dom and "fixture ec" in dom, "each signer"
+    assert "Changed since (1)" in dom and "a/Changed.class" in dom, "what changed since"
+    assert "<h2>Signature</h2>" in dom and "<h2>Security Options</h2>" not in dom, "the signatures alone"
     # A chip clicked down the page: the page stays where it was scrolled to
     # (only the Objects section is drawn again), grouped anew.
     dom = render(

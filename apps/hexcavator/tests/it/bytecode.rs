@@ -252,6 +252,35 @@ fn what_does_not_apply_says_why() {
     }
 }
 
+/// A package's signatures, verified: `jarsigner`'s and `apksigner`'s.
+#[test]
+fn signatures_verified() {
+    for (file, format, count, status) in [
+        (JAR, "jar", 1, "warn"),
+        (testdata!("signature/two-signers.jar"), "jar", 2, "warn"),
+        (RELEASE_APK, "apk", 1, "pass"),
+        (testdata!("signature/rotated.apk"), "apk", 4, "pass"),
+        (MULTI_RELEASE, "jar", 0, "unsigned"),
+    ] {
+        let (ok, out, err) = run(&["signature", "--json", file]);
+        let answer: Value = serde_json::from_str(&out).unwrap();
+        let answer = &answer["files"][0];
+        let packages = answer["packages"].as_array().unwrap();
+        assert_eq!(answer["format"], format, "{file}: {err}");
+        assert_eq!(answer["status"], status, "{file}: {answer}");
+        assert_eq!(packages.len(), count, "{file}: {answer}");
+        assert_eq!(ok, count > 0, "{file}");
+        let info = json("info", &[file]);
+        assert!(
+            info["files"][0]["commands"]
+                .to_string()
+                .contains("signature")
+        );
+    }
+    let (_, text, _) = run(&["signature", JAR]);
+    assert!(text.contains("Verified, with warnings"), "{text}");
+}
+
 #[test]
 fn a_method_is_a_function() {
     let name = "dex.sample.Sample.exceptions(java.lang.String)";

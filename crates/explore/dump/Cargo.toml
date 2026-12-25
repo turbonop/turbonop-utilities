@@ -1,6 +1,6 @@
 [package]
 name = "turbonop-dump"
-description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; class files, DEX files, and the archives they ship in as javap, dexdump, and aapt2 do; DWARF as llvm-dwarfdump does; PDBs; .NET assemblies; Visual C++ LTCG objects"
+description = "What binaries and their debug information hold, as text: PE and COFF files as dumpbin shows them; ELF, Mach-O, and WebAssembly as llvm-readobj does; class files, DEX files, and the archives they ship in as javap, dexdump, and aapt2 do; LLVM bitcode as llvm-dis and llvm-bcanalyzer do; DWARF as llvm-dwarfdump does; PDBs; .NET assemblies; Visual C++ LTCG objects"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,6 +26,9 @@ turbonop-elf-image.workspace = true
 turbonop-image.workspace = true
 turbonop-isa.workspace = true
 turbonop-java.workspace = true
+turbonop-llvm-bitcode.workspace = true
+turbonop-llvm-ir.workspace = true
+turbonop-llvm-module.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-member.workspace = true

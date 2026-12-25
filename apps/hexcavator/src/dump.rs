@@ -50,6 +50,12 @@ listed; with /symbols or /disasm, the classes in it are dumped, of the archives
 in it too; and with /all, everything, an Android package's compiled XML and
 resource table as aapt2 dump shows them, and its native libraries.
 
+LLVM bitcode is dumped as llvm-bcanalyzer shows it: its kinds of blocks and
+records, how many of each, and their sizes, or with /headers every block and
+record; with /symbols, what each module defines and declares; and with
+/disasm, its IR as llvm-dis writes it. Of LLVM's other bitstreams (serialized
+diagnostics, optimization remarks) there are only blocks and records.
+
 A .NET assembly is dumped as any PE image; `hexcavator dump dotnet` dumps its
 metadata, IL, and resources.
 

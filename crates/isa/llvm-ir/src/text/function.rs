@@ -94,6 +94,19 @@ impl<'d> ModuleText<'_, 'd> {
         self.lines(function, true)
     }
 
+    /// The first line of function `function`'s text alone, for a line of
+    /// a list: `define void @f(i32 %0)`, with no `{`.
+    pub fn signature(&self, function: usize) -> Option<String> {
+        let f = self.module.functions.get(function)?;
+        let mut w = self.writer(f.body);
+        w.signature(f, w.body.is_some());
+        let mut text = w.out.text;
+        if let Some(line) = text.strip_suffix(" {") {
+            text.truncate(line.len());
+        }
+        Some(text)
+    }
+
     fn lines(&self, function: usize, is_listing: bool) -> Vec<Line> {
         let Some(f) = self.module.functions.get(function) else {
             return Vec::new();

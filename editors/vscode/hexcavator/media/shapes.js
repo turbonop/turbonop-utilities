@@ -481,9 +481,9 @@ function about(json) {
     add("Section", p.section, { part: p.section, kind: "section" });
     add("COFF group", p.group && p.groupDescription ? `${p.group} (${p.groupDescription})` : p.group, { part: p.group, kind: "group" });
     add("Object", p.compiland, { part: p.compiland, kind: "object" });
-    // (Most likely, if its sources say, not the linker; or not known, which isn't "none".)
-    add("Library", p.library && p.libraryKnown === "likely" ? `${p.library} (likely)` : p.library, { part: p.library, kind: "library" });
-    add("Library", p.compiland && !p.library && p.libraryKnown === "not-known" ? "not known (its linker's map would say)" : "");
+    // (Most likely, if its sources say, not the linker, or only possible; or not known, which isn't "none".)
+    add("Library", p.library && ["likely", "possible"].includes(p.libraryKnown) ? `${p.library} (${p.libraryKnown})` : p.library, { part: p.library, kind: "library" });
+    add("Library", p.compiland && !p.library && p.libraryKnown === "not-known" ? "not known (its linker's map would say, or its archives may show it)" : "");
     add("Source", json.source && `${json.source}:${json.line}`, sourceLink(json));
     add("Folded into", json.foldedInto, { about: json.foldedInto });
   }
@@ -558,7 +558,7 @@ function part(json) {
     columns: [
       ...sizes,
       textColumn("name", "Name", { link: (r) => ({ part: r.name, kind }) }),
-      ...(rows.some((r) => r.likely) ? [textColumn("likely", "How sure", { text: (r) => (r.likely ? "likely" : "certain") })] : []),
+      ...(rows.some((r) => r.likely || r.possible) ? [textColumn("likely", "How sure", { text: (r) => (r.possible ? "possible" : r.likely ? "likely" : "certain") })] : []),
       ...(rows.some((r) => r.description) ? [textColumn("description", "What it holds")] : []),
       ...shares(kind),
     ],

@@ -37,7 +37,8 @@
         "hexcavator.symbolServers",
         "hexcavator.debuginfod",
         "hexcavator.symbolCache",
-        "hexcavator.sourcePathMap"
+        "hexcavator.sourcePathMap",
+        "hexcavator.archives"
       ]
     },
     "virtualWorkspaces": {
@@ -753,6 +754,17 @@
           "type": "string",
           "default": "",
           "description": "The image of universal (fat) Mach-O files to read: arm64, x86_64, ... (empty: this machine's, else the first)."
+        },
+        "hexcavator.archives": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {},
+          "description": "Static libraries (archives: .a, .lib) a binary may have been linked with, by its path or its file's name: {\"app\": [\"/build/libfoo.a\"]}. Where neither the binary nor its debug information says which library an object came from, its code and data are compared with theirs; what is found so is said to be likely or possible."
         },
         "hexcavator.sourcePathMap": {
           "type": "object",

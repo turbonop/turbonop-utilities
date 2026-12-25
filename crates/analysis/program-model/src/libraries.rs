@@ -9,6 +9,9 @@
 //! - a Rust unit's debug information names its crate (read by
 //!   `turbonop-size`, whose `crates` know them, and given to [`name`]).
 //!
+//! And archives given beside it can be compared with it
+//! ([`crate::archives`]).
+//!
 //! Where nothing says it, that is what is said ([`Known::No`]): an object
 //! whose library isn't known isn't one that came from none.
 
@@ -33,6 +36,15 @@ pub enum Known {
     /// Its sources are in a package's directory, as Cargo keeps them: most
     /// likely the package's build script compiled them into its library.
     Sources,
+    /// Its code and data are the same as a member's of an archive given with
+    /// the image (see [`crate::archives`]).
+    Contents,
+    /// What a member of an archive given defines has the same names, but not
+    /// the same bytes.
+    Names,
+    /// Members of several of the archives given are the same: its library's
+    /// name is all of theirs (`a.a or b.a`).
+    Several,
 }
 
 impl Known {
@@ -46,7 +58,8 @@ impl Known {
         match self {
             Known::No => "not-known",
             Known::Linker | Known::Crate => "certain",
-            Known::Sources => "likely",
+            Known::Sources | Known::Contents => "likely",
+            Known::Names | Known::Several => "possible",
         }
     }
 
@@ -210,6 +223,30 @@ pub fn note(objects: &[Known], format: Format) -> Option<String> {
             }
         ));
     }
+    for (known, how) in [
+        (
+            Known::Contents,
+            "most likely the archive's given that has the same code and data in a member",
+        ),
+        (
+            Known::Names,
+            "possibly the archive's given that defines the same names in a member (their code or \
+             data isn't the same: another version, or changed by the linker)",
+        ),
+        (
+            Known::Several,
+            "possibly any of the archives' given that are named (each has the same member)",
+        ),
+    ] {
+        match count(known) {
+            0 => {}
+            1 => out.push(format!("one object's is {how}")),
+            n => out.push(format!("each of {n} objects' is {how}")),
+        }
+    }
+    if unknown == 0 && [Known::Contents, Known::Names, Known::Several].map(count) != [0; 3] {
+        out.push("what isn't found in the archives given, no library is named for".into());
+    }
     let all = objects.len();
     if unknown > 0 || all == 0 {
         let whose = match unknown {
@@ -223,19 +260,21 @@ pub fn note(objects: &[Known], format: Format) -> Option<String> {
             }
             Format::Elf => {
                 "the image doesn't say, but the linker's map does (-Wl,-Map=<file>, given to \
-                 size as --map)"
+                 size as --map), and its archives may show it (--archive)"
             }
             Format::MachO if count(Known::Linker) > 0 => {
                 "the image's debug map doesn't say, but the linker's map does \
-                 (-Wl,-map,<file>, given to size as --map)"
+                 (-Wl,-map,<file>, given to size as --map), and its archives may show it \
+                 (--archive)"
             }
             Format::MachO => {
                 "a debug map says, which this image has none of (strip removes it), or the \
-                 linker's map (-Wl,-map,<file>, given to size as --map)"
+                 linker's map (-Wl,-map,<file>, given to size as --map), and its archives may \
+                 show it (--archive)"
             }
             Format::Wasm => {
                 "the module doesn't say, but the linker's map does (-Wl,-Map=<file>, given to \
-                 size as --map)"
+                 size as --map), and its archives may show it (--archive)"
             }
             // (A class's is its package, which its name says.)
             Format::Bytecode(_) => return None,

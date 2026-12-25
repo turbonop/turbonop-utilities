@@ -145,6 +145,13 @@ the build's to yours), else by their last directories under the
 workspace's folders and the binary's directories; lenses match them the
 same way.
 
+Where neither a binary nor its debug information says which library an object
+of it came from, the static libraries it may have been linked with can:
+`hexcavator.archives` has them, by the binary's path or its file's name
+(`{"app": ["/build/libfoo.a"]}`). The pages that name libraries then compare it
+with them, and say of each what is found so: likely, if the code and data are
+the same, or only possible.
+
 ## The Dependencies page
 
 What the binary loads (`hexcavator deps --json`): each library it names, where

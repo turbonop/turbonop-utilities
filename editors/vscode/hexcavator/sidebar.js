@@ -42,12 +42,13 @@ const STORE = "hexcavator.entries";
 const MAX_ENTRIES = 20;
 const OUT_SCHEME = "hexcavator-out";
 
-/** The settings `hexcavator serve` is started by (runHexc, lib serveLaunch). */
-const SERVER_SETTINGS = ["path", "arch", "symbolPath", "symbolServers", "debuginfod", "symbolCache"].map((s) => `hexcavator.${s}`);
+/** The settings `hexcavator serve` is started by (runHexc, lib serveLaunch), or asked with (lib withArchives). */
+const SERVER_SETTINGS = ["path", "archives", "arch", "symbolPath", "symbolServers", "debuginfod", "symbolCache"].map((s) => `hexcavator.${s}`);
 
 /** The command line that runs hexcavator with `args`, as the terminal's shell needs it typed. */
 function commandLine(args) {
-  return h.commandLine(h.hexcPath(vscode.workspace.getConfiguration("hexcavator").get("path")), args, h.shellOf(vscode.env.shell));
+  const config = vscode.workspace.getConfiguration("hexcavator");
+  return h.commandLine(h.hexcPath(config.get("path")), h.withArchives(args, config.get("archives")), h.shellOf(vscode.env.shell));
 }
 
 const keyOf = (entry) => `${entry.file}\u0000${entry.base || ""}`;

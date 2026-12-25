@@ -116,6 +116,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     };
     // (What the image shows names its functions, but no compiland of any.)
     let described = opened.as_ref().is_some_and(|o| o.missing_debug().is_none());
+    let compared = opened.is_some() && !session.archives().is_empty();
     // (Every format's; COFF groups are a PE image's, segments the others'.)
     let mut sources = vec![Source::Sections];
     match (pe, described) {
@@ -128,10 +129,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         sources.push(Source::ArMembers);
     } else if described {
         sources.extend([Source::CompileUnits, Source::Libraries]);
+    } else if compared {
+        sources.push(Source::Libraries);
     }
     session.check()?;
     let files = Files {
         debug,
+        archives: session.archives(),
         ..Files::of(path)
     };
     let maps = maps_of(&files, &sources, Counting::default(), session.slice())?;

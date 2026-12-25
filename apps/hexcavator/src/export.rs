@@ -37,6 +37,7 @@ a workbook: its --xlsx.)";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::output(&["output", "o"], "the file to write (.sql or .xlsx)"),
     options::value(
         &["format"],

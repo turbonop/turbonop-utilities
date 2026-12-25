@@ -80,6 +80,7 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(&["csv"], "as CSV"),
     options::flag(&["tsv"], "as tab-separated values"),
     options::DEBUG,
+    options::ARCHIVE,
     options::value(
         &["map"],
         "<path>",
@@ -225,6 +226,7 @@ impl Given {
             debug: self.debug.as_deref(),
             map: self.map.as_deref(),
             debug_file: self.debug_file.as_deref(),
+            archives: &[],
         }
     }
 }
@@ -690,6 +692,7 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         DebugSource::Pdb(path) => ("PDB", path),
         DebugSource::Dwarf(path) => ("Debug", path),
         DebugSource::Map(path) => ("Map", path),
+        DebugSource::Archives(path) => ("Symbols (compared with the archives given)", path),
         DebugSource::DebugMap(path) => ("Debug map (its objects aren't found)", path),
     };
     let _ = writeln!(out, "{} ({})", files.image.display(), found.arch);

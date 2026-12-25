@@ -23,6 +23,7 @@
 use turbonop_global_alloc as _;
 
 pub mod addresses;
+mod archives;
 pub mod cache;
 pub mod classes;
 pub mod data;
@@ -112,6 +113,8 @@ pub struct Opened {
     /// An object's bytes with its relocations applied
     /// ([`AnyImage::placed_file`]), once asked for.
     placed: OnceLock<Option<Vec<u8>>>,
+    /// The archives given that it may have been linked with.
+    archives: Vec<archives::Given>,
 }
 
 /// The first of what couldn't be read, `unread`, and how much more there is.
@@ -176,10 +179,31 @@ impl Opened {
                     slice,
                     missing: Some(missing),
                     placed: OnceLock::new(),
+                    archives: Vec::new(),
                 })
             }
             opened => opened,
         }
+    }
+
+    /// This image, with the archives at `paths`, which it may have been
+    /// linked with: the libraries its objects came from, where nothing else
+    /// says it, are found by comparing it with them (see
+    /// [`turbonop_program_model::archives`]).
+    ///
+    /// # Errors
+    ///
+    /// If it isn't linked native code, or a file can't be read, isn't a
+    /// static library, or is of another instruction set.
+    pub fn with_archives(mut self, paths: &[PathBuf]) -> Result<Self, Error> {
+        if !paths.is_empty() {
+            let image =
+                AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
+            let given = archives::open(paths, &self.path, &image, self.slice)?;
+            drop(image);
+            self.archives = given;
+        }
+        Ok(self)
     }
 
     /// Why there is no debug information ([`Error::NoDebug`]), if there is
@@ -309,6 +333,7 @@ impl Opened {
                     slice,
                     missing: None,
                     placed: OnceLock::new(),
+                    archives: Vec::new(),
                 });
             }
             Err(e) => return Err(e),
@@ -328,6 +353,7 @@ impl Opened {
             slice,
             missing: None,
             placed: OnceLock::new(),
+            archives: Vec::new(),
         })
     }
 
@@ -367,6 +393,7 @@ impl Opened {
             slice,
             missing: None,
             placed: OnceLock::new(),
+            archives: Vec::new(),
         })
     }
 
@@ -448,6 +475,9 @@ impl Opened {
             data,
             debug,
             slice: self.slice,
+            archives: (self.archives.iter())
+                .map(|(path, data)| (path.as_path(), &**data))
+                .collect(),
             model: OnceLock::new(),
             symbols: OnceLock::new(),
             references: OnceLock::new(),
@@ -598,6 +628,8 @@ pub struct Program<'a> {
     pub debug: DebugInfo<'a>,
     /// A universal file's image: the one chosen.
     pub slice: SliceChoice,
+    /// The archives given that it may have been linked with.
+    archives: Vec<(&'a Path, &'a [u8])>,
     model: OnceLock<Arc<Model>>,
     symbols: OnceLock<Arc<Named>>,
     references: OnceLock<Arc<Xref>>,
@@ -643,10 +675,11 @@ impl Program<'_> {
     }
 
     /// The paths of the files it is read from: its image, then its debug
-    /// files (as [`cache::remember`] takes them).
+    /// files, and the archives given (as [`cache::remember`] takes them).
     pub fn files(&self) -> Vec<&Path> {
         let mut all = vec![self.path];
         all.extend(self.debug_files());
+        all.extend(self.archives.iter().map(|a| a.0));
         all
     }
 
@@ -662,6 +695,9 @@ impl Program<'_> {
         let build = || {
             let mut model = model::model(&self.image, &self.debug)?;
             turbonop_size::libraries::name_from_units(&mut model, &self.debug);
+            if !self.archives.is_empty() {
+                archives::name(&mut model, &self.image, &self.archives, self.slice);
+            }
             Ok(model)
         };
         let build = || build().map_err(Error::format(self.debug_path));

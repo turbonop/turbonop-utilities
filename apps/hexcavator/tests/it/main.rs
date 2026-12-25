@@ -10,6 +10,7 @@ mod completions;
 
 mod about;
 mod alike;
+mod archives;
 mod batch;
 mod bitcode;
 mod bundle;

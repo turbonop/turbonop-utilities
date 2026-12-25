@@ -5,6 +5,7 @@ mod completions;
 mod table;
 
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use turbonop_explore::Session;
@@ -79,6 +80,12 @@ pub(crate) enum Caller {
     /// A server, which runs no other; and whether its request may write a
     /// file.
     Server { writes: bool },
+}
+
+/// `session`, with the archives that `args` give ([`options::ARCHIVE`]).
+fn with_archives(args: &Arguments, session: &Session) -> Session {
+    let archives = args.values("archive").map(PathBuf::from).collect();
+    session.clone().with_archives(archives)
 }
 
 /// What runs a command.
@@ -157,6 +164,7 @@ impl Command {
                 o.typed()
             )));
         }
+        let session = &with_archives(&args, session);
         let Some(path) = args.path("xlsx") else {
             return run(&args, session);
         };
@@ -212,7 +220,7 @@ impl Command {
         match self.run {
             Run::Parsed(run) => {
                 let args = Arguments::named(arguments, self.operands, self.options, self.compares)?;
-                run(&args, session)
+                run(&args, &with_archives(&args, session))
             }
             Run::Raw(run) => {
                 let raw = [options::flag(&["options"], "")];

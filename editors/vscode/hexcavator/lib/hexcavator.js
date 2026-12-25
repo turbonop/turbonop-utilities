@@ -151,6 +151,23 @@ function withStripped(args, stripped) {
   return stripped && args[0] === "size" && !args.includes("--stripped") ? ["size", "--stripped", ...args.slice(1)] : args;
 }
 
+/** The commands that name libraries (those with `--archive`). */
+const NAMES_LIBRARIES = ["size", "budget", "about", "at", "symbols", "findings", "part"];
+
+/**
+ * hexcavator's `args`, with the archives that the setting `archives` has for
+ * the binary they are of: `{"<its path, or its file's name>": ["libfoo.a"]}`.
+ */
+function withArchives(args, archives) {
+  if (!archives || typeof archives !== "object" || !NAMES_LIBRARIES.includes(args[0]) || args.includes("--archive")) {
+    return args;
+  }
+  const whole = (p) => String(p).replace(/\\/g, "/").toLowerCase();
+  const its = Object.entries(archives).filter(([name]) => args.slice(1).some((a) => whole(a) === whole(name) || (baseName(name) === name && whole(baseName(a)) === whole(name))));
+  const given = [...new Set(its.flatMap(([, paths]) => [].concat(paths || [])).map((p) => String(p).trim()).filter(Boolean))];
+  return given.length ? withOptions(args, ...given.flatMap((p) => ["--archive", p])) : args;
+}
+
 /** The command line that runs hexcavator `exe` with `args`, typed in `shell` (see shellOf). */
 function commandLine(exe, args, shell = shellOf()) {
   let program = quote(exe, shell);
@@ -1063,6 +1080,7 @@ module.exports = {
   quote,
   commandLine,
   withStripped,
+  withArchives,
   nameIs,
   toolsFor,
   toolsOf,

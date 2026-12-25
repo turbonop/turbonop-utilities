@@ -337,7 +337,11 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 ## Noticed, not done
 
 - `dump dwarf`, `pdb`, `ltcg`, and `dotnet` have no JSON.
-- An archive found beside an image isn't matched with its objects.
+- What archives given beside an image (`--archive`) don't show: which of them
+  its weak functions and COMDATs are from (any object may define them alike),
+  a WebAssembly module's data (it has no names), code the linker shortened
+  (RISC-V's, by its global names only), and constants with no names in an image
+  whose sections were taken apart.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.

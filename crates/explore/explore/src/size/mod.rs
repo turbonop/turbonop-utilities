@@ -191,6 +191,7 @@ impl<'a> Reader<'a> {
         };
         let files = Files {
             debug_file: files.debug_file.or(source_map.as_deref()),
+            archives: self.session.archives(),
             ..*files
         };
         let sources: Vec<Source> = sources.iter().map(|s| s.source).collect();

@@ -462,6 +462,7 @@ fn examine(
                 name: g.name.clone(),
                 size: g.size,
                 likely: false,
+                possible: false,
             })
             .collect(),
         Kind::Group => Vec::new(),
@@ -483,9 +484,13 @@ fn examine(
         (part.kind != Kind::Library && mine(p)).then(|| library(model, p.compiland))?
     }));
     for l in &mut libraries {
-        l.likely = (0u32..).zip(&model.compilands).any(|(i, c)| {
-            c.library_known == libraries::Known::Sources && library(model, i) == Some(&l.name)
-        });
+        let of = (0u32..).zip(&model.compilands);
+        let of = of.filter(|(i, _)| library(model, *i) == Some(&l.name));
+        for (_, c) in of {
+            l.likely |= c.library_known.certainty() == "likely";
+            l.possible |= c.library_known.certainty() == "possible";
+        }
+        l.likely &= !l.possible;
     }
     let mut objects = by_name(model.totals(|p| {
         let c = (part.kind != Kind::Object && mine(p)).then(|| compiland(model, p.compiland))?;
@@ -612,6 +617,7 @@ fn by_name(totals: BTreeMap<&str, turbonop_program_model::Totals>) -> Vec<Named>
             name: name.to_string(),
             size: t.size,
             likely: false,
+            possible: false,
         })
         .collect();
     all.sort_by_key(|n| Reverse((n.size.file, n.size.vm)));

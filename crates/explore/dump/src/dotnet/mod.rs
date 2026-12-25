@@ -116,7 +116,7 @@ pub fn dump(
 ) -> io::Result<Result<(), Error>> {
     if is_metadata_file(data) {
         return match Metadata::parse(data) {
-            Ok(metadata) => dump_metadata(out, options, None, &metadata).map(Ok),
+            Ok(metadata) => dump_metadata(out, options, path, None, &metadata).map(Ok),
             Err(e) => Ok(Err(Error::damaged(path)(e))),
         };
     }
@@ -125,12 +125,11 @@ pub fn dump(
             if options.headers {
                 out.write_all(header(&cli).as_bytes())?;
             }
-            dump_metadata(out, options, Some(&cli), cli.metadata()).map(Ok)
+            dump_metadata(out, options, path, Some(&cli), cli.metadata()).map(Ok)
         }
-        // (A composite image has several assemblies' native code, and none's
-        // metadata of its own.)
+        // (A composite image needn't have a CLI header.)
         Ok(None) => match composite(data) {
-            Ok(Some(image)) => native::dump(out, &image, None).map(Ok),
+            Ok(Some(image)) => native::dump(out, path, image, None).map(Ok),
             Ok(None) => Ok(Err(Error::NotManaged { file: path.into() })),
             Err(e) => Ok(Err(Error::damaged(path)(e))),
         },
@@ -223,6 +222,7 @@ fn streams(md: &Metadata<'_>) -> String {
 fn dump_metadata(
     out: &mut dyn Write,
     options: &Options,
+    path: &str,
     cli: Option<&CliImage<'_>>,
     md: &Metadata<'_>,
 ) -> io::Result<()> {
@@ -242,7 +242,7 @@ fn dump_metadata(
         && let Some(cli) = cli
     {
         match cli.native_image() {
-            Ok(Some(image)) => native::dump(out, &image, Some(md))?,
+            Ok(Some(image)) => native::dump(out, path, image, Some(md))?,
             Ok(None) => {}
             Err(e) => writeln!(out, "ReadyToRun undecodable: {e}")?,
         }

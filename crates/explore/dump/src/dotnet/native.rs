@@ -2,23 +2,41 @@
 //! of, with each one's functions, what the runtime must resolve before it
 //! runs, and which IL its code is of; and the cells the runtime fills in.
 
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::ops::Range;
+use std::path::Path;
 
-use turbonop_clr::Metadata;
 use turbonop_clr::r2r::names::Namer;
 use turbonop_clr::r2r::{self, Cell, NativeMethod, ReadyToRun, debug};
 use turbonop_clr::tables::AssemblyRefRow;
+use turbonop_clr::{CliImage, Metadata};
+use turbonop_mmap::Mmap;
 
 use super::{hex, ranges, rows};
 
-/// Dumps the native code of `image`, whose own metadata is `metadata`.
+/// Dumps the native code of `image`, the file at `path`, whose own metadata
+/// is `metadata`.
 pub(super) fn dump(
     out: &mut dyn Write,
-    image: &ReadyToRun<'_>,
+    path: &str,
+    image: ReadyToRun<'_>,
     metadata: Option<&Metadata<'_>>,
 ) -> io::Result<()> {
+    let files = components(path, &image);
+    let mut image = image;
+    for (index, file) in files.iter().enumerate() {
+        if let Some(file) = file
+            && let Ok(Some(cli)) = CliImage::parse_bytes(file)
+        {
+            // (What isn't its, or can't be read, names nothing.)
+            if let Ok(metadata) = Metadata::parse(cli.metadata().data()) {
+                image.name_component(index, metadata);
+            }
+        }
+    }
+    let image = &image;
     out.write_all(header(image).as_bytes())?;
     let namer = Namer::new(image, metadata);
     let cells = image.cells();
@@ -59,6 +77,21 @@ pub(super) fn dump(
             );
         }
     })
+}
+
+/// The files of a composite image's assemblies, which are beside it: they
+/// have their metadata, which names what its code is of.
+fn components(path: &str, image: &ReadyToRun<'_>) -> Vec<Option<Mmap>> {
+    let beside = Path::new(path).parent();
+    let find = |name: String| {
+        // (Only beside it, whatever its name is.)
+        let is_name = Path::new(&name).file_name() == Some(OsStr::new(&name));
+        let directory = beside.filter(|_| is_name)?;
+        [".dll", ".exe"].iter().find_map(|extension| {
+            Mmap::open_named(directory.join(format!("{name}{extension}"))).ok()
+        })
+    };
+    image.component_names().into_iter().map(find).collect()
 }
 
 /// The header, its sections, the assemblies its manifest names, and what

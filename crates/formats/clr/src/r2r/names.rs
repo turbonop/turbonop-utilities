@@ -2,7 +2,9 @@
 //! spells them: ``Ns.List`1<int32>::Add(!0)``.
 //!
 //! A token of a module whose metadata isn't here has no name but its
-//! assembly's and its number: `[System.Linq]0x02000012`.
+//! assembly's and its number: `[System.Linq]0x02000012`. (A composite
+//! image's assemblies' own is in files beside it: see
+//! [`ReadyToRun::name_component`].)
 
 use std::fmt::Write as _;
 
@@ -20,7 +22,7 @@ use crate::tables::{
 #[derive(Clone, Copy, Debug)]
 pub struct Namer<'a, 'd> {
     image: &'a ReadyToRun<'d>,
-    /// The image's own metadata: a composite one has none.
+    /// The image's own metadata: of a composite one, its manifest.
     metadata: Option<&'a Metadata<'d>>,
 }
 
@@ -61,7 +63,7 @@ impl<'a, 'd> Namer<'a, 'd> {
         match module {
             Module(0) => self.metadata,
             m if self.image.is_manifest(m) => self.image.manifest(),
-            _ => None,
+            m => self.image.component_metadata(m),
         }
     }
 

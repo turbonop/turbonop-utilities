@@ -188,7 +188,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
         Format::Pe | Format::Coff => {
             // (A .NET image compiled for another system says its own machine
             // with the system's number in it.)
-            let (machine, _) = turbonop_clr::r2r::target_of(image.coff()?.machine());
+            let (machine, _) = image.coff()?.machine().of_dotnet();
             Some(Arch {
                 name: machine.short_name().to_string(),
                 key: Key::Pe {

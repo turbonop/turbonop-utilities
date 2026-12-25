@@ -32,9 +32,7 @@
 //! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
 //! and the image-level parts above. Leaves out: decoding MSIL (turbonop-msil's),
 //! ReadyToRun's garbage collection information, exception clauses, inlining
-//! lists, and profile data; and Windows PDBs (turbonop-pdb's). Composite
-//! ReadyToRun images are read as documented, but none was at hand to check
-//! that against.
+//! lists, and profile data; and Windows PDBs (turbonop-pdb's).
 //!
 //! Its oracles, and how they're checked:
 //!
@@ -64,6 +62,10 @@
 //!   and, where there's a .NET runtime, that its images' tables agree with
 //!   each other (every function is one method's; every signature, fixup list,
 //!   and bound reads, and is within what it is of).
+//! - ReadyToRun, of each machine and system, and a composite image: .NET's
+//!   ahead-of-time compiler, crossgen2. `tests/it/crossgen.rs` (CI): where
+//!   each method's native code is in testdata/clr/crossgen's images, its
+//!   size, and its name, against the maps the compiler wrote of them.
 //! - The machine's framework assemblies read with no errors:
 //!   `tests/framework.rs` (where there's a .NET runtime).
 //! - Each reader's parts: the unit tests in `src/`.

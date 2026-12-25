@@ -1,0 +1,11 @@
+Module: fixture.shapes
+Offset       Size       Compressed Entry
+         193        401        313 fixture/shapes/Circle.class
+         506        216         67 fixture/shapes/notes.txt
+           0        215        193 module-info.class
+
+Module: java.base
+Offset       Size       Compressed Entry
+         772        160        164 java/lang/Object.class
+         936        196        191 java/lang/String.class
+         573        223        199 module-info.class

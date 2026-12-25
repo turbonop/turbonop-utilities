@@ -1803,6 +1803,7 @@ dependencies = [
  "turbonop-clr",
  "turbonop-core",
  "turbonop-global-alloc",
+ "turbonop-java",
  "turbonop-mmap",
  "turbonop-zip",
 ]

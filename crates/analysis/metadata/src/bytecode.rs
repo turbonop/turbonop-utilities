@@ -4,6 +4,7 @@
 use serde::Serialize;
 use turbonop_core::text::thousands as num;
 use turbonop_dex::Dex;
+use turbonop_java::runtime_image::RuntimeImage;
 use turbonop_java::{ClassFile, Jar, access};
 use turbonop_zip::{Archive, method};
 
@@ -26,6 +27,9 @@ pub struct Bytecode {
     /// Of a ZIP archive of any kind.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive: Option<ArchiveContents>,
+    /// What a Java runtime's image holds, if it is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_image: Option<RuntimeImageContents>,
     /// Of an archive with a manifest, or classes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jar: Option<JarContents>,
@@ -146,6 +150,24 @@ pub struct ArchiveContents {
     pub prefix_size: u64,
 }
 
+/// What the image of a Java runtime holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeImageContents {
+    /// The format's version: `1.0`.
+    pub image_version: String,
+    /// Its modules, by name.
+    pub modules: Vec<String>,
+    /// Their files that are classes.
+    pub class_count: usize,
+    /// Those that aren't.
+    pub resource_count: usize,
+    /// Those that are compressed.
+    pub compressed_count: usize,
+    /// Their size uncompressed.
+    pub unpacked_size: u64,
+}
+
 /// What an archive has as a JAR.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,6 +258,16 @@ impl Bytecode {
         }
     }
 
+    pub(crate) fn of_runtime_image(data: &[u8]) -> Self {
+        match RuntimeImage::parse(data) {
+            Ok(image) => Self {
+                runtime_image: Some(RuntimeImageContents::of(&image)),
+                ..Self::default()
+            },
+            Err(e) => Self::unreadable(format!("unreadable: {e}")),
+        }
+    }
+
     fn unreadable(why: String) -> Self {
         Self {
             unreadable: Some(why),
@@ -256,6 +288,11 @@ impl Bytecode {
         let is_container = self.dex.len() > 1;
         out.extend(self.dex.iter().flat_map(|d| d.lines(is_container)));
         out.extend(self.archive.iter().flat_map(ArchiveContents::lines));
+        out.extend(
+            self.runtime_image
+                .iter()
+                .flat_map(RuntimeImageContents::lines),
+        );
         out.extend(self.package.iter().flat_map(Package::lines));
         if self.archive.is_some() {
             out.extend(signing_block_line(data));
@@ -463,6 +500,55 @@ impl ArchiveContents {
             let what = count(self.stored_count, "file", "files");
             let size = num(self.stored_size);
             out.push(format!("not compressed: {what}, {size} bytes"));
+        }
+        out
+    }
+}
+
+impl RuntimeImageContents {
+    fn of(image: &RuntimeImage<'_>) -> Self {
+        let (major, minor) = image.header.version;
+        let mut out = Self {
+            image_version: format!("{major}.{minor}"),
+            ..Self::default()
+        };
+        let mut modules = std::collections::BTreeSet::new();
+        for r in image.resources.iter().filter(|r| !r.is_directory()) {
+            modules.insert(r.module);
+            *(if r.extension == b"class" {
+                &mut out.class_count
+            } else {
+                &mut out.resource_count
+            }) += 1;
+            out.compressed_count += usize::from(r.is_compressed);
+            out.unpacked_size = out.unpacked_size.saturating_add(r.size);
+        }
+        let name = |m: &[u8]| String::from_utf8_lossy(m).into_owned();
+        out.modules = modules.into_iter().map(name).collect();
+        out
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let mut out = vec![
+            format!(
+                "{}: {}",
+                count(self.modules.len(), "module", "modules"),
+                self.modules.join(", ")
+            ),
+            format!(
+                "{}, {}, {} bytes uncompressed",
+                count(self.class_count, "class", "classes"),
+                count(self.resource_count, "other file", "other files"),
+                num(self.unpacked_size)
+            ),
+        ];
+        if self.compressed_count > 0 {
+            let of = self.class_count + self.resource_count;
+            out.push(format!(
+                "compressed: {} of {}",
+                num(self.compressed_count as u64),
+                count(of, "file", "files")
+            ));
         }
         out
     }

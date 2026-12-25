@@ -22,6 +22,7 @@ pub fn section(format: Format, name: &str) -> Option<&'static str> {
         Format::Wasm => wasm_section(name),
         Format::Bytecode(BytecodeKind::Dex) => dex_section(name),
         Format::Bytecode(BytecodeKind::Class) => java_section(name),
+        Format::Bytecode(BytecodeKind::RuntimeImage) => runtime_image_section(name),
         Format::Bytecode(_) => archive_section(name),
     }
 }
@@ -66,6 +67,19 @@ fn java_section(name: &str) -> Option<&'static str> {
 
 /// The parts of a JAR, and of a package: each directory of its files, and
 /// what isn't a file. (An app bundle's modules have a package's.)
+fn runtime_image_section(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "header" => "the format's version, and its tables' sizes",
+        "hash table" => "how a file is found by its name",
+        "offsets" => "where each file's location is",
+        "locations" => "each file's name, place, and size",
+        "names" => "the names of the files and of what they are in",
+        "directories" => "which files, and packages, each module has",
+        "java.base" => "the module that every other needs",
+        _ => "a module's classes and other files",
+    })
+}
+
 fn archive_section(name: &str) -> Option<&'static str> {
     let of_module = name.split_once('/').map_or(name, |(_, rest)| rest);
     Some(match name {

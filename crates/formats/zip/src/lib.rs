@@ -1226,6 +1226,16 @@ fn inflate_start(packed: &[u8], most: usize) -> Vec<u8> {
     out
 }
 
+/// What `packed`, zlib's stream (RFC 1950: deflated data with a checksum),
+/// holds, which is `size` bytes; `offset` is where errors say it is.
+///
+/// # Errors
+///
+/// If it is damaged, or of another size.
+pub fn inflate_zlib(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
+    inflate_as(packed, size, offset, true)
+}
+
 /// Deflate's best ratio is 1032 to 1 (a 258-byte match in a bit or two):
 /// an uncompressed size beyond it is damage, not data (and not worth
 /// allocating).
@@ -1238,6 +1248,10 @@ const MAX_DEFLATE_RATIO: u64 = 1032;
 ///
 /// If it is damaged, or of another size.
 pub fn inflate(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
+    inflate_as(packed, size, offset, false)
+}
+
+fn inflate_as(packed: &[u8], size: u64, offset: u64, is_zlib: bool) -> Result<Vec<u8>> {
     use miniz_oxide::inflate::TINFLStatus;
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
     if size > (packed.len() as u64).saturating_mul(MAX_DEFLATE_RATIO) + 1024 {
@@ -1249,13 +1263,12 @@ pub fn inflate(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
     }
     let mut out = vec![0u8; to_usize(size, "uncompressed size")?];
     let mut state = Box::new(DecompressorOxide::new());
-    let (status, _, written) = decompress(
-        &mut state,
-        packed,
-        &mut out,
-        0,
-        inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
-    );
+    let mut flags = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    if is_zlib {
+        flags |=
+            inflate_flags::TINFL_FLAG_PARSE_ZLIB_HEADER | inflate_flags::TINFL_FLAG_COMPUTE_ADLER32;
+    }
+    let (status, _, written) = decompress(&mut state, packed, &mut out, 0, flags);
     match status {
         TINFLStatus::Done if written as u64 == size => Ok(out),
         TINFLStatus::Done => Err(Error::new(

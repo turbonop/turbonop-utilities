@@ -71,12 +71,14 @@ pub enum Found {
     CodeBase,
     /// In the program's own file (a .NET application published as one file).
     Bundle,
+    /// The directory of a Java runtime's own native libraries.
+    JavaRuntimeDir,
     /// In the package (an APK, an app bundle, a module) that loads it.
     Package,
 }
 
 impl Found {
-    const ALL: [Found; 30] = [
+    const ALL: [Found; 31] = [
         Found::Root,
         Found::Path,
         Found::KnownDll,
@@ -106,6 +108,7 @@ impl Found {
         Found::ProbingPath,
         Found::CodeBase,
         Found::Bundle,
+        Found::JavaRuntimeDir,
         Found::Package,
     ];
 
@@ -164,6 +167,7 @@ impl Found {
             Found::ProbingPath => "the program's private path",
             Found::CodeBase => "the program's codeBase",
             Found::Bundle => "in the program's file",
+            Found::JavaRuntimeDir => "the Java runtime's directory",
             Found::Package => "in the package",
         }
     }

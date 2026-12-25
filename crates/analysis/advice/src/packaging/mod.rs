@@ -110,10 +110,10 @@ impl Kind {
                 "compile releases without debug information (javac -g:none; or shrink them with R8 or ProGuard): stack traces then have no line numbers, unless a mapping file is kept"
             }
             Self::UnusedConstants => {
-                "write these class files again without the constants nothing in them refers to (javac writes none; a tool that edits class files may leave them, and ProGuard drops them)"
+                "write these class files again without the constants nothing in them refers to (javac leaves the name of a class whose constant's value it copied, and tools that edit class files may leave more; ProGuard drops them)"
             }
             Self::Compression => {
-                "compress files that shrink by it, and store those that grow (what is saved is at least this)"
+                "compress files that shrink by it, and store those that grow (what is saved is at least this; a Java runtime's image is as jlink --compress says)"
             }
             Self::ExtraProcessors => {
                 "ship an app bundle, or an APK for each kind of processor: a device uses the native libraries for one"

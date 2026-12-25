@@ -671,7 +671,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     library exports them; `RegisterNatives`' aren't known).
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
-  - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
     its own under crates/isa, on turbonop-isa's interface, as MSIL's is
     (turbonop-msil).

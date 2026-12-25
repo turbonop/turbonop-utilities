@@ -55,18 +55,7 @@ pub fn clr(
     if let Some(native) = assembly.info().native() {
         native_edges(&mut b, cli, native);
     }
-    // Each member's metadata is its own.
-    let members: rustc_hash::FxHashMap<&str, u64> = symbols
-        .iter()
-        .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::Data))
-        .map(|s| (s.name.as_str(), s.addr))
-        .collect();
-    for s in symbols.iter().filter(|s| s.kind == SymbolKind::ClrMetadata) {
-        let of = s.name.strip_prefix("[metadata] ");
-        if let Some(&member) = of.and_then(|name| members.get(name)) {
-            b.edge_at(member, s.addr, Edge::Attached);
-        }
-    }
+    metadata_edges(&mut b, symbols);
     // (And each native function's unwind information and table's entry.)
     let native: rustc_hash::FxHashMap<&str, u64> = symbols
         .iter()
@@ -103,6 +92,51 @@ pub fn clr(
     let native = assembly.info().native();
     x.native = native.map(|n| n.image().target().0.arch());
     Ok(x)
+}
+
+/// Each member's metadata is its own.
+fn metadata_edges(b: &mut Builder, symbols: &[Symbol]) {
+    let has_metadata = |s: &&Symbol| {
+        matches!(
+            s.kind,
+            SymbolKind::Function | SymbolKind::IlCode | SymbolKind::Data
+        )
+    };
+    let members = symbols.iter().filter(has_metadata);
+    let members: rustc_hash::FxHashMap<&str, u64> =
+        members.map(|s| (s.name.as_str(), s.addr)).collect();
+    for s in symbols.iter().filter(|s| s.kind == SymbolKind::ClrMetadata) {
+        let of = s.name.strip_prefix("[metadata] ");
+        if let Some(&member) = of.and_then(|name| members.get(name)) {
+            b.edge_at(member, s.addr, Edge::Attached);
+        }
+    }
+}
+
+/// The references of a mixed image's IL, as [`clr`] has an assembly's, and
+/// of the words that native code calls it through. Its entry point, if that
+/// is a method.
+pub(super) fn mixed(
+    b: &mut Builder,
+    image: &turbonop_image::AnyImage<'_>,
+    symbols: &[Symbol],
+) -> Option<u32> {
+    let assembly = Assembly::of(image)?;
+    let cli = assembly.image()?;
+    let found = turbonop_par::map(assembly.methods(), 256, |m| assembly.references(m));
+    for r in found.into_iter().flatten() {
+        b.edge_at(r.from, r.to, r.kind);
+    }
+    for (slot, token) in cli.vtable_slots() {
+        if let Some(to) = assembly.address(token) {
+            b.edge_at(u64::from(slot), to, Edge::Pointer);
+        }
+    }
+    metadata_edges(b, symbols);
+    match cli.entry_point() {
+        EntryPoint::Token(token) => b.node_at(assembly.address(token)?),
+        _ => None,
+    }
 }
 
 /// The references of a ReadyToRun image's native code.

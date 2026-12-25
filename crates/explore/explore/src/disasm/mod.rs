@@ -366,30 +366,38 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
         None => None,
     };
     let name = at.map_or(name, |s| s.name.as_str());
-    let mut address = at
-        .or_else(|| live().find(|s| s.name == name))
-        .map(|s| s.addr);
-    if address.is_none() {
+    let mut symbol = at.or_else(|| live().find(|s| s.name == name));
+    if symbol.is_none() {
         let bare = |n: &str| n.split('(').next().unwrap_or(n).trim() == name;
         let mut found = live().filter(|s| bare(&s.name));
         if let (Some(one), None) = (found.next(), found.next()) {
-            address = Some(one.addr);
+            symbol = Some(one);
         }
     }
+    let mut address = symbol.map(|s| s.addr);
     if address.is_none() {
         let data = read(path)?;
-        address = unix_function(&data, name)
-            .and_then(Result::ok)
-            .map(|f| f.address);
+        if let Some(method) = clr::method_name(session, &data, name) {
+            symbol = live().find(|s| s.name == method);
+            address = symbol.map(|s| s.addr);
+        } else {
+            address = unix_function(&data, name)
+                .and_then(Result::ok)
+                .map(|f| f.address);
+        }
     }
     let address = address.ok_or_else(|| Error::NotFound(format!("no function named '{name}'")))?;
     session.check()?;
     let lines = program.source_lines()?;
-    let i = lines.spans.partition_point(|s| s.addr <= address);
-    let span = i
-        .checked_sub(1)
-        .map(|j| &lines.spans[j])
-        .filter(|s| address < s.addr.saturating_add(s.size.max(1)))
+    let (start, size, kind) = match symbol {
+        Some(s) => (s.addr, s.size.vm, s.kind),
+        None => (
+            address,
+            0,
+            turbonop_program_model::symbols::SymbolKind::Function,
+        ),
+    };
+    let span = crate::about::first_span(&lines, start, size, kind)
         .ok_or_else(|| Error::NotFound(format!("{name}: the line tables don't cover its code")))?;
     // DWARF: the function's own declaration (an optimized function's first
     // row may be its body's), its DIE the symbol's reference.
@@ -516,7 +524,7 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     if turbonop_size::wasm::is_wasm_input(&data) {
         return wasm(session, request, &data, labels, sources);
     }
-    if turbonop_program_model::clr::is_managed(&data) {
+    if clr::is_il(session, &data, function) {
         return clr::disassembly(session, request, &data, labels, sources);
     }
     if bytecode::is_bytecode(&data) {

@@ -4,9 +4,15 @@
 //! the tables a native compiler and linker would have, as it runs. (An empty
 //! answer is then said with why.)
 
+use std::path::Path;
+
+use turbonop_clr::CliImage;
 use turbonop_debuginfo::DebugInfo;
+use turbonop_image::AnyImage;
 use turbonop_program::Program;
 use turbonop_references::xref::Linker;
+
+use crate::Session;
 
 /// Why a question has no answer.
 #[derive(Clone, Copy, Debug)]
@@ -101,6 +107,8 @@ pub(crate) const LAYOUTS: Why = Why {
     bytecode: "the virtual machine decides where an object's fields are, and so its size: the file doesn't say",
     bitcode: Some("the types that LLVM bitcode's debug metadata describes aren't read"),
 };
+/// (Of a mixed image, C++/CLI's, with its PDB.)
+pub(crate) const NATIVE_TYPES: &str = "native and managed (.NET) code together (C++/CLI's): these are its native code's types; the .NET types it defines aren't listed, for the runtime decides where their fields are";
 /// (Bytecode's are looked for.)
 pub(crate) const DOTNET_LOADS: &str = "a .NET assembly: what its IL loads by name (Assembly.Load, NativeLibrary.Load) isn't looked for";
 pub(crate) const BITCODE_LOADS: &str = "LLVM bitcode is compiled and linked before anything loads it: what it will look up by name isn't known";
@@ -114,6 +122,16 @@ pub(crate) const GENERICS: Why = Why {
     bytecode: "a file of bytecode: this answers of Rust's generic functions, and it has none (Java's aren't instantiated)",
     bitcode: None,
 };
+
+/// Whether `debug` is the PDB of the mixed image (C++/CLI's) at `image`, all
+/// of whose native code it knows.
+pub(crate) fn is_joined(session: &Session, image: &Path, debug: &DebugInfo<'_>) -> bool {
+    debug.pdb().is_some()
+        && turbonop_member::open(image).is_ok_and(|data| {
+            AnyImage::parse_with(&data, session.slice())
+                .is_ok_and(|image| turbonop_program_model::clr::is_mixed(&image))
+        })
+}
 
 /// Whether `program` is a .NET image with native code beside its IL.
 fn is_compiled(program: &Program<'_>) -> bool {
@@ -159,8 +177,14 @@ pub(crate) fn with(mut notes: Vec<String>, program: &Program<'_>, why: Why) -> V
     notes
 }
 
-/// `why`, if `program` is such code.
+/// `why`, if `program` is such code. (Not of a mixed image,
+/// C++/CLI's, known by its metadata alone: it has native code, and what a
+/// linker makes, and a note of its own that they aren't read.)
 pub(crate) fn note(program: &Program<'_>, why: Why) -> Option<String> {
+    let its = program.debug.clr().and_then(|c| c.image());
+    if its.is_some_and(CliImage::is_mixed) {
+        return None;
+    }
     why.of(&program.debug).map(|why| {
         let path = program.path.display();
         format!("{path}: {why}")

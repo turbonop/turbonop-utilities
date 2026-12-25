@@ -286,7 +286,7 @@ fn side(program: &Program<'_>, it: &Found<'_>) -> Result<Side, Error> {
         None
     };
     let sum = |of: fn(&Symbol) -> u64| it.blocks.iter().fold(0u64, |n, s| n.saturating_add(of(s)));
-    let source = about::source_line(&program.debug, &program.files(), main.addr, program.slice);
+    let source = about::source_line(&program.debug, &program.files(), main, program.slice);
     Ok(Side {
         name: main.name.clone(),
         kind: main.kind.label(),

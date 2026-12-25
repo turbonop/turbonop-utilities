@@ -53,6 +53,9 @@ pub fn describe(data: &[u8]) -> String {
             if object { "object" } else { "module" }
         );
     }
+    if turbonop_java::runtime_image::is_runtime_image(data) {
+        return "Java runtime image".into();
+    }
     if turbonop_zip::is_zip(data) {
         return describe_zip(data);
     }

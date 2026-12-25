@@ -89,6 +89,11 @@ the command line; 3, it couldn't be done).
   each piece under the IL it is of, with what the runtime must resolve before
   it first runs; `refs` and `at` know both, and `findings` has the generic
   methods with several instantiations.
+- C++/CLI images: their native code and their IL together. Their PDB names the
+  native code, and says which object each method's IL and each function is of;
+  the methods and the metadata are named beside them (kind `il-code`). `disasm`
+  lists each as what it is, and `why` and `refs` follow a call from managed code
+  to native code and back.
 - `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
   metadata, each row of its tables with what it names; methods' IL; resources,
   with the values in `.resources` files; the native code of one compiled ahead
@@ -133,6 +138,10 @@ the command line; 3, it couldn't be done).
 - `refs` and `at` of a method of a Java class or a DEX file say which methods of the
   file override it, and which it overrides; in the listing, a call of a method of
   the file is a link to its listing.
+- The image of a Java runtime (`lib/modules`, as `jlink` writes it) in every
+  command and page: its classes and files by module, unpacked where they are
+  compressed. A file in it opens by its path:
+  `hexcavator dump lib/modules!/java.base/java/lang/Object.class`.
 - `hexcavator signature` of a JAR or an Android package (and **Signature**, in the
   sidebar): each signer, its certificate, and whether the package is unchanged:
   each file's digest, and the files changed, missing, or not signed; an Android

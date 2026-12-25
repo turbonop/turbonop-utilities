@@ -8,7 +8,8 @@ and where its bytes go.
 
 - **Formats:** PE images, COFF objects, and libraries; ELF and Mach-O
   (thin and universal) files and archives; WebAssembly modules; .NET
-  assemblies; Java class files, JARs, WARs, EARs, and JMODs; Android DEX
+  assemblies; Java class files, JARs, WARs, EARs, JMODs, and
+  the Java runtime's image (`lib/modules`); Android DEX
   files, APKs, app bundles, and AARs; and MS-DOS, NE, LE, and LX
   executables. A static library is read whole, as the program its objects
   would make laid out one after another. A file in an archive opens as

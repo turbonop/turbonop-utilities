@@ -29,7 +29,7 @@ use std::path::Path;
 use serde::Serialize;
 use turbonop_debuginfo::{DebugInfo, TypeRef};
 
-use crate::{Error, Session};
+use crate::{Error, Session, managed};
 use catalog::{Catalog, with_catalog};
 pub(crate) use catalog::{answering, containing};
 use owned::Code;
@@ -171,7 +171,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     with_catalog(session, image, debug, |debug, all, code| {
         Ok(match question {
-            Question::List(ref of) => Response::List(list::list(session, debug, all, code, of)?),
+            Question::List(ref of) => {
+                let mut list = list::list(session, debug, all, code, of)?;
+                let note = managed::is_joined(session, image, debug);
+                list.notes
+                    .extend(note.then(|| managed::NATIVE_TYPES.to_string()));
+                Response::List(list)
+            }
             Question::Layout { of, owned } => {
                 Response::Layout(one(session, debug, all, code, of, owned)?)
             }

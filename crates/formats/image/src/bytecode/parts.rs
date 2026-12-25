@@ -3,6 +3,7 @@
 use alloc::vec::Vec;
 
 use turbonop_dex::{Dex, MapItemType};
+use turbonop_java::runtime_image::RuntimeImage;
 use turbonop_java::{ClassFile, Jar};
 use turbonop_zip::Archive;
 
@@ -20,6 +21,7 @@ pub(super) fn sections<'data>(data: &'data [u8], kind: BytecodeKind) -> Vec<Sect
         BytecodeKind::Dex => dex(data),
         BytecodeKind::Class => class(data),
         BytecodeKind::Jar => jar(data),
+        BytecodeKind::RuntimeImage => runtime_image(data),
         _ => package(data, kind),
     };
     let len = data.len() as u64;
@@ -128,6 +130,34 @@ fn jar(data: &[u8]) -> Starts<'static> {
     let mut out: Starts<'static> = alloc::vec![(0, b"entries", CODE)];
     out.retain(|_| directory.start > 0);
     out.push((directory.start, b"central directory", DATA));
+    out
+}
+
+/// A runtime image's: its tables; its modules', each with its files; and its
+/// directories.
+fn runtime_image(data: &[u8]) -> Starts<'_> {
+    let Ok(image) = RuntimeImage::parse(data) else {
+        return Starts::new();
+    };
+    let h = &image.header;
+    let mut out: Starts<'_> = alloc::vec![
+        (0, b"header", DATA),
+        (h.displacements.start, b"hash table", DATA),
+        (h.offsets.start, b"offsets", DATA),
+        (h.locations.start, b"locations", DATA),
+        (h.names.start, b"names", DATA),
+    ];
+    let first = out.len();
+    for r in &image.resources {
+        let part = if r.is_directory() {
+            (r.offset, &b"directories"[..], DATA)
+        } else {
+            (r.offset, r.module, CODE)
+        };
+        if out.len() == first || out.last().is_some_and(|l| l.1 != part.1) {
+            out.push(part);
+        }
+    }
     out
 }
 

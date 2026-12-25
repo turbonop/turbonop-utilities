@@ -220,10 +220,18 @@ pub enum Kept {
 
 impl Xref {
     /// The instruction set of node `n`'s code: the image's, but of a .NET
-    /// method's native code.
+    /// method's native code, and of the IL among native code.
     pub fn arch_of(&self, n: u32) -> Arch {
-        let is_native = self.kinds.get(n as usize) == Some(&Some(SymbolKind::NativeCode));
-        self.native.filter(|_| is_native).unwrap_or(self.arch)
+        match self.kinds.get(n as usize) {
+            Some(Some(SymbolKind::NativeCode)) => self.native.unwrap_or(self.arch),
+            Some(Some(SymbolKind::IlCode)) => Arch::Msil,
+            _ => self.arch,
+        }
+    }
+
+    /// Whether node `n` is IL (if it is code).
+    pub fn is_il(&self, n: u32) -> bool {
+        self.arch_of(n) == Arch::Msil
     }
 
     /// Whether the code at `address` is 32-bit ARM's T32: what the image
@@ -858,7 +866,8 @@ pub fn build(
         return Err(Error::Format);
     };
     x.thumb = turbonop_image::ThumbCode::of(image);
-    x.unknown = unknown(image, &x);
+    let is_mixed = x.kinds.contains(&Some(SymbolKind::IlCode));
+    x.unknown = unknown(image, &x).or(is_mixed.then_some(Unknown::Managed));
     Ok(x)
 }
 

@@ -8,7 +8,7 @@ use crate::sources::Source;
 
 /// The formats told apart (a COFF object's sources are a PE image's; the
 /// other archives of bytecode's, a JAR's or an APK's).
-pub const FORMATS: [Format; 9] = [
+pub const FORMATS: [Format; 10] = [
     Format::Pe,
     Format::Elf,
     Format::MachO,
@@ -18,6 +18,7 @@ pub const FORMATS: [Format; 9] = [
     Format::Bytecode(BytecodeKind::Jar),
     Format::Bytecode(BytecodeKind::Apk),
     Format::Bitcode,
+    Format::Bytecode(BytecodeKind::RuntimeImage),
 ];
 
 /// A format, as [`in_format`]'s text calls it.
@@ -161,18 +162,19 @@ fn in_bitcode(source: Source) -> Result<&'static str, &'static str> {
 
 /// [`in_format`], of a file of bytecode.
 fn in_bytecode(source: Source, kind: BytecodeKind) -> Result<&'static str, &'static str> {
-    use BytecodeKind::{Class, Dex, Jar};
+    use BytecodeKind::{Class, Dex, Jar, RuntimeImage};
     Ok(match (source, kind) {
         (Source::Sections, Dex) => "the items of its map (code_item, string_data_item)",
         (Source::Sections, Class) => "the class file's parts (constant_pool, methods)",
         (Source::Sections, Jar) => "its entries, and the central directory that lists them",
+        (Source::Sections, RuntimeImage) => "its modules, and the tables that find their files",
         (Source::Sections, _) => {
             "its files' directories (res/, lib/arm64-v8a/), and what lists and signs them"
         }
         (Source::Segments, _) => return Err("no segments: its sections"),
         (Source::Groups, _) => return Err("none: a compiler of bytecode records no such groups"),
         (Source::Symbols, Dex | Class) => "methods, fields, and the metadata of each",
-        (Source::Symbols, Jar) => {
+        (Source::Symbols, Jar | RuntimeImage) => {
             "methods, fields, and the metadata of each, and other files; a compressed class's size \
              shared out over them by their sizes uncompressed, not measured"
         }
@@ -188,7 +190,7 @@ fn in_bytecode(source: Source, kind: BytecodeKind) -> Result<&'static str, &'sta
         (Source::CrateOrigins, _) => return Err("none: it has no Rust"),
         (Source::InputFiles, _) => "the file's name: which of several it is",
         (Source::Archs, Dex) => "the virtual machine its code is for: Dalvik's",
-        (Source::Archs, Class) => "the virtual machine its code is for: Java's",
+        (Source::Archs, Class | RuntimeImage) => "the virtual machine its code is for: Java's",
         (Source::Archs, _) => {
             "each native library's; for the rest, the virtual machine its code is for"
         }

@@ -65,6 +65,9 @@ fn of_its_format(data: &[u8], bytecode: &mut Bytecode) -> Vec<String> {
         coff_details(&o)
     } else if let Ok(a) = turbonop_archive::Archive::parse(data) {
         library_details(&a)
+    } else if turbonop_java::runtime_image::is_runtime_image(data) {
+        *bytecode = Bytecode::of_runtime_image(data);
+        Vec::new()
     } else if let Ok(a) = turbonop_zip::Archive::parse(data) {
         *bytecode = Bytecode::of_archive(data, a);
         Vec::new()

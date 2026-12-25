@@ -91,6 +91,9 @@ pub enum SymbolKind {
     /// A .NET method's native code, compiled ahead of time (named
     /// `[native] <method>`, as its IL is a function of its name).
     NativeCode,
+    /// A method's IL in an image that has native code too (C++/CLI's), whose
+    /// functions are that code. (A .NET assembly's methods are functions.)
+    IlCode,
     /// A .NET manifest resource embedded in the image.
     ClrResource,
     /// What a file of Java's or Android's bytecode has of a class, method,
@@ -164,6 +167,7 @@ impl SymbolKind {
             K::RsrcStringTables => "resource-string-tables",
             K::ClrMetadata => "clr-metadata",
             K::NativeCode => "native-code",
+            K::IlCode => "il-code",
             K::ClrResource => "clr-resource",
             K::BytecodeMetadata => "bytecode-metadata",
             K::BytecodeTable => "bytecode-table",
@@ -215,6 +219,7 @@ impl SymbolKind {
             // (SizeBench reads no bytecode: names of their kind.)
             SymbolKind::ClrMetadata => "ClrMetadataSymbol",
             SymbolKind::NativeCode => "NativeCodeSymbol",
+            SymbolKind::IlCode => "IlCodeSymbol",
             SymbolKind::ClrResource => "ClrResourceSymbol",
             SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
             SymbolKind::BytecodeTable => "BytecodeTableSymbol",
@@ -230,7 +235,7 @@ impl SymbolKind {
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 44] = [
+    pub const ALL: [SymbolKind; 45] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -264,6 +269,7 @@ impl SymbolKind {
         SymbolKind::RsrcStringTables,
         SymbolKind::ClrMetadata,
         SymbolKind::NativeCode,
+        SymbolKind::IlCode,
         SymbolKind::ClrResource,
         SymbolKind::BytecodeMetadata,
         SymbolKind::BytecodeTable,
@@ -342,6 +348,15 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     if let Some(bitcode) = debug.bitcode() {
         return Ok(crate::bitcode::symbols(bitcode));
     }
+    let symbols = native(image, debug, model)?;
+    if debug.pdb().is_some() && crate::clr::is_mixed(image) {
+        return crate::clr::with_managed(image, debug, symbols);
+    }
+    Ok(symbols)
+}
+
+/// [`build`], of what has native code alone, or that of a mixed image.
+fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<Vec<Symbol>> {
     let mut symbols = debug.symbols()?;
     size_vtables(image, &mut symbols);
     // Thunks of modules with no section contributions at all (lld-link

@@ -616,9 +616,10 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   from their metadata and portable PDB
   (`turbonop_debuginfo::clr_backend::ClrInfo`, a kind of `DebugInfo`), or
   says why it can't. Left:
-  - **A C++/CLI image's native code** from its Windows PDB beside the
-    metadata (a note says the PDB isn't read), and layouts of its native
-    types (which its metadata has as sizes alone).
+  - **C++/CLI images** answer as native ones do, with their IL's methods and
+    metadata beside (kind `il-code`). Not yet: the .NET types they define in
+    `types` (its list is the PDB's); without the PDB, the functions that the
+    `.pdata` and exports of the native code have.
   - **What trimming would remove**, for `recommend`: reachability, with
     reflection's and overrides' uses.
   - **What an assembly loads** (`deps` has its assemblies, framework, and
@@ -653,9 +654,9 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (`EnumTypes::add_assembly`); hexcavator should load the references it
     can find (int32 is assumed otherwise, as System.Reflection.Metadata's
     decoder does).
-  - **C++/CLI mixed images**: the v-table fixups' native thunks, native
-    method bodies (code type native, not IL), field-kind stand-alone
-    signatures; and edit-and-continue deltas (ENCLog, ENCMap applied).
+  - **Mixed images' other metadata**: native method bodies (code type
+    native, not IL), field-kind stand-alone signatures; and
+    edit-and-continue deltas (ENCLog, ENCMap applied).
 - **Java and Android alike.** Class files, JARs, DEX files, and packages (APKs,
   app bundles, AARs, WARs, EARs, JMODs) are a kind of
   `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
@@ -666,7 +667,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     library exports them; `RegisterNatives`' aren't known).
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
-  - **The runtime image** (`lib/modules`, jimage: its own format).
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of
     its own under crates/isa, on turbonop-isa's interface, as MSIL's is
     (turbonop-msil).

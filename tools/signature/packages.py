@@ -15,6 +15,7 @@ certificates and signatures change with a rebuild.
 - v1.apk: signed by apksigner with every scheme, the first too.
 - v1-only.apk: signed by apksigner with the first scheme alone, which Android 11
   and later don't take of a package made for them: apksigner says so.
+- verity.apk: signed by apksigner with a digest of a tree of digests, too.
 - rotated.apk: signed by apksigner with a new key that takes an older one's
   place: scheme v3.1 for newer systems, and v3 and v2 by the old key.
 - *.apk.txt: what apksigner says of them.
@@ -128,6 +129,7 @@ def main():
     apk("v1.apk", "--min-sdk-version", "21", *signer("rsa"))
     apk("v1-only.apk", "--min-sdk-version", "21", "--v2-signing-enabled", "false", "--v3-signing-enabled", "false",
         *signer("rsa"))
+    apk("verity.apk", "--min-sdk-version", "28", "--verity-enabled", *signer("rsa"))
     run("java", "-jar", APKSIGNER, "rotate", "--out", "lineage", "--old-signer", *signer("old"),
         "--new-signer", *signer("new"))
     apk("rotated.apk", "--min-sdk-version", "28", "--rotation-min-sdk-version", "33", *signer("old"),

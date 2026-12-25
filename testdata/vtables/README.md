@@ -3,7 +3,9 @@
 `tools/vtables/build.cmd` builds `tools/vtables/main.cpp` with MSVC for
 x64 and ARM64, with RTTI (`/GR`): `vtables-<arch>.exe`, its full PDB
 (`vtables-<arch>.pdb`), and its stripped PDB (`vtables-<arch>-stripped.pdb`:
-public symbols only, as Microsoft's symbol server serves its own).
+public symbols only, as Microsoft's symbol server serves its own). And,
+for x64, ARM64, and x86, without RTTI (`/GR-`): `vtables-nortti-<arch>.exe`
+alone, for where its tables start, by what takes their addresses.
 
 `tools/vtables/build-itanium.cmd` builds `tools/vtables/itanium.cpp` with
 clang and lld for the C++ ABI every other platform has, with type

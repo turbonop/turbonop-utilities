@@ -115,7 +115,10 @@ impl<'data> StaticLibrary<'data> {
                 let first = members.first().map(|m| (m.image.format(), m.image.arch()));
                 first.is_none() || first == kind
             });
-            let extent = image.as_ref().and_then(|i| i.extent()).map_or(0, |e| e.1);
+            let extent = image
+                .as_ref()
+                .and_then(ImageView::extent)
+                .map_or(0, |e| e.1);
             let after = next
                 .checked_add(extent)
                 .and_then(|end| end.checked_next_multiple_of(ALIGNMENT));

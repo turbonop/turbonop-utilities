@@ -27,6 +27,11 @@ use crate::{
 const MEMBER_SHIFT: u32 = 40;
 const MEMBER_BITS: u64 = ((1 << 23) - 1) << MEMBER_SHIFT;
 
+/// An index, as the shared model numbers compilands, files, and inlinees.
+fn number(index: usize) -> u32 {
+    u32::try_from(index).unwrap_or(u32::MAX)
+}
+
 /// A static library's debug information.
 pub struct StaticLibraryInfo<'data> {
     members: Vec<Member<'data>>,
@@ -228,7 +233,7 @@ impl<'data> StaticLibraryInfo<'data> {
                 *known.entry(key).or_insert_with_key(|(name, params)| {
                     out.inlinees.push(name.clone());
                     out.params.push(*params);
-                    out.inlinees.len() as u32 - 1
+                    number(out.inlinees.len() - 1)
                 })
             })
             .collect();
@@ -239,7 +244,7 @@ impl<'data> StaticLibraryInfo<'data> {
             for r in &mut s.ranges {
                 r.0 = m.moved(r.0);
             }
-            s.compiland = i as u32;
+            s.compiland = number(i);
             Some(s)
         }));
     }
@@ -254,7 +259,7 @@ impl<'data> StaticLibraryInfo<'data> {
                 .map(|file| {
                     *known.entry(file).or_insert_with_key(|file| {
                         out.files.push(file.clone());
-                        out.files.len() as u32 - 1
+                        number(out.files.len() - 1)
                     })
                 })
                 .collect();
@@ -262,7 +267,7 @@ impl<'data> StaticLibraryInfo<'data> {
             out.spans.extend(own.spans.into_iter().filter_map(|mut s| {
                 s.file = *numbers.get(s.file as usize)?;
                 s.addr = m.moved(s.addr);
-                s.compiland = i as u32;
+                s.compiland = number(i);
                 Some(s)
             }));
         }
@@ -319,7 +324,7 @@ impl<'data> StaticLibraryInfo<'data> {
             Ok(own.map(|own| {
                 let own = own.into_iter().map(|a| Annotation {
                     addr: m.moved(a.addr),
-                    compiland: i as u32,
+                    compiland: number(i),
                     ..a
                 });
                 own.collect::<Vec<_>>()
@@ -336,7 +341,7 @@ impl<'data> StaticLibraryInfo<'data> {
             let mut own = m.debug.symbols()?;
             for s in &mut own {
                 s.addr = m.moved(s.addr);
-                s.compiland = Some(i as u32);
+                s.compiland = Some(number(i));
                 s.parent = s.parent.map(|p| m.moved(p));
                 s.type_index = wrapped(i, TypeRef(s.type_index)).0;
                 if let Some(f) = &mut s.function {
@@ -408,13 +413,13 @@ impl<'data> StaticLibraryInfo<'data> {
         let mut out = HashMap::default();
         for (i, addresses) in by_member {
             let m = &self.members[i];
-            let units = m.debug.compilands()?.len() as u32;
+            let units = number(m.debug.compilands()?.len());
             let mut own_wanted = HashSet::default();
             for &a in &addresses {
                 own_wanted.extend((0..units).map(|u| (a, u)));
             }
             for ((address, _), found) in m.debug.variable_definitions(&own_wanted)? {
-                out.insert((m.moved(address), i as u32), found);
+                out.insert((m.moved(address), number(i)), found);
             }
         }
         Ok(out)

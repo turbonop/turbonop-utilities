@@ -34,6 +34,7 @@ Exit status: 0 if nothing does, 1 if anything does."#;
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::value(
         &["map"],
         "<path>",
@@ -76,12 +77,14 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
             debug: args.debug(),
             map: file("map"),
             debug_file: file("debug-file"),
+            archives: session.archives(),
         },
         base: base.as_deref().map(|base| Files {
             image: base,
             debug: file("base-debug"),
             map: file("base-map"),
             debug_file: file("base-debug-file"),
+            archives: session.archives(),
         }),
         source_maps: &args.source_maps()?,
         stripped: args.has("stripped"),

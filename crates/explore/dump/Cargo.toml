@@ -35,6 +35,7 @@ turbonop-member.workspace = true
 turbonop-mmap.workspace = true
 turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-mz.workspace = true
+turbonop-native-aot.workspace = true
 turbonop-par.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true

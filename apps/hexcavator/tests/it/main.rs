@@ -10,6 +10,7 @@ mod completions;
 
 mod about;
 mod alike;
+mod archives;
 mod batch;
 mod bitcode;
 mod bundle;
@@ -39,6 +40,7 @@ mod ltcg;
 mod managed;
 mod mcp;
 mod mingw;
+mod native_aot;
 mod objects;
 mod part;
 mod pdb;

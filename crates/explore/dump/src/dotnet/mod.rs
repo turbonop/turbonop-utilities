@@ -1,6 +1,7 @@
 //! .NET assemblies and portable PDBs: their headers, every row of their
 //! metadata's tables with what it names, methods' IL, resources, and a
-//! ReadyToRun image's native code.
+//! ReadyToRun image's native code; and what a program compiled ahead of time
+//! without its IL (Native AOT) keeps for its runtime.
 //!
 //! The lines are `tools/clr/ClrDump.cs`'s, which are System.Reflection.
 //! Metadata's view of the same file: that is how they are checked. What
@@ -20,6 +21,7 @@ pub use turbonop_clr::pdb::is_metadata_file;
 
 use crate::Error;
 
+mod ahead;
 mod beside;
 mod bodies;
 mod native;
@@ -46,7 +48,8 @@ pub struct Options {
     pub resources: bool,
     /// The user strings: those that IL loads.
     pub strings: bool,
-    /// A ReadyToRun image's native methods, and what each needs.
+    /// A ReadyToRun image's native methods, and what each needs; a Native
+    /// AOT program's functions and method tables.
     pub native: bool,
     /// After an assembly, its portable PDB: the one embedded in it, or
     /// beside it.
@@ -142,11 +145,40 @@ pub fn dump(
         // (A composite image needn't have a CLI header.)
         Ok(None) => match composite(data) {
             Ok(Some(image)) => native::dump(out, path, image, None).map(Ok),
-            Ok(None) => Ok(Err(Error::NotManaged { file: path.into() })),
+            Ok(None) => native_aot(out, options, path, data),
             Err(e) => Ok(Err(Error::damaged(path)(e))),
         },
         Err(e) if is_pe(data) => Ok(Err(Error::damaged(path)(e))),
-        Err(_) => Ok(Err(Error::NotManaged { file: path.into() })),
+        Err(_) => native_aot(out, options, path, data),
+    }
+}
+
+/// Dumps what `data` is if .NET compiled it ahead of time, without any IL
+/// (Native AOT): nothing else that has no CLI header is .NET's.
+fn native_aot(
+    out: &mut dyn Write,
+    options: &Options,
+    path: &str,
+    data: &[u8],
+) -> io::Result<Result<(), Error>> {
+    let asked = Options {
+        il: false,
+        pdb: false,
+        only: Vec::new(),
+        ..options.clone()
+    };
+    // (What is asked for of what only an assembly has.)
+    if asked.is_empty() || !options.only.is_empty() {
+        let is_one = turbonop_image::AnyImage::parse(data)
+            .is_ok_and(|image| turbonop_native_aot::NativeAot::find(&image).is_some());
+        return Ok(Err(match is_one {
+            true => Error::NativeAot { file: path.into() },
+            false => Error::NotManaged { file: path.into() },
+        }));
+    }
+    match ahead::dump(out, &asked, data) {
+        Some(written) => written.map(Ok),
+        None => Ok(Err(Error::NotManaged { file: path.into() })),
     }
 }
 

@@ -197,6 +197,15 @@ pub(crate) const DEBUG: OptionSpec = value(
     "its debug information: a PDB, or a file with its DWARF (default: its own, or what it names, \
      found)",
 );
+/// What every command that names libraries takes.
+pub(crate) const ARCHIVE: OptionSpec = value(
+    &["archive"],
+    "<path>",
+    "a static library (an archive: .a, .lib) it may have been linked with: where neither the \
+     image nor its debug information says which library an object came from, its code and data \
+     are compared with each given; what is found so is likely or possible, not certain",
+)
+.repeated();
 /// What every command that compares takes: what follows `--`, as an option.
 pub(crate) const BASE: OptionSpec = value(
     &["base"],

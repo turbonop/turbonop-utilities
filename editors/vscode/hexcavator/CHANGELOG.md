@@ -102,6 +102,10 @@ the command line; 3, it couldn't be done).
   that nothing is seen to use, and what they take: what trimming
   (`PublishTrimmed`) would take away. Of a library, `--importers` gives the
   assemblies that use it.
+- Programs that .NET compiled ahead of time without their IL (Native AOT):
+  `info` says so, with the runtime's version and the assemblies they are made
+  of, and `hexcavator dump dotnet` shows the types, members, strings,
+  functions, and method tables they keep, stripped or not.
 - .NET applications in one file (`PublishSingleFile`): `info` lists the files in
   the program, `size` charges each its bytes, as stored, and `deps` follows the
   assemblies among them as .NET's host does. Each opens in every command by the
@@ -178,6 +182,17 @@ the command line; 3, it couldn't be done).
   refers to them.
 - Libraries are named where the file itself says: a Mach-O image's debug map, and
   a Rust program's crates. Where nothing does, that is said, with what would.
+- `--archive <lib.a>` (`size`, `part`, `about`, `at`, `symbols`, `budget`,
+  `findings`, `export`): static libraries an image may have been linked with.
+  Where nothing else says which library an object came from, its code and data
+  are compared with theirs, a stripped image's too. What is found so is said to
+  be likely (the same bytes) or possible (the same names alone, or the same in
+  several). In the editor, `hexcavator.archives` has them for each binary.
+- `hexcavator dump --json`: what a file holds (sections, symbols, relocations,
+  imports, exports), the same for every format; of a static library, what every
+  member does.
+- The thread-local variables an ELF or COFF object defines are among its
+  symbols, with what refers to them.
 - `hexcavator recommend --importers`, of a WebAssembly module: the exports the
   modules given don't import, and the functions kept for those exports alone;
   and what exception handling costs each function (in JSON, and on the Findings

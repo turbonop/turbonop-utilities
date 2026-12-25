@@ -53,6 +53,9 @@ pub struct ImageSymbol<'data> {
     pub source: SymbolSource,
     /// Whether it is global (seen from other modules).
     pub global: bool,
+    /// Whether another file may define it alike, and any one be kept: weak,
+    /// or in a COMDAT section.
+    pub weak: bool,
 }
 
 /// A kind's symbols (`symbols`, as its tables have them) made alike: in a
@@ -143,6 +146,7 @@ pub(crate) fn pe_symbols<'data>(
                     kind: SymbolKind::Other,
                     source: SymbolSource::Exported,
                     global: true,
+                    weak: false,
                 });
             }
         }
@@ -213,6 +217,9 @@ pub(crate) fn coff_symbols<'data>(
                 },
                 source: SymbolSource::SymbolTable,
                 global: s.storage_class == turbonop_coff::StorageClass::EXTERNAL,
+                weak: header.characteristics.get()
+                    & turbonop_coff::section_characteristics::LNK_COMDAT
+                    != 0,
             });
         }
     }
@@ -278,6 +285,7 @@ pub(crate) fn elf_symbols<'data>(
                 kind,
                 source,
                 global: s.bind != SymbolBinding::LOCAL,
+                weak: !matches!(s.bind, SymbolBinding::LOCAL | SymbolBinding::GLOBAL),
             });
         }
     }
@@ -299,6 +307,7 @@ pub(crate) fn macho_symbols<'data>(m: &turbonop_macho::MachO<'data>) -> Vec<Imag
             kind: SymbolKind::Other,
             source: SymbolSource::SymbolTable,
             global: s.n_type & N_EXT != 0,
+            weak: s.n_desc & turbonop_macho::nlist::N_WEAK_DEF != 0,
         });
     }
     out
@@ -341,6 +350,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
             kind: SymbolKind::Function,
             source: SymbolSource::Names,
             global: exported(n.index),
+            weak: false,
         });
     }
     for e in &exports {
@@ -356,6 +366,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
             kind: SymbolKind::Function,
             source: SymbolSource::Exported,
             global: true,
+            weak: false,
         });
     }
     // Exported globals that hold addresses in linear memory (wasm-ld's for
@@ -384,6 +395,7 @@ pub(crate) fn wasm_symbols<'data>(m: &turbonop_wasm::Module<'data>) -> Vec<Image
                 kind: SymbolKind::Data,
                 source: SymbolSource::Exported,
                 global: true,
+                weak: false,
             });
         }
     }

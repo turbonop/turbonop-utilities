@@ -13,7 +13,9 @@ pub(crate) const ABOUT: &str = "\
 A .NET assembly's or module's metadata, its methods' IL, its resources, and
 the native code of one compiled ahead of time (ReadyToRun); or a portable
 PDB's tables. Each row of a table is a line, with what it names by its name,
-and what belongs to it under it.";
+and what belongs to it under it. Of a program compiled ahead of time without
+its IL (Native AOT, whatever system it is for): its runtime's header, and the
+types, members, resources, strings, functions, and method tables it keeps.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(
@@ -36,7 +38,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::flag(
         &["native"],
         "a ReadyToRun image's native code: each method's functions, what the runtime must \
-         resolve before it runs, and the IL its code is of; and the cells the runtime fills in",
+         resolve before it runs, and the IL its code is of; and the cells the runtime fills in; or a \
+         Native AOT program's functions and method tables",
     ),
     options::flag(
         &["pdb"],

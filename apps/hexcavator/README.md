@@ -82,8 +82,8 @@ and its debug information on the page; nothing leaves your computer (see
 
 `hexcavator help` lists the commands. `hexcavator info` identifies files, `hexcavator dump`,
 `hexcavator dump pdb`, `hexcavator dump dwarf`, and `hexcavator dump dotnet` (a .NET
-assembly's metadata, IL, resources, and precompiled native code, or a portable
-PDB) show their contents, and the commands below
+assembly's metadata, IL, resources, and precompiled native code, a portable PDB,
+or what a Native AOT program keeps for its runtime) show their contents, and the commands below
 analyze them. An option means the same in every command that has it: a base to
 compare with follows `--` (or is `--base`'s), `--limit` is how many of a list
 to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
@@ -144,6 +144,7 @@ hexcavator part app.exe widget.obj --in .text                   # its share of o
 hexcavator part new.exe widget.obj -- old.exe                   # it before and after: which of its symbols, objects, and sections differ
 hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
+hexcavator size --archive libfoo.a --archive libbar.a app         # no map either? the archives it was linked with, compared with it, name its libraries (likely, or possible)
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
 hexcavator linkerlog link.log --why gshandler.obj               # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
 hexcavator linkerlog new.log -- old.log                         # members linked now and not before, and why

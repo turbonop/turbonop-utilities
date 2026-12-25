@@ -26,6 +26,7 @@ first.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::BASE_DEBUG,
     options::flag(
         &["com"],

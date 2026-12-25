@@ -1,6 +1,6 @@
 //! What questions are asked in.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,6 +18,7 @@ use crate::Error;
 #[derive(Clone, Debug, Default)]
 pub struct Session {
     slice: SliceChoice,
+    archives: Arc<[PathBuf]>,
     cancelled: Arc<AtomicBool>,
 }
 
@@ -26,6 +27,7 @@ impl Session {
     pub fn new(slice: SliceChoice) -> Self {
         Self {
             slice,
+            archives: Arc::default(),
             cancelled: Arc::default(),
         }
     }
@@ -37,6 +39,22 @@ impl Session {
             cancelled: flag,
             ..self
         }
+    }
+
+    /// This one, in which every image is compared with the static libraries
+    /// at `archives`, for the libraries its objects came from that nothing
+    /// else says (see [`Opened::with_archives`]).
+    #[must_use]
+    pub fn with_archives(self, archives: Vec<PathBuf>) -> Self {
+        Self {
+            archives: archives.into(),
+            ..self
+        }
+    }
+
+    /// The static libraries its images are compared with.
+    pub fn archives(&self) -> &[PathBuf] {
+        &self.archives
     }
 
     /// The image of a universal file it reads.
@@ -65,14 +83,14 @@ impl Session {
     /// is found for it).
     pub(crate) fn open(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
         self.check()?;
-        Ok(Opened::open_with(path, debug, self.slice)?)
+        Ok(Opened::open_with(path, debug, self.slice)?.with_archives(&self.archives)?)
     }
 
     /// [`Session::open`], but without debug information, what the image
     /// itself shows (see [`note`]).
     pub(crate) fn open_or_infer(&self, path: &Path, debug: Option<&Path>) -> Result<Opened, Error> {
         self.check()?;
-        Ok(Opened::open_or_infer(path, debug, self.slice)?)
+        Ok(Opened::open_or_infer(path, debug, self.slice)?.with_archives(&self.archives)?)
     }
 }
 

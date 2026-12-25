@@ -407,3 +407,46 @@ fn sections_nothing_tells_apart() {
     let r = diff(&options(&old, &old)).unwrap();
     assert_eq!(lines(&r, "sections"), [""; 0]);
 }
+
+/// A static library of `objects`, each a name and its contents.
+fn library(objects: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = b"!<arch>\n".to_vec();
+    for (name, data) in objects {
+        let name = format!("{name}/");
+        let size = data.len();
+        let header = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644);
+        out.extend(header.as_bytes());
+        out.extend(*data);
+        if size % 2 == 1 {
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+/// Of the functions of one name that a library's objects have each its own
+/// of, one is compared with the same object's; and one whose object has it
+/// no more is gone, not another's.
+#[test]
+fn an_objects_own_functions() {
+    let read = |name: &str| std::fs::read(testdata("coff/loose").join(name)).unwrap();
+    let (x, y) = (read("msvc-od-a.obj"), read("msvc-od-b.obj"));
+    let old = Copy::new("own-old.lib", &library(&[("x.obj", &x), ("y.obj", &y)]));
+    let new = Copy::new("own-new.lib", &library(&[("y.obj", &x), ("x.obj", &y)]));
+    let r = diff(&options(&old.0, &new.0)).unwrap();
+    let told = lines(&r, "functions");
+    assert!(told[0].starts_with("variant() (x.obj): contents differ (0x6 bytes"));
+    assert!(told[1].starts_with("variant() (y.obj): contents differ (0x6 bytes"));
+    assert!(told[3].starts_with("30 names in both: 28 identical, "));
+    assert_eq!(told.len(), 4, "{told:#?}");
+    let new = Copy::new("own-one.lib", &library(&[("y.obj", &y)]));
+    let r = diff(&options(&old.0, &new.0)).unwrap();
+    let told = lines(&r, "functions");
+    assert_eq!(
+        told[0],
+        "`anonymous namespace'::thrice(int): 2 | 1 of that name; one (x.obj's, 44 bytes) only in a"
+    );
+    assert!(told[16].starts_with("15 names in both: 15 identical, "));
+    assert!(told[16].ends_with("; 15 only in a, 0 only in b"));
+    assert_eq!(told.len(), 17, "{told:#?}");
+}

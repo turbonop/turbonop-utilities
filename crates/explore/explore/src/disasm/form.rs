@@ -23,6 +23,7 @@ impl Serialize for Code {
             address: Address(self.address),
             size: self.size,
             sources: self.sources.as_ref().map_or(&[], |s| &s.files),
+            embedded_sources: self.sources.as_ref().map_or(&[], |s| &s.embedded),
             lines: l
                 .lines
                 .iter()
@@ -99,6 +100,9 @@ struct CodeForm<'a> {
     size: usize,
     /// The source files, each once.
     sources: &'a [String],
+    /// Those of them whose text the debug information has.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    embedded_sources: &'a [String],
     lines: Vec<LineForm<'a>>,
     blocks: Vec<BlockForm>,
     rest: Option<RestForm>,

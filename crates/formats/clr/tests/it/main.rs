@@ -3,6 +3,7 @@
 use turbonop_global_alloc as _;
 
 mod crossgen;
+mod debugging;
 mod framework;
 mod hostile;
 mod image;

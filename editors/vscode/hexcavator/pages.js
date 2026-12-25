@@ -15,6 +15,7 @@ const fs = require("fs");
 const crypto = require("crypto");
 const disasm = require("./media/disasm.js");
 const sidebarModule = require("./sidebar.js");
+const sources = require("./sources.js");
 const lib = require("./lib/hexcavator.js");
 const reports = require("./lib/report.js");
 const { reportPage: ofReport } = require("./lib/report-page.js");
@@ -423,7 +424,7 @@ class Visit {
         break;
       case "openSource":
         if (isName(m.file)) {
-          await openSource(m.file, m.line, this.what.file);
+          await sources.openSource(deps.runHexc, m.file, m.line, this.what.file);
         }
         break;
     }
@@ -730,35 +731,6 @@ async function openDisassemblyText(file, name, style) {
   await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.Beside, preview: true });
 }
 
-/** The text of each of `files` that is on this machine (by line), else null. */
-async function readSources(files) {
-  return Promise.all(
-    (files || []).map(async (f) => {
-      try {
-        const stat = await fs.promises.stat(f);
-        if (!stat.isFile() || stat.size > 8 << 20) {
-          return { path: f, lines: null };
-        }
-        return { path: f, lines: (await fs.promises.readFile(f, "utf8")).split(/\r?\n/) };
-      } catch {
-        return { path: f, lines: null };
-      }
-    })
-  );
-}
-
-/** Opens a source file the debug information names, at `line`, if it is here. */
-async function openSource(recorded, line, binary) {
-  const local = sidebarModule.findSource(recorded, binary) || recorded;
-  try {
-    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(local));
-    const at = Math.max(0, (Number(line) || 1) - 1);
-    await vscode.window.showTextDocument(doc, { viewColumn: vscode.ViewColumn.One, preview: true, selection: new vscode.Range(at, 0, at, 0) });
-  } catch {
-    vscode.window.showWarningMessage(`${recorded} is not on this machine.`);
-  }
-}
-
 function codePage(visit) {
   const { file, name } = visit.what;
   const mode = () => context.globalState.get("hexcavator.disasmMode") || vscode.workspace.getConfiguration("hexcavator").get("disassemblyView") || "blocks";
@@ -767,7 +739,7 @@ function codePage(visit) {
       visit.show(
         async () => {
           const listing = await visit.run(`Disassembling ${shortened(name)}…`, ["disasm", "--json", file, name]);
-          return { kind: "disasm", file, ...visit.compared(), listing, sources: await readSources(listing.sources), mode: mode() };
+          return { kind: "disasm", file, ...visit.compared(), listing, sources: await sources.readSources(deps.runHexc, listing, file), mode: mode() };
         },
         (e) => ({ kind: "disasm", file, name, error: `hexcavator could not disassemble ${name}: ${e}` })
       ),
@@ -898,7 +870,7 @@ function buildPage(visit) {
         const report = await visit.run(`Reading how ${path.basename(file)} was built…`, ["security", "--audit", "--json", file]);
         return { kind: "build", file, report: report.files[0], signature: await signature };
       }),
-    on: { open: (m) => (isName(m.path) ? openSource(m.path, 1, file) : undefined) },
+    on: { open: (m) => (isName(m.path) ? sources.openSource(deps.runHexc, m.path, 1, file) : undefined) },
   };
 }
 
@@ -1139,6 +1111,7 @@ function register(extension, given) {
     }),
     ...[...new Set(Object.values(KINDS).map((k) => k.type))].map((type) => vscode.window.registerWebviewPanelSerializer(type, { deserializeWebviewPanel: restore })),
     vscode.window.registerUriHandler({ handleUri: openLink }),
+    vscode.workspace.registerTextDocumentContentProvider(sources.SCHEME, new sources.SourceProvider(deps.runHexc)),
     vscode.commands.registerCommand("hexcavator.copyLink", copyLink),
     vscode.commands.registerCommand("hexcavator.back", () => activePage && activePage.step(-1)),
     vscode.commands.registerCommand("hexcavator.forward", () => activePage && activePage.step(1))

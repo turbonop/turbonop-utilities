@@ -87,6 +87,12 @@ the command line; 3, it couldn't be done).
   of time, method by method; and a portable PDB. `hexcavator info --json` has
   what an assembly says of itself as fields, not only as text, and says what a
   portable PDB is.
+- What a portable PDB has besides lines: `hexcavator sourcefiles --text` writes
+  a source file's text if the PDB has it (and the pages show it, where the file
+  isn't on this machine), or says where source link has it on the Web, as a
+  Windows PDB's can too. The disassembly says which async method or iterator a
+  `MoveNext` is the code of, and a method's constants; `dump dotnet --pdb`
+  writes everything in the PDB.
 - Java class files, JARs, and Android DEX files in every command and page:
   methods, fields, and the metadata of each, by class and package, with
   every byte of the file charged once; bytecode by block, with its handlers,

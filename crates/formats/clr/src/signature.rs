@@ -305,7 +305,7 @@ pub enum StandAloneSig {
     Method(MethodSig),
 }
 
-fn type_def_or_ref(c: &mut Cursor<'_>) -> Result<Token> {
+pub(crate) fn type_def_or_ref(c: &mut Cursor<'_>) -> Result<Token> {
     let v = c.compressed_u32("TypeDefOrRef in a signature")?;
     let table = match v & 3 {
         0 => TableId::TypeDef,

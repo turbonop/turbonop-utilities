@@ -30,6 +30,7 @@ turbonop-demangle.workspace = true
 turbonop-par.workspace = true
 turbonop-hash.workspace = true
 turbonop-isa-code.workspace = true
+turbonop-xref.workspace = true
 turbonop-powerpc.workspace = true
 regex.workspace = true
 serde.workspace = true

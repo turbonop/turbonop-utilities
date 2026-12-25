@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use turbonop_hash::Map as HashMap;
-use turbonop_image::{AnyImage, Arch, ImageView};
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_listing::disasm::Reference;
 use turbonop_program_model::frames;
 
@@ -230,21 +230,8 @@ pub(crate) trait Image<'d> {
     /// Its file.
     fn data(&self) -> &'d [u8];
 
-    fn arch(&self) -> Arch;
-
     /// Whether its addresses are 64 bits.
     fn is_wide(&self) -> bool;
-
-    /// Where it is loaded, at the addresses it is known by here, if its code
-    /// has offsets from there (see `turbonop_listing::disasm`).
-    fn image_base(&self) -> Option<u64> {
-        None
-    }
-
-    /// Whether it can be loaded anywhere (see `turbonop_isa_code::Mode`).
-    fn is_position_independent(&self) -> bool {
-        true
-    }
 
     /// See [`Input::is_relocated`].
     fn is_relocated(&self) -> bool {
@@ -782,11 +769,6 @@ impl<'d> Builder<'_, 'd> {
         let objects: Vec<(u64, u64)> = pieces.iter().map(|p| (p.start, p.end)).collect();
         for i in self.inputs.iter().filter(|i| i.input.is_relocated()) {
             let image = &i.input.image;
-            // (x86's references are absolute addresses, which the
-            // relocations say better.)
-            if !matches!(image.arch(), Arch::X64 | Arch::Arm64) {
-                continue;
-            }
             let functions: Vec<(u64, &[u8])> = i
                 .symbols()
                 .iter()
@@ -796,11 +778,10 @@ impl<'d> Builder<'_, 'd> {
                     Place::File(..) => None,
                 })
                 .collect();
-            let code = charging::Code {
-                arch: image.arch(),
-                position_independent: image.is_position_independent(),
-                image_base: image.image_base(),
+            let Ok(parsed) = AnyImage::parse(image.data()) else {
+                continue;
             };
+            let code = charging::Code::of(&parsed);
             let (vm, moved) = (&map.vm, i.input.moved);
             let mut refs = code.references(&functions, |r| {
                 let to = r.to.saturating_add(moved);

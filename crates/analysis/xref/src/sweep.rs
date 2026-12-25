@@ -39,7 +39,7 @@ use crate::scan::{CodeRef, Part, Via};
 mod state;
 
 pub(crate) use state::Options;
-use state::{Kind, Known, Parts, Pending, Set, State, Use, read, storage};
+use state::{Keeps, Kind, Known, Parts, Pending, Set, State, Use, read, storage};
 
 /// The references of `code`, at `address`, as `isa` decodes it; and how far
 /// it was read: to its end, or the first that doesn't decode.
@@ -104,11 +104,15 @@ pub(crate) fn sweep<I: Assignments>(
                 .is_some_and(|r| (options.clobbered)(r))
         })
         .collect();
+    // (And whether a function may have a base to keep, in the others.)
+    let has_base = !options.bases.is_empty() || options.pc_base.is_some() || options.base_of_link;
+    let mut keeps = Keeps::default();
     let cx = isa.context(code, address);
     // (A call's clobbers, after its delay slot; and what's past an
     // instruction control doesn't fall through, after its.)
     let mut clobber_next = false;
     let mut forget_next = false;
+    let mut restore_next = false;
     // (The register the next instruction puts the PC in, and it; and the one
     // that holds the base made of it, to a function's end.)
     let mut popped = None::<(I::Register, u64)>;
@@ -292,6 +296,13 @@ pub(crate) fn sweep<I: Assignments>(
                     continue;
                 }
             }
+            // (How far it is from an ABI's base depends on where both are.)
+            if let Base::Register(r) = m.base
+                && read(&state, r).is_some_and(|k| k.kind == Kind::Base)
+            {
+                let own = Parts::default().and(pc, true);
+                state.found_parts.extend(own.of(wrap(to)));
+            }
             // (A GOT entry's load isn't of the entry: the pointer it loads
             // is followed, and refers where it's used.)
             if m.access.reads()
@@ -322,6 +333,22 @@ pub(crate) fn sweep<I: Assignments>(
             }
         }
 
+        // (An ABI's base, what a constant is added to: how far a place is
+        // from it depends on where both are.)
+        let of_base = |state: &State, value: Value<I::Register>| {
+            let registers = match value {
+                Value::Binary(_, Term::Register(r), Term::Constant(_))
+                | Value::Binary(_, Term::Constant(_), Term::Register(r)) => Some(r),
+                Value::AddressOf(m) => match m.base {
+                    Base::Register(r) => Some(r),
+                    _ => None,
+                },
+                _ => None,
+            };
+            registers
+                .and_then(|r| read(state, r))
+                .is_some_and(|k| k.kind == Kind::Base)
+        };
         // What it computes.
         let term = |state: &State, t: Term<I::Register>| -> Option<Known> {
             Some(match t {
@@ -372,7 +399,8 @@ pub(crate) fn sweep<I: Assignments>(
                 } => from_register(r),
                 _ => None,
             };
-            // (From the PC, or a register that is: position-relative.)
+            // (From the PC, or a register that is, or an ABI's base:
+            // position-relative.)
             let relative = match value {
                 Value::Term(Term::Address(_) | Term::UpperPart(_))
                 | Value::Binary(_, Term::Address(_), _)
@@ -383,7 +411,7 @@ pub(crate) fn sweep<I: Assignments>(
                     .into_iter()
                     .any(|r| from_register(r).is_some_and(|p| p.relative)),
                 _ => built_from.is_some_and(|p| p.relative),
-            };
+            } || of_base(&state, value);
             let parts = match (value, built_from) {
                 (Value::Term(Term::Register(_)), Some(p)) => p,
                 (_, p) => p.unwrap_or_default().and(pc, relative),
@@ -559,14 +587,18 @@ pub(crate) fn sweep<I: Assignments>(
                                     // pointer moved along its object: no
                                     // new reference.)
                                     // (Not a GOT entry's pointer, a page
-                                    // perhaps, completed in place.)
+                                    // perhaps, completed in place; nor one
+                                    // nothing used yet: the part of a
+                                    // larger object that is meant.)
                                     let stepped = part.is_some_and(|p| {
                                         matches!(p.kind, Kind::Address | Kind::Object)
                                     }) && matches!((destination, a), (Destination::Register(d), Term::Register(r))
-                                            if d.storage() == r.storage()
-                                                && !storage(r, count)
-                                                    .and_then(|s| state.pending[s])
-                                                    .is_some_and(|p| p.weak));
+                                    if d.storage() == r.storage()
+                                        && !storage(r, count)
+                                            .and_then(|s| state.pending[s])
+                                            .is_some_and(|p| {
+                                                p.weak || constant.value < 1 << 31
+                                            }));
                                     if !both && !stepped {
                                         report = Some(false);
                                     }
@@ -576,6 +608,21 @@ pub(crate) fn sweep<I: Assignments>(
                             _ => Kind::Constant,
                         };
                         Some(Known { value, kind })
+                    }
+                    // (An upper part, or a GOT's page, and an index: an
+                    // array's element, whose address a constant completes.
+                    // What it's built from is used as it was.)
+                    (Some(k), None) | (None, Some(k))
+                        if op == BinaryOperator::Add
+                            && matches!((a, b), (Term::Register(_), Term::Register(_)))
+                            && options.words.is_none()
+                            && matches!(
+                                k.kind,
+                                Kind::UpperPart | Kind::Pointer | Kind::Constant
+                            )
+                            && k.completes() =>
+                    {
+                        Some(k)
                     }
                     _ => None,
                 },
@@ -754,7 +801,12 @@ pub(crate) fn sweep<I: Assignments>(
             }
         }
         for (r, v, pending, parts) in assigned.into_iter().flatten() {
-            let base = options.bases.iter().any(|b| b.storage() == r.storage());
+            let linked = options.base_of_link
+                && parts.relative
+                && v.is_some_and(|k| k.kind == Kind::Address)
+                && !(options.clobbered)(r);
+            let base = linked || options.bases.iter().any(|b| b.storage() == r.storage());
+            let pending = pending.filter(|_| !linked);
             let v = v.map(|k| {
                 if base {
                     Known {
@@ -776,8 +828,21 @@ pub(crate) fn sweep<I: Assignments>(
                 // depends on where the code is.)
                 let own = parts.and(pc, true);
                 state.found_parts.extend(own.of(wrap(k.value)));
-                if from_position {
+                // (A copy isn't kept for the one it's of.)
+                let copy = position.is_some_and(|(p, of)| of == k && !(options.clobbered)(p));
+                if from_position && !copy {
                     position = Some((r, k));
+                }
+            }
+        }
+        if has_base {
+            for s in writes.storages().map(usize::from) {
+                let pinned = |s| {
+                    let mut all = options.pinned.iter();
+                    all.any(|p| storage(p.0, count) == Some(s))
+                };
+                if s < count && !clobbered.contains(&s) && !pinned(s) {
+                    keeps.write(s, state.known[s], state.parts[s]);
                 }
             }
         }
@@ -850,15 +915,32 @@ pub(crate) fn sweep<I: Assignments>(
         };
         if forget_next {
             forget_all(&mut state, out);
+            keeps.restore(&mut state);
             forget_next = false;
+        }
+        if restore_next {
+            keeps.restore(&mut state);
+            restore_next = false;
         }
         // (Not past a jump: compilers hoist what the code it jumps to
         // uses.)
         if !flow.falls_through() && matches!(flow.kind, FlowKind::Return | FlowKind::Trap) {
             if flow.delay == Delay::None {
                 forget_all(&mut state, out);
+                keeps.restore(&mut state);
             } else {
                 forget_next = true;
+            }
+        } else if flow.kind != FlowKind::Next && flow.direct_target() != Some(next) {
+            // (A jump out of the function leaves it, as a return does.)
+            let end = address.wrapping_add(code.len() as u64);
+            let out_of_it = |t: u64| !(address..end).contains(&t);
+            if flow.falls_through() || !flow.direct_target().is_some_and(out_of_it) {
+                keeps.branch();
+            } else if flow.delay == Delay::None {
+                keeps.restore(&mut state);
+            } else {
+                restore_next = true;
             }
         }
         // (A call of the next instruction, `bcl 20, 31, .+4`, reads the PC:

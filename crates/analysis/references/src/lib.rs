@@ -18,6 +18,7 @@ pub mod compiled;
 pub mod exceptions;
 pub mod fingerprint;
 mod initializer_lists;
+mod jump_tables;
 pub mod loads;
 pub mod panics;
 pub mod startup;

@@ -72,8 +72,8 @@ whichever it is.)
 | Masked in fingerprints and diffs: an address's parts | yes | yes | yes | yes | yes | yes | yes |
 | Functions of a stripped image | yes | yes | yes, all A32 or all T32 | yes | yes | yes | yes |
 | Libraries loaded by name (`deps --dynamic`) | yes | yes | yes | yes | yes | yes | yes |
-| Why two copies differ (a field, a branch's distance) | x64 | yes | no | no | no | no | no |
-| Unnamed data charged to the code that refers to it (`size`) | x64 | yes | no | no | no | no | no |
+| Why two copies differ (a field, a branch's distance) | yes | yes | yes | yes | yes | yes | yes |
+| Unnamed data charged to the code that refers to it (`size`) | yes | yes | yes | yes | yes | yes | yes |
 
 What an image must say for that, and what is weaker without it:
 

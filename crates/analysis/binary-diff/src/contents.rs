@@ -578,13 +578,18 @@ impl Images<'_, '_, '_, '_, '_> {
                 y,
             )
         };
+        let found = |compared: Result<Same, masked::Difference>| match compared {
+            Ok(same) => (same, None),
+            Err(d) => (
+                Same::Different(d.offset),
+                d.places.map(|(p, q)| Elsewhere::Places(p, q)),
+            ),
+        };
         if self.code && a.image.wasm().is_some() {
             // (What moved may take more bytes to name.)
             let (x, y) = (a.bytes(ra, sa), b.bytes(rb, sb));
-            let same = masked(&x, &y).unwrap_or_else(|| {
-                Same::Different(x.iter().zip(&*y).position(|(p, q)| p != q).unwrap_or(0))
-            });
-            return (same, size, None);
+            let (same, elsewhere) = found(masked(&x, &y));
+            return (same, size, elsewhere);
         }
         if let Some(same) = alike_by_name(self.code, a, ra, b, rb) {
             let (x, y) = (a.bytes(ra, sa), b.bytes(rb, sb));
@@ -643,10 +648,10 @@ impl Images<'_, '_, '_, '_, '_> {
                 (a.is_pe() && a.arch() != Arch::Msil).then(|| fields::compare(a, ra, x, b, rb, y));
             match by_fields {
                 Some(same) if !matches!(same, Same::Different(_)) => same,
-                other => masked(x, y).unwrap_or(match other {
-                    Some(same) => same,
-                    None => Same::Different(first(x, y)),
-                }),
+                _ => {
+                    let (same, elsewhere) = found(masked(x, y));
+                    return (same, size, elsewhere);
+                }
             }
         };
         (same, size, None)

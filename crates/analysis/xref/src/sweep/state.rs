@@ -44,13 +44,13 @@ pub(super) enum Kind {
 impl Known {
     /// Whether adding a constant to it makes an address.
     pub(super) fn completes(self) -> bool {
-        // (Null is no address; but the first page is a page.)
-        self.kind == Kind::UpperPart
+        // (Null is no address; but the first page is a page, and a GOT's
+        // entry has one.)
+        matches!(self.kind, Kind::UpperPart | Kind::Pointer)
             || self.value != 0
                 && match self.kind {
-                    Kind::Address | Kind::Object | Kind::UpperPart | Kind::Pointer | Kind::Base => {
-                        true
-                    }
+                    Kind::Address | Kind::Object | Kind::Base => true,
+                    Kind::UpperPart | Kind::Pointer => true,
                     Kind::Word => self.value >= 0x1000,
                     // (An absolute upper part: `lui`'s, `lis`'s, `lu12i.w`'s.)
                     Kind::Constant => self.value & 0xFFF == 0 && self.value >= 0x1_0000,
@@ -163,6 +163,10 @@ pub(crate) struct Options<'a, R> {
     /// and the code there. It, and what a constant is added to it, is a
     /// base.
     pub pc_base: Option<&'a PcBase<'a, R>>,
+    /// 32-bit PowerPC's: an address computed from where the code is (`bcl`
+    /// of the next instruction, `mflr`) into a register calls keep is the
+    /// function's base (its `.got2`'s), no reference.
+    pub base_of_link: bool,
     /// x86's: the constant an instruction (its bytes) stores, pushes, or
     /// compares with, which no register holds: an absolute address, where
     /// `absolute` says one may be.
@@ -210,6 +214,78 @@ impl State {
             self.pending[s] = None;
         }
         self.flush(s, out);
+    }
+}
+
+/// A function's base (its GOT's pointer), in a register calls keep: there
+/// until something else is written to it. In address order, the code past a
+/// return finds it again, if what was written last before the return was the
+/// caller's value restored: with no other control flow between.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Kept {
+    pub(super) storage: usize,
+    known: Known,
+    parts: Parts,
+    /// Whether something was written to it since the last branch or call.
+    written: bool,
+}
+
+/// Those a function keeps (a few at most).
+#[derive(Default)]
+pub(super) struct Keeps {
+    kept: Vec<Kept>,
+    /// The storages written so far: only the first value one holds is kept
+    /// (a register used for others is as another branch left it).
+    written: Vec<usize>,
+}
+
+impl Keeps {
+    /// An instruction writes storage `s`; if it's a register calls keep,
+    /// and the `value` it writes the function's base, that is kept.
+    pub(super) fn write(&mut self, s: usize, value: Option<Known>, parts: Parts) {
+        let base = value.filter(|k| k.kind == Kind::Base);
+        if let Some(k) = self.kept.iter_mut().find(|k| k.storage == s) {
+            // (Built in steps, each a base: the last.)
+            k.written = base.is_none();
+            if let Some(known) = base {
+                k.known = known;
+                k.parts = parts;
+            }
+        } else if !self.written.contains(&s) {
+            // (Built in steps, it's what the last makes.)
+            let steps = value.is_some() && parts.relative;
+            match base {
+                Some(known) => self.kept.push(Kept {
+                    storage: s,
+                    known,
+                    parts,
+                    written: false,
+                }),
+                None if !steps => self.written.push(s),
+                None => {}
+            }
+        }
+    }
+
+    /// A branch or a call: what was written since the last is no restoring.
+    pub(super) fn branch(&mut self) {
+        let written = &mut self.written;
+        self.kept.retain(|k| {
+            if k.written {
+                written.push(k.storage);
+            }
+            !k.written
+        });
+    }
+
+    /// The function's code left (a return, a jump out of it): what's past
+    /// that finds them again.
+    pub(super) fn restore(&mut self, state: &mut State) {
+        for k in &mut self.kept {
+            k.written = false;
+            state.known[k.storage] = Some(k.known);
+            state.parts[k.storage] = k.parts;
+        }
     }
 }
 

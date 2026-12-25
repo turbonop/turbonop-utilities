@@ -80,6 +80,54 @@ fn panics() {
     }
 }
 
+/// The same program for other instruction sets
+/// (tools/rust/build_shop_targets.py), without debug information: what
+/// panics is found in each, and where it says it was (what a compiler does
+/// with two calls of one function in one differs).
+#[test]
+fn panics_of_every_instruction_set() {
+    let shops = [
+        ("shop-loongarch64", 9),
+        ("shop-mipsel", 9),
+        // (These two keep more of `core`: the linker finds it used.)
+        ("shop-ppc", 18),
+        ("shop-ppc64le", 11),
+        ("shop-riscv64", 10),
+        ("shop-t32", 10),
+        ("shop-x86", 8),
+    ];
+    for (shop, locations) in shops {
+        let out = hexcavator(shop, &["generics", "--copies"]);
+        assert!(
+            out.contains("2          2  sorting::sort<_>  (sorting 1.4.2)"),
+            "{shop}: {out}"
+        );
+        let out = hexcavator(shop, &["panics", "-n", "0"]);
+        for has in [
+            "2  core::panicking::panic_const::panic_const_div_by_zero",
+            "  core::panicking::panic_const::panic_const_async_fn_resumed",
+            "  core::option::expect_failed",
+            "sorting::sort::<u32>",
+            "pricing::total",
+            "money::largest::<u32>",
+            "shop::run::<shop::checkout::{closure#0}>",
+        ] {
+            assert!(out.contains(has), "{shop}: {has}: {out}");
+        }
+        let given = format!("They are given {locations} source locations");
+        assert!(out.contains(&given), "{shop}: {out}");
+        // The data that nothing names is its functions'.
+        let out = hexcavator(shop, &["size", "--by", "sections,symbols", "-n", "0"]);
+        let table = out.split("    .data.rel.ro\n").nth(1).unwrap();
+        let row = table.lines().find(|l| l.contains("shop::run::<"));
+        assert!(
+            // (Where it has names, `.Lanon...`, they are its own.)
+            table.contains(".Lanon.") || row.is_some(),
+            "{shop}: {out}"
+        );
+    }
+}
+
 #[test]
 fn futures() {
     // (The last has no debug information, which alone has types.)

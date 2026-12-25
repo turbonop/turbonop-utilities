@@ -1110,9 +1110,13 @@ fn got_entries(
             } else {
                 w.iter().rev().fold(0u64, |v, &x| (v << 8) | u64::from(x))
             };
-            // (MIPS's local entries hold pages' addresses: no node's.)
-            let to = relocated.get(&slot).copied().unwrap_or(word);
-            if to != 0 {
+            // (MIPS's local entries hold pages' addresses, the first page's
+            // too: no node's.)
+            if let Some(to) = relocated
+                .get(&slot)
+                .copied()
+                .or((word != 0).then_some(word))
+            {
                 b.through(slot, to);
             }
         }

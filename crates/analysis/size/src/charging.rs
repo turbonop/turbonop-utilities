@@ -1,9 +1,11 @@
 //! Data that nothing labels, charged to the code that refers to it, or to
 //! the data that points to it.
 
+use turbonop_core::Endian;
 use turbonop_hash::Map as HashMap;
-use turbonop_image::{AnyImage, ImageView};
-use turbonop_listing::disasm::{Arch, Reference, references_in_image};
+use turbonop_image::{AnyImage, ImageView, SectionFlags, ThumbCode};
+use turbonop_listing::disasm::{Arch, Reference};
+use turbonop_xref::{Memory, Mode, Via};
 
 use crate::builder::Loaded;
 use crate::rangemap::{DualMap, Label};
@@ -77,39 +79,160 @@ impl LeaveOut {
 /// The fewest functions worth another thread to read.
 const MIN_FUNCTIONS: usize = 64;
 
-/// What an image's code is.
-#[derive(Clone, Copy, Debug)]
-pub struct Code {
-    pub arch: Arch,
-    /// See `turbonop_isa_code::Mode`.
-    pub position_independent: bool,
-    /// See [`references_in_image`].
-    pub image_base: Option<u64>,
+/// An image's code, as it is read for what it refers to.
+pub struct Code<'a> {
+    arch: Arch,
+    mode: Mode,
+    /// Where the image starts, if its addresses are from there: 0.
+    image_base: Option<u64>,
+    /// What the absolute addresses its code builds are more than its own.
+    bias: u64,
+    /// Which of its 32-bit ARM code is T32.
+    thumb: Option<ThumbCode>,
+    /// The pointers it holds: where each is, and what it points to, in order.
+    slots: Vec<Reference>,
+    /// What its global offset table's entries hold, by their addresses.
+    table: HashMap<u64, u64>,
+    /// Where that is: (start, end). It is no one function's.
+    tables: Vec<(u64, u64)>,
+    /// The words among its code, which may be parts of addresses.
+    literals: Literals<'a>,
 }
 
-impl Code {
+impl<'a> Code<'a> {
+    pub fn of(image: &'a AnyImage<'a>) -> Self {
+        let arch = image.arch();
+        let mode = turbonop_listing::disasm::code_mode(image);
+        let mut slots: Vec<Reference> = image
+            .pointer_slots()
+            .into_iter()
+            .filter_map(|s| {
+                Some(Reference {
+                    from: s.address,
+                    to: s.target?,
+                })
+            })
+            .collect();
+        slots.sort_unstable_by_key(|r| (r.from, r.to));
+        let width = usize::from(image.arch().pointer_size().unwrap_or(8));
+        // (An entry's word is its value, but for what the loader fills.)
+        let mut table = HashMap::default();
+        let mut tables = Vec::new();
+        let is_table = |name: &[u8]| matches!(name, b".got" | b".got2");
+        let sections = image.sections().iter();
+        for s in sections.filter(|s| image.elf().is_some() && is_table(s.name)) {
+            tables.push((s.address, s.address.saturating_add(s.vm_size)));
+            let bytes = image.bytes_at(s.address, s.file_size.min(s.vm_size));
+            for (n, w) in bytes.unwrap_or(&[]).chunks_exact(width).enumerate() {
+                let to = word(w, mode.big);
+                if to != 0 {
+                    table.insert(s.address.saturating_add((n * width) as u64), to);
+                }
+            }
+        }
+        if !table.is_empty() {
+            table.extend(slots.iter().map(|r| (r.from, r.to)));
+        }
+        Code {
+            arch,
+            mode,
+            image_base: image.pe().is_some().then_some(0),
+            bias: if arch == Arch::Arm {
+                image.pointer_base()
+            } else {
+                0
+            },
+            thumb: (arch == Arch::Arm).then(|| ThumbCode::of(image)),
+            slots,
+            table,
+            tables,
+            literals: Literals::of(image),
+        }
+    }
+
     /// What each of `functions` (its address, and its code) refers to, in
     /// order, of what `keep` keeps: read on every core.
     pub fn references(
-        self,
+        &self,
         functions: &[(u64, &[u8])],
         keep: impl Fn(&Reference) -> bool + Sync,
     ) -> Vec<Reference> {
         turbonop_par::map_chunks(functions, MIN_FUNCTIONS, |part| {
             let mut out = Vec::new();
+            let mut refs = Vec::new();
             for &(at, code) in part {
-                references_in_image(
+                refs.clear();
+                turbonop_xref::scan_with(
                     self.arch,
-                    self.position_independent,
+                    self.mode,
                     code,
-                    at,
+                    self.thumb.as_ref().map_or(at, |t| t.entry(at)),
                     self.image_base,
-                    &mut out,
+                    self.bias,
+                    &Memory {
+                        got: &|slot| self.table.get(&slot).copied(),
+                        literal: &|at| self.literals.at(at),
+                    },
+                    &mut refs,
                 );
+                let addresses = refs.iter().filter(|r| {
+                    // (Not its calls and branches.)
+                    let its = |t: &(u64, u64)| (t.0..t.1).contains(&r.to);
+                    matches!(r.via, Via::Address | Via::AddressOf) && !self.tables.iter().any(its)
+                });
+                let addresses = addresses.map(|r| Reference {
+                    from: r.from,
+                    to: r.to,
+                });
+                out.extend(addresses.filter(&keep));
+                // (32-bit x86's hold addresses whole, which relocations say.)
+                if self.arch == Arch::X86 {
+                    let end = at.saturating_add(code.len() as u64);
+                    let first = self.slots.partition_point(|r| r.from < at);
+                    let within = self.slots[first..].iter().take_while(|r| r.from < end);
+                    out.extend(within.copied().filter(&keep));
+                }
             }
-            out.retain(&keep);
             out
         })
+    }
+}
+
+/// An image's executable sections, whose words its code may load.
+struct Literals<'a> {
+    image: &'a AnyImage<'a>,
+    executable: Vec<(u64, u64)>,
+}
+
+impl<'a> Literals<'a> {
+    fn of(image: &'a AnyImage<'a>) -> Self {
+        let sections = image.sections().iter();
+        let code = sections.filter(|s| s.flags.contains(SectionFlags::CODE));
+        Self {
+            image,
+            executable: code
+                .map(|s| (s.address, s.address.saturating_add(s.vm_size)))
+                .collect(),
+        }
+    }
+
+    fn at(&self, address: u64) -> Option<u64> {
+        let mut sections = self.executable.iter();
+        sections.find(|&&(start, end)| (start..end).contains(&address))?;
+        let width = self.image.arch().pointer_size().unwrap_or(8);
+        let bytes = self.image.bytes_at(address, u64::from(width))?;
+        let big = self.image.endian() == Endian::Big;
+        (bytes.len() == usize::from(width)).then(|| word(bytes, big))
+    }
+}
+
+/// The number `bytes` hold.
+fn word(bytes: &[u8], big: bool) -> u64 {
+    let join = |v: u64, &b: &u8| v << 8 | u64::from(b);
+    if big {
+        bytes.iter().fold(0, join)
+    } else {
+        bytes.iter().rev().fold(0, join)
     }
 }
 

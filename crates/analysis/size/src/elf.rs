@@ -59,8 +59,6 @@ use turbonop_elf::{
 };
 use turbonop_elf_image::{ImageFile, Segment};
 
-use turbonop_listing::disasm::Arch;
-
 use crate::attached::Attached;
 use crate::builder::{self, Architecture, At, Entry, Extent, Input, Loaded, Name, Part, Place};
 use crate::crates::Crates;
@@ -276,16 +274,8 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
         self.elf().data()
     }
 
-    fn arch(&self) -> Arch {
-        self.elf().header().machine.arch(self.elf().class())
-    }
-
     fn is_wide(&self) -> bool {
         self.elf().class() == turbonop_elf::Class::Elf64
-    }
-
-    fn is_position_independent(&self) -> bool {
-        self.elf().header().kind != FileType::Executable
     }
 
     fn is_relocated(&self) -> bool {

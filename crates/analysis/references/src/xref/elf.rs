@@ -47,14 +47,12 @@ pub fn elf(
     ) {
         return Err(Error::Machine(arch.name().to_string()));
     }
-    let (mut b, infos, _) = common(
-        image,
-        model,
-        symbols,
-        arch,
-        (!file.is_object()).then_some(&Some),
-        unnamed,
-    );
+    let given = Given {
+        slots: &image.pointer_slots(),
+        in_place: Some(&Some),
+        ..Given::default()
+    };
+    let (mut b, infos) = common(image, model, symbols, arch, given, unnamed);
 
     attach_exception_data(&mut b, image);
 

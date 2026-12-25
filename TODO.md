@@ -20,8 +20,6 @@ leave this list when they ship.
     read, but not to find functions).
   - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
     aren't told from other pointers.
-  - 32-bit ARM code is read as the entry point's instruction set: a
-    stripped program that mixes A32 and T32 loses the other's references.
   - Findings, types, and source lines still need debug information.
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
@@ -385,6 +383,13 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
   specification, tested against clang's own MIPS16 output (`-mips16 -S`
   against `-c`).
 
+- **Object files' references.** WebAssembly objects' relocations aren't read
+  as references yet (their code's calls are). A thread-local variable an
+  object defines isn't one of its symbols, so nothing is said to refer to
+  it. Placed objects are compared with a linker's output byte for byte
+  for ELF only (`turbonop-object-placed`); COFF's and Mach-O's
+  relocations are checked against `llvm-objdump -r`.
+
 ## Instruction sets alike
 
 Every decoder is on `turbonop-isa`'s interface (docs/isa.md), so that tools
@@ -431,16 +436,8 @@ Then, and in parallel where they don't touch the same files:
   (`Operand::Reg`/`Imm`) want their full names.
 - **32-bit ARM**: the formatter's `field("Rn")` and its encodings' names as
   numbers; big-endian code (BE32) in listings.
-- **What only x64 and ARM64 have** (docs/isa.md's table): why two copies of
-  a function differ (`turbonop-binary-diff`'s `code`), and data that nothing
-  names charged to the code that refers to it (`turbonop-size`'s
-  `references_into`, whose `references_in_image` knows neither a global
-  pointer nor a global offset table).
-- **Jump tables of distances from the global offset table** (MIPS's and
-  32-bit x86's position-independent code): not known as a function's own
-  data, so a function with one is compared as changed when the table's
-  distances are. And the linker's stubs of 32-bit PowerPC, which reach
-  their slots from a register their callers set, when those moved.
+- **The linker's stubs of 32-bit PowerPC**, which reach their slots from a
+  register their callers set, are compared as changed when those moved.
 - **WebAssembly and MSIL**: stack effects as a capability.
 - **The tools, once**: `turbonop-size`'s listings and `hexcavator diff`
   each one generic path over the traits (their `match arch` gone), with
@@ -766,19 +763,18 @@ remarks; its dump is llvm-bcanalyzer's, byte for byte) and LLVM IR
 modules, every instruction of every body, debug information's compile
 units, files, and subprograms, and the `irsymtab`, in bitcode files and
 embedded in objects and archives. `hexcavator info` describes a bitcode
-file and an object's embedded bitcode, and every other command but `dump`
-answers of a bitcode file. What's left:
+file and an object's embedded bitcode, and every other command answers of a
+bitcode file. What's left:
 
-- **Bitcode in archives and objects.** Every command reads a bitcode file.
-  An archive of LTO objects, or an object's `.llvmbc`, is only described
-  (`info`): `size` could weigh its members' IR as it does a file's.
+- **Bitcode in libraries and objects.** Every command reads a bitcode file
+  (one in a library too, by its path), and `size` a library's bitcode by
+  function; the other commands, asked of the library, answer of its native
+  objects. An object's `.llvmbc` is only described (`info`), and is one
+  section to `size`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
 - **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it
   is only pointed at.
-- **`hexcavator dump` of bitcode.** The bcanalyzer dump is there
-  (`turbonop_llvm_bitcode::dump`), and IR as llvm-dis writes it
-  (`turbonop_llvm_ir::text`): commands for them.
 - **Summaries.** The ThinLTO and full LTO summary blocks
   (`GLOBALVAL_SUMMARY_BLOCK`, `FULL_LTO_GLOBALVAL_SUMMARY_BLOCK`) are
   noted, not read: their per-function instruction counts, call edges

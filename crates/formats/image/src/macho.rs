@@ -50,6 +50,7 @@ pub struct MachOObject<'data> {
     file: ObjectFile<'data>,
     sections: OnceLock<Vec<Section<'data>>>,
     unwind: OnceLock<Vec<UnwindTable<'data>>>,
+    placement: OnceLock<turbonop_object_placed::Placement<'data>>,
 }
 
 impl<'data> MachOObject<'data> {
@@ -58,7 +59,21 @@ impl<'data> MachOObject<'data> {
             file,
             sections: OnceLock::new(),
             unwind: OnceLock::new(),
+            placement: OnceLock::new(),
         }
+    }
+
+    /// Its relocations, applied where its sections are laid out (see
+    /// [`crate::AnyImage::placement`]).
+    pub fn placement(&self) -> &turbonop_object_placed::Placement<'data> {
+        self.placement
+            .get_or_init(|| crate::placed::place(self, &self.file))
+    }
+
+    /// Says its relocations are applied already: `placement`'s.
+    pub(crate) fn set_placement(&self, placement: turbonop_object_placed::Placement<'data>) {
+        // (Asked for of an object just parsed: nothing has set it.)
+        let _ = self.placement.set(placement);
     }
 
     /// The object's reader.
@@ -353,11 +368,13 @@ impl<'data> ImageView<'data> for MachOObject<'data> {
     }
 
     fn import_slots(&self) -> Vec<ImportSlot<'data>> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        crate::placed::import_slots(self.placement(), width)
     }
 
     fn pointer_slots(&self) -> Vec<PointerSlot> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        crate::placed::pointer_slots(self.placement(), width)
     }
 
     fn initializers(&self) -> Vec<InitializerList> {

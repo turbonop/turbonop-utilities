@@ -114,6 +114,10 @@ pub struct Slot {
     /// How many names what is there has. With more than one, they are
     /// [`Response::functions`]'s, by `target`.
     pub name_count: usize,
+    /// Whether it is another file's function, which this one, an object,
+    /// doesn't define. (Left out if it isn't.)
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub undefined: bool,
 }
 
 /// What isn't known of an image with no debug information.
@@ -135,6 +139,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     let shown = |rva: u64| Address(program.image.shown_address(rva));
     let mut functions: BTreeMap<u64, Arc<[String]>> = BTreeMap::new();
+    let object = program.image.placement().is_some();
     let mut slot = |(index, s): (usize, turbonop_program::vtables::Slot)| {
         if s.names.len() > 1 {
             functions.entry(s.target).or_insert_with(|| s.names.clone());
@@ -146,6 +151,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             name: s.name().map(str::to_string),
             own_names: s.own.to_vec(),
             name_count: s.names.len(),
+            undefined: object && s.target == 0 && !s.names.is_empty(),
         }
     };
     let table_count = tables.len();

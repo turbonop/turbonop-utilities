@@ -7,7 +7,7 @@
 //! class do the same thing and refer to things that are the same.
 
 use turbonop_fingerprint::{Item, Resolve, code, data, named, refine};
-use turbonop_image::{AnyImage, ImageView};
+use turbonop_image::{AnyImage, Format, ImageView};
 use turbonop_xref::Arch;
 
 use crate::xref::Xref;
@@ -85,7 +85,7 @@ fn imports(image: &AnyImage<'_>) -> rustc_hash::FxHashMap<u64, String> {
 /// The functions an ELF image's `.eh_frame` gives an LSDA (a language's
 /// exception table: catch clauses, cleanups), by address.
 fn lsda_functions(image: &AnyImage<'_>) -> rustc_hash::FxHashSet<u64> {
-    if image.elf().is_none() {
+    if image.format() != Format::Elf {
         return rustc_hash::FxHashSet::default();
     }
     turbonop_program_model::frames::frames(image)
@@ -214,7 +214,7 @@ fn items(
         &pointers[i..j]
     };
     // (ELF, as lld folds: see [`Mode::Foldable`].)
-    let elf = image.elf().is_some() && mode == Mode::Foldable;
+    let elf = image.format() == Format::Elf && mode == Mode::Foldable;
     let lsda = if elf {
         lsda_functions(image)
     } else {
@@ -272,6 +272,7 @@ fn items(
     } else {
         (Vec::new(), Vec::new())
     };
+    let tables = crate::jump_tables::JumpTables::of(image, x);
     let wasm = image.wasm().map(crate::wasm_fingerprint::Module::new);
     let has_il = |n: &u32| x.is_il(*n);
     let managed = (x.linker == crate::xref::Linker::Managed || x.ids().any(|n| has_il(&n)))
@@ -377,7 +378,14 @@ fn items(
                 .iter()
                 .map(|&(s, w, t)| (s - node.start, w, graph.node_at(t)))
                 .collect();
-            let mut item = data(bytes(node.start, node.end), node.end - node.start, &ptrs);
+            let own = bytes(node.start, node.end);
+            // (Within one image, two tables whose words are alike are what a
+            // linker folds, wherever their functions are.)
+            let settled = (mode == Mode::Same && here.is_empty())
+                .then(|| tables.settled(x, n, own))
+                .flatten();
+            let own = settled.as_deref().unwrap_or(own);
+            let mut item = data(own, node.end - node.start, &ptrs);
             // What belongs to it is part of it (a vtable's RTTI slot,
             // which the linker keeps in the vtable's COMDAT).
             item.refs.extend(

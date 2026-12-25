@@ -123,6 +123,83 @@ fn types_are_the_object_s() {
     }
 }
 
+/// `hexcavator dump`, in the fixtures' folder: as the LLVM tools were run.
+fn dump(args: &[&str]) -> (bool, String, String) {
+    let folder = std::path::Path::new(KINDS).parent().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg("dump")
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace('\r', "");
+    (out.status.success(), text(&out.stdout), text(&out.stderr))
+}
+
+/// What LLVM's own tools say of a file: llvm-bcanalyzer of its blocks and
+/// records, and llvm-dis of its IR.
+#[test]
+fn dumps_are_llvm_s() {
+    let theirs = |name: &str| {
+        let text = std::fs::read_to_string(format!("{}{name}", testdata!(""))).unwrap();
+        text.replace('\r', "")
+    };
+    let headers = &["/headers"][..];
+    for (options, file, oracle) in [
+        (&[][..], "kinds-thin.bc", "kinds-thin.bc.stats.txt"),
+        (headers, "kinds.bc", "kinds.bc.dump.txt"),
+        (headers, "multi.bc", "multi.bc.dump.txt"),
+        // (Other bitstreams: clang's diagnostics, and its remarks.)
+        (headers, "warn.dia", "warn.dia.dump.txt"),
+        (
+            headers,
+            "embed.opt.bitstream",
+            "embed.opt.bitstream.dump.txt",
+        ),
+        (&["/disasm"][..], "rare.bc", "rare.bc.ll"),
+    ] {
+        let (ok, out, err) = dump(&[options, &[file]].concat());
+        assert!(ok && err.is_empty(), "{file}: {err}");
+        assert!(out == theirs(oracle), "{file} {options:?}");
+    }
+    // A signature a line, and nothing else.
+    let (ok, out, err) = dump(&["/symbols", "rare.bc"]);
+    assert!(ok, "{err}");
+    let ir = theirs("rare.bc.ll");
+    let starts = ["@", "define ", "declare "];
+    let signatures = ir
+        .lines()
+        .filter(|l| starts.iter().any(|start| l.starts_with(start)))
+        .map(|l| l.trim_end_matches(" {"));
+    assert_eq!(
+        out.lines().collect::<Vec<_>>(),
+        signatures.collect::<Vec<_>>()
+    );
+    // What there is none of is said.
+    let (ok, out, err) = dump(&["/symbols", "warn.dia"]);
+    assert!(ok && out.is_empty() && err.contains("not of IR"), "{err}");
+    let (_, _, err) = dump(&["/pdata", "rare.bc"]);
+    assert!(err.contains("nothing that these show"), "{err}");
+}
+
+/// A static library's bitcode counts as a file's does, beside its native
+/// objects.
+#[test]
+fn a_library_s_bitcode_is_by_function() {
+    let library = testdata!("libbitcode.a");
+    let v = json("size", &["-d", "symbols", "--limit", "0", library]);
+    let len = std::fs::metadata(library).unwrap().len();
+    assert_eq!(v["total"]["file"], len);
+    let own = json("size", &["-d", "symbols", "--limit", "0", THIN]);
+    let size = |v: &Value| {
+        let all = v["total"]["children"].as_array().unwrap();
+        let found = all.iter().find(|c| c["name"] == "kinds_main").unwrap();
+        found["file"].as_u64().unwrap()
+    };
+    assert!(size(&v) > 0);
+    assert_eq!(size(&v), size(&own));
+}
+
 /// A file cut short is said to be, by whatever reads it.
 #[test]
 fn a_file_cut_short_is_said_to_be() {

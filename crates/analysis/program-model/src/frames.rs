@@ -5,7 +5,7 @@
 
 use turbonop_dwarf::cfi::{Cfi, CfiKind, Entry};
 use turbonop_dwarf::exception_table;
-use turbonop_image::{AnyImage, ImageView};
+use turbonop_image::{AnyImage, Format, ImageView};
 
 /// A function's frame description.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,7 +157,7 @@ fn compact_lsdas(image: &AnyImage<'_>) -> Vec<(u64, u64)> {
 /// `.eh_frame`).
 pub fn frames(image: &AnyImage<'_>) -> Vec<Frame> {
     let mut out = Vec::new();
-    if image.elf().is_none() && image.macho().is_none() {
+    if !matches!(image.format(), Format::Elf | Format::MachO) {
         return out;
     }
     for s in image

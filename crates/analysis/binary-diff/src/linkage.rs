@@ -54,17 +54,33 @@ pub(crate) fn imports_by_slot(s: &Side<'_, '_>) -> Vec<Imports> {
     let prefix = s.image.symbol_prefix();
     let mut demangler = Demangler::new();
     let mut of: BTreeMap<(bool, Option<String>), BTreeSet<String>> = BTreeMap::new();
-    for slot in s.image.import_slots() {
-        let name = match slot.imported {
-            Imported::Name(n) => {
-                demangler.source_name(&text(n), turbonop_demangle::msvc::flags::NO_PTR64, prefix)
-            }
-            Imported::Ordinal(n) => format!("#{n}"),
-            _ => slot.qualified_name(),
-        };
-        of.entry((slot.delayed, slot.library.map(text)))
-            .or_default()
-            .insert(name);
+    // (An object's: every symbol it doesn't define.)
+    if let Some(placement) = s.image.placement() {
+        let undefined = placement.symbols.iter().filter(|s| !s.common);
+        let names: BTreeSet<String> = undefined
+            .map(|s| {
+                let flags = turbonop_demangle::msvc::flags::NO_PTR64;
+                demangler.source_name(&text(s.name), flags, prefix)
+            })
+            .collect();
+        if !names.is_empty() {
+            of.insert((false, None), names);
+        }
+    } else {
+        for slot in s.image.import_slots() {
+            let name = match slot.imported {
+                Imported::Name(n) => demangler.source_name(
+                    &text(n),
+                    turbonop_demangle::msvc::flags::NO_PTR64,
+                    prefix,
+                ),
+                Imported::Ordinal(n) => format!("#{n}"),
+                _ => slot.qualified_name(),
+            };
+            of.entry((slot.delayed, slot.library.map(text)))
+                .or_default()
+                .insert(name);
+        }
     }
     of.into_iter()
         .map(|((delayed, library), names)| Imports {

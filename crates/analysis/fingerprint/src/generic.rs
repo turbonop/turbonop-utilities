@@ -16,7 +16,7 @@ use turbonop_isa::{Base, Operand, Register};
 use turbonop_isa_any::{Capabilities, Visit};
 use turbonop_xref::{CodeRef, Via};
 
-use crate::{Item, Resolve};
+use crate::{Item, Resolve, Step};
 
 /// A register: its storage and the bits of it.
 fn register<R: Register>(h: &mut FxHasher, r: R) {
@@ -91,6 +91,8 @@ pub(crate) struct Code<'a, N> {
     /// big-endian.
     pub words: (u64, bool),
     pub resolve: &'a N,
+    /// What was read so far, after each instruction, if that is wanted.
+    pub steps: Option<&'a mut Vec<Step>>,
 }
 
 impl<N: Resolve> Visit for Code<'_, N> {
@@ -105,6 +107,7 @@ impl<N: Resolve> Visit for Code<'_, N> {
             absolute,
             words: (bias, big),
             resolve,
+            mut steps,
         } = self;
         let end = start.saturating_add(code.len() as u64);
         let mut item = Item::default();
@@ -136,6 +139,13 @@ impl<N: Resolve> Visit for Code<'_, N> {
         // The words in it that hold (part of) an address.
         let mut words: Vec<u64> = Vec::new();
         while at < code.len() {
+            if let Some(steps) = &mut steps {
+                steps.push(Step {
+                    start: at,
+                    before: h.clone().finish(),
+                    refs: item.refs.len(),
+                });
+            }
             let pc = start.saturating_add(at as u64);
             // (32-bit ARM's literals and jump tables: as they are, but for
             // the words that hold an address, or the way to one.)

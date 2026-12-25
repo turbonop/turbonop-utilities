@@ -4,4 +4,5 @@
 use turbonop_global_alloc as _;
 
 mod image;
+mod placed;
 mod readobj;

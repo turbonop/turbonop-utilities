@@ -22,6 +22,16 @@ pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, 
     let Ok(image) = AnyImage::parse(data) else {
         return Vec::new();
     };
+    labels_of(&image, &symbols(&image), source, crates)
+}
+
+/// [`labels`], of `image`, whose symbols are `symbols`.
+fn labels_of(
+    image: &AnyImage<'_>,
+    symbols: &[Symbol],
+    source: Source,
+    crates: &Crates,
+) -> Vec<(u64, u64, String)> {
     let named = image.symbols();
     let mut raw: turbonop_hash::Map<u64, &[u8]> = turbonop_hash::Map::default();
     for s in &named {
@@ -29,8 +39,8 @@ pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, 
     }
     let mut demangler = turbonop_demangle::itanium::Demangler::new();
     let mut buf = String::new();
-    symbols(&image)
-        .into_iter()
+    symbols
+        .iter()
         .filter(|s| s.size.vm > 0)
         .map(|s| {
             let name = match raw.get(&s.addr) {
@@ -40,8 +50,8 @@ pub(crate) fn labels(data: &[u8], source: Source, crates: &Crates) -> Vec<(u64, 
                 }
                 _ if source.is_crates() => crates
                     .label(source, &s.name, None, Some(s.addr))
-                    .unwrap_or(s.name),
-                _ => s.name,
+                    .unwrap_or_else(|| s.name.clone()),
+                _ => s.name.clone(),
             };
             (s.addr, s.addr.saturating_add(s.size.vm), name)
         })
@@ -83,9 +93,10 @@ pub(crate) fn function<'d>(
     let mut found = None;
     let at = address(name);
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
+    let symbols = symbols(&image);
     // (In full, then as short as the symbols source's.)
     for source in [Source::FullSymbols, Source::Symbols, Source::RawSymbols] {
-        for (start, end, label) in labels(data, source, &Crates::default()) {
+        for (start, end, label) in labels_of(&image, &symbols, source, &Crates::default()) {
             if code(start) {
                 if label == name || label.strip_prefix('_') == Some(name) || at == Some(start) {
                     found.get_or_insert((start, end));
@@ -112,7 +123,7 @@ pub(crate) fn function<'d>(
     Ok(turbonop_listing::disasm::Function {
         name: shown,
         isa: arch,
-        // (As the image's symbols, or its first instruction, say.)
+        // (As the image's symbols, or how its functions are reached, say.)
         thumb: turbonop_image::ThumbCode::of(&image).at(start),
         data: None,
         address: start,

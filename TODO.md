@@ -764,9 +764,10 @@ bitcode file. What's left:
 - **Bitcode in libraries and objects.** Every command reads a bitcode file,
   one in a library by its path, and a library whose objects are all bitcode.
   Of one that has native objects too, `size` counts its bitcode by function,
-  and the other commands answer of the native objects. A universal file's
-  library of bitcode isn't read. An object's `.llvmbc` is only described (`info`), and is one
-  section to `size`.
+  and the other commands answer of the native objects. An object's `.llvmbc`
+  opens by its path (`a.o!/.llvmbc`), and is one section to `size` of the
+  object. A universal file's bitcode opens by an architecture's
+  (`lib.a!/arm64`), not by `--arch`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
 - **Summaries.** A module's summary for ThinLTO or full LTO is read and

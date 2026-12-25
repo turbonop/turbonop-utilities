@@ -63,6 +63,9 @@ the command line; 3, it couldn't be done).
   `--list-sources --json` (with a configuration's own), `--addresses`, and
   `--source-filter` and several files with `--table`. A mistake in a
   configuration file is exit status 2.
+- The LLVM bitcode in an object's section opens by its path, `a.o!/.llvmbc` or
+  `a.o!/__LLVM,__bitcode`, and what a universal file has for one architecture
+  as `lib.a!/arm64`, in every command.
 - Static libraries (`.lib`, `.a`, `.rlib`) in every command and page, but
   cross-references: their objects laid out one after another, with each one's own
   debug information; one object of one as `core.lib!/parser.obj`. `hexcavator

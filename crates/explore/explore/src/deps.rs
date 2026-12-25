@@ -263,7 +263,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let image = data.as_ref();
     let image = image.and_then(|d| AnyImage::parse_with(d, session.slice()).ok());
     let is_bytecode = image.as_ref().is_some_and(|i| i.bytecode().is_some());
-    if image.is_some_and(|i| !is_bytecode && i.kind() != FileType::Linked) {
+    let is_bitcode = image.is_none()
+        && data
+            .as_ref()
+            .is_some_and(|d| turbonop_image::is_universal_bitcode(d));
+    if is_bitcode || image.is_some_and(|i| !is_bytecode && i.kind() != FileType::Linked) {
         return Err(Error::NotFound(format!(
             "{}: not an executable or a shared library: no loader loads it",
             request.image.display()

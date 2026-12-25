@@ -391,6 +391,9 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     let f = s.file(name, data);
     hexcavator(&["size", "-d", SIZE_SOURCES, "-n", "0", &f]);
     hexcavator(&["size", "-d", "symbols", "-n", "0", "-csv", &f]);
+    for bitcode in [".llvmbc", "__LLVM,__bitcode", "arm64"] {
+        hexcavator(&["info", &format!("{f}!/{bitcode}")]);
+    }
     let library = s.file("archives-library.a", ARCHIVES_LIBRARY);
     hexcavator(&["size", "-d", "libraries", "--archive", &library, &f]);
     hexcavator(&["info", &f]);

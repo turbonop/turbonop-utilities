@@ -1869,6 +1869,8 @@ dependencies = [
  "turbonop-core",
  "turbonop-global-alloc",
  "turbonop-java",
+ "turbonop-llvm-bitcode-embedded",
+ "turbonop-macho",
  "turbonop-mmap",
  "turbonop-zip",
 ]

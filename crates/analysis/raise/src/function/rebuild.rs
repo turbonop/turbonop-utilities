@@ -1235,6 +1235,13 @@ impl Rebuild<'_, '_> {
             .ok_or(KeepReason::Unwind(UnwindDataError::Truncated))?;
         let size = X64Unwind::size(bytes).ok_or(KeepReason::Unwind(UnwindDataError::Truncated))?;
         let head = X64Unwind::decode(&bytes[..size]).map_err(KeepReason::Unwind)?;
+        // (Of a Native AOT program, what its runtime reads starts there, and
+        // runs on past the record: it would be left behind.)
+        if head.padding != 0 {
+            return Err(KeepReason::Unwind(UnwindDataError::Unsupported(
+                "padding slot",
+            )));
+        }
         // (What follows the codes: a handler's RVA, or the function the
         // record chains to.)
         let tail = match head.tail {

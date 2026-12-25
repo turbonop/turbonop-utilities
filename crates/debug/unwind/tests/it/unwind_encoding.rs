@@ -677,6 +677,7 @@ fn x64_function(random: &mut Random, version: u8) -> X64Function {
         }),
         epilogs: (version == 2).then(|| X64Epilogs::new(epilog_size, length, &epilogs).unwrap()),
         operations,
+        padding: 0,
         tail: X64UnwindTail::None,
     };
     X64Function {

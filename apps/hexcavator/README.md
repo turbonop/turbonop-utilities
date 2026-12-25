@@ -14,7 +14,9 @@ and where its bytes go.
   it; and MS-DOS, NE, LE, and LX executables. A static library is read whole, as the program its objects
   would make laid out one after another. A file in an archive opens as
   `app.apk!/lib/arm64-v8a/liba.so`, an object in a static library as
-  `core.lib!/parser.obj`.
+  `core.lib!/parser.obj`; so do what a universal file has for one
+  architecture, `libcore.a!/arm64`, and the LLVM bitcode in an object's
+  section, `parser.o!/.llvmbc` or `parser.o!/__LLVM,__bitcode`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and
   DWARF (in the file, beside it, in a dSYM, or from a symbol server or
   debuginfod), for any format: a MinGW-built PE image's DWARF too, and a

@@ -284,6 +284,17 @@ def tools_of(file):
     return TOOLS[file]
 
 
+def edge(arguments):
+    """Runs Edge. (On a machine that is busy with something else, one now and
+    then doesn't end: it is started again.)"""
+    for attempt in range(3):
+        try:
+            return subprocess.run(arguments, capture_output=True, text=True, encoding="utf-8", timeout=120)
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise
+
+
 def render(message, then="", shot=None, vscode=False, html_page=None, budget=3000):
     # (A page's message has its file's tools, as the extension gives them.)
     if isinstance(message, dict) and "tools" not in message and isinstance(message.get("file"), str):
@@ -297,8 +308,8 @@ def render(message, then="", shot=None, vscode=False, html_page=None, budget=300
         url = "file:///" + path.replace("\\", "/")
         common = [EDGE, "--headless", "--disable-gpu", "--hide-scrollbars", "--window-size=1200,800", f"--virtual-time-budget={budget}"]
         if shot:
-            subprocess.run(common + [f"--screenshot={shot}", url], capture_output=True, timeout=120)
-        out = subprocess.run(common + ["--dump-dom", url], capture_output=True, text=True, encoding="utf-8", timeout=120)
+            edge(common + [f"--screenshot={shot}", url])
+        out = edge(common + ["--dump-dom", url])
         assert refused(out.stdout) is None, f"the page's policy refused {refused(out.stdout)}"
         return out.stdout
 

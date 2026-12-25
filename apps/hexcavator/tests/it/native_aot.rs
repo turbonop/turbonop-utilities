@@ -201,3 +201,18 @@ fn a_virtual_method_is_kept_by_its_method_table() {
     assert!(text.contains(says), "{text}");
     assert!(!text.contains("/Gy"), "{text}");
 }
+
+/// Without its PDB, what isn't known is said to be, not that there is none.
+#[test]
+fn stripped_it_says_what_it_does_not_know() {
+    let stripped = Stripped::new("unknown");
+    for (command, says) in [
+        ("symbols", "named by what it keeps for its runtime"),
+        ("inlines", "records no inlined functions"),
+        ("types", "records no types"),
+        ("sourcefiles", "records no source lines"),
+    ] {
+        let (ok, _, error) = run(&[command, &stripped.path()]);
+        assert!(ok && error.contains(says), "{command}: {error}");
+    }
+}

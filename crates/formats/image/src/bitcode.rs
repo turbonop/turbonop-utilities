@@ -73,6 +73,24 @@ pub fn is_bitcode(data: &[u8]) -> bool {
     turbonop_llvm_bitcode::is_bitcode(data) || library_parts(data).is_some()
 }
 
+/// Why a universal file of bitcode isn't opened, and what is.
+pub const UNIVERSAL_BITCODE: &str = "a universal file of LLVM bitcode: open one architecture's, \
+                                     by its name after the file's, as `<file>!/arm64`";
+
+/// Whether `data` is a universal file, and what it has for each
+/// architecture is bitcode, or a static library of it.
+pub fn is_universal_bitcode(data: &[u8]) -> bool {
+    turbonop_macho::fat_archs(data).is_some_and(|all| {
+        !all.is_empty()
+            && all.iter().all(|a| {
+                let start = usize::try_from(a.offset).unwrap_or(usize::MAX);
+                let size = usize::try_from(a.size).unwrap_or(usize::MAX);
+                let bytes = data.get(start..start.saturating_add(size));
+                bytes.is_some_and(is_bitcode)
+            })
+    })
+}
+
 /// A library's objects (their names, and where they are), and the rest.
 type LibraryParts<'data> = (
     Vec<(Cow<'data, [u8]>, Range<u64>)>,
@@ -281,6 +299,7 @@ impl<'data> ImageView<'data> for BitcodeFile<'data> {
                 kind,
                 source: SymbolSource::SymbolTable,
                 global,
+                weak: false,
             })
         })
         .collect()

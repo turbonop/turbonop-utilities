@@ -4,6 +4,7 @@
 use turbonop_global_alloc as _;
 
 mod alike;
+mod archives;
 mod crates;
 mod debug_map_paths;
 mod every_byte;

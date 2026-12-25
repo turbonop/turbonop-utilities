@@ -28,6 +28,11 @@ pub struct X64Unwind {
     pub epilogs: Option<X64Epilogs>,
     /// The prolog's operations, as the codes list them: last first.
     pub operations: Vec<X64PrologOperation>,
+    /// What is in the slot after the codes, if their count is odd, which
+    /// nothing reads: 0, from most compilers. .NET's Native AOT compiler ends
+    /// a record without a handler at its codes, and its runtime's own data
+    /// for the function follows: that starts here.
+    pub padding: u16,
     /// What follows the codes.
     pub tail: X64UnwindTail,
 }
@@ -138,6 +143,7 @@ impl X64Unwind {
             frame: None,
             epilogs: None,
             operations: Vec::new(),
+            padding: 0,
             tail: X64UnwindTail::Chained(parent),
         }
     }
@@ -163,9 +169,9 @@ impl X64Unwind {
     /// Decodes the record at the start of `bytes`. A handler's data is
     /// every byte after its RVA: pass the bytes up to where the data ends.
     /// What this value doesn't represent (other versions, unknown flags or
-    /// operations, operation info the operation doesn't use, a padding slot
-    /// that isn't zero) is [`UnwindDataError::Unsupported`], so that a
-    /// decoded value always encodes back to its bytes.
+    /// operations, operation info the operation doesn't use) is
+    /// [`UnwindDataError::Unsupported`], so that a decoded value always
+    /// encodes back to its bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, UnwindDataError> {
         let size = Self::size(bytes).ok_or(UnwindDataError::Truncated)?;
         let version = bytes[0] & 7;
@@ -308,9 +314,11 @@ impl X64Unwind {
             });
             i += used;
         }
-        if count % 2 == 1 && bytes[4 + count * 2..6 + count * 2] != [0, 0] {
-            return Err(UnwindDataError::Unsupported("padding slot"));
-        }
+        let padding = if count % 2 == 1 {
+            u16::from_le_bytes([bytes[4 + count * 2], bytes[5 + count * 2]])
+        } else {
+            0
+        };
         let tail_at = 4 + count.div_ceil(2) * 4;
         let word = |at: usize| {
             u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
@@ -347,6 +355,7 @@ impl X64Unwind {
             frame,
             epilogs,
             operations,
+            padding,
             tail,
         })
     }
@@ -449,7 +458,9 @@ impl X64Unwind {
             operation.encode(out)?;
         }
         if count % 2 == 1 {
-            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&self.padding.to_le_bytes());
+        } else if self.padding != 0 {
+            return Err(UnwindDataError::OutOfRange("padding of an even count"));
         }
         let tail = out.len() - start;
         let mut references = UnwindReferences::default();

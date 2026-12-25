@@ -14,7 +14,9 @@ and where its bytes go.
   it; and MS-DOS, NE, LE, and LX executables. A static library is read whole, as the program its objects
   would make laid out one after another. A file in an archive opens as
   `app.apk!/lib/arm64-v8a/liba.so`, an object in a static library as
-  `core.lib!/parser.obj`.
+  `core.lib!/parser.obj`; so do what a universal file has for one
+  architecture, `libcore.a!/arm64`, and the LLVM bitcode in an object's
+  section, `parser.o!/.llvmbc` or `parser.o!/__LLVM,__bitcode`.
 - **Debug information:** PDBs (CodeView symbols, types, and lines) and
   DWARF (in the file, beside it, in a dSYM, or from a symbol server or
   debuginfod), for any format: a MinGW-built PE image's DWARF too, and a
@@ -144,6 +146,7 @@ hexcavator part app.exe widget.obj --in .text                   # its share of o
 hexcavator part new.exe widget.obj -- old.exe                   # it before and after: which of its symbols, objects, and sections differ
 hexcavator about new.exe "Widget::paint" -- old.exe             # it before and after: size, place, source, and its code's or bytes' differences
 hexcavator size --map app.map app.exe                           # no PDB? the linker's map attributes symbols to objects and libraries
+hexcavator size --archive libfoo.a --archive libbar.a app         # no map either? the archives it was linked with, compared with it, name its libraries (likely, or possible)
 hexcavator linkerlog link.log --image app.exe                   # the largest library members, and why each was linked
 hexcavator linkerlog link.log --why gshandler.obj               # why one was (from `link ... /VERBOSE > link.log`, or lld's --why-extract)
 hexcavator linkerlog new.log -- old.log                         # members linked now and not before, and why

@@ -79,7 +79,7 @@ function runHexc(args, cancel, raw, writes) {
     server = new HexcServer(exe, launch, log);
     server.onChange = showBusy;
   }
-  return server.run(args, cancel, raw, writes);
+  return server.run(lib.withArchives(args, config.get("archives")), cancel, raw, writes);
 }
 
 async function pickBinary(title) {

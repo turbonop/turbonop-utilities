@@ -43,6 +43,7 @@ size may still differ: `about` compares one symbol's code.";
 
 pub(crate) const OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
+    options::ARCHIVE,
     options::BASE_DEBUG,
     options::value(
         &["kind"],
@@ -266,7 +267,11 @@ fn all_named(out: &mut String, title: &str, all: &[Named], count: usize) {
     };
     let _ = writeln!(out, "  {:>11} {:>11}  name", "file", "memory");
     for n in all {
-        let sure = if n.likely { " (likely)" } else { "" };
+        let sure = match (n.likely, n.possible) {
+            (_, true) => " (possible)",
+            (true, _) => " (likely)",
+            _ => "",
+        };
         let _ = writeln!(
             out,
             "  {:>11} {:>11}  {}{sure}",

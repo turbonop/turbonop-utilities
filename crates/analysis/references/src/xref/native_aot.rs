@@ -7,9 +7,10 @@ use turbonop_xref::{Builder, Edge};
 /// Adds what the runtime writes as it starts refers to (method tables, their
 /// methods), and what it is written from.
 pub(super) fn edges(b: &mut Builder, debug: &DebugInfo<'_>) {
-    let Some(program) = debug.native_aot().map(|n| n.program()) else {
+    let Some(joined) = debug.native_aot() else {
         return;
     };
+    let program = joined.program();
     for (at, to) in program.references() {
         b.edge_at(at, to, Edge::Pointer);
     }

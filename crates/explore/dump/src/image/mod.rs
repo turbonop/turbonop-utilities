@@ -174,6 +174,7 @@ pub fn dump(
     for (i, path) in paths.iter().enumerate() {
         // ELF, Mach-O, and WebAssembly files: as llvm-readobj shows them.
         if let Ok(map) = turbonop_member::open(path)
+            && !turbonop_image::is_universal_bitcode(&map)
             && let Some(result) = readobj_file(options, path, &map)
         {
             let pe_only = options.pe_only();

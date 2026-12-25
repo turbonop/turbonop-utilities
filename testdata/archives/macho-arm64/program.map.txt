@@ -1,0 +1,39 @@
+# Path: program
+# Arch: arm64
+# Object files:
+[  0] linker synthesized
+[  1] main.o
+[  2] libshapes.a(areas.o)
+[  3] libshapes.a(ledger.o)
+[  4] libwords.a(words.o)
+# Sections:
+# Address	Size    	Segment	Section
+0x000004B8	0x000002C4	__TEXT	__text
+0x0000077C	0x0000000C	__TEXT	__stubs
+0x00000788	0x00000009	__TEXT	__cstring
+0x00000794	0x00000018	__TEXT	__const
+0x00004000	0x00000008	__DATA	__la_symbol_ptr
+0x00004008	0x00000014	__DATA	__data
+0x0000401C	0x00000004	__DATA	__bss
+0x00004020	0x00000080	__DATA	__common
+# Symbols:
+# Address	Size    	File  Name
+0x000004B8	0x00000014	[  1] _shared_by_all
+0x000004CC	0x0000006C	[  1] _run
+0x00000538	0x00000018	[  1] _scaled
+0x00000550	0x00000028	[  2] _area_of_square
+0x00000578	0x0000002C	[  2] _weighted
+0x000005A4	0x0000005C	[  2] _area_of_ring
+0x00000600	0x0000003C	[  3] _ledger_add
+0x0000063C	0x00000110	[  3] _ledger_total
+0x0000074C	0x00000030	[  4] _words_hash
+0x0000077C	0x0000000C	[  1] _shared_by_all
+0x00000788	0x00000009	[  1] literal string: archives
+0x00000794	0x00000000	[  2] _weights
+0x00000794	0x00000018	[  2] ltmp1
+0x00004000	0x00000008	[  1] _shared_by_all
+0x00004008	0x00000010	[  3] _ledger_first
+0x00004018	0x00000004	[  4] _words_limit
+0x0000401C	0x00000000	[  3] _count
+0x0000401C	0x00000004	[  3] ltmp2
+0x00004020	0x00000080	[  3] _ledger_entries

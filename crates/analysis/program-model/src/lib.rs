@@ -21,6 +21,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod archives;
 pub mod bitcode;
 pub mod builder;
 pub mod bundle;

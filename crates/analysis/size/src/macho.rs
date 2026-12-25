@@ -866,6 +866,10 @@ pub fn maps_with_debug(
             }
         }
         if input.images.is_empty() && input.archive.is_empty() {
+            if turbonop_image::is_universal_bitcode(data) {
+                let what = turbonop_image::UNIVERSAL_BITCODE;
+                return Err(Error::new(ErrorKind::Unsupported, 0, what));
+            }
             return Err(Error::new(ErrorKind::Malformed, 0, "universal file"));
         }
     } else {

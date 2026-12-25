@@ -26,6 +26,8 @@ use crate::{ImageSymbol, SymbolKind, SymbolSource};
 const APART: u64 = 64;
 const AFTER: u64 = 0x1_0000;
 
+/// A symbol another object may define too.
+const WEAK: u32 = 1;
 /// A symbol visible in its object alone.
 const LOCAL: u32 = 2;
 
@@ -151,6 +153,7 @@ pub(crate) fn symbols<'data>(module: &Module<'data>) -> Vec<ImageSymbol<'data>> 
             kind,
             source: SymbolSource::SymbolTable,
             global: s.flags & LOCAL == 0,
+            weak: s.flags & WEAK != 0,
         })
     })
     .collect()

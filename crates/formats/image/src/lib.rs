@@ -106,7 +106,7 @@ use turbonop_pe_image::ImageFile;
 use turbonop_wasm::Module;
 
 pub use arch::{Arch, Hybrid};
-pub use bitcode::{BitcodeFile, is_bitcode};
+pub use bitcode::{BitcodeFile, UNIVERSAL_BITCODE, is_bitcode, is_universal_bitcode};
 pub use bytecode::{BytecodeFile, BytecodeKind};
 pub use elf::{ElfImage, ElfObject};
 pub use imports::{ImportSlot, Imported};
@@ -420,6 +420,11 @@ impl<'data> AnyImage<'data> {
                     "a universal file without the architecture asked for",
                 ));
             };
+            if is_bitcode(slice) {
+                // (Its bitcode is told apart by the whole file's bytes, in
+                // many places; and by them this isn't it.)
+                return Err(Error::new(ErrorKind::Unsupported, 0, UNIVERSAL_BITCODE));
+            }
             if turbonop_archive::Archive::is_archive(slice) {
                 return StaticLibrary::parse(slice).map(AnyImage::StaticLibrary);
             }

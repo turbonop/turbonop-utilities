@@ -3,7 +3,10 @@
 //! Java writes them: `app.apk!/lib/arm64-v8a/libsample.so`,
 //! `core.lib!/parser.obj`; and so on, for an archive in an archive:
 //! `app.ear!/web.war!/WEB-INF/lib/a.jar`. And files of a .NET application in
-//! the file of its host (`PublishSingleFile`): `app.exe!/app.dll`.
+//! the file of its host (`PublishSingleFile`): `app.exe!/app.dll`. And what a
+//! universal file has for one architecture, `libcore.a!/arm64`; and the LLVM
+//! bitcode in an object's section, `parser.o!/.llvmbc`,
+//! `parser.o!/__LLVM,__bitcode` (`#2` after it for the second there).
 //!
 //! A static library's member is named as the library names it, or by its
 //! file name alone if no other has that one. Of several members with one
@@ -21,6 +24,7 @@ use turbonop_mmap::Mmap;
 use turbonop_zip::Archive;
 
 mod library;
+mod object;
 
 #[cfg(test)]
 use turbonop_global_alloc as _;
@@ -113,6 +117,12 @@ fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'
     if turbonop_archive::Archive::is_archive(data) {
         return library::read(data, path, name);
     }
+    if let Some(found) = object::architecture(data, name) {
+        return found;
+    }
+    if let Some(found) = object::bitcode(data, name) {
+        return found;
+    }
     let wrong = |e: turbonop_core::Error| io::Error::new(io::ErrorKind::InvalidData, e.to_string());
     if is_runtime_image(data) {
         let image = RuntimeImage::parse(data).map_err(wrong)?;
@@ -131,7 +141,13 @@ fn read<'a>(data: &'a [u8], path: Option<&Path>, name: &str) -> io::Result<Cow<'
     {
         return found;
     }
-    let archive = Archive::parse(data).map_err(wrong)?;
+    let archive = Archive::parse(data).map_err(|e| {
+        if data.starts_with(b"PK") {
+            return wrong(e);
+        }
+        let what = format!("it isn't an archive, so there is no {name} in it");
+        io::Error::new(io::ErrorKind::InvalidData, what)
+    })?;
     let entry = archive.find(name).filter(|e| !e.is_dir());
     let entry = entry.ok_or_else(|| {
         let what = format!("the archive has no file {name}");

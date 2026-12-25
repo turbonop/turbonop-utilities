@@ -149,7 +149,7 @@ impl<'a, 'd> Compilands<'a, 'd> {
                 }
             }
         }
-        let tables = all.len() as u32;
+        let tables = u32::try_from(all.len()).unwrap_or(u32::MAX);
         all.push(Compiland {
             name: TABLES.into(),
             library: TABLES.into(),
@@ -172,7 +172,7 @@ impl<'a, 'd> Compilands<'a, 'd> {
         if let Some(&known) = self.types.get(identity) {
             return known;
         }
-        let new = self.all.len() as u32;
+        let new = u32::try_from(self.all.len()).unwrap_or(u32::MAX);
         let file = self.files.get(&identity.assembly);
         self.all.push(Compiland {
             name: identity.name.clone(),

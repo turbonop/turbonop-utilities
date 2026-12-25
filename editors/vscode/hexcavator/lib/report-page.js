@@ -34,10 +34,10 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
   const first = what.sources ? ["sourcefiles", "symbols"] : reports.PLAIN;
   const remembered = context.workspaceState.get(viewKey) || context.globalState.get(viewKey) || {};
   let settings = reports.kept(context.workspaceState.get(OWN));
-  // (As if stripped, and the filter: this page's own; neither at first, but
+  // (As if stripped, constants by use, and the filter: this page's own; neither at first, but
   // for what a link says.)
-  /** @type {{ sources: string[], stripped: boolean, filter: string, custom?: any[], config?: string | null, asks?: any }} */
-  let view = { stripped: false, filter: "", ...linked, sources: (linked && linked.sources) || (Array.isArray(remembered.sources) ? remembered.sources : first) };
+  /** @type {{ sources: string[], stripped: boolean, constantsByUse: boolean, filter: string, custom?: any[], config?: string | null, asks?: any }} */
+  let view = { stripped: false, constantsByUse: false, filter: "", ...linked, sources: (linked && linked.sources) || (Array.isArray(remembered.sources) ? remembered.sources : first) };
   let status = null;
   // Which reading of it is the last asked for.
   let turn = 0;
@@ -122,6 +122,9 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
           // (The Stripped box: for files a strip takes something from.)
           stripped: view.stripped,
           strippable: lib.can(caps, "stripped"),
+          // (The Constants by Use box: for Java's and Android's bytecode.)
+          constantsByUse: view.constantsByUse,
+          hasConstants: lib.can(caps, "constantsByUse"),
           more: what.more,
           moreBases: what.moreBases,
           given: what.given,
@@ -192,6 +195,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
     },
     filter: (m) => (typeof m.filter === "string" ? load(true, { filter: m.filter }) : undefined),
     stripped: (m) => load(true, { stripped: !!m.on }),
+    constantsByUse: (m) => load(true, { constantsByUse: !!m.on }),
     chooseConfig: async () => {
       const [picked] = await pick("A configuration file with data sources (Bloaty's)", { filters: CONFIGURATIONS, ...(settings.config ? { defaultUri: vscode.Uri.file(settings.config) } : {}) });
       if (!picked) {
@@ -323,7 +327,7 @@ function reportPage(visit, { deps, context, showStatus, saveAs }) {
   visit.page.watch([...(what.more || []), ...(what.moreBases || []), ...Object.values(what.given || {})]);
   watchConfiguration();
   // (`shown`: what a link to the page is made of.)
-  const shown = () => ({ ...what, view: { sources: view.sources, filter: view.filter, stripped: view.stripped } });
+  const shown = () => ({ ...what, view: { sources: view.sources, filter: view.filter, stripped: view.stripped, constantsByUse: view.constantsByUse } });
   return { load, on, shown, active: (is) => showStatus(is ? status : null) };
 }
 

@@ -29,12 +29,18 @@ mod archive;
 mod class;
 mod contents;
 mod dex;
+mod dex_users;
+mod overrides;
+mod passed;
 mod units;
 
 pub use contents::{
     ASSETS_GROUP, Class, Contents, DEX_GROUP, Field, META_INF_GROUP, Method, NATIVE_GROUP,
     NativeLibrary, Other, Owner, Part, RESOURCES_GROUP, ZIP_GROUP,
 };
+
+pub use overrides::Override;
+pub use passed::{Callee, Passed, Wanted};
 
 use std::sync::OnceLock;
 
@@ -240,10 +246,24 @@ pub enum Shares {
     Classes,
 }
 
+/// Whose the constants of a class file are, and the strings, ids, and lists
+/// of types of a DEX file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Charge {
+    /// The class's, and the DEX file's tables': where they are.
+    #[default]
+    ToTables,
+    /// The field's or method's that alone uses each, or the class's of which
+    /// several do; in a DEX file, the table's still if several classes do.
+    /// (What uses one is what names it, and what uses what names it.)
+    ToUsers,
+}
+
 /// A file of bytecode, as debug information.
 pub struct BytecodeInfo<'data> {
     data: &'data [u8],
     kind: BytecodeKind,
+    charge: Charge,
     found: OnceLock<Found>,
     /// Each class by its name in the file.
     by_name: OnceLock<HashMap<String, Vec<u32>>>,
@@ -277,10 +297,24 @@ impl<'data> BytecodeInfo<'data> {
         Ok(Self {
             data,
             kind,
+            charge: Charge::default(),
             found: OnceLock::new(),
             by_name: OnceLock::new(),
             members: OnceLock::new(),
         })
+    }
+
+    /// This file, whose constants, strings, and ids are to be `charge`d
+    /// so.
+    #[must_use]
+    pub fn charging(self, charge: Charge) -> Self {
+        Self {
+            charge,
+            found: OnceLock::new(),
+            by_name: OnceLock::new(),
+            members: OnceLock::new(),
+            ..self
+        }
     }
 
     /// Which kind of file it is.
@@ -301,9 +335,9 @@ impl<'data> BytecodeInfo<'data> {
         // for its part may take up another task, which may ask for this.)
         let mut found = match self.kind {
             // (It was read once already.)
-            BytecodeKind::Dex => dex::found(self.data).unwrap_or_default(),
-            BytecodeKind::Class => class::found(self.data),
-            _ => archive::found(self.data),
+            BytecodeKind::Dex => dex::found(self.data, self.charge).unwrap_or_default(),
+            BytecodeKind::Class => class::found(self.data, self.charge),
+            _ => archive::found(self.data, self.charge),
         };
         found.contents.order();
         found.contents.tell_apart();
@@ -418,44 +452,91 @@ impl<'data> BytecodeInfo<'data> {
     /// What each method's instructions refer to of the file's own methods
     /// and fields, by address: the one named, or the superclass's or
     /// interface's it is inherited from (a call of a virtual one may be of
-    /// one that overrides it, which isn't said).
+    /// one that overrides it: see [`Self::overrides`]).
     pub fn references(&self) -> Vec<Reference> {
-        let contents = self.contents();
-        /// The most methods of a class file or a DEX file that are one
-        /// core's work.
-        const TOGETHER: usize = 256;
-        // (By class file: each is read once.)
-        let mut by_unit: Vec<Vec<&Method>> = vec![Vec::new(); self.found().units.len()];
-        for m in contents.methods.iter().filter(|m| m.has_code) {
-            if let Some(of) = by_unit.get_mut(m.unit as usize) {
-                of.push(m);
-            }
-        }
-        let of_one: Vec<&[&Method]> = by_unit.iter().flat_map(|l| l.chunks(TOGETHER)).collect();
         let resolve = |from: &Method, named: &Named<'_>| self.resolve(from.class, named);
         let address = |m: &Method, offset: u32| self.code_address(m, offset);
-        let found = turbonop_par::map_balanced(&of_one, 4, |methods| {
-            let unit = methods.first().map_or(0, |m| m.unit);
-            let of = |data: &[u8], dex: Option<usize>| match dex {
-                Some(at) => Dex::parse_at(data, at).map_or_else(
-                    |_| Vec::new(),
-                    |dex| {
-                        let of = |m: &&Method| dex::references(&dex, m, &address, &resolve);
-                        methods.iter().flat_map(of).collect()
-                    },
-                ),
-                None => class::references(data, methods, &address, &resolve),
-            };
-            self.of_unit(unit, of).unwrap_or_default()
+        let mut found = self.each_unit(|data, dex, methods| match dex {
+            Some(at) => Dex::parse_at(data, at).map_or_else(
+                |_| Vec::new(),
+                |dex| {
+                    let of = |m: &(u32, &Method)| dex::references(&dex, m.1, &address, &resolve);
+                    methods.iter().flat_map(of).collect()
+                },
+            ),
+            None => class::references(data, methods.iter().map(|m| m.1), &address, &resolve),
         });
-        let mut found: Vec<Reference> = found.into_iter().flatten().collect();
         found.sort_by_key(|r| (r.from, r.to));
         found
     }
 
-    /// Where what `named` names is, for the class `from`: declared there,
-    /// or inherited (its superclasses' first, then its interfaces').
+    /// What `f` finds in each class file or DEX file, on every core: of its
+    /// bytes, its place in them if it is a DEX file, and its methods that
+    /// have code (some of them at a time, if it has many), each with its
+    /// index.
+    fn each_unit<T: Send>(
+        &self,
+        f: impl Fn(&[u8], Option<usize>, &[(u32, &Method)]) -> Vec<T> + Sync,
+    ) -> Vec<T> {
+        /// The most methods of a class file or a DEX file that are one
+        /// core's work.
+        const TOGETHER: usize = 256;
+        // (By class file: each is read once.)
+        let mut by_unit: Vec<Vec<(u32, &Method)>> = vec![Vec::new(); self.found().units.len()];
+        for (i, m) in self.contents().methods.iter().enumerate() {
+            if m.has_code
+                && let Some(of) = by_unit.get_mut(m.unit as usize)
+            {
+                of.push((index(i), m));
+            }
+        }
+        let of_one: Vec<&[(u32, &Method)]> =
+            by_unit.iter().flat_map(|l| l.chunks(TOGETHER)).collect();
+        let found = turbonop_par::map_balanced(&of_one, 4, |methods| {
+            let unit = methods.first().map_or(0, |m| m.1.unit);
+            self.of_unit(unit, |data, dex| f(data, dex, methods))
+                .unwrap_or_default()
+        });
+        found.into_iter().flatten().collect()
+    }
+
+    /// The methods of the file that `method`'s instructions call: each by the
+    /// instruction's offset in the code, in bytes, and as
+    /// [`BytecodeInfo::references`] says which.
+    pub fn calls(&self, method: &Method) -> Vec<(u32, &Method)> {
+        let methods = &self.contents().methods;
+        let resolve = |from: &Method, named: &Named<'_>| match self.member(from.class, named)? {
+            Member::Method(m) => Some(u64::from(m)),
+            Member::Field(_) => None,
+        };
+        let offset = |_: &Method, offset: u32| u64::from(offset);
+        let of = |data: &[u8], dex: Option<usize>| match dex {
+            Some(at) => Dex::parse_at(data, at).map_or_else(
+                |_| Vec::new(),
+                |dex| dex::references(&dex, method, &offset, &resolve),
+            ),
+            None => class::references(data, [method], &offset, &resolve),
+        };
+        let found = self.of_unit(method.unit, of).unwrap_or_default();
+        let calls = found.into_iter().filter(|r| r.call).filter_map(|r| {
+            let to = methods.get(usize::try_from(r.to).ok()?)?;
+            Some((u32::try_from(r.from).ok()?, to))
+        });
+        calls.collect()
+    }
+
+    /// Where what `named` names is, for the class `from`.
     fn resolve(&self, from: u32, named: &Named<'_>) -> Option<u64> {
+        let contents = self.contents();
+        Some(match self.member(from, named)? {
+            Member::Method(m) => contents.methods[m as usize].addr,
+            Member::Field(f) => contents.fields[f as usize].addr,
+        })
+    }
+
+    /// What `named` names, for the class `from`: declared there, or
+    /// inherited (its superclasses' first, then its interfaces').
+    fn member(&self, from: u32, named: &Named<'_>) -> Option<Member> {
         /// How many classes are looked in at most (a hostile file's have no
         /// end).
         const MOST: usize = 256;
@@ -467,10 +548,7 @@ impl<'data> BytecodeInfo<'data> {
         while at < queue.len().min(MOST) {
             if let Some(c) = self.class_named(&queue[at], from) {
                 if let Some(m) = self.members().get(&(c, key.clone())) {
-                    return Some(match *m {
-                        Member::Method(m) => contents.methods[m as usize].addr,
-                        Member::Field(f) => contents.fields[f as usize].addr,
-                    });
+                    return Some(*m);
                 }
                 for s in &contents.classes[c as usize].supers {
                     if !queue.contains(s) {

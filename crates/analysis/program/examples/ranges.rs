@@ -10,7 +10,7 @@ use turbonop_global_alloc as _;
 use std::io::Write as _;
 use std::path::Path;
 
-use turbonop_program::maps::{Files, maps_of};
+use turbonop_program::maps::{Counting, Files, maps_of};
 use turbonop_size::sources::Source;
 
 fn main() {
@@ -24,7 +24,7 @@ fn main() {
         debug_file: args.get(2).map(Path::new),
         ..Files::of(Path::new(file))
     };
-    let maps = match maps_of(&files, &[source], false, Default::default()) {
+    let maps = match maps_of(&files, &[source], Counting::default(), Default::default()) {
         Ok(maps) => maps,
         Err(e) => {
             eprintln!("{e}");

@@ -60,6 +60,11 @@ exports, and which modules use each.
       directories .deps.json and the frameworks have them in, the
       assembly's own, then as LoadLibrary looks. Both are loaded when first
       used. With an assembly's --imports: its types, and native functions.
+  Java and Android: the native libraries that bytecode gives
+      System.loadLibrary or System.load, as --dynamic lists them (it is always
+      on): in the package (an APK, an app bundle, an AAR, a JMOD), the first
+      ABI's of those it has (and which others'), or the -L directories;
+      with what each needs. What isn't there may be Android's own.
   WebAssembly: its imports' modules, its host's (its runtime's, or
       JavaScript's) unless a module of the name is beside it or in the -L
       directories; dylink.0's needed libraries, there too.
@@ -880,7 +885,15 @@ fn line(g: &Graph, pad: &str, row: &Row<'_>, shown: &[Option<usize>], out: &mut 
     } else {
         tag(row.kind)
     };
-    let _ = writeln!(out, "{pad}{name}  {place}{tag}");
+    // (A package's, for each kind of processor.)
+    let mut others = String::new();
+    let is_bytecode =
+        |m: &turbonop_deps::Module| matches!(m.format, Some(turbonop_image::Format::Bytecode(_)));
+    if g.modules.first().is_some_and(is_bytecode) && !t.by_processor.is_empty() {
+        let abis: Vec<&str> = t.by_processor.iter().map(|(abi, _)| abi.as_str()).collect();
+        others = format!("; and for {}", abis.join(", "));
+    }
+    let _ = writeln!(out, "{pad}{name}  {place}{others}{tag}");
 }
 
 /// An edge's imported symbols (with -imports).

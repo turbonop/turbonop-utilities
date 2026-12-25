@@ -27,6 +27,7 @@ turbonop-par.workspace = true
 turbonop-coff.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-windows-settings.workspace = true
+turbonop-zip.workspace = true
 
 [lints]
 workspace = true

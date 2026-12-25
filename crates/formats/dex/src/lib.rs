@@ -21,6 +21,7 @@
 //! - [`dexdump`]: whole files as `dexdump` writes them, with its options.
 //! - [`size`]: each class's and method's bytes, for size by package,
 //!   class, and method.
+//! - [`users`]: which class or member alone uses each id and string.
 //!
 //! Everything is read on demand from the borrowed bytes, and every read is
 //! checked: damaged data gives errors, never a panic.
@@ -43,6 +44,8 @@
 //!   `dex`): a container only d8 at large sizes writes, and d8's own jar,
 //!   thousands of classes.
 //! - Each reader's parts: the unit tests.
+//! - [`users`]: `tests/it/users.rs` (CI), against what dexdump's committed
+//!   output shows each method's instructions to name.
 //! - Damage: `tests/it/hostile.rs` (CI), and the `dex` fuzz target.
 
 #![warn(missing_docs)]
@@ -64,6 +67,7 @@ pub mod names;
 pub mod reader;
 pub mod size;
 pub mod text;
+pub mod users;
 pub mod value;
 
 use turbonop_core::{Error, ErrorKind, Result};

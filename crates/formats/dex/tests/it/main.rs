@@ -7,5 +7,6 @@ mod fixtures_handmade;
 mod handmade;
 mod hostile;
 mod oracle;
+mod users;
 mod walk;
 mod writer;

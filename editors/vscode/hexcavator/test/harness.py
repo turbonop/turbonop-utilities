@@ -1053,6 +1053,7 @@ def build_checks(exe, shot):
     assert ">Verified<" in dom and "trusted root" in dom, "verified, to the test root"
     assert "SHA-256 thumbprint" in dom and sig["authenticode"][1]["certificates"][0]["sha256"] in dom, "a certificate's details"
     assert "File hash" in dom and "Chain" in dom, "the checks"
+    assert f"own list of {sig['rootCount']} roots" in dom, "how many roots are trusted"
     # A chip clicked down the page: the page stays where it was scrolled to
     # (only the Objects section is drawn again), grouped anew.
     dom = render(
@@ -2062,6 +2063,16 @@ def disasm_checks(exe, shot):
     dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "module.wasm", "listing": wasm, "sources": []}, "document.querySelector('a.callee').click();", vscode=True, state={"mode": "raw"}))
     posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
     assert posted and '"name":"add"' in html.unescape(posted.group(1)), "a WebAssembly callee's code"
+    # Bytecode's calls, whose text has the callee otherwise than by its name:
+    # only those of the file's own methods are links.
+    for path, caller, callee in [(("java", "program.jar"), "other.Main.more", "other.Main.load(java.lang.String)"), (("dex", "Sample-039.dex"), "dex.sample.Shape.describe", "dex.sample.Shape.area()")]:
+        code = module(*path, caller)
+        calls = [l["callee"] for l in code["instructions"] if "callee" in l]
+        assert calls == [callee], calls
+        dom = render(None, html_page=disasm_page({"kind": "disasm", "file": path[-1], "listing": code, "sources": []}, "document.querySelector('a.callee').click();", vscode=True, state={"mode": "raw"}))
+        posted = re.search(r'<pre id="posted">(.*?)</pre>', dom, re.S)
+        assert posted and f'"name":"{callee}"' in html.unescape(posted.group(1)), f"{callee}'s code"
+        assert dom.count('class="callee"') == 1, "a call of what the file doesn't have isn't a link"
     # .NET's code is text only.
     msil = {"name": "Main", "isa": "msil", "text": "Main:\n  ldc.i4.0\n  ret\n"}
     dom = render(None, html_page=disasm_page({"kind": "disasm", "file": "app.dll", "listing": msil, "sources": []}, vscode=True, state={"mode": "graph"}))

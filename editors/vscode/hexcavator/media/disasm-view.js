@@ -52,12 +52,36 @@
   /** The IL that `line` starts the native code of, as rows above it. */
   const ilOf = (line) => (line.il || []).map((text) => ({ make: () => el("div", { class: "ln il" }, el("span", { class: "ins muted" }, "; " + text)), text: "; " + text }));
 
+  /** A link to the code of `name`, shown as `text`. */
+  const calleeLink = (text, name) =>
+    el(
+      "a",
+      {
+        class: "callee",
+        href: "#",
+        title: `Disassemble ${name} (Ctrl+click: in a page of its own); right-click for more`,
+        "data-vscode-context": hexcSymbolContext(state.message.file, name, "code"),
+        onclick: (e) => {
+          e.preventDefault();
+          post({ command: "disassemble", name });
+        },
+      },
+      text
+    );
+
   /** An instruction's text, colored, its labels and its call's callee links. */
   function instruction(line) {
     // (A WebAssembly one's is indented by the blocks it is in.)
     const m = /^(\s*\S+)(\s*)(.*)$/.exec(line.text) || [line.text, line.text, "", ""];
     const out = [el("span", { class: "mn" + (line.flow !== "next" ? " flow-" + line.flow : "") }, m[1]), m[2]];
     let ops = m[3];
+    // (Bytecode's names it by its class and descriptor, after a DEX file's
+    // registers and before its number: `callee` is what it is found by.)
+    const called = line.callee && /^(\{[^}]*\}, |)(.*?)( \/\/ .*|)$/.exec(ops);
+    if (called) {
+      out.push(called[1], calleeLink(called[2], line.callee), el("span", { class: "muted" }, called[3]));
+      return out;
+    }
     // (WebAssembly's names its callee after the function's index.)
     const indexed = line.target && /^call\b|^return_call\b/.test(m[1].trim()) && /^(\d+ )<(.*)>$/.exec(ops);
     if (indexed) {
@@ -67,22 +91,7 @@
     // A direct call's operand is its callee's name: a link to its code.
     // (Unless it has none: an address, or a place in memory.)
     if (indexed || (line.flow === "call" && line.target && ops && (ops.startsWith("[native] ") || !/^[\[{]/.test(ops)) && !/^(?:0x)?[0-9a-f]+h?$/i.test(ops))) {
-      out.push(
-        el(
-          "a",
-          {
-            class: "callee",
-            href: "#",
-            title: `Disassemble ${ops} (Ctrl+click: in a page of its own); right-click for more`,
-            "data-vscode-context": hexcSymbolContext(state.message.file, ops, "code"),
-            onclick: (e) => {
-              e.preventDefault();
-              post({ command: "disassemble", name: ops });
-            },
-          },
-          ops
-        )
-      );
+      out.push(calleeLink(ops, ops));
       return out;
     }
     // Operands: labels, registers, numbers, the rest as is.

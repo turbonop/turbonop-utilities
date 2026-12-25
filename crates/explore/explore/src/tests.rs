@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use turbonop_program::maps::Files;
+use turbonop_program::maps::{Counting, Files};
 use turbonop_size::rollup::Options;
 use turbonop_size::sources::Source;
 
@@ -49,7 +49,7 @@ fn cancelled() {
         more: &[],
         more_bases: &[],
         source_maps: &[],
-        stripped: false,
+        counting: Counting::default(),
     };
     let request = batch::Request {
         paths: std::slice::from_ref(&image),
@@ -693,7 +693,7 @@ fn sizes_add_up() {
         more: &[],
         more_bases: &[],
         source_maps: &[],
-        stripped: false,
+        counting: Counting::default(),
     };
     // A custom source's labels and name are the table's too.
     let config = "custom_data_source: { name: \"kind\" base_data_source: \"sections\" \
@@ -743,7 +743,7 @@ fn a_table_is_filtered_and_summed_as_a_report_is() {
                 more: &more,
                 more_bases: &[],
                 source_maps: &[],
-                stripped: false,
+                counting: Counting::default(),
             };
             let request = size::ReportRequest {
                 images,
@@ -787,7 +787,10 @@ fn a_report_s_symbols_are_where_the_image_has_them() {
             more: &[],
             more_bases: &[],
             source_maps: &[],
-            stripped: true,
+            counting: Counting {
+                stripped: true,
+                ..Counting::default()
+            },
         };
         let found = size::addresses(&session, &images, &[]).unwrap().answer;
         let opened = session.open(&image, None).unwrap();

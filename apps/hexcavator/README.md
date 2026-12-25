@@ -132,6 +132,7 @@ hexcavator size -d compileunits --debug-file app.debug app      # DWARF in a sep
 hexcavator size -d compileunits,symbols app.elf                 # ELF compile units from DWARF; symbols demangled (fullsymbols, rawsymbols)
 hexcavator size -d symbols --source-filter '^std::' app         # only labels a regular expression matches
 hexcavator size --stripped -d symbols app.elf                   # as if stripped: DWARF and .symtab name things but aren't counted
+hexcavator size --constants-by-use app.apk                      # Java and Android: constants, strings, and ids charged to the class or method that alone uses each
 hexcavator size -c project.bloaty app                           # bloaty config files: custom sources rewriting labels
 hexcavator size --list-sources                                  # sections, segments, groups, symbols, compileunits, ... and what each is in each format (after a file: in its; --json; with --config, its own too)
 hexcavator size --addresses app.exe                             # as JSON, where each symbol a report names is
@@ -161,7 +162,8 @@ another directory (another checkout or build machine) by file name.
 code calls through), unless `--com`.
 Of a JAR, an APK, or another archive of bytecode (or a class or DEX file by
 itself), it says instead which files in it are the same, byte for byte; which
-classes are defined more than once; what debug information takes; which files
+classes are defined more than once; what debug information takes, and constants nothing in
+their class refers to; which files
 are stored uncompressed and would compress; and which native libraries are for
 other processors, aren't stripped, or aren't aligned for 16 KB pages. `recommend`
 has the same as changes to make. A size with `~` is a share of a compressed
@@ -297,7 +299,11 @@ counted as missing. Of a .NET program: the shared frameworks it gets and the
 runtime's own files, the assemblies it refers to (by its `.runtimeconfig.json`
 and `.deps.json`, or .NET Framework's configuration files, global assembly
 cache, and probing) with their versions and types checked, and the native
-libraries its P/Invokes name. `tools/deps` builds the test's
+libraries its P/Invokes name. Of a class file, a JAR, a DEX file, or an
+Android package: the native libraries its code loads by name
+(`System.loadLibrary` and the like), where a constant or a string says which;
+those the package itself holds, for each processor, with what they load in
+turn. `tools/deps` builds the test's
 images, each platform's with a system of stand-ins.
 
 `--run` is the one option of Hexcavator's that runs what it is given, with your

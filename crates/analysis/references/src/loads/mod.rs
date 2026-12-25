@@ -21,12 +21,14 @@ use turbonop_isa_code::Flow;
 
 use crate::xref::Xref;
 
+mod bytecode;
 mod follow;
 mod routines;
 #[cfg(test)]
 mod tests;
 mod wasm;
 
+pub use bytecode::{NativeLoad, native_loads};
 use follow::{ARGUMENTS, Followed, Held, Memory, Site, Value};
 use routines::Text;
 pub use routines::{Does, Routine};

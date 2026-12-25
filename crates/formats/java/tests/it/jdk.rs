@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::common::{first_difference, java_home, javap_body, jdk_version};
+use crate::common::{first_difference, java_home, javap_body, jdk_version, stack_depths};
 use turbonop_java::{AttributesExt, ClassFile, bytecode};
 
 /// The JDK's archives of classes: its JMODs, else its JARs.
@@ -48,6 +48,16 @@ fn check_class(data: &[u8]) -> Vec<String> {
                 }
             }
         }
+    }
+    match stack_depths(&cf) {
+        // (A compiler may record more than it needs, never less.)
+        Ok(depths) => errors.extend(
+            depths
+                .iter()
+                .filter(|(ours, recorded)| ours > recorded)
+                .map(|d| format!("the stack's depth: {d:?}")),
+        ),
+        Err(e) => errors.push(format!("the stack: {e}")),
     }
     let _ = turbonop_java::javap::render(&cf, &Default::default());
     errors

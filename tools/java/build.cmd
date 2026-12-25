@@ -15,6 +15,9 @@ rem                           manifest of main and per-entry attributes, and
 rem                           signed (a throwaway EC key, made each build);
 rem   mr.jar                  a multi-release JAR: mr\base and old\, and
 rem                           mr\17 under META-INF/versions/17;
+rem   program.jar             program\ for Java 8: classes that override each
+rem                           other's methods, in two packages, and that load
+rem                           native libraries;
 rem   *.class.javap.txt       javap -v -p of each class (and of the JAR's
 rem                           module-info.class), UTF-8, which
 rem                           crates/formats/java/tests/it/oracle.rs reproduces.
@@ -41,6 +44,7 @@ for /r src %%f in (*.java) do call set "SRC=%%SRC%% "%%f""
 %JAVAC% --release 21 --enable-preview -d "%WORK%\preview" preview\preview\Preview.java || exit /b 1
 %JAVAC% --release 8 -d "%WORK%\mr\base" mr\base\mr\Version.java || exit /b 1
 %JAVAC% --release 17 -d "%WORK%\mr\17" mr\17\mr\Version.java || exit /b 1
+%JAVAC% --release 8 -d "%WORK%\program" program\shapes\*.java program\other\*.java || exit /b 1
 
 cd /d "%WORK%" || exit /b 1
 rem The manifest's other attributes: a value longer than a line (continued),
@@ -60,6 +64,7 @@ echo.
     -validity 36500 -keystore keys.p12 -storetype PKCS12 -storepass fixture -keypass fixture >nul 2>nul || exit /b 1
 "%JBIN%jarsigner.exe" -keystore keys.p12 -storepass fixture fixtures.jar fixture >nul || exit /b 1
 "%JBIN%jar.exe" --create --file mr.jar %DATE% -C mr\base . -C old . --release 17 -C mr\17 . || exit /b 1
+"%JBIN%jar.exe" --create --file program.jar %DATE% --main-class other.Main -C program . || exit /b 1
 
 rem Every class, and its javap -v -p.
 set JAVAP="%JBIN%javap.exe" -J-Dstdout.encoding=UTF-8 -J-Duser.language=en -v -p
@@ -70,6 +75,7 @@ for /r %%f in (*.class) do (
 )
 copy /y "%WORK%\fixtures.jar" "%OUT%\fixtures.jar" >nul || exit /b 1
 copy /y "%WORK%\mr.jar" "%OUT%\mr.jar" >nul || exit /b 1
+copy /y "%WORK%\program.jar" "%OUT%\program.jar" >nul || exit /b 1
 rem (By URL: given a class path, javap finds the JDK's own module-info first.)
 %JAVAP% "jar:file:///R:/testdata/java/fixtures.jar!/module-info.class" > "%OUT%\fixtures.jar.module-info.javap.txt" || exit /b 1
 exit /b 0

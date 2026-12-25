@@ -166,11 +166,15 @@ impl Found {
                 _ => all.other(o.group, &o.name),
             })
             .collect();
-        all.unread
-            .extend(c.unread.into_iter().map(|why| match origin {
+        for (to, from) in [
+            (&mut all.unread, c.unread),
+            (&mut all.uncharged, c.uncharged),
+        ] {
+            to.extend(from.into_iter().map(|why| match origin {
                 Some(origin) => format!("{origin}!/{why}"),
                 None => why,
             }));
+        }
         all.parts.extend(c.parts.into_iter().filter_map(|mut p| {
             (p.addr, p.size) = place.run(p.addr, p.size);
             if p.size == 0 {

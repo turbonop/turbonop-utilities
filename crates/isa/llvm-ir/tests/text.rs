@@ -86,6 +86,7 @@ fn a_modules_text_is_llvm_diss() {
         "kinds.bc",
         "every.bc",
         "rare.bc",
+        "linked.bc",
         "constructors.bc",
         "shapes-linux.bc",
         "shapes-windows.bc",

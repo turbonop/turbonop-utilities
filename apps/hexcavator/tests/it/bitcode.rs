@@ -26,8 +26,10 @@ const SEVERAL: &str = testdata!("multi.bc");
 const LAYOUTS: &str = testdata!("layouts.bc");
 const ENUMS: &str = testdata!("enums.bc");
 
-const ALL: [&str; 9] = [
-    KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
+const LINKED: &str = testdata!("linked.bc");
+
+const ALL: [&str; 10] = [
+    LINKED, KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
 ];
 
 fn run(args: &[&str]) -> (bool, String, String) {

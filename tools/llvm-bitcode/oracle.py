@@ -24,7 +24,7 @@ BITCODE = [
     "embed-darwin.bc",
 ]
 # Those of text or types: the IR only.
-TEXT = ["rare.bc", "constructors.bc", "layouts.bc", "enums.bc"]
+TEXT = ["rare.bc", "constructors.bc", "layouts.bc", "enums.bc", "linked.bc"]
 # Files with more than one module, and other bitstreams: the dump only
 # (llvm-dis writes one module).
 MULTI = ["multi.bc", "warn.dia", "embed.opt.bitstream"]

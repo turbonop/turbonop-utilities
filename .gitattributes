@@ -21,6 +21,10 @@ tools/clr/*.cpp text eol=lf
 tools/clr/*.json text eol=lf
 # Compared line for line with what .NET's bundler wrote.
 testdata/clr/bundle/*.txt text eol=lf
+# Compared byte for byte with the copies in testdata/clr/bundle's programs.
+testdata/deps/dotnet/*.json -text
+testdata/deps/dotnet/*.config -text
+testdata/clr/Trim.ran.txt text eol=lf
 # dexdump's output (CRLF, as dexdump.exe writes it, with MUTF-8 bytes that
 # needn't be UTF-8) and the DEX files it dumps, byte for byte.
 testdata/dex/* -text

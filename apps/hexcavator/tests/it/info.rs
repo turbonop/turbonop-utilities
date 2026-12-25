@@ -107,6 +107,15 @@ fn bitcode() {
         thin.contains("\n  ThinLTO summary\n  symbol table: 23 symbols\n"),
         "{thin}"
     );
+    let library = info("llvm-bitcode/libbitcode.a");
+    assert!(
+        library.contains("\n  LLVM bitcode: 2 members of it, 22,612 bytes"),
+        "{library}"
+    );
+    assert!(
+        library.contains("\n  embedded bitcode: .llvmbc, 3,716 bytes"),
+        "{library}"
+    );
     let multi = info("llvm-bitcode/multi.bc");
     assert!(
         multi.contains("\n  module 1:\n    target x86_64-unknown-linux-gnu"),

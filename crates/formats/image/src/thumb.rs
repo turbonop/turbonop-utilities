@@ -19,6 +19,10 @@ use crate::{AnyImage, ImageView};
 ///   shared libraries).
 /// - Mach-O: a symbol's `N_ARM_THUMB_DEF`, and a function start's low bit.
 /// - PE: all of it.
+///
+/// A stripped image says it by how its functions are reached: whoever finds
+/// them that way gives them back ([`AnyImage::settle_thumb`]), for all who
+/// read its code after.
 #[derive(Clone, Debug, Default)]
 pub struct ThumbCode {
     /// Where each stretch starts, and which it is, by address: known from
@@ -37,11 +41,32 @@ impl ThumbCode {
         if image.arch() != Arch::Arm {
             return ThumbCode::default();
         }
+        if let AnyImage::Elf(elf) = image
+            && let Some(settled) = elf.settled_thumb().get()
+        {
+            return settled.clone();
+        }
         let mut out = ThumbCode {
             otherwise: image.is_thumb(),
             ..ThumbCode::default()
         };
-        if let Some(elf) = image.elf().filter(|e| !e.is_object()) {
+        if let Some(library) = image.static_library() {
+            for m in library.members() {
+                let of = ThumbCode::of(&m.image);
+                let moved = |at: u64| m.base.saturating_add(at);
+                let functions = of.functions.iter();
+                out.functions
+                    .extend(functions.map(|f| (moved(f.0), moved(f.1), f.2)));
+                out.marks.extend(of.marks.iter().map(|k| (moved(k.0), k.1)));
+            }
+            return out;
+        }
+        // (An object's symbols are where its sections are laid out.)
+        let laid_out = match image {
+            AnyImage::ElfObject(o) => Some(o.section_addresses()),
+            _ => None,
+        };
+        if let Some(elf) = image.elf() {
             for table in elf
                 .sections()
                 .iter()
@@ -51,14 +76,22 @@ impl ThumbCode {
                     if s.shndx == section_index::UNDEF {
                         continue;
                     }
+                    let base = match laid_out {
+                        Some(at) => match at.get(s.shndx as usize) {
+                            Some(&base) if base != 0 => base,
+                            _ => continue,
+                        },
+                        None => 0,
+                    };
+                    let value = base.wrapping_add(s.value);
                     if s.kind == SymbolType::FUNC {
-                        let start = s.value & !1;
+                        let start = value & !1;
                         let end = start.saturating_add(s.size);
                         out.functions.push((start, end, s.value & 1 != 0));
                     } else if let [b'$', set @ (b'a' | b't')]
                     | [b'$', set @ (b'a' | b't'), b'.', ..] = s.name
                     {
-                        out.marks.push((s.value & !1, *set == b't'));
+                        out.marks.push((value & !1, *set == b't'));
                     }
                 }
             }
@@ -66,6 +99,15 @@ impl ThumbCode {
                 if matches!(s.name, b".plt" | b".iplt") {
                     let end = s.addr.saturating_add(s.size);
                     out.functions.push((s.addr, end, false));
+                }
+            }
+        }
+        if let Some(m) = image.macho_object() {
+            for s in m.symbols() {
+                if s.n_desc & turbonop_macho::nlist::N_ARM_THUMB_DEF != 0 && s.is_section_defined()
+                {
+                    let start = s.n_value & !1;
+                    out.functions.push((start, start, true));
                 }
             }
         }
@@ -93,19 +135,34 @@ impl ThumbCode {
         out
     }
 
+    /// It, and what is known of more functions: (start, end, whether T32).
+    #[must_use]
+    pub fn with(mut self, functions: impl IntoIterator<Item = (u64, u64, bool)>) -> Self {
+        // (What symbols say comes first.)
+        self.functions.extend(functions);
+        self.functions.sort_by_key(|f| f.0);
+        self.functions.dedup_by_key(|f| f.0);
+        self
+    }
+
     /// Whether the code at `address` is T32.
     pub fn at(&self, address: u64) -> bool {
+        self.known(address).unwrap_or(self.otherwise)
+    }
+
+    /// Whether the code at `address` is T32, if anything says.
+    pub fn known(&self, address: u64) -> Option<bool> {
         let address = address & !1;
         let before = |k: usize| k.checked_sub(1);
         let f = before(self.functions.partition_point(|f| f.0 <= address))
             .and_then(|k| self.functions.get(k))
             .filter(|f| f.0 == address || address < f.1);
         if let Some(f) = f {
-            return f.2;
+            return Some(f.2);
         }
         before(self.marks.partition_point(|m| m.0 <= address))
             .and_then(|k| self.marks.get(k))
-            .map_or(self.otherwise, |m| m.1)
+            .map(|m| m.1)
     }
 
     /// `address`, its low bit set if the code there is T32: as symbols and

@@ -769,3 +769,116 @@ fn i386_absolute_addresses() {
     assert_eq!(to(true), [0x40_2010, 0x40_2020, 0x40_2030, 0x40_2040]);
     assert_eq!(to(false), []);
 }
+
+/// A copy of the GOT's address in a register calls keep is there past a
+/// return, whose epilogue restored the caller's value; but not once
+/// something else was put in it.
+#[test]
+fn a_base_past_a_return() {
+    let code = |restored: &[u8]| {
+        let mut code = vec![
+            0xE8, 0x00, 0x00, 0x00, 0x00, // 1000: call 1005
+            0x5B, // 1005: pop ebx
+            0x81, 0xC3, 0xFB, 0x1F, 0x00, 0x00, // 1006: add ebx, 1FFBh -> 3000
+            0x89, 0xDE, // 100c: mov esi, ebx
+            0x31, 0xDB, // 100e: xor ebx, ebx
+            0x8B, 0x74, 0x24, 0x10, // 1010: mov esi, [esp+10h]
+        ];
+        code.extend_from_slice(restored);
+        code.extend([
+            0xC3, // ret
+            0x8D, 0x86, 0x10, 0x00, 0x00, 0x00, // lea eax, [esi+10h]
+            0x8D, 0x83, 0x20, 0x00, 0x00, 0x00, // lea eax, [ebx+20h]
+            0x50, // push eax
+            0xC3,
+        ]);
+        code
+    };
+    let to = |code: &[u8]| -> Vec<u64> {
+        let refs = refs(Arch::X86, code, 0x1000);
+        refs.iter().map(|r| r.1).collect()
+    };
+    assert!(to(&code(&[])).contains(&0x3010));
+    // (Nor is what was put in the first lost by copying it.)
+    assert!(to(&code(&[])).contains(&0x3020));
+    // (A `call eax` between: no epilogue wrote it.)
+    assert!(!to(&code(&[0xFF, 0xD0])).contains(&0x3010));
+}
+
+/// 32-bit PowerPC's `.got2` is reached from where the code is, by a
+/// register calls keep: its address is no reference, and is known past a
+/// return.
+#[test]
+fn powerpc_base_of_the_link_register() {
+    let code: Vec<u8> = [
+        0x429f_0005u32, // 1000: bcl 20, 31, 0x1004
+        0x7fc8_02a6,    // 1004: mflr 30
+        0x3fde_0003,    // 1008: addis 30, 30, 3
+        0x3bde_47e4,    // 100c: addi 30, 30, 18404 -> 357e8
+        0x83c1_0008,    // 1010: lwz 30, 8(1)
+        0x4e80_0020,    // 1014: blr
+        0x807e_8000,    // 1018: lwz 3, -32768(30)
+        0x4e80_0020,    // 101c: blr
+    ]
+    .iter()
+    .flat_map(|w| w.to_be_bytes())
+    .collect();
+    let mode = Mode {
+        big: true,
+        ..Mode::default()
+    };
+    let mut out = Vec::new();
+    scan_image(Arch::PowerPc, mode, &code, 0x1000, None, &mut out);
+    let to: Vec<(u64, u64)> = out.iter().map(|r| (r.from, r.to)).collect();
+    // (`bcl` is of its own next instruction.)
+    assert_eq!(to, [(0x1000, 0x1004), (0x1018, 0x2_d7e8)]);
+}
+/// 64-bit PowerPC's `r2`, made in two steps from `r12`, is there past a
+/// return, whether or not the image says what it is.
+#[test]
+fn powerpc_toc_past_a_return() {
+    let words = [
+        0x3c4c_0002u32, // 1000: addis r2, r12, 2
+        0x3842_4eb8,    // 1004: addi r2, r2, 0x4eb8 -> 25eb8
+        0x4e80_0020,    // 1008: blr
+        0x3c62_ffff,    // 100c: addis r3, r2, -1
+        0x3863_1290,    // 1010: addi r3, r3, 0x1290
+        0x38a3_0058,    // 1014: addi r5, r3, 0x58
+        0x3863_0048,    // 1018: addi r3, r3, 0x48: along what it refers to
+        0x3c82_ffff,    // 101c: addis r4, r2, -1
+        0x3884_1290,    // 1020: addi r4, r4, 0x1290
+        0x3884_0048,    // 1024: addi r4, r4, 0x48: what is meant
+        0x4e80_0020,    // 1028: blr
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for global_pointer in [None, Some(0x2_5eb8)] {
+        let mode = Mode {
+            global_pointer,
+            ..Mode::default()
+        };
+        let mut out = Vec::new();
+        scan_image(Arch::PowerPc64, mode, &code, 0x1000, None, &mut out);
+        let to: Vec<u64> = out.iter().map(|r| r.to).collect();
+        assert_eq!(
+            to,
+            [0x1_7148, 0x1_71a0, 0x1_7148, 0x1_7190],
+            "{global_pointer:?}"
+        );
+    }
+}
+
+/// An array's element, by an index added to the upper part of its address
+/// before the rest completes it: the array.
+#[test]
+fn an_index_added_to_an_upper_part() {
+    let words = [
+        0x0000_35b7u32, // 1000: lui a1, 3
+        0x0002_55b7,    // 1004: lui a1, 0x25
+        0x00b5_0533,    // 1008: add a0, a0, a1
+        0x0105_2503,    // 100c: lw a0, 16(a0)
+        0x0000_8067,    // 1010: ret
+    ];
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let refs = refs(Arch::RiscV64, &code, 0x1000);
+    assert_eq!(refs, [(0x100c, 0x2_5010, Via::Address)]);
+}

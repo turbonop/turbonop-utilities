@@ -313,9 +313,13 @@ pub struct ObjectRelocation {
     /// Its type, as its format and machine number it (the format's shared
     /// crate names them).
     pub kind: u32,
-    /// Its addend, if it has its own (ELF's `SHT_RELA`); else the bytes it
+    /// Its addend, if it has its own (ELF's `SHT_RELA`, Mach-O's
+    /// `ARM64_RELOC_ADDEND`, which is the next entry's); else the bytes it
     /// patches hold it.
     pub addend: Option<i64>,
+    /// The bytes it patches, if it says how many (Mach-O's `r_length`; the
+    /// others' types do).
+    pub size: Option<u8>,
 }
 
 /// How a linker chooses among a COMDAT group's copies.

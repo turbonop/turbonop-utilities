@@ -94,6 +94,10 @@ the command line; 3, it couldn't be done).
   the methods and the metadata are named beside them (kind `il-code`). `disasm`
   lists each as what it is, and `why` and `refs` follow a call from managed code
   to native code and back.
+- `hexcavator recommend` of a .NET assembly: the methods, types, and field data
+  that nothing is seen to use, and what they take: what trimming
+  (`PublishTrimmed`) would take away. Of a library, `--importers` gives the
+  assemblies that use it.
 - .NET applications in one file (`PublishSingleFile`): `info` lists the files in
   the program, `size` charges each its bytes, as stored, and `deps` follows the
   assemblies among them as .NET's host does. Each opens in every command by the
@@ -119,12 +123,14 @@ the command line; 3, it couldn't be done).
   the archive spends on each entry is apart, and the sizes of a compressed class's
   methods are said to be shares of its size, not measurements.
 - LLVM bitcode (`.bc`: clang's `-emit-llvm` and `-flto` objects, wrapped or of
-  several modules) in every command and page but `dump`: functions, variables,
+  several modules) in every command and page: functions, variables,
   and aliases, with every byte of the file charged once (the size of the IR,
-  which is not that of the machine code it becomes); source lines and inlined
-  functions from `-g`'s metadata; references, those to functions only declared
-  included; IR as `llvm-dis` writes it, by block, by source line, and as a
+  which is not that of the machine code it becomes); source lines, inlined
+  functions, and types with their layouts from `-g`'s metadata; references,
+  those to functions only declared included; IR as `llvm-dis` writes it, by block, by source line, and as a
   graph; and comparison by what instructions name, not by their numbers.
+  `hexcavator dump` writes them as `llvm-bcanalyzer` and `llvm-dis` do. In a
+  static library, bitcode counts by function, as native objects do.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
   JMODs likewise: every byte of the archive charged once, to a class or method of
   its DEX files and of the archives in it, a native library, a resource, the

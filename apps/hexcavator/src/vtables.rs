@@ -136,6 +136,8 @@ fn table(out: &mut String, t: &Table, all: bool) {
         // (An import's address is the loader's to find.)
         let none = if s.name_count == 0 {
             "(empty)"
+        } else if s.undefined {
+            "(undefined)"
         } else {
             "(imported)"
         };

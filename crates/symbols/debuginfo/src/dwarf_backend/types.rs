@@ -242,6 +242,11 @@ impl DwarfInfo<'_> {
                 return n.checked_mul(count);
             }
             return match d.tag {
+                // (A pointer to a member function has the adjustment of
+                // `this` too, by the Itanium C++ ABI.)
+                DW_TAG_PTR_TO_MEMBER_TYPE if self.is_function(self.type_of(&u, &d)) => {
+                    u64::from(u.address_size).checked_mul(2)?.checked_mul(count)
+                }
                 DW_TAG_POINTER_TYPE
                 | DW_TAG_REFERENCE_TYPE
                 | DW_TAG_RVALUE_REFERENCE_TYPE
@@ -255,6 +260,12 @@ impl DwarfInfo<'_> {
             };
         }
         None
+    }
+
+    fn is_function(&self, ty: TypeRef) -> bool {
+        let at = self.through(ty, Some(&mut Qualifiers::default()));
+        let die = self.die(at);
+        die.is_some_and(|(_, _, d)| d.tag == DW_TAG_SUBROUTINE_TYPE)
     }
 
     /// The class definitions (see [`crate::DebugInfo::classes`]).
@@ -310,55 +321,13 @@ impl DwarfInfo<'_> {
     }
 
     /// Each class once, for each unit has its own copy of a class it uses
-    /// (see [`crate::DebugInfo::program_classes`]): those of one name, size,
-    /// and shape are one, but for those in an unnamed namespace, which are
-    /// their units' own. A base that its unit only declares is the
-    /// definition another has.
+    /// (see [`crate::DebugInfo::program_classes`] and [`distinct_classes`]).
     pub fn program_classes(&self) -> Result<Vec<Class>, turbonop_core::Error> {
-        let mut classes = self.classes()?;
-        let (kept, one): (Vec<bool>, HashMap<TypeRef, TypeRef>) = {
-            let mut first: HashMap<(&str, Option<u64>, usize, usize), TypeRef> = HashMap::new();
-            let mut kept = Vec::with_capacity(classes.len());
-            let mut one = HashMap::new();
-            for class in &classes {
-                let own = class.name.contains("(anonymous ");
-                let virtuals = class.methods.iter().filter(|m| m.kind.is_virtual()).count();
-                let key = (
-                    class.name.as_str(),
-                    self.type_size(class.ty),
-                    class.bases.len(),
-                    virtuals,
-                );
-                let which = if own {
-                    class.ty
-                } else {
-                    *first.entry(key).or_insert(class.ty)
-                };
-                kept.push(which == class.ty);
-                one.insert(class.ty, which);
-            }
-            (kept, one)
-        };
-        let mut keep = kept.iter();
-        classes.retain(|_| keep.next().is_some_and(|k| *k));
-        // The definition of a name, if just one class has it.
-        let mut named: HashMap<String, Option<TypeRef>> = HashMap::new();
-        for class in &classes {
-            named
-                .entry(class.name.clone())
-                .and_modify(|t| *t = None)
-                .or_insert(Some(class.ty));
-        }
-        for class in &mut classes {
-            for base in &mut class.bases {
-                if let Some(definition) = one.get(base) {
-                    *base = *definition;
-                } else if let Some(Some(definition)) = named.get(&self.qualified_name(*base)) {
-                    *base = *definition;
-                }
-            }
-        }
-        Ok(classes)
+        Ok(distinct_classes(
+            self.classes()?,
+            |ty| self.type_size(ty),
+            |ty| self.qualified_name(ty),
+        ))
     }
 
     /// Whether a member function is static: it has no `this`.
@@ -375,9 +344,63 @@ impl DwarfInfo<'_> {
     }
 }
 
+/// Each of `classes` once: those of one name, size (by `size_of`), and
+/// shape are one, but for those in an unnamed namespace, which are their
+/// units' own. A base that its unit only declares (whose name is
+/// `name_of`'s) is the definition another has.
+pub(crate) fn distinct_classes(
+    mut classes: Vec<Class>,
+    size_of: impl Fn(TypeRef) -> Option<u64>,
+    name_of: impl Fn(TypeRef) -> String,
+) -> Vec<Class> {
+    let (kept, one): (Vec<bool>, HashMap<TypeRef, TypeRef>) = {
+        let mut first: HashMap<(&str, Option<u64>, usize, usize), TypeRef> = HashMap::new();
+        let mut kept = Vec::with_capacity(classes.len());
+        let mut one = HashMap::new();
+        for class in &classes {
+            let own = class.name.contains("(anonymous ");
+            let virtuals = class.methods.iter().filter(|m| m.kind.is_virtual()).count();
+            let key = (
+                class.name.as_str(),
+                size_of(class.ty),
+                class.bases.len(),
+                virtuals,
+            );
+            let which = if own {
+                class.ty
+            } else {
+                *first.entry(key).or_insert(class.ty)
+            };
+            kept.push(which == class.ty);
+            one.insert(class.ty, which);
+        }
+        (kept, one)
+    };
+    let mut keep = kept.iter();
+    classes.retain(|_| keep.next().is_some_and(|k| *k));
+    // The definition of a name, if just one class has it.
+    let mut named: HashMap<String, Option<TypeRef>> = HashMap::new();
+    for class in &classes {
+        named
+            .entry(class.name.clone())
+            .and_modify(|t| *t = None)
+            .or_insert(Some(class.ty));
+    }
+    for class in &mut classes {
+        for base in &mut class.bases {
+            if let Some(definition) = one.get(base) {
+                *base = *definition;
+            } else if let Some(Some(definition)) = named.get(&name_of(*base)) {
+                *base = *definition;
+            }
+        }
+    }
+    classes
+}
+
 /// A base type's kind, by its encoding (and, for the character and wide
 /// character types, its name).
-fn basic(encoding: u64, name: &str, size: u64) -> BasicType {
+pub(crate) fn basic(encoding: u64, name: &str, size: u64) -> BasicType {
     let encoding = u8::try_from(encoding).unwrap_or(0);
     match encoding {
         DW_ATE_BOOLEAN => BasicType::Bool,

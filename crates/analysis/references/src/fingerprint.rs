@@ -272,6 +272,7 @@ fn items(
     } else {
         (Vec::new(), Vec::new())
     };
+    let tables = crate::jump_tables::JumpTables::of(image, x);
     let wasm = image.wasm().map(crate::wasm_fingerprint::Module::new);
     let has_il = |n: &u32| x.is_il(*n);
     let managed = (x.linker == crate::xref::Linker::Managed || x.ids().any(|n| has_il(&n)))
@@ -377,7 +378,14 @@ fn items(
                 .iter()
                 .map(|&(s, w, t)| (s - node.start, w, graph.node_at(t)))
                 .collect();
-            let mut item = data(bytes(node.start, node.end), node.end - node.start, &ptrs);
+            let own = bytes(node.start, node.end);
+            // (Within one image, two tables whose words are alike are what a
+            // linker folds, wherever their functions are.)
+            let settled = (mode == Mode::Same && here.is_empty())
+                .then(|| tables.settled(x, n, own))
+                .flatten();
+            let own = settled.as_deref().unwrap_or(own);
+            let mut item = data(own, node.end - node.start, &ptrs);
             // What belongs to it is part of it (a vtable's RTTI slot,
             // which the linker keeps in the vtable's COMDAT).
             item.refs.extend(

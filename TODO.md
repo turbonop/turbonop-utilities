@@ -438,16 +438,8 @@ Then, and in parallel where they don't touch the same files:
   (`Operand::Reg`/`Imm`) want their full names.
 - **32-bit ARM**: the formatter's `field("Rn")` and its encodings' names as
   numbers; big-endian code (BE32) in listings.
-- **What only x64 and ARM64 have** (docs/isa.md's table): why two copies of
-  a function differ (`turbonop-binary-diff`'s `code`), and data that nothing
-  names charged to the code that refers to it (`turbonop-size`'s
-  `references_into`, whose `references_in_image` knows neither a global
-  pointer nor a global offset table).
-- **Jump tables of distances from the global offset table** (MIPS's and
-  32-bit x86's position-independent code): not known as a function's own
-  data, so a function with one is compared as changed when the table's
-  distances are. And the linker's stubs of 32-bit PowerPC, which reach
-  their slots from a register their callers set, when those moved.
+- **The linker's stubs of 32-bit PowerPC**, which reach their slots from a
+  register their callers set, are compared as changed when those moved.
 - **WebAssembly and MSIL**: stack effects as a capability.
 - **The tools, once**: `turbonop-size`'s listings and `hexcavator diff`
   each one generic path over the traits (their `match arch` gone), with

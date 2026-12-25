@@ -2292,6 +2292,7 @@ dependencies = [
  "turbonop-program-model",
  "turbonop-wasm",
  "turbonop-wasm-isa",
+ "turbonop-xref",
 ]
 
 [[package]]

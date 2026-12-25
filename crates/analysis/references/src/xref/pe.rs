@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// The graph of a PE image or a COFF object, with its debug information
-/// and the model and symbols built from it. (An object has only what its
-/// symbols and data give: no code at RVAs, relocations, or tables.)
+/// The graph of a PE image, with its debug information and the model and
+/// symbols built from it.
 pub fn pe(
     image: &turbonop_image::AnyImage<'_>,
     debug: &turbonop_debuginfo::DebugInfo<'_>,

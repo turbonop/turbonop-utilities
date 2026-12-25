@@ -30,7 +30,12 @@ pub fn wasm(
             .then(|| turbonop_image::WASM_MEMORY.checked_add(v))
             .flatten()
     };
-    let (mut b, infos, _) = common(image, model, symbols, arch, Some(&in_place), unnamed);
+    let given = Given {
+        slots: &image.pointer_slots(),
+        in_place: Some(&in_place),
+        ..Given::default()
+    };
+    let (mut b, infos) = common(image, model, symbols, arch, given, unnamed);
     let code_at = m
         .sections()
         .iter()

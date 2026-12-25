@@ -81,6 +81,7 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
                 target: RelocationTarget::Symbol(index(r.symbol_table_index.get())),
                 kind: u32::from(r.kind.get()),
                 addend: None,
+                size: None,
             })
             .collect()
     }
@@ -219,6 +220,7 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
                 ),
                 kind: u32::from(r.kind),
                 addend: None,
+                size: None,
             })
             .collect()
     }

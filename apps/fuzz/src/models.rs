@@ -490,6 +490,14 @@ impl<'d> turbonop_object_any::Visit<'d> for Walk {
 /// what the files say; and the models written through `AnyModel`.
 pub(crate) fn object_view(data: &[u8], _: &crate::Scratch) {
     use turbonop_object_any::{AnyModel, AnyObject};
+    // Its relocations applied, as every analysis reads it.
+    if let Ok(image) = turbonop_image::AnyImage::parse(data)
+        && let Some(file) = image.placed_file()
+        && let Ok(placed) = image.placed_in(&file)
+    {
+        use turbonop_image::ImageView as _;
+        let _ = (placed.pointer_slots(), placed.import_slots());
+    }
     if let Ok(o) = AnyObject::parse_any(data) {
         o.visit(Walk);
     }

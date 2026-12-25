@@ -31,6 +31,7 @@ mod clr;
 mod elf;
 mod error;
 mod macho;
+mod object;
 mod pe;
 mod wasm;
 
@@ -41,6 +42,7 @@ pub use bytecode::bytecode;
 pub use clr::clr;
 pub use elf::elf;
 pub use macho::macho;
+pub use object::object;
 pub use pe::pe;
 pub use wasm::wasm;
 
@@ -54,6 +56,7 @@ pub use turbonop_xref::Edge;
 use turbonop_xref::{Arch, Builder, Graph, Node, Reach};
 
 use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, section_index};
+use turbonop_image::PointerSlot;
 use turbonop_program_model::Model;
 use turbonop_program_model::data::{Loaded, data_words, file_bytes, file_bytes_in};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
@@ -196,6 +199,9 @@ pub struct Xref {
     /// Each module's library (its object's path again, for an object given
     /// to the linker directly).
     pub libraries: Vec<String>,
+    /// The nodes of what an object refers to and doesn't define: they are
+    /// another's, and have no bytes here. In order.
+    pub undefined: Vec<u32>,
     /// What the linker must keep reaches: from the roots and every node
     /// whose section is not a COMDAT (which `/OPT:REF` never drops).
     pub kept_reach: Reach,
@@ -307,8 +313,17 @@ impl Xref {
         self.compilands.get(c as usize).map(String::as_str)
     }
 
-    /// A node's size in memory.
+    /// Whether `node` is another file's: an object refers to it, and doesn't
+    /// define it.
+    pub fn is_undefined(&self, node: u32) -> bool {
+        self.undefined.binary_search(&node).is_ok()
+    }
+
+    /// A node's size in memory (none, if it isn't here).
     pub fn size(&self, node: u32) -> u64 {
+        if self.is_undefined(node) {
+            return 0;
+        }
         let n = self.graph.nodes()[node as usize];
         n.end - n.start
     }
@@ -827,12 +842,13 @@ fn finish(
         contribution,
         compilands,
         libraries,
+        undefined: Vec::new(),
         kept_reach,
     })
 }
 
-/// The cross-reference graph of an image: PE's (see [`pe`]) or ELF's
-/// (see [`elf`]), Mach-O's, or WebAssembly's.
+/// The cross-reference graph of an image: PE's (see [`pe`]), ELF's (see
+/// [`elf`]), Mach-O's, or WebAssembly's; or of an object ([`object`]).
 ///
 /// # Errors
 ///
@@ -854,7 +870,9 @@ pub fn build(
     if debug.bitcode().is_some() {
         return bitcode(image, debug, symbols);
     }
-    let mut x = if image.coff().is_some() {
+    let mut x = if image.placement().is_some() {
+        object(image, debug, model, symbols, unnamed)?
+    } else if image.coff().is_some() {
         pe(image, debug, model, symbols, unnamed)?
     } else if image.elf().is_some() {
         elf(image, debug, model, symbols, unnamed)?
@@ -889,28 +907,44 @@ fn unknown(image: &turbonop_image::AnyImage<'_>, x: &Xref) -> Option<Unknown> {
     x.roots.is_empty().then_some(Unknown::NoRoots)
 }
 
+/// What a format's builder knows of an image beyond its symbols.
+#[derive(Default)]
+struct Given<'a> {
+    /// The words that hold addresses, by address.
+    slots: &'a [PointerSlot],
+    /// Of an image whose linker resolved its own addresses in place (see
+    /// [`turbonop_image::AnyImage::holds_pointers_in_place`]), what address a
+    /// word of its data is ([`data_words`]).
+    in_place: Option<&'a dyn Fn(u64) -> Option<u64>>,
+    /// Nodes beside its symbols'.
+    nodes: Vec<(Node, Info)>,
+    /// Where else something in its data refers to something.
+    filled: &'a [u64],
+    /// The entries of a global offset table it doesn't have in its file,
+    /// and what each holds.
+    table: &'a [(u64, u64)],
+}
+
 /// The parts of a graph every format's builder makes the same way: the
 /// symbols' nodes (with unlabeled data where pointers are), their code's
-/// references, and the pointers the image's slots hold. The builder, the
-/// nodes' names, and the slots. `in_place`: of an image whose linker
-/// resolved its own addresses in place (see
-/// [`turbonop_image::AnyImage::holds_pointers_in_place`]), what address a word
-/// of its data is ([`data_words`]).
+/// references, and the pointers `given`'s slots hold. The builder, and the
+/// nodes' names.
 fn common(
     image: &turbonop_image::AnyImage<'_>,
     model: &Model,
     symbols: &[Symbol],
     arch: Arch,
-    in_place: Option<&dyn Fn(u64) -> Option<u64>>,
+    given: Given<'_>,
     unnamed: Unnamed,
-) -> (Builder, Vec<Info>, Vec<turbonop_image::PointerSlot>) {
+) -> (Builder, Vec<Info>) {
     let code = Loaded::of(model.sections.iter().filter(|s| s.code()));
     let executable = |addr: u64| code.holds(addr);
     let mut nodes = symbol_nodes(symbols, &executable);
-    let slots = image.pointer_slots();
+    nodes.extend(given.nodes);
+    let slots = given.slots;
     let width = u64::from(arch.pointer_size().unwrap_or(8));
-    let words = match in_place {
-        Some(target) if image.holds_pointers_in_place(&slots) => {
+    let words = match given.in_place {
+        Some(target) if image.holds_pointers_in_place(slots) => {
             let target = |v: u64| {
                 let to = target(v)?;
                 // (T32 code's address, its low bit set.)
@@ -923,6 +957,7 @@ fn common(
     };
     let filled = slots.iter().map(|s| s.address);
     let filled = filled.chain(word_slots(&words, &nodes));
+    let filled = filled.chain(given.filled.iter().copied());
     unlabeled_data(
         &mut nodes,
         filled.collect::<Vec<u64>>().into_iter(),
@@ -931,6 +966,9 @@ fn common(
     );
     let (mut b, mut infos) = builder(nodes);
     b.mode(turbonop_listing::disasm::code_mode(image));
+    for &(slot, to) in given.table {
+        b.through(slot, to);
+    }
     if arch == Arch::Arm {
         let thumb = turbonop_image::ThumbCode::of(image);
         let nodes = b.nodes().iter();
@@ -945,7 +983,7 @@ fn common(
         let filled: Vec<(u64, u64)> = filled.chain(words.iter().copied()).collect();
         vtable_starts(&mut b, &infos, image, width, &filled, &executable);
     }
-    got_entries(&mut b, image, model, &slots);
+    got_entries(&mut b, image, model, slots);
     // (Code's literals: its sections' words.)
     let big = image.endian() == turbonop_core::Endian::Big;
     let sections = image.sections();
@@ -974,13 +1012,13 @@ fn common(
     if unnamed == Unnamed::All {
         unnamed_in_code(&mut b, &mut infos, model, arch);
     }
-    for s in &slots {
+    for s in slots {
         if let Some(to) = s.target {
             pointer_edge(&mut b, s.address, to);
         }
     }
     word_edges(&mut b, &infos, &words);
-    (b, infos, slots)
+    (b, infos)
 }
 
 /// Where the C++ vtables in unlabeled data begin (as the Itanium ABI has
@@ -1040,7 +1078,7 @@ fn vtable_starts(
     }
 }
 
-/// An ELF image's GOT entries (`.got`'s and `.got2`'s words), each one's target (its
+/// An ELF image's GOT entries (`.got`'s, `.got2`'s, and an object's `.toc`'s words), each one's target (its
 /// relocation's, or the word itself, in place: a static image's), for
 /// code that loads them (see [`Builder::through`]).
 fn got_entries(
@@ -1049,7 +1087,7 @@ fn got_entries(
     model: &Model,
     slots: &[turbonop_image::PointerSlot],
 ) {
-    if image.elf().is_none() {
+    if image.format() != turbonop_image::Format::Elf {
         return;
     }
     let width = u64::from(image.arch().pointer_size().unwrap_or(8));
@@ -1062,7 +1100,7 @@ fn got_entries(
     for s in model
         .sections
         .iter()
-        .filter(|s| s.name == ".got" || s.name == ".got2")
+        .filter(|s| matches!(s.name.as_str(), ".got" | ".got2" | ".toc"))
     {
         let data = file_bytes(image, s.addr, s.size.file.min(s.size.vm.max(s.size.file)));
         for (i, w) in data.chunks_exact(width as usize).enumerate() {

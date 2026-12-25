@@ -118,7 +118,20 @@ pub(crate) fn elf<'data, V: ImageView<'data>>(
             });
         }
     }
-    for s in elf.sections().iter().filter(|s| s.is_alloc()) {
+    for (i, s) in elf.sections().iter().enumerate() {
+        if !s.is_alloc() {
+            continue;
+        }
+        // (An object's is where it is laid out. The null section isn't one
+        // of the view's.)
+        let start = match image {
+            Some(_) => s.addr,
+            None => {
+                let laid_out = i.checked_sub(1).and_then(|i| view.sections().get(i));
+                laid_out.map_or(s.addr, |s| s.address)
+            }
+        };
+        let end = start.saturating_add(s.size);
         let (when, reverse) = match (s.kind, s.name) {
             (SectionType::PREINIT_ARRAY, _) => (When::PreInit, false),
             (SectionType::INIT_ARRAY, _) => (When::Init, false),
@@ -127,7 +140,7 @@ pub(crate) fn elf<'data, V: ImageView<'data>>(
             (_, b".dtors") => (When::Fini, false),
             _ => continue,
         };
-        let mut w = relocated_words(view, s.addr, s.addr.saturating_add(s.size), wide, &slots);
+        let mut w = relocated_words(view, start, end, wide, &slots);
         if reverse {
             w.reverse();
         }
@@ -136,7 +149,7 @@ pub(crate) fn elf<'data, V: ImageView<'data>>(
             full_name: name.clone(),
             name,
             when,
-            section: Some((s.addr, s.addr.saturating_add(s.size))),
+            section: Some((start, end)),
             entries: w
                 .into_iter()
                 .filter(|&(_, v)| v != 0 && v != all)

@@ -41,7 +41,23 @@ impl ThumbCode {
             otherwise: image.is_thumb(),
             ..ThumbCode::default()
         };
-        if let Some(elf) = image.elf().filter(|e| !e.is_object()) {
+        if let Some(library) = image.static_library() {
+            for m in library.members() {
+                let of = ThumbCode::of(&m.image);
+                let moved = |at: u64| m.base.saturating_add(at);
+                let functions = of.functions.iter();
+                out.functions
+                    .extend(functions.map(|f| (moved(f.0), moved(f.1), f.2)));
+                out.marks.extend(of.marks.iter().map(|k| (moved(k.0), k.1)));
+            }
+            return out;
+        }
+        // (An object's symbols are where its sections are laid out.)
+        let laid_out = match image {
+            AnyImage::ElfObject(o) => Some(o.section_addresses()),
+            _ => None,
+        };
+        if let Some(elf) = image.elf() {
             for table in elf
                 .sections()
                 .iter()
@@ -51,14 +67,22 @@ impl ThumbCode {
                     if s.shndx == section_index::UNDEF {
                         continue;
                     }
+                    let base = match laid_out {
+                        Some(at) => match at.get(s.shndx as usize) {
+                            Some(&base) if base != 0 => base,
+                            _ => continue,
+                        },
+                        None => 0,
+                    };
+                    let value = base.wrapping_add(s.value);
                     if s.kind == SymbolType::FUNC {
-                        let start = s.value & !1;
+                        let start = value & !1;
                         let end = start.saturating_add(s.size);
                         out.functions.push((start, end, s.value & 1 != 0));
                     } else if let [b'$', set @ (b'a' | b't')]
                     | [b'$', set @ (b'a' | b't'), b'.', ..] = s.name
                     {
-                        out.marks.push((s.value & !1, *set == b't'));
+                        out.marks.push((value & !1, *set == b't'));
                     }
                 }
             }
@@ -66,6 +90,15 @@ impl ThumbCode {
                 if matches!(s.name, b".plt" | b".iplt") {
                     let end = s.addr.saturating_add(s.size);
                     out.functions.push((s.addr, end, false));
+                }
+            }
+        }
+        if let Some(m) = image.macho_object() {
+            for s in m.symbols() {
+                if s.n_desc & turbonop_macho::nlist::N_ARM_THUMB_DEF != 0 && s.is_section_defined()
+                {
+                    let start = s.n_value & !1;
+                    out.functions.push((start, start, true));
                 }
             }
         }

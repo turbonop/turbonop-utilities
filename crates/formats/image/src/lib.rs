@@ -88,6 +88,7 @@ mod imports;
 pub mod initializers;
 mod macho;
 mod pe;
+mod placed;
 mod section;
 pub mod static_library;
 mod symbols;
@@ -118,6 +119,7 @@ pub use static_library::StaticLibrary;
 pub use symbols::{ImageSymbol, SymbolKind, SymbolSource};
 pub use thumb::ThumbCode;
 pub use turbonop_llvm_bitcode::is_bitcode;
+pub use turbonop_object_placed::{PlacedSymbol, Placement, Reference, ReferenceKind};
 pub use view::{
     CodeId, Export, ExportTarget, ImageView, InitializerList, Library, LibraryKind, Mapping,
     Segment, UnwindKind, UnwindTable, Visit, When,
@@ -321,10 +323,12 @@ impl<'data> AnyImage<'data> {
     /// whose linker resolved them in place. (Of an ELF program that is, the
     /// loader still fills in what other modules define.)
     pub fn holds_pointers_in_place(&self, slots: &[PointerSlot]) -> bool {
-        slots.is_empty()
-            || self
-                .elf()
-                .is_some_and(|e| e.header().kind == turbonop_elf::FileType::Executable)
+        // (An object's linker hasn't yet.)
+        self.kind() != FileType::Object
+            && (slots.is_empty()
+                || self
+                    .elf()
+                    .is_some_and(|e| e.header().kind == turbonop_elf::FileType::Executable))
     }
 
     /// Whether 32-bit ARM code that no symbol says the encoding of is taken
@@ -548,6 +552,14 @@ impl<'data> AnyImage<'data> {
             AnyImage::Bitcode(b) => Some(b),
             _ => None,
         }
+    }
+
+    /// This, or of a static library its first object: for what is alike in
+    /// all of them, as the flags of its header mostly are.
+    pub fn representative(&self) -> &Self {
+        self.static_library()
+            .and_then(|l| l.members().first())
+            .map_or(self, |m| &m.image)
     }
 
     /// The static library, if this is one.

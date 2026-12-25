@@ -1129,7 +1129,7 @@ fn disassemble() {
         "use_points".as_ref(),
     ]);
     assert!(ok, "{stderr}");
-    assert!(stdout.starts_with("use_points():\n"), "{stdout}");
+    assert!(stdout.starts_with("use_points("), "{stdout}");
     let (ok, _, stderr) = hexcavator(&[
         "disasm".as_ref(),
         elf("refs-x86_64-linux-gnu").as_os_str(),

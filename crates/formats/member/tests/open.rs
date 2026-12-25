@@ -179,6 +179,7 @@ fn a_dotnet_applications_files() {
         "net5.exe",
         "core3.exe",
         "app-linux",
+        "app-macos",
     ] {
         let file =
             |path: &str| turbonop_member::open(at.join(format!("clr/bundle/{name}!/{path}")));

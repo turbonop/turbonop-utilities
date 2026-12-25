@@ -1,5 +1,7 @@
 //! A program's bytes that are no part of its image, but files put after it:
-//! the .NET application in the file of its host.
+//! the .NET application in the file of its host. (After a Mach-O image, whose
+//! code signature must cover them, .NET's bundler says that they are the end
+//! of its string table, and so of `__LINKEDIT`.)
 
 use turbonop_program_model::bundle::{self, Bundle};
 
@@ -14,6 +16,8 @@ pub(crate) struct Attached {
     files: Vec<(u64, u64, String)>,
     /// All of the bytes that are theirs.
     whole: (u64, u64),
+    /// Whether the image says that they are its own.
+    pub(crate) in_image: bool,
 }
 
 impl Attached {
@@ -41,7 +45,17 @@ impl Attached {
         Self {
             files: files.collect(),
             whole: (whole.start - padding, whole.end),
+            in_image: false,
         }
+    }
+
+    /// The same, of an image that says that they are its own, and has nothing
+    /// of its own after `end`.
+    pub(crate) fn in_image(mut self, end: u64) -> Self {
+        let first = self.files.iter().map(|f| f.0).min();
+        self.whole.0 = self.whole.0.max(end).min(first.unwrap_or(self.whole.1));
+        self.in_image = true;
+        self
     }
 
     /// Gives `add` each range, as `source` calls it: by file where it tells

@@ -631,9 +631,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     and macOS (its names there, `lib<name>.so`, are said not to be known);
     WinRT components' metadata (`.winmd`).
   - **Applications in one file** (`dotnet publish /p:PublishSingleFile=true`):
-    in a Mach-O host, `size` has no parts for them (PE and ELF hosts' files
-    are named), and `deps` follows only Windows' hosts. The sizes stop at
-    each file: `hexcavator size app.exe!/app.dll` has what is in one.
+    `deps` follows only Windows' hosts. The sizes stop at each file:
+    `hexcavator size app.exe!/app.dll` has what is in one.
   - **Compilands whose names differ only in case** (`a` and `A`, which
     .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,

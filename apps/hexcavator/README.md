@@ -90,7 +90,7 @@ to give (0: all), `--filter` keeps the names it finds, and `--debug` is the
 debug information to use. An answer is on standard output, and notes on it on
 standard error; the exit status is 0 (done), 1 (the answer is no: they differ,
 it exceeds its budget), 2 (a mistake in the command line), or 3 (it couldn't be
-done). Every analysis takes `--json` for scripts and CI, in
+done). Every analysis, and `dump` of files, takes `--json` for scripts and CI, in
 [one convention](../../docs/hexcavator-json.md), and the tabular ones `--csv`
 or `--tsv` too. `hexcavator dump ltcg` dumps Visual C++ LTCG
 objects (`/GL`), and libraries of them: the compiler's intermediate
@@ -289,8 +289,8 @@ application's directory, `System32` or `SysWOW64`, API sets by the system's
 API set schema, side-by-side assemblies by the manifests that name them,
 `.local`, `/DEPENDENTLOADFLAG`; rpath, runpath, `ld.so.cache`, `ld.so.conf`,
 glibc-hwcaps, preloaded libraries and filters, the default directories,
-glibc's and musl's; `@rpath`, `@loader_path`, `@executable_path`, the dyld
-shared cache), each library's architecture checked, and imports
+glibc's and musl's; Android's namespaces; `@rpath`, `@loader_path`, `@executable_path`, dyld's
+variables and fallback directories, the dyld shared cache), each library's architecture checked, and imports
 against exports (PE functions by name and ordinal, forwarders followed; ELF
 symbols with their versions; Mach-O binds, re-exports followed). System
 libraries are leaves unless `--system`. What the code loads by name as it
@@ -368,7 +368,7 @@ hexcavator signature --root my-ca.cer app.exe           # trust another root too
 A Windows binary verifies on macOS or Linux, and a Mac binary on Windows:
 the file's hash, the signer's signature, each certificate of the chain,
 the timestamps, and what each certificate may be used for are checked here,
-with RustCrypto's hashes, RSA, and ECDSA. Trust is a bundled list of roots
+with RustCrypto's hashes, RSA, ECDSA, and DSA. Trust is a bundled list of roots
 (Microsoft's, Apple's, and the public code-signing and timestamping
 authorities; `tools/signature/roots.py` fetches and checks them), not the
 machine's, so the answer is the same everywhere. Revocation isn't checked

@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use turbonop_android::{Manifest, Table};
 use turbonop_image::{AnyImage, BytecodeKind, Format};
 use turbonop_mmap::Mmap;
 use turbonop_zip::Archive;
@@ -18,7 +19,7 @@ use turbonop_zip::Archive;
 use crate::search::{Reject, directory_of};
 use turbonop_image::ImageView as _;
 
-use crate::{Ctx, DepKind, Found, Loaded, Resolved, Status, Wanted, search};
+use crate::{Ctx, DepKind, Found, Loaded, Problem, Resolved, Status, Wanted, search};
 
 /// The ABIs that Android's packages have libraries for: the first that has a
 /// library is the one shown.
@@ -68,8 +69,41 @@ pub(crate) struct State {
     libraries: Vec<Library>,
     /// Whether it is Android's.
     is_android: bool,
+    /// The API level that the application is made for, if its manifest says.
+    target: Option<u32>,
     /// Whether it is a Java runtime's image.
     is_runtime_image: bool,
+}
+
+/// The API level that a package's manifest says it is made for (the least
+/// that it runs on, if it doesn't say).
+fn target(archive: &Archive<'_>) -> Option<u32> {
+    let read = |name: &str| archive.read(archive.find(name)?).ok();
+    let table = read("resources.arsc");
+    let table = table.as_ref().and_then(|t| Table::parse(t).ok());
+    let manifest = Manifest::parse(&read("AndroidManifest.xml")?, table.as_ref()).ok()?;
+    manifest.target_sdk.or(manifest.min_sdk)?.parse().ok()
+}
+
+/// The problems of the package's libraries that Android's linker refuses.
+pub(crate) fn refused(ctx: &mut Ctx<'_>) {
+    if !ctx.bytecode.is_android {
+        return;
+    }
+    let mut problems = Vec::new();
+    for (m, loaded) in ctx.loaded.iter().enumerate() {
+        let image = loaded.as_ref().and_then(Loaded::image);
+        let Some(image) = image.as_ref().and_then(|i| i.elf_image()) else {
+            continue;
+        };
+        let why = crate::elf::refusals(image, ctx.bytecode.target).into_iter();
+        problems.extend(why.map(|(severity, why)| Problem {
+            severity,
+            module: m,
+            message: format!("{} won't load: {why}", ctx.graph.modules[m].name),
+        }));
+    }
+    ctx.graph.problems.extend(problems);
 }
 
 struct Library {
@@ -114,6 +148,7 @@ impl State {
         Self {
             libraries: libraries.unwrap_or_default(),
             is_android,
+            target: Archive::parse(root.data()).ok().and_then(|a| target(&a)),
             is_runtime_image: false,
         }
     }

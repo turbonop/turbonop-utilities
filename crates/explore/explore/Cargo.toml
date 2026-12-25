@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+turbonop-archive.workspace = true
 turbonop-binary-diff.workspace = true
 turbonop-listing.workspace = true
 turbonop-program-model.workspace = true
@@ -20,6 +21,7 @@ turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-clr.workspace = true
 turbonop-native-aot.workspace = true
 turbonop-coff.workspace = true
+turbonop-coff-object.workspace = true
 turbonop-core.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-demangle.workspace = true
@@ -41,6 +43,8 @@ turbonop-java.workspace = true
 turbonop-member.workspace = true
 turbonop-mmap.workspace = true
 turbonop-par.workspace = true
+turbonop-object.workspace = true
+turbonop-object-any.workspace = true
 turbonop-pdb.workspace = true
 turbonop-pe-image.workspace = true
 turbonop-program.workspace = true
@@ -49,6 +53,7 @@ turbonop-advice.workspace = true
 turbonop-signature.workspace = true
 turbonop-references.workspace = true
 turbonop-size.workspace = true
+turbonop-wasm.workspace = true
 turbonop-watch.workspace = true
 turbonop-xlsx.workspace = true
 turbonop-xref.workspace = true

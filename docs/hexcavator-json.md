@@ -1,8 +1,9 @@
 # Hexcavator's JSON
 
-Every command that answers takes `--json`. (`dump` prints text only.) What it
-prints is an interface: scripts, CI, the VS Code extension, and the web
-version read it. This page is the convention every command keeps. A test,
+Every command that answers takes `--json`. (`dump` has it for whole files; its
+`dwarf`, `pdb`, `ltcg`, and `dotnet` print text only.) What it prints is an
+interface: scripts, CI, the VS Code extension, and the web version read it.
+This page is the convention every command keeps. A test,
 `apps/hexcavator/tests/it/json_convention.rs`, asks every command of the test
 programs and checks each member of each answer, and a command added without
 being asked there fails it.
@@ -29,7 +30,7 @@ hexcavator symbols --json app.exe "kind=function limit 2"
   (`batch` writes one for each image, one to a line.) Members may be added
   without a new version; one removed, renamed, or given another meaning has a
   new version.
-- A command that takes several files (`info`, `security`, `signature`)
+- A command that takes several files (`dump`, `info`, `security`, `signature`)
   answers with `files`, a list, of one file too: each its `path`, and what is
   said of it or, if it couldn't be read, its `error`. `symbolize` answers
   likewise with `addresses`, each as it was `asked`.

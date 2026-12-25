@@ -137,6 +137,7 @@ impl Machine {
     pub const RISCV: Machine = Machine(243);
     pub const BPF: Machine = Machine(247);
     pub const CSKY: Machine = Machine(252);
+    pub const ARC_COMPACT2: Machine = Machine(195);
     pub const LOONGARCH: Machine = Machine(258);
     /// Digital Alpha, as Linux and the GNU tools number it.
     pub const ALPHA_UNOFFICIAL: Machine = Machine(0x9026);

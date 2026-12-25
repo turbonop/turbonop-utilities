@@ -185,7 +185,8 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
     }
     let relocations_read: usize = match &object {
         AnyObject::Coff(o) => o.sections().iter().map(|h| o.relocations(h).len()).sum(),
-        AnyObject::Elf(o) => o
+        AnyObject::Elf(o) => {
+            o
             .sections()
             .iter()
             .filter(|s| {
@@ -195,7 +196,18 @@ fn check(path: &Path, data: &[u8]) -> Option<ObjectFormat> {
                 ) && s.info != 0
             })
             .map(|s| o.relocations_in(s).len())
-            .sum(),
+            .sum::<usize>()
+            // (And CREL's.)
+            + o.sections()
+                .iter()
+                .filter(|s| s.kind == turbonop_elf::SectionType::CREL && s.info != 0)
+                .filter_map(|s| {
+                    let class = o.elf().header().class;
+                    turbonop_elf_object::decode_crel(o.section_data(s), class)
+                })
+                .map(|(entries, _)| entries.len())
+                .sum::<usize>()
+        }
         AnyObject::MachO(o) => o.sections().iter().map(|s| o.relocations(s).len()).sum(),
         AnyObject::Bitcode(_) => 0,
     };

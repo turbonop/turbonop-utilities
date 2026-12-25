@@ -8,6 +8,7 @@ use turbonop_global_alloc as _;
 mod apple;
 mod authenticode;
 mod built;
+mod keys;
 mod maker;
 mod package;
 

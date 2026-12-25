@@ -324,6 +324,7 @@ fn pe(data: &[u8], s: &Scratch) {
     image(data);
     let f = s.file("input-pe.bin", data);
     hexcavator(&["dump", "/all", "/nopdb", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["size", "-d", "sections,segments", "-n", "0", &f]);
     hexcavator(&["info", &f]);
     hexcavator(&["batch", &f]);
@@ -350,6 +351,7 @@ fn coff(data: &[u8], s: &Scratch) {
     }
     let f = s.file("input-coff.bin", data);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["size", "-d", "sections,symbols,armembers", "-n", "0", &f]);
     hexcavator(&["symbols", &f, "kind!=public"]);
 }
@@ -364,12 +366,14 @@ fn ltcg(data: &[u8], s: &Scratch) {
     let f = s.file("input-ltcg.bin", data);
     hexcavator(&["dump", "ltcg", "-all", &f]);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["info", &f]);
 }
 
 fn archive(data: &[u8], s: &Scratch) {
     let f = s.file("input-archive.bin", data);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["size", "-d", "armembers,sections,symbols", "-n", "0", &f]);
 }
 
@@ -383,6 +387,7 @@ fn unix(name: &str, data: &[u8], s: &Scratch) {
     hexcavator(&["info", "-json", &f]);
     hexcavator(&["security", "-audit", &f]);
     hexcavator(&["dump", "-all", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["security", "-json", &f]);
     hexcavator(&["signature", "-json", &f]);
     hexcavator(&["dump", "dwarf", "-all", &f]);
@@ -575,6 +580,7 @@ fn java(data: &[u8], s: &Scratch) {
     let f = s.file("input-java.bin", data);
     hexcavator(&["info", &f]);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
 }
 
 fn java_class(data: &[u8]) {
@@ -647,6 +653,7 @@ fn zip(data: &[u8], s: &Scratch) {
     let f = s.file("input-zip.bin", data);
     hexcavator(&["info", &f]);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
 }
 
 fn bitcode(data: &[u8], s: &Scratch) {
@@ -1001,6 +1008,7 @@ fn dex(data: &[u8], s: &Scratch) {
     let f = s.file("input-dex.bin", data);
     hexcavator(&["info", &f]);
     hexcavator(&["dump", "/all", &f]);
+    hexcavator(&["dump", "--json", &f]);
     hexcavator(&["dump", "/symbols", &f]);
 }
 

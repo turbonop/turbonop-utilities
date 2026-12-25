@@ -235,6 +235,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "dsa"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c8573b60d07b5b5cecadc1f978c9b71d5504151e703cbb0439ee4ad301338f3"
+dependencies = [
+ "crypto-bigint",
+ "crypto-common",
+ "crypto-primes",
+ "der",
+ "digest",
+ "rfc6979",
+ "sha2",
+ "signature",
+ "zeroize",
+]
+
+[[package]]
 name = "dump-analyzer"
 version = "0.0.1"
 dependencies = [
@@ -532,6 +549,20 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "fiat-crypto",
+ "primefield",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
+name = "p521"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
+dependencies = [
+ "base16ct",
+ "ecdsa",
+ "elliptic-curve",
  "primefield",
  "primeorder",
  "sha2",
@@ -1138,6 +1169,7 @@ dependencies = [
  "memchr",
  "serde_json",
  "sha2",
+ "turbonop-android",
  "turbonop-clr",
  "turbonop-coff",
  "turbonop-core",
@@ -1302,9 +1334,11 @@ dependencies = [
  "serde",
  "serde_json",
  "turbonop-advice",
+ "turbonop-archive",
  "turbonop-binary-diff",
  "turbonop-clr",
  "turbonop-coff",
+ "turbonop-coff-object",
  "turbonop-core",
  "turbonop-debuginfo",
  "turbonop-demangle",
@@ -1329,6 +1363,8 @@ dependencies = [
  "turbonop-mmap",
  "turbonop-msil",
  "turbonop-native-aot",
+ "turbonop-object",
+ "turbonop-object-any",
  "turbonop-par",
  "turbonop-pdb",
  "turbonop-pe-image",
@@ -1338,6 +1374,7 @@ dependencies = [
  "turbonop-references",
  "turbonop-signature",
  "turbonop-size",
+ "turbonop-wasm",
  "turbonop-watch",
  "turbonop-xlsx",
  "turbonop-xref",
@@ -2267,9 +2304,11 @@ dependencies = [
 name = "turbonop-signature"
 version = "0.0.7"
 dependencies = [
+ "dsa",
  "md-5",
  "p256",
  "p384",
+ "p521",
  "rsa",
  "sha1",
  "sha2",

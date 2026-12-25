@@ -2,40 +2,39 @@
 //! `@executable_path`, `@loader_path`, and `@rpath`; and its binds against
 //! the export tries of the libraries they name (and the libraries those
 //! re-export).
+//!
+//! The rules are today's macOS's (26; docs/loader-questions.md, 1 to 9).
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use turbonop_image::{AnyImage, ImageView, LibraryKind};
-use turbonop_macho::{FileType, LoadCommandType};
+use turbonop_macho_image::ImageFile;
 
 use crate::order::{Searched, Step, Taken};
-use crate::search::{Arch, Reject, directory_of};
+use crate::search::{Reject, directory_of};
 use crate::{
     Ctx, DepKind, Found, Import, ImportStatus, Loaded, ModuleFile, Resolved, Status, Wanted,
 };
 
-/// What stands for the program's directory.
-const EXECUTABLE_PATH: &str = "@executable_path";
-/// Where a framework is looked for first, and another library.
-const FRAMEWORK_PATH: &str = "DYLD_FRAMEWORK_PATH";
-const LIBRARY_PATH: &str = "DYLD_LIBRARY_PATH";
-/// Where they are looked for last.
-const FALLBACK_FRAMEWORK_PATH: &str = "DYLD_FALLBACK_FRAMEWORK_PATH";
-const FALLBACK_LIBRARY_PATH: &str = "DYLD_FALLBACK_LIBRARY_PATH";
-/// What is loaded before what the program links.
-const INSERT_LIBRARIES: &str = "DYLD_INSERT_LIBRARIES";
-/// dyld's variables that count here, as its manual has them.
-pub(crate) const VARIABLES: [&str; 5] = [
-    FRAMEWORK_PATH,
-    LIBRARY_PATH,
-    FALLBACK_FRAMEWORK_PATH,
-    FALLBACK_LIBRARY_PATH,
-    INSERT_LIBRARIES,
-];
+pub(crate) mod architecture;
+mod links;
+mod places;
+
+use links::{Links, real};
+use places::{
+    EXECUTABLE_PATH, INSERT_LIBRARIES, Override, below, expand, expand_of, fallback_directories,
+    fallbacks, first, first_directories, has_versioned, leaf, suffixed_each, suffixed_together,
+    values, versioned,
+};
+
+pub(crate) use places::VARIABLES;
+
+/// What turns library validation off, which the hardened runtime asks for.
+pub(crate) const NO_VALIDATION: &str = "com.apple.security.cs.disable-library-validation";
 /// How deep re-exports are followed.
 const MAX_REEXPORT_DEPTH: usize = 8;
 
@@ -44,6 +43,8 @@ const MAX_REEXPORT_DEPTH: usize = 8;
 pub(crate) struct File {
     links: OnceCell<Links>,
     exports: OnceCell<Exports>,
+    /// The directory it is in, links followed.
+    directory: OnceCell<Option<PathBuf>>,
 }
 
 /// The names a Mach-O image's exports trie exports, and how many entries
@@ -71,52 +72,24 @@ impl Exports {
     }
 }
 
-/// Where a Mach-O file's libraries are looked for, and how it loads (none,
-/// an object's).
-#[derive(Default)]
-struct Links {
-    /// Its run paths (`LC_RPATH`).
-    rpaths: Vec<String>,
-    /// Whether it is an executable.
-    executable: bool,
-    /// The compatibility version of each library it links that it was linked
-    /// with, in its order; and its own.
-    needs: Vec<u32>,
-    compatibility: Option<u32>,
-    /// Whether it carries variables for dyld (`LC_DYLD_ENVIRONMENT`).
-    environment: bool,
+/// Whether a program's signature has the entitlement `name`.
+pub(crate) fn has_entitlement(image: &ImageFile<'_>, name: &str) -> bool {
+    let Some(entitlements) = image.entitlements() else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(entitlements);
+    let key = format!("<key>{name}</key>");
+    let mut after = text.split(key.as_str()).skip(1);
+    after.any(|value| value.trim_start().starts_with("<true/>"))
 }
 
-impl Links {
-    fn read(image: Option<&AnyImage<'_>>) -> Links {
-        let Some(macho) = image.and_then(AnyImage::macho_image) else {
-            return Links::default();
-        };
-        Links {
-            rpaths: macho
-                .rpaths()
-                .into_iter()
-                .map(|r| String::from_utf8_lossy(r).into_owned())
-                .collect(),
-            executable: macho.header().filetype == FileType::EXECUTE,
-            needs: macho
-                .dylibs()
-                .iter()
-                .map(|d| d.compatibility_version)
-                .collect(),
-            compatibility: macho.own_dylib().map(|d| d.compatibility_version),
-            environment: macho
-                .load_commands()
-                .iter()
-                .any(|c| c.cmd == LoadCommandType::DYLD_ENVIRONMENT),
-        }
-    }
-}
-
-/// The program given for a library: its directory, and its run paths.
+/// The program given for a library: its directory, and what it says.
 #[derive(Default)]
 pub(crate) struct State {
-    program: Option<(PathBuf, Vec<String>)>,
+    program: Option<(PathBuf, Links)>,
+    /// The libraries that `DYLD_VERSIONED_LIBRARY_PATH` and its like put in
+    /// others' places, once looked for.
+    overrides: OnceCell<Vec<Override>>,
 }
 
 impl State {
@@ -125,17 +98,29 @@ impl State {
         let Some(path) = &ctx.options.program else {
             return State::default();
         };
+        let library = ctx.search.arch.clone();
         let map = turbonop_mmap::Mmap::open_named(path).ok();
-        let cputype = ctx.search.arch.as_ref().and_then(Arch::cputype);
-        let links = map.as_ref().and_then(|m| {
-            let found = crate::search::identify(m, cputype, ctx.options.slice)?;
+        let found = map.as_ref().and_then(|m| {
+            let found = crate::search::identify(m, library.as_ref(), ctx.options.slice)?;
             let image = AnyImage::parse(m.get(found.range)?).ok()?;
-            Some(Links::read(Some(&image)))
+            Some((Links::read(Some(&image)), found.arch?))
         });
-        match links {
-            Some(l) if l.executable => State {
-                program: Some((directory_of(path), l.rpaths)),
-            },
+        match found {
+            Some((links, arch)) if links.executable => {
+                if library.is_some_and(|l| !l.loads_in(&arch)) {
+                    ctx.note(format!(
+                        "{} is {}, and doesn't load this library, which isn't",
+                        path.display(),
+                        arch.name
+                    ));
+                }
+                // (Its process takes what the library needs.)
+                ctx.search.arch = Some(arch);
+                State {
+                    program: Some((directory_of(&real(path, ctx.sysroot.as_deref())), links)),
+                    overrides: OnceCell::new(),
+                }
+            }
             _ => {
                 ctx.note(format!(
                     "{} isn't a Mach-O program for its architecture",
@@ -240,10 +225,11 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     if m != 0 {
         return out;
     }
-    if file(ctx, 0).is_some_and(|f| f.executable && f.environment) {
+    if program(ctx).is_some_and(|(_, l)| !l.environment.is_empty()) {
         ctx.note(
-            "the program carries variables for dyld (LC_DYLD_ENVIRONMENT), which weren't looked \
-             at: some of its libraries may be found elsewhere"
+            "searched with the variables that the program carries for dyld \
+             (LC_DYLD_ENVIRONMENT): dyld ignores them where its signature doesn't let it, and \
+             Apple doesn't publish which do"
                 .into(),
         );
     }
@@ -264,76 +250,27 @@ pub(crate) fn wanted(ctx: &mut Ctx<'_>, m: usize) -> Vec<Wanted> {
     inserted.chain(out).collect()
 }
 
-/// What the variable `name` of the environment given lists.
-fn values(ctx: &Ctx<'_>, name: &str) -> Vec<String> {
-    let given = ctx.options.environment.iter().filter(|(n, _)| n == name);
-    given
-        .flat_map(|(_, value)| value.split(':'))
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// The directories it lists.
-fn listed(ctx: &Ctx<'_>, name: &str) -> Vec<PathBuf> {
-    let values = values(ctx, name).into_iter();
-    values
-        .filter_map(|v| Some(expand(ctx, None, &v)?.0))
-        .collect()
-}
-
-/// Where `name` is in the directories of two variables: a framework in
-/// those of the one, then any by its file's name in those of the other.
-fn by_environment(ctx: &Ctx<'_>, frameworks: &str, libraries: &str, name: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(part) = framework_part(name) {
-        out.extend(listed(ctx, frameworks).iter().map(|d| d.join(part)));
-    }
-    if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
-        out.extend(listed(ctx, libraries).iter().map(|d| d.join(file)));
-    }
-    out
-}
-
-/// The directory of module `m`'s file.
+/// The directory of module `m`'s file, its links followed: what
+/// `@loader_path` is.
 fn dir_of(ctx: &Ctx<'_>, m: usize) -> Option<PathBuf> {
-    ctx.graph.modules[m]
-        .status
-        .path()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
+    let path = ctx.graph.modules.get(m)?.status.path()?;
+    let of = || Some(directory_of(&real(path, ctx.sysroot.as_deref())));
+    match ctx.loaded.get(m)?.as_ref().map(|l| &l.file) {
+        Some(ModuleFile::MachO(f)) => f.directory.get_or_init(of).clone(),
+        _ => of(),
+    }
 }
 
-/// The program's directory; `None` for a library whose program isn't given.
-fn program_dir(ctx: &Ctx<'_>) -> Option<PathBuf> {
+/// The program's directory, and what it says; `None` for a library whose
+/// program isn't given.
+fn program<'c>(ctx: &'c Ctx<'_>) -> Option<(PathBuf, &'c Links)> {
     match &ctx.macho.program {
-        Some((dir, _)) => Some(dir.clone()),
-        None if is_executable(ctx, 0) => dir_of(ctx, 0),
-        None => None,
+        Some((dir, links)) => Some((dir.clone(), links)),
+        None => {
+            let links = file(ctx, 0).filter(|l| l.executable)?;
+            Some((dir_of(ctx, 0)?, links))
+        }
     }
-}
-
-/// `path` with `@executable_path` and `@loader_path` (`of`: the directory of
-/// the image whose run path or name it is) put for, an absolute one under
-/// the system root.
-fn expand(ctx: &Ctx<'_>, of: Option<&Path>, path: &str) -> Option<(PathBuf, Found)> {
-    if let Some(rest) = path.strip_prefix(EXECUTABLE_PATH) {
-        return Some((
-            program_dir(ctx)?.join(rest.trim_start_matches('/')),
-            Found::ExecutablePath,
-        ));
-    }
-    if let Some(rest) = path.strip_prefix("@loader_path") {
-        return Some((of?.join(rest.trim_start_matches('/')), Found::LoaderPath));
-    }
-    if path.starts_with('@') {
-        return None;
-    }
-    if path.starts_with('/') {
-        let root = ctx.sysroot.as_ref()?;
-        return Some((root.join(path.trim_start_matches('/')), Found::Path));
-    }
-    Some((ctx.root_dir.join(path), Found::Path))
 }
 
 /// Whether an install name is a system library's (macOS 11 and later keep
@@ -342,25 +279,10 @@ pub(crate) fn is_system(name: &str) -> bool {
     name.starts_with("/usr/lib/") || name.starts_with("/System/Library/")
 }
 
-/// The file dyld's own fallback directories have for `name`, if any: by its
-/// documentation, it looks there by default for some programs only (those
-/// built before the fall of 2023), and how it tells isn't said.
-fn fallback(ctx: &Ctx<'_>, name: &str) -> Option<PathBuf> {
-    let root = ctx.sysroot.as_ref()?;
-    // (A framework's: from its own directory on.)
-    let path = match framework_part(name) {
-        Some(part) => root.join("Library/Frameworks").join(part),
-        None => root.join("usr/local/lib").join(name.rsplit('/').next()?),
-    };
-    ctx.search.open(&path).is_ok().then_some(path)
-}
-
 /// The steps of dyld's search, as this knows it.
 fn steps(ctx: &Ctx<'_>) -> Vec<Taken> {
     let own = [Step::Environment, Step::InstallName, Step::Given];
-    let set = [FRAMEWORK_PATH, LIBRARY_PATH]
-        .iter()
-        .any(|v| !values(ctx, v).is_empty());
+    let set = !first_directories(ctx).is_empty() || has_versioned(ctx);
     ctx.steps(if set { &own } else { &own[1..] })
 }
 
@@ -369,22 +291,18 @@ fn steps(ctx: &Ctx<'_>) -> Vec<Taken> {
 pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
     let mut rpaths = Vec::new();
     if let Some(f) = file(ctx, 0) {
-        let of = dir_of(ctx, 0);
-        rpaths.extend(
-            f.rpaths
-                .iter()
-                .filter_map(|r| Some(expand(ctx, of.as_deref(), r)?.0)),
-        );
+        let all = f.rpaths.iter().flat_map(|r| expand_of(ctx, 0, r, true));
+        rpaths.extend(all.map(|(path, _)| path));
     }
-    if let Some((dir, paths)) = &ctx.macho.program {
+    if let Some((dir, links)) = &ctx.macho.program {
         rpaths.extend(
-            paths
+            links
+                .rpaths
                 .iter()
                 .filter_map(|r| Some(expand(ctx, Some(dir), r)?.0)),
         );
     }
     let steps = steps(ctx).into_iter();
-    let both = |a: &str, b: &str| [listed(ctx, a), listed(ctx, b)].concat();
     steps
         .map(|taken| match taken {
             Taken::Directory(d) => Searched {
@@ -394,44 +312,13 @@ pub(crate) fn searched(ctx: &Ctx<'_>) -> Vec<Searched> {
             Taken::Own(step) => Searched {
                 step: Some(step),
                 directories: match step {
-                    Step::Environment => both(FRAMEWORK_PATH, LIBRARY_PATH),
+                    Step::Environment => first_directories(ctx),
                     Step::InstallName => rpaths.clone(),
-                    _ => [
-                        ctx.options.dirs.clone(),
-                        both(FALLBACK_FRAMEWORK_PATH, FALLBACK_LIBRARY_PATH),
-                    ]
-                    .concat(),
+                    _ => [ctx.options.dirs.clone(), fallback_directories(ctx)].concat(),
                 },
             },
         })
         .collect()
-}
-
-/// The path of the library `name` below a directory of a search order's, as
-/// `DYLD_FRAMEWORK_PATH` and `DYLD_LIBRARY_PATH` have it: a framework's from
-/// its own directory on, another's its file's name.
-fn below(directory: &Path, name: &str) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    if let Some(framework) = framework_part(name) {
-        out.push(directory.join(framework));
-    }
-    if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
-        out.push(directory.join(file));
-    }
-    out
-}
-
-/// The part of `name` from its framework's directory on, if it is one's.
-fn framework_part(name: &str) -> Option<&str> {
-    let mut at = name.len();
-    for part in name.rsplit('/') {
-        at -= part.len();
-        if part.ends_with(".framework") && at + part.len() < name.len() {
-            return name.get(at..);
-        }
-        at = at.saturating_sub(1);
-    }
-    None
 }
 
 /// Where `name` (an install name) is, as `loader` loads it.
@@ -439,51 +326,33 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
     if name.is_empty() || name.contains('\0') {
         return Resolved::Other(Status::Missing { tried: Vec::new() });
     }
-    let mut candidates: Vec<(PathBuf, Found)> = Vec::new();
     // (Whether a name or a run path is by a program that isn't given.)
     let mut by_program = name.starts_with(EXECUTABLE_PATH);
-    // (dlopen looks for a name without a path in the run paths, then in the
-    // current directory; and a path that isn't from the root is from there.)
-    let leaf = kind == DepKind::RunTime && !name.contains('/');
-    if kind == DepKind::RunTime && !leaf && !name.starts_with(['/', '@']) {
-        return Resolved::Other(Status::Unknown {
-            why: "it is named by a path from the current directory, which is the process's".into(),
-        });
-    }
-    let rest = name.strip_prefix("@rpath/").or(leaf.then_some(name));
+    // (dlopen looks for a name that isn't from the root in the run paths, in
+    // /usr/lib, and last from the current directory, which is the process's.)
+    let opened = kind == DepKind::RunTime;
+    let relative = opened && !name.starts_with(['/', '@']);
+    let rest = name.strip_prefix("@rpath/").or(relative.then_some(name));
+    let mut own: Vec<(PathBuf, Found)> = Vec::new();
     if let Some(rest) = rest {
-        // The loader's run paths, then its loaders'.
-        let mut at = Some(loader);
-        let mut steps = 0;
-        while let Some(o) = at {
-            if let Some(f) = file(ctx, o) {
-                let of = dir_of(ctx, o);
-                for r in &f.rpaths {
-                    by_program |= r.starts_with(EXECUTABLE_PATH);
-                    if let Some((dir, _)) = expand(ctx, of.as_deref(), r) {
-                        candidates.push((dir.join(rest), Found::Rpath));
-                    }
-                }
-            }
-            at = ctx.parent[o];
-            steps += 1;
-            if steps > 64 {
-                break;
-            }
+        for (dir, of_program) in run_paths(ctx, loader) {
+            by_program |= of_program;
+            own.extend(dir.map(|d| (d.join(rest), Found::Rpath)));
         }
-        // (Last, the program's, where it isn't the root.)
-        if let Some((dir, rpaths)) = &ctx.macho.program {
-            for r in rpaths {
-                if let Some((dir, _)) = expand(ctx, Some(dir), r) {
-                    candidates.push((dir.join(rest), Found::Rpath));
-                }
-            }
+        if relative {
+            let system = ctx.sysroot.iter().map(|r| r.join("usr/lib").join(rest));
+            own.extend(system.map(|p| (p, Found::Path)));
+        } else {
+            own = suffixed_together(ctx, own);
         }
-    } else if let Some(c) = expand(ctx, dir_of(ctx, loader).as_deref(), name) {
-        candidates.push(c);
+    } else {
+        for (path, how) in expand_of(ctx, loader, name, false) {
+            let names = suffixed_each(ctx, vec![path]).into_iter();
+            own.extend(names.map(|p| (p, how)));
+        }
     }
-    let mut own = candidates;
     let mut candidates = Vec::new();
+    let mut untold = false;
     for taken in steps(ctx) {
         match taken {
             Taken::Directory(d) => {
@@ -491,20 +360,32 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
                 candidates.extend(found.map(|p| (p, Found::OrderDir)));
             }
             Taken::Own(Step::Environment) => {
-                let found = by_environment(ctx, FRAMEWORK_PATH, LIBRARY_PATH, name);
-                candidates.extend(found.into_iter().map(|p| (p, Found::Environment)));
+                let found = first(ctx, name).into_iter();
+                candidates.extend(found.map(|p| (p, Found::Environment)));
+                // (Nothing is looked for after one that takes its place.)
+                if let Some((path, unsure)) = versioned(ctx, name) {
+                    untold = unsure;
+                    candidates.push((path.to_path_buf(), Found::Environment));
+                    break;
+                }
             }
             Taken::Own(Step::InstallName) => candidates.append(&mut own),
             // The directories given, by the file's name (as
             // DYLD_FALLBACK_LIBRARY_PATH).
             Taken::Own(_) => {
-                if let Some(file) = name.rsplit('/').next().filter(|f| !f.is_empty()) {
+                if let Some(file) = leaf(name) {
                     let given = ctx.options.dirs.iter();
                     candidates.extend(given.map(|d| (d.join(file), Found::SearchDir)));
                 }
-                let found =
-                    by_environment(ctx, FALLBACK_FRAMEWORK_PATH, FALLBACK_LIBRARY_PATH, name);
-                candidates.extend(found.into_iter().map(|p| (p, Found::SearchDir)));
+                if let Some(links) = file(ctx, loader) {
+                    let found = fallbacks(ctx, links, name, opened);
+                    let how = if found.own {
+                        Found::Fallback
+                    } else {
+                        Found::SearchDir
+                    };
+                    candidates.extend(found.places.into_iter().map(|p| (p, how)));
+                }
             }
         }
     }
@@ -515,7 +396,32 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             continue;
         }
         match ctx.search.open(&path) {
-            Ok(loaded) => return Resolved::File { path, how, loaded },
+            Ok(loaded) => {
+                let why = program(ctx).and_then(|(_, process)| {
+                    process.refuses(&Links::read(loaded.image().as_ref()))
+                });
+                match why {
+                    None => {
+                        if how == Found::Fallback {
+                            fell_back(ctx, &path);
+                        }
+                        if untold && how == Found::Environment {
+                            ctx.note(format!(
+                                "{} takes the place of {name} if it is newer: that is only in \
+                                 the dyld shared cache, which isn't read",
+                                path.display()
+                            ));
+                        }
+                        return Resolved::File { path, how, loaded };
+                    }
+                    Some(why) => {
+                        other.get_or_insert(Status::Unreadable {
+                            path: path.clone(),
+                            why,
+                        });
+                    }
+                }
+            }
             Err(Reject::Absent) => {}
             Err(Reject::WrongArch(arch)) => {
                 other.get_or_insert(Status::WrongArch {
@@ -544,23 +450,59 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
         }
     } else if ctx.sysroot.is_none() && name.starts_with('/') {
         Status::Unsearched
-    } else if by_program && program_dir(ctx).is_none() {
+    } else if by_program && program(ctx).is_none() {
         Status::Unknown {
             why: "it is in a directory of its program's (@executable_path): give that with \
                   --program"
                 .into(),
         }
-    } else if let Some(path) = fallback(ctx, name) {
+    } else if relative && name.contains('/') {
         Status::Unknown {
-            why: format!(
-                "it isn't where its name says, but {} is there, where dyld looks last for some \
-                 programs (built before the fall of 2023)",
-                path.display()
-            ),
+            why: "it is named by a path from the current directory, which is the process's".into(),
         }
     } else {
         Status::Missing { tried }
     })
+}
+
+/// The run paths in which what `loader` names is looked for: its own, those
+/// of what loaded it, and last the program's; each with whether it is a
+/// program's that isn't given.
+fn run_paths(ctx: &Ctx<'_>, loader: usize) -> Vec<(Option<PathBuf>, bool)> {
+    let mut out: Vec<(Option<PathBuf>, bool)> = Vec::new();
+    let no_program = program(ctx).is_none();
+    let mut at = Some(loader);
+    let mut seen = HashSet::new();
+    while let Some(m) = at.filter(|m| seen.insert(*m)) {
+        for r in file(ctx, m).into_iter().flat_map(|f| &f.rpaths) {
+            if no_program && r.starts_with(EXECUTABLE_PATH) {
+                out.push((None, true));
+            }
+            let places = expand_of(ctx, m, r, true).into_iter();
+            out.extend(places.map(|(dir, _)| (Some(dir), false)));
+        }
+        at = ctx.parent[m];
+    }
+    // (Where the program isn't the root.)
+    if let Some((dir, links)) = &ctx.macho.program {
+        let all = links
+            .rpaths
+            .iter()
+            .filter_map(|r| expand(ctx, Some(dir), r));
+        out.extend(all.map(|(dir, _)| (Some(dir), false)));
+    }
+    out
+}
+
+/// Notes that `path` is in one of dyld's own fallback directories.
+fn fell_back(ctx: &mut Ctx<'_>, path: &std::path::Path) {
+    ctx.note(format!(
+        "{} is where dyld looks last, for what was built with an SDK before {}; for a program \
+         whose signature doesn't let it, only in /usr/lib and /System/Library/Frameworks, and \
+         Apple doesn't publish which do",
+        path.display(),
+        places::no_fallback_sdk()
+    ));
 }
 
 /// Whether module `m` (or a library it re-exports) exports `symbol`;
@@ -611,37 +553,6 @@ pub(crate) fn provider(ctx: &Ctx<'_>, m: usize, symbol: &[u8]) -> Option<usize> 
     None
 }
 
-/// Checks the compatibility version of each library module `m` links against
-/// the one it was linked with, as ld's manual says that dyld does.
-fn compatibility(ctx: &mut Ctx<'_>, m: usize) {
-    let Some(links) = file(ctx, m) else { return };
-    let linked = ctx.graph.modules[m].deps.iter();
-    let linked = linked.filter(|d| !matches!(d.kind, DepKind::Preload | DepKind::RunTime));
-    let text = |v: u32| format!("{}.{}.{}", v >> 16, v >> 8 & 0xFF, v & 0xFF);
-    let problems: Vec<crate::Problem> = links
-        .needs
-        .iter()
-        .zip(linked)
-        .filter_map(|(&needs, d)| {
-            let has = file(ctx, d.module)?.compatibility?;
-            // (0: the library was given none, and isn't checked.)
-            (has != 0 && has < needs).then(|| crate::Problem {
-                severity: crate::Severity::Warning,
-                module: d.module,
-                message: format!(
-                    "{} was linked with version {} of {} or one compatible with it, and this is \
-                     compatible with {}: ld's manual says that dyld refuses it (not seen here)",
-                    ctx.graph.modules[m].name,
-                    text(needs),
-                    d.name,
-                    text(has)
-                ),
-            })
-        })
-        .collect();
-    ctx.graph.problems.extend(problems);
-}
-
 /// Checks binds against the libraries they name.
 pub(crate) fn check(ctx: &mut Ctx<'_>) {
     check_modules(ctx, 0..ctx.graph.modules.len());
@@ -666,7 +577,6 @@ pub(crate) fn check_modules(ctx: &mut Ctx<'_>, modules: std::ops::Range<usize>) 
         }
         let count = exports(ctx, m).map_or(0, |e| e.count);
         ctx.graph.modules[m].exports = count;
-        compatibility(ctx, m);
         for d in 0..ctx.graph.modules[m].deps.len() {
             let target = ctx.graph.modules[m].deps[d].module;
             let mut imports = std::mem::take(&mut ctx.graph.modules[m].deps[d].imports);

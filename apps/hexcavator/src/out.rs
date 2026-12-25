@@ -129,23 +129,26 @@ pub fn answer_as<T: serde::Serialize>(
     compact: bool,
     text: impl FnOnce(&T) -> String,
 ) -> Outcome {
-    let code = if args.has("json") {
-        let answer = turbonop_explore::Answer::new(response);
-        let mut out = if compact {
-            serde_json::to_vec(&answer)
-        } else {
-            serde_json::to_vec_pretty(&answer)
-        }
-        .map_err(|e| e.to_string())?;
-        out.push(b'\n');
-        dispose(answer);
-        print(&out)
-    } else {
-        let code = print(text(&response).as_bytes());
-        dispose(response);
-        code
-    };
+    if args.has("json") {
+        return json(response, compact);
+    }
+    let code = print(text(&response).as_bytes());
+    dispose(response);
     Ok(code)
+}
+
+/// Prints `response` as JSON, on one line if `compact`.
+pub fn json<T: serde::Serialize>(response: T, compact: bool) -> Outcome {
+    let answer = turbonop_explore::Answer::new(response);
+    let mut out = if compact {
+        serde_json::to_vec(&answer)
+    } else {
+        serde_json::to_vec_pretty(&answer)
+    }
+    .map_err(|e| e.to_string())?;
+    out.push(b'\n');
+    dispose(answer);
+    Ok(print(&out))
 }
 
 /// Answers `command` of each of `images`, all together: as JSON, one or

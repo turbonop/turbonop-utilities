@@ -66,7 +66,7 @@ subject, not into one large core crate, which would only move the lump.
 | `turbonop-references` | `crates/analysis` | the cross-reference graph of a program, its fingerprints, exceptions, startup (done) |
 | `turbonop-program` | `crates/analysis` (there already) | files opened with their debug information, the session, its caches |
 | `turbonop-dump` | `crates/explore` (done) | `dump`, `dwarf`, `pdb`, `ltcg`, `dotnet`: 11,300 lines, 39% of the app |
-| `turbonop-explore` | `crates/explore` | a typed request and response for each command but `dump` (`about`, `annotations`, `at`, `batch`, `budget`, `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
+| `turbonop-explore` | `crates/explore` | a typed request and response for each command (`about`, `annotations`, `at`, `batch`, `budget`, `contents` (`dump --json`), `data`, `deps`, `diff`, `disasm`, `export`, `findings`, `futures`, `generics`, `info`, `init`, `inlines`, `linkerlog`, `panics`, `part`, `recommend`, `references` (`refs`, `why`, and `diff --functions`), `relocations`, `resources`, `security`, `signature`, `size`, `sourcefiles`, `symbols`, `types`, `vtables`, and `symbol_diff` (`about` with a base)) |
 
 `crates/explore` is a new layer, above the analyses and below the apps, a
 peer of `crates/debugger` (`apps/hexcavator/tests/it/layers.rs` enforces
@@ -216,9 +216,12 @@ follows; each rule has a test. What's left is under each:
    file, a DLL's own),
    publisher policy, `.local`, `/DEPENDENTLOADFLAG`, and the program that
    loads a library (`--program`) count. Left:
-   - dyld's, which rest on Apple's documentation alone: to run on macOS;
-   - Android's linker (the native libraries an Android package loads are
-     found in it, and Android's own known by the NDK's list);
+   - dyld's, answered by a clean-room researcher (docs/loader-questions.md)
+     and never seen running: to run on macOS;
+   - Android's linker, answered likewise: which names a device's modules
+     share where its configuration isn't given (all, here), and an
+     application's own namespace (its package's libraries, and Android's own
+     by the NDK's list);
    - the known DLLs, a list in our source (Windows 11's);
    - compatibility shims (`AcGenral.dll`, `AcLayers.dll`), which Windows
      loads into some programs, and `deps` doesn't know of.
@@ -234,13 +237,12 @@ follows; each rule has a test. What's left is under each:
      what an ARM64X library shows an x64 process (its other exports).
    - [x] Linux: `ld.so.cache` and `ld.so.conf`; glibc-hwcaps;
      `ld.so.preload`; audit libraries; filters; symbol versions; musl's
-     rules.
+     rules; Android's namespaces, by a device's configuration.
    - macOS: [x] re-exported and upward libraries, a universal file's own
-     image, the fallback directories (said not to be known), compatibility
-     versions (a warning), dyld's environment as its manual has it
-     (`--environment`). Left: the dyld shared cache, its libraries' names and
-     exports; `DYLD_VERSIONED_*`, and the variables a program carries itself
-     (said not to be looked at); Mac Catalyst's own copies of the system's.
+     image, the fallback directories by the SDK, the platform, dyld's
+     variables (`--environment`, and those a program carries itself),
+     `/System/iOSSupport`. Left: the dyld shared cache, its libraries' names
+     and exports.
 3. [x] **What every module must have for the process to have it**
    (`deps --protections`): whether the process gets it, which modules
    prevent it, what loads them, and what happens when a library without it
@@ -249,10 +251,7 @@ follows; each rule has a test. What's left is under each:
    static thread-local storage, the C library's and the kernel's versions.
    Windows: shadow stacks, Control Flow Guard, address randomization, data
    execution, integrity checks, the system's version. macOS: library
-   validation, pointer authentication, the oldest system. Left, each said
-   not to be known: what an ARM64 machine with `GCS` does; RISC-V's shadow
-   stacks and landing pads; the floating-point ABIs of ARM, MIPS, and
-   RISC-V; what dyld does with an arm64 library in an arm64e process.
+   validation, pointer authentication, the oldest system.
 4. [x] **What it says of each module** (`deps --modules`): version, link
    time, checksum recorded and real, subsystem, preferred base, size,
    symbols; and circular forwarding, which is an error, apart from circular
@@ -289,8 +288,8 @@ follows; each rule has a test. What's left is under each:
      libraries unloaded and loaded again (listed once); a button on the page
      to run the program, which would have to ask first.
 
-What `deps` still needs to know of the loaders is asked in
-[loader-questions.md](loader-questions.md).
+What `deps` had to know of the loaders beyond their documentation, and how each
+answer was found, is in [loader-questions.md](loader-questions.md).
 
 A system's libraries can be followed only where they are: on that system,
 or in a copy of its files (`--sysroot`). Elsewhere `deps` says what it
@@ -336,7 +335,7 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
 
 ## Noticed, not done
 
-- `dump` has no JSON for a static library.
+- `dump dwarf`, `pdb`, `ltcg`, and `dotnet` have no JSON.
 - An archive found beside an image isn't matched with its objects.
 - ELF: a `pub static` table of a unit built with line tables only isn't
   charged to its unit, whose debug information doesn't name it.

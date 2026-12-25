@@ -152,6 +152,40 @@ fn tokens() {
     );
 }
 
+/// `$PLATFORM` is the processor's name, and a path with it is none where
+/// Linux has no name for one.
+#[test]
+fn platform() {
+    use turbonop_elf::Machine;
+    for (machine, name) in [
+        (Machine::X86_64, Some("x86_64")),
+        (Machine::AARCH64, Some("aarch64")),
+        (Machine::RISCV, None),
+    ] {
+        let t = tree();
+        let of_machine = |fixture: &str| {
+            let mut data = t.fixture(fixture);
+            data[0x12..0x14].copy_from_slice(&machine.0.to_le_bytes());
+            data
+        };
+        let mut program = of_machine("token");
+        let at = program
+            .windows(9)
+            .position(|w| w == b"$ORIGINAL")
+            .expect("the token");
+        program[at..at + 9].copy_from_slice(b"$PLATFORM");
+        t.write("app/main", &program)
+            .write(LOADER, &of_machine("ld-linux-x86-64.so.2"));
+        let place = format!("sys/opt/{}/libx.so", name.unwrap_or("$PLATFORM"));
+        t.write(&place, &of_machine("libx.so"));
+        let g = t.analyze("app/main", &options(&t));
+        let expected = if name.is_some() { &place } else { "Missing" };
+        assert_eq!(t.place(loads(&g, 0, "libx.so")), expected, "{machine:?}");
+        let noted = g.notes.iter().any(|n| n.contains("$PLATFORM"));
+        assert_eq!(noted, machine != Machine::AARCH64, "{:?}", g.notes);
+    }
+}
+
 /// A library a loader has already, by its `DT_SONAME`, is that one again,
 /// though another would be found.
 #[test]

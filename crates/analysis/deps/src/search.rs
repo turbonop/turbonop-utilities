@@ -6,11 +6,14 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use turbonop_coff::Machine;
+use turbonop_elf::header_flags;
 
 use turbonop_image::{AnyImage, Format, ImageView};
+use turbonop_macho::{CpuSubtype, CpuType};
 use turbonop_mmap::Mmap;
 
 use crate::Loaded;
+use crate::macho::architecture::{Process, process, rank};
 
 /// An image's architecture: its name, and what must match to load it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,10 +31,14 @@ enum Key {
         wide: bool,
         machine: turbonop_elf::Machine,
         big: bool,
+        /// Its header's (`e_flags`): what glibc compares on some machines.
+        flags: u32,
     },
     MachO {
-        cputype: turbonop_macho::CpuType,
-        cpusubtype: turbonop_macho::CpuSubtype,
+        cputype: CpuType,
+        cpusubtype: CpuSubtype,
+        /// The process that it is the program of.
+        process: Process,
     },
     /// WebAssembly: 64-bit memory or 32-bit.
     Wasm { memory64: bool },
@@ -63,7 +70,7 @@ impl Arch {
     }
 
     /// Whether an image of `self` can be loaded by a process of `root`.
-    fn loads_in(&self, root: &Arch) -> bool {
+    pub(crate) fn loads_in(&self, root: &Arch) -> bool {
         match (self.key, root.key) {
             (Key::Pe { machine: a, hybrid }, Key::Pe { machine: b, .. }) => {
                 a == b
@@ -74,10 +81,74 @@ impl Arch {
                             Machine::AMD64 | Machine::ARM64 | Machine::ARM64EC | Machine::ARM64X
                         ))
             }
-            // (arm64 and arm64e, x86-64 and x86-64h: which of them a process
-            // of the other takes is `process`'s to say.)
-            (Key::MachO { cputype: a, .. }, Key::MachO { cputype: b, .. }) => a == b,
+            (Key::MachO { .. }, Key::MachO { .. }) => self
+                .cputype()
+                .is_some_and(|image| root.macho_rank(image).is_some()),
+            (
+                Key::Elf {
+                    wide, machine, big, ..
+                },
+                Key::Elf {
+                    wide: root_wide,
+                    machine: root_machine,
+                    big: root_big,
+                    ..
+                },
+            ) => (wide, machine, big) == (root_wide, root_machine, root_big),
             (a, b) => a == b,
+        }
+    }
+
+    /// How an ELF image of `self` differs from what glibc's process of
+    /// `root`'s loads, where its loader passes one over that does: by its
+    /// ABI, of the same machine.
+    pub(crate) fn other_abi(&self, root: &Arch) -> Option<&'static str> {
+        let (Key::Elf { machine, flags, .. }, Key::Elf { flags: own, .. }) = (self.key, root.key)
+        else {
+            return None;
+        };
+        let differs = |bits: u32| (flags ^ own) & bits != 0;
+        match machine {
+            turbonop_elf::Machine::RISCV if differs(header_flags::RISCV_FLOAT_ABI) => {
+                Some(header_flags::riscv_float_abi(flags))
+            }
+            turbonop_elf::Machine::MIPS if differs(header_flags::MIPS_ABI2) => {
+                Some(if flags & header_flags::MIPS_ABI2 != 0 {
+                    "N32"
+                } else {
+                    "O32"
+                })
+            }
+            turbonop_elf::Machine::MIPS if differs(header_flags::MIPS_NAN2008) => {
+                Some(if flags & header_flags::MIPS_NAN2008 != 0 {
+                    "2008's NaNs"
+                } else {
+                    "old NaNs"
+                })
+            }
+            turbonop_elf::Machine::MIPS if flags & header_flags::MIPS_FP64 != 0 => Some("FP64"),
+            _ => None,
+        }
+    }
+
+    /// An ELF image's machine.
+    pub(crate) fn elf_machine(&self) -> Option<turbonop_elf::Machine> {
+        match self.key {
+            Key::Elf { machine, .. } => Some(machine),
+            _ => None,
+        }
+    }
+
+    /// How well a Mach-O image of the processor `image` does for this one's
+    /// process (0 is best); none, if it doesn't load it.
+    fn macho_rank(&self, image: (CpuType, CpuSubtype)) -> Option<u8> {
+        match self.key {
+            Key::MachO {
+                cputype,
+                cpusubtype,
+                process,
+            } => rank(process, (cputype, cpusubtype), image),
+            _ => None,
         }
     }
 
@@ -105,11 +176,12 @@ impl Arch {
     }
 
     /// The Mach-O CPU type and subtype.
-    pub fn cputype(&self) -> Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)> {
+    pub fn cputype(&self) -> Option<(CpuType, CpuSubtype)> {
         match self.key {
             Key::MachO {
                 cputype,
                 cpusubtype,
+                ..
             } => Some((cputype, cpusubtype)),
             _ => None,
         }
@@ -124,25 +196,24 @@ pub(crate) struct Identified {
     pub range: Range<usize>,
 }
 
-/// The image in `data` (a universal Mach-O file's slice: for `cputype`, that
-/// of its subtype if there is one, or the one `slice` chooses), identified, by one parse. `None` if it is no
+/// The image in `data` (a universal Mach-O file's: the one that `process`
+/// takes, or without one, that `slice` chooses), identified, by one parse. `None` if it is no
 /// image deps reads: not PE, ELF, Mach-O, or WebAssembly (a COFF object, a
 /// WebAssembly object, which nothing loads).
 pub(crate) fn identify(
     data: &[u8],
-    cputype: Option<(turbonop_macho::CpuType, turbonop_macho::CpuSubtype)>,
+    process: Option<&Arch>,
     slice: turbonop_macho::SliceChoice,
 ) -> Option<Identified> {
     if let Some(archs) = turbonop_macho::fat_archs(data) {
-        let pick = match cputype {
-            Some((c, s)) => {
-                let name = c.arch_name(s);
-                let of = |a: &&turbonop_macho::FatArch| a.cputype == c;
-                let exact = archs
-                    .iter()
-                    .filter(of)
-                    .find(|a| a.cputype.arch_name(a.cpusubtype) == name);
-                *exact.or_else(|| archs.iter().find(of))?
+        let pick = match process {
+            Some(process) => {
+                let ranked = archs.iter().filter_map(|a| {
+                    let rank = process.macho_rank((a.cputype, a.cpusubtype))?;
+                    Some((rank, a))
+                });
+                // (The first of the best.)
+                *ranked.min_by_key(|(rank, _)| *rank)?.1
             }
             None => turbonop_macho::fat_slice(data, slice)?.0,
         };
@@ -209,6 +280,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                     wide: h.class == turbonop_elf::Class::Elf64,
                     machine: h.machine,
                     big: h.endian == turbonop_core::Endian::Big,
+                    flags: h.flags,
                 },
             })
         }
@@ -219,6 +291,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                 key: Key::MachO {
                     cputype: h.cputype,
                     cpusubtype: h.cpusubtype,
+                    process: process(image.macho_image()),
                 },
             })
         }
@@ -365,12 +438,17 @@ impl Search {
             false => Mmap::open_named(path),
         };
         let map = map.map_err(|e| Reject::Unreadable(e.to_string()))?;
-        let cputype = self.arch.as_ref().and_then(Arch::cputype);
-        let Some(identified) = identify(&map, cputype, self.slice) else {
-            // (A universal file without the root's slice: another
-            // architecture's.)
-            if turbonop_macho::fat_archs(&map).is_some() {
-                return Err(Reject::WrongArch("other architectures".into()));
+        let Some(identified) = identify(&map, self.arch.as_ref(), self.slice) else {
+            // (A universal file without an image the root takes.)
+            if let Some(archs) = turbonop_macho::fat_archs(&map) {
+                let mut names: Vec<String> = Vec::new();
+                for a in &archs {
+                    let name = a.cputype.arch_name(a.cpusubtype);
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                return Err(Reject::WrongArch(names.join(" and ")));
             }
             return Err(Reject::NotAnImage(format!(
                 "not a {} image",

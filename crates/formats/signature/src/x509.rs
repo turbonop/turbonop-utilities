@@ -112,8 +112,26 @@ impl PublicKey<'_> {
                 self.curve()
                     .map_or_else(|| "?".to_string(), |c| oid::display(&c))
             ),
+            oid::DSA => match self.dsa() {
+                Some([p, ..]) => format!("DSA {}", bits(p)),
+                None => "DSA".into(),
+            },
             o => oid::display(o),
         }
+    }
+
+    /// A DSA key's p, q, g, and y (the first three, its parameters, may be
+    /// left to its issuer's: then none).
+    pub fn dsa(&self) -> Option<[&[u8]; 4]> {
+        let parameters = self
+            .algorithm
+            .params?
+            .expect(tag::SEQUENCE, "dsa parameters");
+        let mut r = parameters.ok()?.reader();
+        let mut next = || r.expect(tag::INTEGER, "dsa parameter").ok().map(|n| n.body);
+        let (p, q, g) = (next()?, next()?, next()?);
+        let y = der::parse(self.key).ok()?.expect(tag::INTEGER, "dsa key");
+        Some([p, q, g, y.ok()?.body])
     }
 
     /// An RSA key's modulus and exponent.

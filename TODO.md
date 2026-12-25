@@ -383,8 +383,7 @@ ELF, Mach-O, and WebAssembly, with a PDB or DWARF. What's left:
   specification, tested against clang's own MIPS16 output (`-mips16 -S`
   against `-c`).
 
-- **Object files' references.** A thread-local variable an object defines
-  isn't one of its symbols, so nothing is said to refer to it. Placed objects
+- **Object files' references.** Placed objects
   are compared with a linker's output byte for byte for ELF only
   (`turbonop-object-placed`); COFF's and Mach-O's relocations are checked
   against `llvm-objdump -r`.
@@ -675,8 +674,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's;
-    source stamps; DSA and P-521
-    keys (a JAR's too).
+    source stamps.
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.
@@ -791,11 +789,27 @@ bitcode file. What's left:
 - **Apple's bitcode bundles.** A linked Mach-O image's
   `__LLVM,__bundle` is a xar archive of its objects' bitcode: not read.
 
+## Dependencies' unsafe code
+
+- **An audit of all of it.** Our own crates deny `unsafe` but for a few
+  audited places; what we depend on has more, some of it reached by files
+  nobody vouches for. For each dependency: what `unsafe` is compiled on our
+  targets (not only what is in its source), what it is for, and whether
+  hostile input reaches it. Then keep it with a written reason, turn it off
+  (a feature, a backend), replace it, or drop it. By a rough count in the
+  source, of the cryptography `hybrid-array`, `block-buffer`, `zeroize`, and
+  `crypto-bigint` have the most; `zeroize` wipes secrets, of which checking
+  signatures has none. A check in CI should then keep the list from growing
+  unseen.
+
 ## Speed
 
 Every command should be as fast as the hardware allows (on clang.exe,
 175 MB with a 1.1 GB PDB, as measured). What's left:
 
+- **`hexcavator types` and `about`, slower than a week before**: the nightly
+  benchmark of 2026-12-25 on hexcavator.exe has `types` at 734 ms from 248,
+  and `about` at 989 ms from 653. (On the WebAssembly build both are faster.)
 - **A program's symbols** (1.1 s under most commands on clang.exe): the
   PDB's symbols read (0.43 s, on every core), then named (0.15 s, on
   every core) and resolved (0.45 s); what is left is a few sequential

@@ -2480,7 +2480,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
-ecdsa 0.17.1 (Apache-2.0 OR MIT)
+dsa 0.7.0 (Apache-2.0 OR MIT)
 ============================================================================
 
 --- LICENSE-APACHE ---
@@ -2711,6 +2711,13 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+============================================================================
+ecdsa 0.17.1 (Apache-2.0 OR MIT)
+============================================================================
+
+LICENSE-APACHE: as for dsa (LICENSE-APACHE)
+LICENSE-MIT: as for dsa (LICENSE-MIT)
 
 ============================================================================
 either 1.19.0 (MIT OR Apache-2.0)
@@ -4157,6 +4164,13 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ============================================================================
+p521 0.14.1 (Apache-2.0 OR MIT)
+============================================================================
+
+LICENSE-APACHE: as for base16ct (LICENSE-APACHE)
+LICENSE-MIT: as for elliptic-curve (LICENSE-MIT)
+
+============================================================================
 pem-rfc7468 1.0.0 (Apache-2.0 OR MIT)
 ============================================================================
 
@@ -4549,8 +4563,8 @@ LICENSE-MIT: as for num-traits (LICENSE-MIT)
 rfc6979 0.6.0 (Apache-2.0 OR MIT)
 ============================================================================
 
-LICENSE-APACHE: as for ecdsa (LICENSE-APACHE)
-LICENSE-MIT: as for ecdsa (LICENSE-MIT)
+LICENSE-APACHE: as for dsa (LICENSE-APACHE)
+LICENSE-MIT: as for dsa (LICENSE-MIT)
 
 ============================================================================
 rsa 0.10.0 (MIT OR Apache-2.0)
@@ -4668,7 +4682,7 @@ signature 3.0.0 (Apache-2.0 OR MIT)
 ============================================================================
 
 LICENSE-APACHE: as for base16ct (LICENSE-APACHE)
-LICENSE-MIT: as for ecdsa (LICENSE-MIT)
+LICENSE-MIT: as for dsa (LICENSE-MIT)
 
 ============================================================================
 spki 0.8.1 (Apache-2.0 OR MIT)

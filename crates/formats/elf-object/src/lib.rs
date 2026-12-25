@@ -385,14 +385,7 @@ impl<'a> Object<'a> {
     /// of this object holds them (`None` for MIPS64's packing, or a 32-bit
     /// object's type past a byte).
     pub fn crel_info(&self, symbol: SymbolId, kind: u32) -> Option<u64> {
-        let symbol = symbol.0;
-        match (self.class(), self.mips64()) {
-            (_, true) => None,
-            (Class::Elf32, _) => {
-                (kind <= 0xFF && symbol <= 0x00FF_FFFF).then(|| u64::from(symbol << 8 | kind))
-            }
-            (Class::Elf64, _) => Some(u64::from(symbol) << 32 | u64::from(kind)),
-        }
+        crel_info(self.class(), self.mips64(), symbol, kind)
     }
 
     /// How this object encodes `SHT_RELA` (`rela`) or `SHT_REL` entries.
@@ -452,6 +445,18 @@ impl<'a> Object<'a> {
     /// file read).
     pub fn write_parts(&self) -> Result<Parts<'_>> {
         write::write_parts(self)
+    }
+}
+
+/// See [`Object::crel_info`].
+fn crel_info(class: Class, mips64: bool, symbol: SymbolId, kind: u32) -> Option<u64> {
+    let symbol = symbol.0;
+    match (class, mips64) {
+        (_, true) => None,
+        (Class::Elf32, _) => {
+            (kind <= 0xFF && symbol <= 0x00FF_FFFF).then(|| u64::from(symbol << 8 | kind))
+        }
+        (Class::Elf64, _) => Some(u64::from(symbol) << 32 | u64::from(kind)),
     }
 }
 

@@ -2,11 +2,13 @@
 //! [`turbonop_dump::image`]).
 
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 
 use turbonop_dump::image::Options;
 use turbonop_explore::Session;
+use turbonop_explore::contents::{self, Parts, Request};
 
-use crate::options::{self, Arguments, Outcome};
+use crate::options::{self, Arguments, Failure, Outcome};
 
 pub(crate) const ABOUT: &str = "\
 A file's headers, tables, and code. PE images, objects, and libraries as
@@ -59,6 +61,12 @@ diagnostics, optimization remarks) there are only blocks and records.
 A .NET assembly is dumped as any PE image; `hexcavator dump dotnet` dumps its
 metadata, IL, and resources.
 
+  --json        what each file holds, as JSON: with /headers its sections, with
+                /symbols, /relocations, /imports, and /exports those, and
+                with /all, or nothing, all of these. The same of every format,
+                a static library's members and a universal file's images each
+                by itself. (Code, and types, are `disasm`'s and `types`'.)
+
 More is in `hexcavator help dump pdb`, `dump dwarf`, `dump dotnet`, and `dump
 ltcg`.";
 
@@ -83,8 +91,10 @@ const OPTIONS: &[&str] = &[
 pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     let mut options = Options::default();
     let mut paths = Vec::new();
+    let mut json = false;
     for arg in args {
         match option_name(arg) {
+            Some("json") => json = true,
             Some(name) => match name.to_ascii_lowercase().as_str() {
                 "headers" => options.headers = true,
                 "disasm" => options.disasm = true,
@@ -116,6 +126,9 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     if paths.is_empty() {
         return Err(options::misused("no file given"));
     }
+    if json {
+        return as_json(&options, &paths, session);
+    }
     // A PDB is neither tool's to dump.
     if let [path] = paths[..]
         && args.len() == 1
@@ -137,6 +150,44 @@ pub(crate) fn run(args: &[String], session: &Session) -> Outcome {
     Ok(crate::out::finished(
         dumped.and_then(|ok| out.flush().map(|()| ok)),
     ))
+}
+
+/// What the files at `paths` hold, as JSON: the parts that `options` ask for.
+fn as_json(options: &Options, paths: &[&str], session: &Session) -> Outcome {
+    let readobj = &options.readobj;
+    let parts = Parts {
+        sections: options.headers
+            || readobj.sections
+            || readobj.file_headers
+            || readobj.program_headers
+            || readobj.macho_segment,
+        symbols: options.symbols || readobj.symbols,
+        relocations: options.relocations || readobj.relocations || readobj.dyld_info,
+        imports: options.imports || readobj.needed_libs || readobj.dyn_symbols,
+        exports: options.exports || readobj.dyn_symbols,
+    };
+    let parts = if parts.any() { parts } else { Parts::all() };
+    let files: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+    let found = contents::compute(
+        session,
+        &Request {
+            files: &files,
+            parts,
+        },
+    )?;
+    let mut unread = false;
+    for file in &found.files {
+        if let contents::Outcome::Unread { error } = &file.outcome {
+            ereport!("hexcavator dump: {}: {error}", file.path.display());
+            unread = true;
+        }
+    }
+    let printed = crate::out::json(found, false)?;
+    Ok(if unread {
+        Failure::Said.code()
+    } else {
+        printed
+    })
 }
 
 /// The option name in `arg`, if it is an option.

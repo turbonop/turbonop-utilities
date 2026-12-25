@@ -148,3 +148,50 @@ fn comparisons() {
         "{same}"
     );
 }
+
+/// Thread-local variables are among an object's symbols, whatever says so,
+/// and what refers to each is found.
+#[test]
+fn thread_local_variables() {
+    let mut objects = 0;
+    for entry in std::fs::read_dir(testdata("thread-local")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "o") {
+            continue;
+        }
+        objects += 1;
+        let object = path.to_str().unwrap();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let prefix = if name == "coff-x86" { "_" } else { "" };
+        // (Mach-O's names its descriptor, of three pointers.)
+        let sizes: [u64; 3] = if name.starts_with("macho") {
+            [24, 24, 24]
+        } else if name.starts_with("coff") && !name.ends_with("debug") {
+            // (COFF's symbols have no sizes: up to the next, aligned to 16
+            // bytes on x64.)
+            [4, if name == "coff-x64" { 12 } else { 4 }, 16]
+        } else {
+            [4, 4, 16]
+        };
+        let defined = [
+            ("started", "reads_started"),
+            ("zeroed", "writes_zeroed"),
+            ("hidden", "takes_hidden"),
+        ];
+        for ((variable, function), size) in defined.into_iter().zip(sizes) {
+            let refs = run(&["refs", object, &format!("{prefix}{variable}")]);
+            assert!(
+                refs.starts_with(&format!("{prefix}{variable} ({size} bytes)\n"))
+                    && refs.lines().filter(|l| l.ends_with("refers to it")).count() == 1
+                    && refs.contains(&format!("{prefix}{function}")),
+                "{name}: {refs}"
+            );
+        }
+        let refs = run(&["refs", object, &format!("{prefix}elsewhere")]);
+        assert!(
+            refs.contains("(not defined in this object)") && refs.contains("reads_elsewhere"),
+            "{name}: {refs}"
+        );
+    }
+    assert_eq!(objects, 20);
+}

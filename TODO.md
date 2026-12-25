@@ -633,8 +633,6 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **Applications in one file** (`dotnet publish /p:PublishSingleFile=true`):
     `deps` follows only Windows' hosts. The sizes stop at each file:
     `hexcavator size app.exe!/app.dll` has what is in one.
-  - **Compilands whose names differ only in case** (`a` and `A`, which
-    .NET types may have) are one to `builder.rs` (`Identity::ByName`).
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
     import cells, and fixups are read): what was inlined where
     (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'

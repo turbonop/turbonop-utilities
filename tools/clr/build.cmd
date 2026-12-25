@@ -15,8 +15,9 @@ rem   Debugging.dll, .pdb   (Debugging.cs, Debugging.Linked.cs) what a portable
 rem                         PDB says besides lines, not optimized;
 rem   Windows\Debugging.dll, .pdb   the same, with a Windows PDB;
 rem   Legacy.dll            (Legacy.vb) Visual Basic's, its PDB embedded;
-rem   Trim.dll              (Trim.cs) a program of which some isn't used; and
+rem   Trim.dll              (Trim.cs) a program of which some isn't used;
 rem   Trim.ran.txt          which of its methods ran, as Ran.cs lists them;
+rem   Case.dll              (Case.cs) names that differ only in case;
 rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata's
 rem                         view of a file, which the tests run on the machine's
 rem                         framework assemblies when there is a dotnet to run it;
@@ -87,6 +88,8 @@ mkdir ran || exit /b 1
 echo %RUNTIMECONFIG%> ran\Ran.runtimeconfig.json
 dotnet ran\Ran.dll Trim.ran.txt Trim.dll || exit /b 1
 copy /y Trim.* "%OUT%" >nul || exit /b 1
+%CS% /target:library /debug- /out:Case.dll "%~dp0Case.cs" || exit /b 1
+copy /y Case.dll "%OUT%" >nul || exit /b 1
 
 for %%f in (Sample.dll Sample.pdb Sample.Extra.netmodule Hello.exe ReadyToRun.dll Debugging.dll
          Debugging.pdb Legacy.dll) do (

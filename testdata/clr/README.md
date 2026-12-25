@@ -61,6 +61,7 @@ they record are `R:\...`):
   `tools/clr/Ran.cs` lists them. `crossgen/Trim.dll` is it compiled ahead of
   time for x64 Windows, and `.map` its compiler's map. `crates/analysis/references/tests/trimming.rs`
   compares both with what `recommend` says nothing uses.
+- `Case.dll` (`Case.cs`): names that differ only in case.
 - `bundle/`: .NET applications in one file each (what `dotnet publish
   /p:PublishSingleFile=true` makes): as .NET 6 and later have it (`app.exe`),
   with its files compressed, as .NET 5 and .NET Core 3 had it, in a Linux

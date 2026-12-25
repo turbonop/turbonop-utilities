@@ -401,7 +401,7 @@ fn origins(
         groups,
         compilands,
         contributions,
-        identity: Identity::ByName,
+        identity: Identity::ByNameInCase,
     };
     Ok((origins, symbols))
 }

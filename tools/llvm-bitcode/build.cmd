@@ -42,6 +42,10 @@ rem opt (with no passes), which writes a symbol table where llvm-as doesn't.
 rem What other targets' modules have.
 "%LLVM_BIN%\opt.exe" "%SRC%rare.ll" -o rare.bc || exit /b 1
 "%LLVM_BIN%\opt.exe" "%SRC%constructors.ll" -o constructors.bc || exit /b 1
+rem Two modules linked into one with debug information, and so of two compile
+rem units, as a ThinLTO object.
+"%LLVM_BIN%\llvm-link.exe" kinds.bc shapes-linux.bc -o linked0.bc || exit /b 1
+"%LLVM_BIN%\opt.exe" --thinlto-bc linked0.bc -o linked.bc || exit /b 1
 rem Darwin's LTO object: bitcode in its wrapper (0x0B17C0DE).
 "%CC%" --target=x86_64-apple-macos11 -O1 -flto -c "%SRC%embed.c" -o embed-darwin.bc || exit /b 1
 rem Bitcode embedded in each object format (-fembed-bitcode).
@@ -60,6 +64,6 @@ rem optimization remarks (RMRK), with BLOCKINFO naming their blocks.
 if not exist warn.dia exit /b 1
 "%CC%" %LINUX% -O2 -c "%SRC%embed.c" -o remarks.o -fsave-optimization-record=bitstream -foptimization-record-file=embed.opt.bitstream || exit /b 1
 
-for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc layouts.bc layouts.o enums.bc enums.o kinds-thin.bc every.bc rare.bc constructors.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
+for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc layouts.bc layouts.o enums.bc enums.o kinds-thin.bc every.bc rare.bc constructors.bc linked.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
 python "%SRC%oracle.py" "%LLVM_BIN%" "%OUT%" || exit /b 1
 exit /b 0

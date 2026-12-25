@@ -8,7 +8,8 @@ use turbonop_debuginfo::layout::{Layout, Part};
 use turbonop_debuginfo::{DebugInfo, Place, SymbolKind, TypeRef, TypeShape};
 
 /// Those of one module, whose `.ll` is llvm-dis's.
-const FILES: [&str; 8] = [
+const FILES: [&str; 9] = [
+    "linked.bc",
     "layouts.bc",
     "enums.bc",
     "kinds.bc",
@@ -325,6 +326,48 @@ fn modules_of_one_file() {
             .filter(move |o| o.module == module)
     };
     assert!(of(0).count() > 0 && of(1).count() > 0);
+}
+
+/// Each function of a module that several were linked into is of its own
+/// compile unit.
+#[test]
+fn functions_are_of_their_compile_units() {
+    let ll = String::from_utf8(read("linked.bc.ll")).unwrap();
+    let nodes: BTreeMap<&str, &str> = ll.lines().filter_map(|l| l.split_once(" = ")).collect();
+    // What `field` of a node is: `unit: !7`.
+    let field = |id: &str, field: &str| -> String {
+        let rest = nodes[id].split_once(&format!("{field}: ")).unwrap().1;
+        rest.split([',', ')']).next().unwrap().to_string()
+    };
+    let debug = DebugInfo::parse(&read("linked.bc"))
+        .unwrap()
+        .compilands()
+        .unwrap();
+    let data = read("linked.bc");
+    let info = BitcodeInfo::parse(&data).unwrap();
+    let mut seen = BTreeMap::new();
+    for l in ll.lines().filter(|l| l.starts_with("define ")) {
+        let name = names(l).remove(0);
+        let mut objects = info.contents().objects.iter();
+        let o = objects.find(|o| o.linkage_name == name).unwrap();
+        let unit = &debug[o.compiland as usize];
+        let file = match l.split_once("!dbg ") {
+            Some((_, rest)) => {
+                let function = rest.split(' ').next().unwrap();
+                field(&field(&field(function, "unit"), "file"), "filename")
+            }
+            // (One the compiler made is the module's.)
+            None => "llvm-link".into(),
+        };
+        let last = file.trim_matches('"').rsplit('\\').next().unwrap();
+        assert!(
+            unit.name.ends_with(last),
+            "{name}: {} and {file}",
+            unit.name
+        );
+        *seen.entry(last.to_string()).or_insert(0) += 1;
+    }
+    assert!(seen["kinds.c"] > 5 && seen["shapes.cpp"] > 5, "{seen:?}");
 }
 
 /// A damaged file gives less, or an error.

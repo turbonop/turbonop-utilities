@@ -30,7 +30,8 @@ impl Place {
 pub(super) fn places(ctx: &mut Ctx<'_>, m: usize) -> Vec<Place> {
     let mut own = match rules(ctx) {
         Rules::Musl => musl_places(ctx, m),
-        Rules::Glibc | Rules::Bionic => glibc_places(ctx, m),
+        Rules::Glibc => glibc_places(ctx, m),
+        Rules::Bionic => android::places(ctx, m),
     };
     if ctx.options.order.is_none() {
         // (What is loaded already was asked for first: see `already`.)

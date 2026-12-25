@@ -1,39 +1,12 @@
 # Questions about loaders
 
 What `hexcavator deps` needs to know of each system's loader and couldn't
-learn from its documentation or, so far, from programs of our own. Until a
-question is answered, `deps` says "not known" where the answer matters.
+learn from its documentation or from programs of our own. All are answered;
+a new one is written here, and until it is answered `deps` says "not known"
+where the answer matters.
 
 `deps` predicts, from the files alone, which libraries a program's loader
 finds, from where, and whether the program starts.
-
-## For the clean-room researcher
-
-Please answer from the projects' sources, in words: what the loader does,
-from which version on, and under which conditions. No source code, no names
-of internal functions or variables, and no paraphrase that follows the code
-line by line. If the answer differs by version or by architecture, say how.
-"It isn't settled in the source" is an answer too.
-
-### Linux (glibc, the kernel, musl, and Android's linker)
-
-10. On ARM64 hardware that has them, what do guarded control stacks (GCS)
-    and branch target identification (BTI) do when a library isn't marked
-    for them: one loaded at startup, and one loaded later by `dlopen`?
-11. RISC-V's shadow stacks and landing pads: which loaders act on a file's
-    marks for them, from which version, and what do they do with an unmarked
-    library?
-12. Is a library with another floating-point ABI than the program's refused
-    on ARM, MIPS, and RISC-V? By which field or note, and is it an error or
-    is the file passed over in the search?
-13. Without a `PT_GNU_STACK` segment, is the stack executable on machines
-    other than x86? On which?
-14. Can a statically linked program turn shadow stacks (SHSTK) on for
-    itself, and what asks for it?
-15. What does `$PLATFORM` become in a library's path on each machine?
-16. What are the rules of Android's linker: the order of its search, its
-    namespaces, and what it does differently by the program's target API
-    level?
 
 ## Answered
 
@@ -77,6 +50,59 @@ they say otherwise.
    search; then where it says, or in the run paths; then in the fallback
    directories. `DYLD_IMAGE_SUFFIX` has each place looked in for the name with
    the suffix first, and run paths all with it, then all without.
+10 to 16 are Linux's and Android's: by another clean-room researcher, from the
+sources of glibc 2.44, Linux 7.4, musl 1.2.6, and Android 17's linker, with a
+reviewer likewise (2026-12-25). None was tried.
+
+10. **Guarded control stacks and branch targets (ARM64).** An unmarked library
+    is loaded, at startup and later. Branch targets are module by module, so
+    it runs without; glibc from 2.43 on refuses it if told to
+    (`glibc.cpu.aarch64_bti=1`). Guarded control stacks are off unless asked
+    for (`glibc.cpu.aarch64_gcs`): 1 refuses an unmarked module, 2 leaves them
+    off for the whole process, 3 turns them on all the same. musl does
+    neither; Android's linker does branch targets alone.
+11. **RISC-V's marks**: no released loader acts on them, nor does Linux, which
+    from 7.0 on gives a process either when it asks.
+12. **Another floating-point ABI.** glibc on ARM refuses the library, by the
+    header's flags of the EABI's version 5, and the search ends. On RISC-V it
+    passes it over, by the header's flags. On MIPS it passes over one of
+    another ABI, or other NaNs, or `EF_MIPS_FP64`; and refuses one whose
+    `PT_MIPS_ABIFLAGS` can't run with those of all loaded before it (an error
+    from 2.44 on, passed over before). musl and Android's linker don't look.
+13. **No `PT_GNU_STACK`.** A program's stack is executable then on x86, 32-bit
+    ARM, 32-bit PowerPC, MIPS processors without RIXI, Alpha, C-SKY, m68k,
+    MicroBlaze, OpenRISC, PA-RISC, SuperH, SPARC, and Xtensa; not on x86-64,
+    ARM64, 64-bit PowerPC, RISC-V, s390, LoongArch, ARC, Hexagon, and Nios II.
+    A library without one asks glibc for an executable stack on Alpha, ARM,
+    PA-RISC, m68k, MicroBlaze, MIPS, OpenRISC, 32-bit PowerPC, s390, SuperH,
+    SPARC, x86, and x86-64, and on the others doesn't. musl and Android's
+    linker look at no library's.
+14. **Shadow stacks of a statically linked program**: it asks Linux itself.
+    glibc's startup code does (2.39 on, if built with `--enable-cet`) for a
+    program that is marked, when told to by
+    `GLIBC_TUNABLES=glibc.cpu.hwcaps=SHSTK`. musl and Android never do.
+15. **`$PLATFORM`** is what Linux calls the processor (`AT_PLATFORM`):
+    `aarch64`, `v7l` and its like on ARM, `loongarch`, `z16` and its like on
+    s390x, `power9` and its like on PowerPC. On x86-64 glibc has its own:
+    `haswell` or `xeon_phi` for some of Intel's, else `x86_64`. On RISC-V, ARC,
+    C-SKY, Hexagon, m68k, MicroBlaze, Nios II, OpenRISC, SPARC, and Xtensa
+    there is none, and a directory that has it is left out. musl takes only
+    `$ORIGIN`, and ignores a whole run path that has another; Android's linker
+    leaves `$PLATFORM` as it is.
+16. **Android's linker** looks in the namespace of the file that needs the
+    library: among those loaded (by `DT_SONAME`), in `LD_LIBRARY_PATH`, in that
+    file's `DT_RUNPATH` (`DT_RPATH` counts for nothing), and in the namespace's
+    directories. The first file that is there is the one, or there is none
+    in that namespace. Then come the namespaces it is linked to that share the
+    name. An isolated one takes only what is in its directories or in those
+    permitted. A program's namespaces are by where it is, in
+    `/linkerconfig/ld.config.txt`, which a device makes as it starts (Android
+    11 on), or `/system/etc/ld.config*.txt`. It refuses text relocations (in
+    32-bit code of applications made for API level 22 or less only from Android
+    17 on), a file without section headers, and, for applications made for
+    level 26 or more, a segment both written and run. On a device of 16 KiB
+    pages it refuses segments aligned to less, unless told not to.
+
 17. **Without a publisher policy**, the highest version with the same major
     and minor version is chosen, if it isn't lower than the one asked for:
     so for each of 118 assemblies installed on Windows 11 24H2 that has none

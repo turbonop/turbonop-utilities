@@ -465,6 +465,9 @@ fn build(
         run_time::extend(&mut ctx, names);
         bytecode::missing_for_some(&mut ctx);
     }
+    if matches!(format, Format::Bytecode(_)) {
+        bytecode::refused(&mut ctx);
+    }
     ctx.graph.problems.sort_by_key(|p| (p.severity, p.module));
     if options.facts {
         let files: Vec<Option<&[u8]>> = ctx

@@ -193,7 +193,7 @@ pub(super) fn strings_of_directories(data: &[u8], rules: Rules) -> Option<Vec<St
 }
 
 /// The usual default directories: glibc's as Debian and as others build it
-/// (multiarch, `lib64` for 64-bit objects, `lib`); musl's; Android's.
+/// (multiarch, `lib64` for 64-bit objects, `lib`); musl's.
 pub(super) fn usual_dirs(ctx: &Ctx<'_>, rules: Rules) -> Vec<String> {
     let arch = ctx.search.arch.as_ref();
     let wide = arch.and_then(crate::search::Arch::elf_wide) == Some(true);
@@ -204,19 +204,8 @@ pub(super) fn usual_dirs(ctx: &Ctx<'_>, rules: Rules) -> Vec<String> {
                 .map(str::to_string)
                 .to_vec();
         }
-        Rules::Bionic => {
-            let lib = if wide { "lib64" } else { "lib" };
-            for d in [
-                "/system",
-                "/vendor",
-                "/odm",
-                "/apex/com.android.runtime",
-                "/apex/com.android.art",
-            ] {
-                dirs.push(format!("{d}/{lib}"));
-            }
-            dirs.push(format!("/apex/com.android.runtime/{lib}/bionic"));
-        }
+        // (By its namespaces.)
+        Rules::Bionic => {}
         Rules::Glibc => {
             let big = arch.is_some_and(crate::search::Arch::big_endian);
             let triple = match arch.map(|a| a.name.as_str()) {

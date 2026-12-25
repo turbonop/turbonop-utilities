@@ -27,7 +27,14 @@ impl Attempt {
             return Tried::Next;
         }
         let rejected = match ctx.search.open(&ctx.linked(path)) {
-            Ok(loaded) => return Tried::Library(Box::new(loaded)),
+            Ok(loaded) => {
+                let (own, root) = (loaded.arch.as_ref(), ctx.search.arch.as_ref());
+                let other = own.zip(root).filter(|_| rules == Rules::Glibc);
+                match other.and_then(|(own, root)| Some((own, own.other_abi(root)?))) {
+                    None => return Tried::Library(Box::new(loaded)),
+                    Some((own, abi)) => Reject::WrongArch(format!("{} ({abi})", own.name)),
+                }
+            }
             Err(r) => r,
         };
         self.tried.push(path.to_path_buf());
@@ -67,6 +74,9 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             why: "it is named by a path from the current directory, which is the process's".into(),
         });
     }
+    if rules == Rules::Bionic && kind != DepKind::Interpreter {
+        return android::resolve(ctx, loader, name);
+    }
     // A path: as named (an absolute one under the system root).
     if kind == DepKind::Interpreter || name.contains('/') {
         let path = if rules == Rules::Musl || kind == DepKind::Interpreter {
@@ -79,7 +89,12 @@ pub(crate) fn resolve(ctx: &mut Ctx<'_>, loader: usize, name: &str, kind: DepKin
             expand(ctx, loader, name)
         };
         let Some(path) = path else {
-            return Resolved::Other(Status::Unsearched);
+            // (With a system's files: a token in it that is nothing there.)
+            return Resolved::Other(if ctx.sysroot.is_some() {
+                Status::Missing { tried: Vec::new() }
+            } else {
+                Status::Unsearched
+            });
         };
         return match attempt.open(ctx, rules, &path) {
             Tried::Library(loaded) => Resolved::File {

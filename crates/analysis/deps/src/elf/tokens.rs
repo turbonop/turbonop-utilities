@@ -1,6 +1,42 @@
 //! `$ORIGIN` and the other names a path may have in it.
 
+use turbonop_elf::Machine;
+
 use super::*;
+use crate::search::Arch;
+
+/// What glibc has for `$PLATFORM`.
+struct Platform {
+    name: &'static str,
+    /// What it may be besides, by the processor; nothing if it is the one.
+    others: &'static str,
+}
+
+/// The one of the root's machine (docs/loader-questions.md, 15); `None` if
+/// Linux says none there, or the machine isn't known.
+fn platform(ctx: &Ctx<'_>) -> Option<Platform> {
+    let arch = ctx.search.arch.as_ref()?;
+    let big = arch.big_endian();
+    let (name, others) = match arch.elf_machine()? {
+        Machine::X86_64 => ("x86_64", "haswell or xeon_phi (glibc 2.26 on)"),
+        Machine::I386 => ("i686", "i586 or older"),
+        Machine::AARCH64 if big => ("aarch64_be", ""),
+        Machine::AARCH64 => ("aarch64", ""),
+        Machine::ARM if big => ("v7b", "v8b, v6b or older"),
+        Machine::ARM => ("v7l", "v8l, v6l or older"),
+        Machine::LOONGARCH => ("loongarch", ""),
+        Machine::PARISC => ("PARISC", ""),
+        Machine::ALPHA | Machine::ALPHA_UNOFFICIAL => ("ev67", "ev56 or ev6"),
+        Machine::S390 => ("z16", "another's name, z10 to z17"),
+        Machine::PPC64 => ("power9", "another's name, as power8 or power10"),
+        Machine::PPC => ("powerpc", "a processor's name, as ppc7450"),
+        Machine::MIPS => ("mips", "a processor's name, as octeon"),
+        Machine::SH if big => ("sh4eb", "another's, as sh2eb or sh4aeb"),
+        Machine::SH => ("sh4", "another's, as sh2 or sh4a"),
+        _ => return None,
+    };
+    Some(Platform { name, others })
+}
 
 /// The directory module `m` is in: the program's, links followed (as the
 /// kernel tells a loader), a library's as it was found.
@@ -64,11 +100,11 @@ pub(super) fn expand_from(
     origin: Option<&Path>,
     entry: &str,
 ) -> Option<PathBuf> {
-    let library = entry
-        .contains("LIB")
-        .then(|| built_in(ctx).first().cloned())
-        .flatten()
-        .unwrap_or_default();
+    let library = match rules(ctx) {
+        _ if !entry.contains("LIB") => String::new(),
+        Rules::Bionic => android::library_directory(ctx).into(),
+        Rules::Glibc | Rules::Musl => built_in(ctx).first().cloned().unwrap_or_default(),
+    };
     // (An entry that starts with it is where the object is on this
     // machine; elsewhere in one, it is what the system would call that.)
     let starts = ["$ORIGIN", "${ORIGIN}"]
@@ -86,27 +122,40 @@ pub(super) fn expand_from(
             None => o.to_string_lossy().into_owned(),
         }
     });
-    let platform = ctx
-        .search
-        .arch
-        .as_ref()
-        .map_or("", |a| match a.name.as_str() {
-            "x64" => "x86_64",
-            "arm64" => "aarch64",
-            other => other,
-        });
+    let processor = platform(ctx);
+    let machine = ctx.search.arch.as_ref().and_then(Arch::elf_machine);
+    let rules = rules(ctx);
     let first = std::cell::Cell::new(starts);
+    let nothing = std::cell::Cell::new(false);
+    let named = std::cell::Cell::new(false);
     let text = replace_tokens(entry, |name| match name {
         "ORIGIN" if first.replace(false) => here.clone(),
         "ORIGIN" => there.clone(),
-        "LIB" => Some(library.trim_matches('/').to_string()),
-        "PLATFORM" => Some(platform.to_string()),
+        "LIB" if rules != Rules::Musl => Some(library.trim_matches('/').to_string()),
+        // (Android's linker leaves it as it is.)
+        "PLATFORM" if rules == Rules::Glibc => {
+            named.set(true);
+            nothing.set(processor.is_none());
+            processor.as_ref().map(|p| p.name.to_string())
+        }
         _ => None,
     });
-    if entry.contains("PLATFORM") && !text.contains("PLATFORM") {
+    // (glibc leaves out what has it where the system says no name.)
+    if nothing.get() {
+        if machine.is_some() {
+            ctx.note(format!(
+                "{entry} counts for nothing: Linux has no $PLATFORM on this machine"
+            ));
+        }
+        return None;
+    }
+    if named.get()
+        && let Some(p) = processor
+        && !p.others.is_empty()
+    {
         ctx.note(format!(
-            "$PLATFORM in {entry} was taken for {platform}: glibc has other names for some \
-             processors (haswell)"
+            "$PLATFORM in {entry} was taken for {}: it is by the processor, and may be {}",
+            p.name, p.others
         ));
     }
     if starts {

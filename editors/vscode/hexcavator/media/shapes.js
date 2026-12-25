@@ -457,6 +457,9 @@ function copies(json) {
   };
 }
 
+/** What a reason why a name has no one symbol is said after, but for most. */
+const HEADS = { ambiguous: "Not one symbol's name", "no-bytecode": "No bytecode" };
+
 /** Everything known of one symbol, or why it isn't there (hexcavator about). */
 function about(json) {
   const notes = [...(json.notes || [])];
@@ -466,7 +469,7 @@ function about(json) {
   const tables = [{ title: "What is known", columns: [textColumn("what", "Property"), textColumn("value", "Value", { link: (r) => r.link })], rows: facts, unsorted: true }];
   if (!json.found) {
     const reason = json.reason || "";
-    notes.push(`${json.why === "ambiguous" ? "Not one symbol's name" : "Not in the binary"}: ${reason}.`, ...(json.notRecorded || []).map((n) => `Not known: ${n}.`));
+    notes.push(`${HEADS[json.why] || "Not in the binary"}: ${reason}.`, ...(json.notRecorded || []).map((n) => `Not known: ${n}.`));
     add("Type", json.typeName, { type: json.typeName });
   } else {
     const p = json.placement || {};

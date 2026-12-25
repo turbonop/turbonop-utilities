@@ -140,6 +140,9 @@ the command line; 3, it couldn't be done).
   each file's digest, and the files changed, missing, or not signed; an Android
   package's by the APK Signature Schemes v1, v2, v3, and v3.1, with the earlier
   keys that agreed to a new one.
+- `hexcavator about` and `disasm` of a `native` method say which of the package's
+  native libraries define it, for each processor, and by what name; `about` of a
+  method with no bytecode no longer says that nothing has its name.
 - `hexcavator deps` of a class file, a JAR, a DEX file, or an Android package: the
   native libraries its code loads by name (`System.loadLibrary`), which of them the
   package holds and for which processors, and what those load in turn.

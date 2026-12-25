@@ -67,6 +67,9 @@ pub struct Package {
     /// native libraries of one ABI, if those are unpacked. (What the system
     /// makes of its code is besides.) Not known of a bundle, or a library.
     pub installed_size_at_least: Option<u64>,
+    /// Whether it is a library, which nobody signs.
+    #[serde(skip)]
+    pub is_library: bool,
 }
 
 /// A DEX file of a package.
@@ -159,13 +162,13 @@ fn text_in_bundle(table: &[u8], reference: &str) -> Option<String> {
 
 impl Package {
     /// What the package `data` says, if it is an Android one that says
-    /// something (an AAR's manifest is text, which isn't read).
+    /// something.
     #[must_use]
     pub fn of(data: &[u8]) -> Option<Self> {
         let archive = Archive::parse(data).ok()?;
         let kind = BytecodeKind::of_archive(&archive)?;
         let manifest = match kind {
-            BytecodeKind::Apk => "AndroidManifest.xml",
+            BytecodeKind::Apk | BytecodeKind::Aar => "AndroidManifest.xml",
             BytecodeKind::AppBundle => "base/manifest/AndroidManifest.xml",
             _ => return None,
         };
@@ -210,6 +213,7 @@ impl Package {
             file_size: data.len() as u64,
             unpacked_size: unpacked(&archive),
             installed_size_at_least: None,
+            is_library: kind == BytecodeKind::Aar,
         };
         if kind == BytecodeKind::Apk {
             let native = out.native_libraries.iter().map(|a| a.unpacked_size).min();
@@ -284,7 +288,9 @@ impl Package {
             }
             out.push(line);
         }
-        out.extend(self.signature_lines());
+        if !self.is_library || !self.signatures.is_empty() {
+            out.extend(self.signature_lines());
+        }
         out.push(match self.installed_size_at_least {
             Some(least) => {
                 let native = if least > self.file_size {
@@ -371,9 +377,11 @@ fn abis(archive: &Archive<'_>) -> Vec<Abi> {
     let mut all: BTreeMap<String, Abi> = BTreeMap::new();
     for e in archive.entries() {
         let name = e.name();
-        // (A bundle's are in each of its modules.)
+        // (A library's are in a directory of another name, a bundle's in
+        // each of its modules.)
         let within = name
             .strip_prefix("lib/")
+            .or_else(|| name.strip_prefix("jni/"))
             .or_else(|| name.split_once("/lib/").map(|(_, rest)| rest));
         let Some((abi, _)) = within.and_then(|w| w.split_once('/')) else {
             continue;

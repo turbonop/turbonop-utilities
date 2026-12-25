@@ -11,6 +11,8 @@
 //!   ([`config`]), and every resource's values ([`value`]), also in the
 //!   compact and sparse encodings; what a reference comes to by default.
 //!   [`proto_table`] lists the values of a bundle's, `resources.pb`.
+//!   An Android library's manifest is XML as it is written
+//!   ([`Document::parse_text`]).
 //! - [`manifest`]: what an application says of itself, out of its manifest:
 //!   its package, version, SDK levels, permissions, and how its native
 //!   libraries are installed.
@@ -69,6 +71,7 @@ pub mod strings;
 pub mod table;
 mod text;
 pub mod value;
+mod written;
 pub mod xml;
 
 pub use manifest::Manifest;

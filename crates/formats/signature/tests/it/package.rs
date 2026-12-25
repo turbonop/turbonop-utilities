@@ -350,3 +350,20 @@ fn a_changed_file_by_the_first_scheme() {
     let less = v1(&|f| f.retain(|(n, _)| n != "assets/notes.txt"));
     assert_eq!(status(&less, "Missing files"), Some(Status::Fail));
 }
+
+/// A package made for Android 16 that only the first scheme signs:
+/// `apksigner` says that it doesn't verify, and why.
+#[test]
+fn the_first_scheme_alone() {
+    let text = String::from_utf8(testdata("signature/v1-only.apk.txt")).unwrap();
+    assert!(text.contains("requires a minimum of signature scheme v2"));
+    let found = report(&testdata("signature/v1-only.apk"));
+    let [s] = &found.packages[..] else {
+        panic!("{found:#?}");
+    };
+    assert_eq!(s.status, Status::Fail);
+    assert_eq!(status(s, "Scheme"), Some(Status::Fail));
+    for holds in ["Manifest", "Files", "Signature"] {
+        assert_eq!(status(s, holds), Some(Status::Pass), "{holds}");
+    }
+}

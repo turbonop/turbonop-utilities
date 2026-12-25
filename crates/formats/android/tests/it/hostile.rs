@@ -25,6 +25,7 @@ fn walk(data: &[u8]) {
     if let Ok(d) = Document::parse(data) {
         let _ = (d.render(), Manifest::of(&d, None));
     }
+    let _ = Document::parse_text(data);
     if let Ok(d) = Document::parse_proto(data) {
         let _ = (d.render(), Manifest::of(&d, None));
     }

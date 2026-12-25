@@ -10,6 +10,7 @@ mod jar;
 
 use std::borrow::Cow;
 
+use turbonop_android::{Manifest, Table};
 use turbonop_zip::{Archive, Entry};
 
 use crate::Report;
@@ -57,12 +58,44 @@ pub(crate) fn of_archive(data: &[u8], roots: &Roots) -> Result<Report, String> {
             (s.status, s.summary) = summarize(&s.checks, s.signer.as_ref(), &s.timestamps);
         }
     }
+    // (Android 11 and later install no package made for them that only the
+    // first scheme signs.)
+    if is_android
+        && schemes.is_empty()
+        && let Some(level) = target_level(&archive).filter(|&l| l >= NEEDS_NEWER_SCHEME)
+    {
+        for s in &mut signatures {
+            s.checks.push(check(
+                "Scheme",
+                Status::Fail,
+                format!(
+                    "the package is made for API level {level}: from {NEEDS_NEWER_SCHEME} on, \
+                     Android doesn't install it without a signature by scheme v2 or newer"
+                ),
+            ));
+            (s.status, s.summary) = summarize(&s.checks, s.signer.as_ref(), &s.timestamps);
+        }
+    }
     schemes.extend(signatures);
     Ok(Report {
         format: if is_android { "apk" } else { "jar" },
         packages: schemes,
         ..Report::default()
     })
+}
+
+/// The API level from which a package made for it needs a signature by a
+/// scheme newer than the first.
+const NEEDS_NEWER_SCHEME: u32 = 30;
+
+/// The API level that an Android package's manifest says it is made for (the
+/// least that it runs on, if it doesn't say).
+fn target_level(archive: &Archive<'_>) -> Option<u32> {
+    let read = |name: &str| archive.read(archive.find(name)?).ok();
+    let table = read("resources.arsc");
+    let table = table.as_ref().and_then(|t| Table::parse(t).ok());
+    let manifest = Manifest::parse(&read("AndroidManifest.xml")?, table.as_ref()).ok()?;
+    manifest.target_sdk.or(manifest.min_sdk)?.parse().ok()
 }
 
 /// An entry's name as Java and Android read it: UTF-8, whether or not the

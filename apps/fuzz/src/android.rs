@@ -69,7 +69,11 @@ fn formats(data: &[u8]) {
             }
         }
     }
-    let documents = [Document::parse(data), Document::parse_proto(data)];
+    let documents = [
+        Document::parse(data),
+        Document::parse_proto(data),
+        Document::parse_text(data),
+    ];
     for d in documents.iter().flatten() {
         let _ = d.render();
         let _ = d.to_xml(|_| None);

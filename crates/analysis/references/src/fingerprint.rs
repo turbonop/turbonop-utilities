@@ -7,7 +7,7 @@
 //! class do the same thing and refer to things that are the same.
 
 use turbonop_fingerprint::{Item, Resolve, code, data, named, refine};
-use turbonop_image::{AnyImage, ImageView};
+use turbonop_image::{AnyImage, Format, ImageView};
 use turbonop_xref::Arch;
 
 use crate::xref::Xref;
@@ -85,7 +85,7 @@ fn imports(image: &AnyImage<'_>) -> rustc_hash::FxHashMap<u64, String> {
 /// The functions an ELF image's `.eh_frame` gives an LSDA (a language's
 /// exception table: catch clauses, cleanups), by address.
 fn lsda_functions(image: &AnyImage<'_>) -> rustc_hash::FxHashSet<u64> {
-    if image.elf().is_none() {
+    if image.format() != Format::Elf {
         return rustc_hash::FxHashSet::default();
     }
     turbonop_program_model::frames::frames(image)
@@ -214,7 +214,7 @@ fn items(
         &pointers[i..j]
     };
     // (ELF, as lld folds: see [`Mode::Foldable`].)
-    let elf = image.elf().is_some() && mode == Mode::Foldable;
+    let elf = image.format() == Format::Elf && mode == Mode::Foldable;
     let lsda = if elf {
         lsda_functions(image)
     } else {

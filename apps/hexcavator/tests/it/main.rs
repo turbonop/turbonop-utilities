@@ -38,6 +38,7 @@ mod ltcg;
 mod managed;
 mod mcp;
 mod mingw;
+mod objects;
 mod part;
 mod pdb;
 mod readobj;

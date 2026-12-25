@@ -93,6 +93,10 @@ pub struct Node {
     pub object: Option<String>,
     /// Whether it was in a COMDAT, if known.
     pub comdat: Option<bool>,
+    /// Whether it is another file's, which this one, an object, doesn't
+    /// define. (Left out if it isn't.)
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub undefined: bool,
 }
 
 /// A reference, to or from another function or datum.
@@ -104,6 +108,10 @@ pub struct Reference {
     pub edge: &'static str,
     /// The other's name.
     pub name: String,
+    /// Whether the other is another file's, which this one, an object,
+    /// doesn't define. (Left out if it isn't.)
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub undefined: bool,
 }
 
 /// What refers to a function or datum, and what it refers to.
@@ -163,6 +171,10 @@ pub struct Root {
 pub struct Summary {
     /// How many functions and data.
     pub node_count: usize,
+    /// How many of other files' an object refers to besides, and doesn't
+    /// define. (Left out if none.)
+    #[serde(skip_serializing_if = "is_zero")]
+    pub undefined_count: usize,
     /// How many references.
     pub reference_count: usize,
     /// How many roots.
@@ -185,6 +197,11 @@ pub struct Summary {
     pub kept_sizes: Option<KeptSizes>,
     /// The largest of them.
     pub unreachable: Option<Vec<Unreachable>>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // (as serde calls it)
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn linker_name<S: serde::Serializer>(linker: &Linker, serializer: S) -> Result<S::Ok, S::Error> {
@@ -517,10 +534,11 @@ fn node(x: &Xref, n: u32) -> Node {
     Node {
         name: x.names[n as usize].clone(),
         rva: Address(of.start),
-        size: of.end - of.start,
+        size: x.size(n),
         is_code: of.code,
         object: x.object(n).map(ToString::to_string),
         comdat: x.contribution[n as usize].map(|c| c.1),
+        undefined: x.is_undefined(n),
     }
 }
 
@@ -538,6 +556,7 @@ pub(crate) fn named(x: &Xref, edges: &[(u32, turbonop_xref::Edge)]) -> Vec<Refer
         .map(|&(n, e)| Reference {
             edge: e.verb(),
             name: x.names[n as usize].clone(),
+            undefined: x.is_undefined(n),
         })
         .collect()
 }
@@ -587,7 +606,8 @@ fn summary(x: &Xref, limit: usize) -> Summary {
     let known = x.unknown.is_none();
     let sizes = |nodes: &[u32]| nodes.iter().map(|&n| x.size(n)).sum::<u64>();
     Summary {
-        node_count: x.names.len(),
+        node_count: x.names.len() - x.undefined.len(),
+        undefined_count: x.undefined.len(),
         reference_count: x.graph.edge_count(),
         root_count: x.roots.len(),
         size: x
@@ -638,7 +658,10 @@ fn vtables(x: &Xref, limit: usize) -> Vtables {
                 .any(|a| a.contains("`vftable'"))
     };
     let code = |n: u32| x.graph.nodes()[n as usize].code;
-    let all: Vec<u32> = x.ids().filter(|&n| is_vtable(n)).collect();
+    let all: Vec<u32> = x
+        .ids()
+        .filter(|&n| is_vtable(n) && !x.is_undefined(n))
+        .collect();
     let mut lone: Vec<u32> = all
         .iter()
         .copied()

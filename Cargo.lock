@@ -1537,6 +1537,8 @@ dependencies = [
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-macho-object",
+ "turbonop-object",
+ "turbonop-object-placed",
  "turbonop-pe-image",
  "turbonop-wasm",
  "turbonop-zip",
@@ -1963,6 +1965,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "turbonop-object-placed"
+version = "0.0.7"
+dependencies = [
+ "rustc-hash",
+ "turbonop-coff",
+ "turbonop-core",
+ "turbonop-elf",
+ "turbonop-global-alloc",
+ "turbonop-macho",
+ "turbonop-object",
+]
+
+[[package]]
 name = "turbonop-par"
 version = "0.0.7"
 dependencies = [
@@ -2153,6 +2168,7 @@ dependencies = [
  "turbonop-coff",
  "turbonop-core",
  "turbonop-debuginfo",
+ "turbonop-demangle",
  "turbonop-elf",
  "turbonop-fingerprint",
  "turbonop-flow",

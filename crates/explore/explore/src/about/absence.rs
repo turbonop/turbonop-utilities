@@ -420,6 +420,14 @@ fn elsewhere(program: &Program<'_>, name: &str) -> Option<String> {
         let id = *ids.entry(spelled.clone()).or_insert(next);
         lookup.offer(id, &spelled, || reason);
     };
+    for s in image.placement().into_iter().flat_map(|p| &p.symbols) {
+        let reason = if s.common {
+            "a common symbol of this object: the linker allocates it, once for all the objects that have it"
+        } else {
+            "this object refers to it, and doesn't define it: another object or a library does"
+        };
+        offer(shown(s.name), reason.to_string());
+    }
     for slot in image.import_slots() {
         let Imported::Name(n) = slot.imported else {
             continue;

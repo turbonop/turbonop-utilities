@@ -52,34 +52,91 @@ fn open(path: &Path) -> Opened {
 }
 
 fn named(x: &Xref, name: &str) -> u32 {
-    x.ids().find(|&n| x.names[n as usize] == name).unwrap()
+    x.ids()
+        .find(|&n| x.names[n as usize] == name || plain(&x.names[n as usize]) == name)
+        .unwrap_or_else(|| panic!("no {name}"))
+}
+
+/// Whether `n` is a name of the program's own: not a stub's, a GOT's
+/// entry's, or a jump table's, which not every build has.
+fn own(n: &str) -> bool {
+    REFERENCES.iter().any(|r| r.0 == n)
+        || [
+            "counter", "array", "record", "greeting", "farewell", "chosen",
+        ]
+        .contains(&n)
+}
+
+/// A name without the `_` that C's names have in 32-bit x86's COFF files.
+fn plain(name: &str) -> &str {
+    name.strip_prefix('_').unwrap_or(name)
+}
+
+/// What `from` refers to, of what `wanted` names, by name.
+fn referred<'x>(x: &'x Xref, from: &str, wanted: impl Fn(&str) -> bool) -> Vec<&'x str> {
+    let got: BTreeSet<&str> = x
+        .graph
+        .references(named(x, from))
+        .iter()
+        .map(|&(to, _)| plain(&x.names[to as usize]))
+        .filter(|n| wanted(n))
+        .collect();
+    got.into_iter().collect()
+}
+
+/// The program's object, before it is linked, of each format: its
+/// relocations say what a linked program's code and data do, and which
+/// symbols of others it refers to.
+#[test]
+fn references_of_objects() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../testdata/alike/objects");
+    let mut count = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|x| x != "o") {
+            continue;
+        }
+        count += 1;
+        let opened = open(&path);
+        let program = opened.program().unwrap();
+        let x = program.references().unwrap();
+        let undefined = ["elsewhere", "outside"];
+        for (from, want) in REFERENCES {
+            let mut want = want.to_vec();
+            match from {
+                "greets" => want.push("outside"),
+                "leaves" => want.extend(undefined),
+                _ => {}
+            }
+            want.sort_unstable();
+            let got = referred(x, from, |n| own(n) || undefined.contains(&n));
+            assert_eq!(got, want, "{}: {from}", path.display());
+        }
+        // Those, and nothing else, are others'.
+        let mut others: Vec<&str> = x
+            .undefined
+            .iter()
+            .map(|&n| plain(&x.names[n as usize]))
+            .collect();
+        // (32-bit ARM's unwind tables name how they are read.)
+        others.retain(|&n| n != "_aeabi_unwind_cpp_pr0");
+        others.sort_unstable();
+        assert_eq!(others, undefined, "{}", path.display());
+        assert!(x.undefined.iter().all(|&n| x.size(n) == 0));
+        assert_eq!(x.unknown, Some(turbonop_references::xref::Unknown::Object));
+        assert!(x.unreached().is_empty());
+    }
+    assert_eq!(count, 30);
 }
 
 #[test]
 fn references() {
-    // (What has a name of the program's own: not a stub, a GOT's entry, or
-    // a jump table, which not every build has.)
-    let own = |n: &str| {
-        REFERENCES.iter().any(|r| r.0 == n)
-            || [
-                "counter", "array", "record", "greeting", "farewell", "chosen",
-            ]
-            .contains(&n)
-    };
     for path in builds() {
         let opened = open(&path);
         let program = opened.program().unwrap();
         let x = program.references().unwrap();
         for (from, want) in REFERENCES {
-            let got: BTreeSet<&str> = x
-                .graph
-                .references(named(x, from))
-                .iter()
-                .map(|&(to, _)| x.names[to as usize].as_str())
-                .filter(|n| own(n))
-                .collect();
-            let got: Vec<&str> = got.into_iter().collect();
-            assert_eq!(got, want, "{}: {from}", path.display());
+            assert_eq!(referred(x, from, own), want, "{}: {from}", path.display());
         }
     }
 }

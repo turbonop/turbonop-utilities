@@ -509,6 +509,9 @@ pub struct Opened {
     /// Why there is no debug information, if there is none
     /// ([`Opened::open_or_infer`]).
     missing: Option<Error>,
+    /// An object's bytes with its relocations applied
+    /// ([`AnyImage::placed_file`]), once asked for.
+    placed: OnceLock<Option<Vec<u8>>>,
 }
 
 /// The first of what couldn't be read, `unread`, and how much more there is.
@@ -572,6 +575,7 @@ impl Opened {
                     member_pdbs: Vec::new(),
                     slice,
                     missing: Some(missing),
+                    placed: OnceLock::new(),
                 })
             }
             opened => opened,
@@ -704,6 +708,7 @@ impl Opened {
                     member_pdbs: Vec::new(),
                     slice,
                     missing: None,
+                    placed: OnceLock::new(),
                 });
             }
             Err(e) => return Err(e),
@@ -722,6 +727,7 @@ impl Opened {
             member_pdbs: Vec::new(),
             slice,
             missing: None,
+            placed: OnceLock::new(),
         })
     }
 
@@ -760,6 +766,7 @@ impl Opened {
             member_pdbs,
             slice,
             missing: None,
+            placed: OnceLock::new(),
         })
     }
 
@@ -799,10 +806,14 @@ impl Opened {
     /// If the debug information can't be read, or doesn't go with the
     /// image (or the image can't be analyzed).
     pub fn program(&self) -> Result<Program<'_>, Error> {
-        let image =
+        let mut image =
             AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         let debug = self.debug_info_of(&image, Half::Whole)?;
-        self.program_of(image, debug)
+        let data = image.data();
+        if let Some(file) = self.placed.get_or_init(|| image.placed_file()) {
+            image = image.placed_in(file).map_err(Error::format(&self.path))?;
+        }
+        self.program_of(image, data, debug)
     }
 
     /// The program as its .NET metadata has it, with its PDB's lines and
@@ -815,12 +826,14 @@ impl Opened {
         let image =
             AnyImage::parse_with(&self.data, self.slice).map_err(Error::format(&self.path))?;
         let debug = self.debug_info_of(&image, Half::Managed)?;
-        self.program_of(image, debug)
+        let data = image.data();
+        self.program_of(image, data, debug)
     }
 
     fn program_of<'a>(
         &'a self,
         image: AnyImage<'a>,
+        data: &'a [u8],
         debug: DebugInfo<'a>,
     ) -> Result<Program<'a>, Error> {
         model::check(&image, &debug).map_err(|why| Error::Unsupported {
@@ -832,6 +845,7 @@ impl Opened {
             debug_path: &self.debug_path,
             split_paths: self.split_paths().collect(),
             image,
+            data,
             debug,
             slice: self.slice,
             model: OnceLock::new(),
@@ -966,8 +980,12 @@ pub struct Program<'a> {
     pub debug_path: &'a Path,
     /// The split DWARF files read with it.
     pub split_paths: Vec<&'a Path>,
-    /// The image, parsed.
+    /// The image, parsed: of an object, one whose code and data hold the
+    /// addresses they would once linked ([`AnyImage::placed_in`]), not the
+    /// file's bytes ([`Opened::data`]).
     pub image: AnyImage<'a>,
+    /// The image's bytes, as the file has them.
+    pub data: &'a [u8],
     /// Its debug information, parsed.
     pub debug: DebugInfo<'a>,
     /// A universal file's image: the one chosen.

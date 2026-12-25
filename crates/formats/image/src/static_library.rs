@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 
 use turbonop_archive::Archive;
 use turbonop_core::{Endian, Error, ErrorKind, Result};
+use turbonop_object_placed::Placement;
 
 use crate::view::{CodeId, Export, InitializerList, Library, Mapping, Segment, UnwindTable};
 use crate::{
@@ -86,6 +87,7 @@ pub struct StaticLibrary<'data> {
     unread: Vec<Unread<'data>>,
     sections: OnceLock<Vec<Section<'data>>>,
     unwind: OnceLock<Vec<UnwindTable<'data>>>,
+    placement: OnceLock<Option<Placement<'data>>>,
 }
 
 impl<'data> StaticLibrary<'data> {
@@ -152,12 +154,27 @@ impl<'data> StaticLibrary<'data> {
             unread,
             sections: OnceLock::new(),
             unwind: OnceLock::new(),
+            placement: OnceLock::new(),
         })
     }
 
     /// Its objects, in its order (at least one), by address.
     pub fn members(&self) -> &[Member<'data>] {
         &self.members
+    }
+
+    /// Its objects' relocations, applied where their sections are laid out,
+    /// as if all were linked together (see [`crate::AnyImage::placement`]).
+    pub fn placement(&self) -> Option<&Placement<'data>> {
+        self.placement
+            .get_or_init(|| crate::placed::place_library(self))
+            .as_ref()
+    }
+
+    /// Says its relocations are applied already: `placement`'s.
+    pub(crate) fn set_placement(&self, placement: Placement<'data>) {
+        // (Asked for of a library just parsed: nothing has set it.)
+        let _ = self.placement.set(Some(placement));
     }
 
     /// Its members that aren't read.
@@ -303,11 +320,15 @@ impl<'data> ImageView<'data> for StaticLibrary<'data> {
     }
 
     fn import_slots(&self) -> Vec<ImportSlot<'data>> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        self.placement()
+            .map_or_else(Vec::new, |p| crate::placed::import_slots(p, width))
     }
 
     fn pointer_slots(&self) -> Vec<PointerSlot> {
-        Vec::new()
+        let width = self.arch().pointer_size().unwrap_or(8);
+        self.placement()
+            .map_or_else(Vec::new, |p| crate::placed::pointer_slots(p, width))
     }
 
     fn initializers(&self) -> Vec<InitializerList> {

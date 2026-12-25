@@ -211,6 +211,20 @@ impl Builder {
         self.mode = mode;
     }
 
+    /// Where, in the nodes to split, something refers to so far: by address,
+    /// each once.
+    pub fn starts_referred_to(&self) -> Vec<u64> {
+        let mut out: Vec<u64> = self
+            .addressed
+            .iter()
+            .filter(|a| self.is_split(a.2))
+            .map(|a| a.3)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// How the code is read, as set.
     pub fn code_mode(&self) -> Mode {
         self.mode

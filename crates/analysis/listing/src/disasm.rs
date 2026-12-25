@@ -173,6 +173,12 @@ fn riscv_features(f: &Function<'_>) -> turbonop_riscv::Features {
 /// past 4 GiB (none fits a displacement); a Mach-O image's never does (its
 /// executables start past 4 GiB, its libraries are position-independent).
 pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mode {
+    let global_pointer = match image.placement() {
+        Some(object) => object.global_pointer,
+        None => image.elf().and_then(turbonop_elf::Elf::global_pointer),
+    };
+    // (A static library's objects are read alike.)
+    let image = image.representative();
     let position_independent = match image.format() {
         turbonop_image::Format::Elf => image
             .elf()
@@ -187,7 +193,7 @@ pub fn code_mode(image: &turbonop_image::AnyImage<'_>) -> turbonop_isa_code::Mod
             .elf()
             .filter(|e| e.header().machine == turbonop_elf::Machine::MIPS)
             .map(|e| e.header().flags),
-        global_pointer: image.elf().and_then(turbonop_elf::Elf::global_pointer),
+        global_pointer,
         position_independent,
         arm_big_code: image.elf().is_some_and(|e| {
             /// Big-endian data, but little-endian instructions.

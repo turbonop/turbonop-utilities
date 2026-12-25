@@ -191,6 +191,15 @@ pub(crate) fn coff_symbols<'data>(
                 continue;
             };
             let code = s.kind >> 4 == 2;
+            // (A compiler's own label within an object's code, as of a jump
+            // table: of COFF's symbols, which have no sizes, it would end
+            // the function it is in.)
+            let executable = header.characteristics.get()
+                & turbonop_coff::section_characteristics::MEM_EXECUTE
+                != 0;
+            if laid_out.is_some() && !code && executable && name.starts_with(b".L") {
+                continue;
+            }
             out.push(ImageSymbol {
                 address: start.saturating_add(u64::from(s.value)),
                 size: None,

@@ -69,7 +69,17 @@ impl<'data> ObjectView<'data> for ObjectFile<'data> {
         let cpu = self.header().cputype;
         ObjectFile::relocations(self, s)
             .iter()
-            .map(|r| relocation(cpu, r.address, r.symbolnum, r.external, r.kind, r.value))
+            .map(|r| {
+                relocation(
+                    cpu,
+                    r.address,
+                    r.symbolnum,
+                    r.external,
+                    r.kind,
+                    r.length,
+                    r.value,
+                )
+            })
             .collect()
     }
 
@@ -165,7 +175,17 @@ impl<'m> ObjectView<'m> for &'m Object<'_> {
         let cpu = self.header.cputype;
         s.relocations
             .iter()
-            .map(|r| relocation(cpu, r.address, r.symbolnum, r.external, r.kind, r.value))
+            .map(|r| {
+                relocation(
+                    cpu,
+                    r.address,
+                    r.symbolnum,
+                    r.external,
+                    r.kind,
+                    r.length,
+                    r.value,
+                )
+            })
             .collect()
     }
 
@@ -181,6 +201,7 @@ fn relocation(
     symbolnum: u32,
     external: bool,
     kind: u8,
+    length: u8,
     value: Option<u32>,
 ) -> ObjectRelocation {
     // (A local entry names a section unless its field holds something
@@ -203,7 +224,12 @@ fn relocation(
             None => RelocationTarget::None,
         },
         kind: u32::from(kind),
-        addend: None,
+        // (An entry of the addend alone, the next one's, holds it in its
+        // symbol's 24 bits.)
+        addend: (cpu == turbonop_macho::CpuType::ARM64
+            && kind == turbonop_macho::relocation::arm64::ARM64_RELOC_ADDEND)
+            .then(|| i64::from((symbolnum << 8).cast_signed() >> 8)),
+        size: Some(1 << length.min(3)),
     }
 }
 

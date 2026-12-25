@@ -8,9 +8,17 @@ and LoongArch: position-independent, and linked at one address (`-fixed`).
 `-v2`: the same with a function, a constant, and a datum added, after which
 everything else has moved.
 
+`objects`: its object for each, not linked, and for Windows (`coff-`) and
+macOS (`macho-`), with unwind tables, as compilers make them unless told not
+to. `objects/placed`: each ELF one linked by ld.lld with every section where
+Hexcavator lays it out in the object, and what it doesn't define after them.
+
 The same is to be found in all of them:
 
 - `crates/analysis/program/tests/it/alike.rs`: what each function refers
-  to, and where the functions are when no symbol says;
+  to, in the programs and in the objects, and where the programs'
+  functions are when no symbol says;
+- `crates/formats/image/tests/it/placed.rs`: that the objects' relocations
+  are applied as ld.lld applies them;
 - `apps/hexcavator/tests/it/alike.rs`: that a comparison finds what was
   added, and nothing that only moved.

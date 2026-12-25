@@ -23,7 +23,12 @@ pub fn macho(
     if !matches!(arch, Arch::X64 | Arch::X86 | Arch::Arm64 | Arch::Arm) {
         return Err(Error::Machine(arch.name().to_string()));
     }
-    let (mut b, infos, slots) = common(image, model, symbols, arch, None, unnamed);
+    let slots = image.pointer_slots();
+    let given = Given {
+        slots: &slots,
+        ..Given::default()
+    };
+    let (mut b, infos) = common(image, model, symbols, arch, given, unnamed);
     attach_exception_data(&mut b, image);
 
     let mut roots: Vec<(u32, Root)> = Vec::new();

@@ -151,3 +151,26 @@ fn older_executables() {
         "{why}"
     );
 }
+
+/// What an object of a library refers to in another is that, as when they
+/// are linked together; what none defines is undefined.
+#[test]
+fn references_among_objects() {
+    let library = "macho/libprogram-arm64.a";
+    let (ok, out, err) = run("refs", library, &["second_len()"]);
+    assert!(ok && out.contains("start() calls it"), "{out}{err}");
+    let (ok, out, _) = run("disasm", library, &["start()"]);
+    assert!(ok && out.contains("bl          second_len()"), "{out}");
+    // Alone, the object only names it.
+    let object = "macho/libprogram-arm64.a!/program-arm64.o";
+    let (ok, out, _) = run("refs", object, &["start()"]);
+    assert!(
+        ok && out.contains("calls second_len  (undefined)") && !out.contains("tlv_bootstrap"),
+        "{out}"
+    );
+    // Each object's copy of a table has its own copies of the functions.
+    let (ok, out, _) = run("vtables", "coff/objects.lib", &[]);
+    assert!(ok && out.contains("(4 tables)"), "{out}");
+    assert_eq!(out.matches("Square::area() const").count(), 2, "{out}");
+    assert_eq!(out.matches("(undefined)  _purecall").count(), 2, "{out}");
+}

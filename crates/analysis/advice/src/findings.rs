@@ -596,13 +596,12 @@ impl Known {
             };
         }
         let recorded = debug.recorded();
-        // (An address isn't where a variable's bytes start in bitcode, and its
-        // classes aren't read.)
+        // (An address isn't where a variable's bytes start in bitcode.)
         if debug.bitcode().is_some() {
             return Self {
                 duplicates: false,
                 families: true,
-                virtuals: false,
+                virtuals: recorded.types,
             };
         }
         // (A .NET type's or method's instances are made as it runs, but for

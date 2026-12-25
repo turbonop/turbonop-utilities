@@ -23,8 +23,12 @@ const LINUX: &str = testdata!("shapes-linux.bc");
 const WINDOWS: &str = testdata!("shapes-windows.bc");
 const WRAPPED: &str = testdata!("embed-darwin.bc");
 const SEVERAL: &str = testdata!("multi.bc");
+const LAYOUTS: &str = testdata!("layouts.bc");
+const ENUMS: &str = testdata!("enums.bc");
 
-const ALL: [&str; 7] = [KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL];
+const ALL: [&str; 9] = [
+    KINDS, THIN, EVERY, LINUX, WINDOWS, WRAPPED, SEVERAL, LAYOUTS, ENUMS,
+];
 
 fn run(args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
@@ -88,7 +92,7 @@ fn what_does_not_apply_says_why() {
         ("vtables", "they are constants like any others"),
         ("init", "@llvm.global_ctors"),
         ("relocations", "bitcode has no relocations"),
-        ("types", "debug metadata describes aren't read"),
+        ("findings", "duplicate data isn't looked for"),
         ("recommend", "nothing is recommended for LLVM bitcode"),
     ] {
         let said = notes(&json(command, &[KINDS]));
@@ -97,6 +101,25 @@ fn what_does_not_apply_says_why() {
     for command in ["deps", "resources", "signature"] {
         let (ok, _, err) = run(&[command, KINDS]);
         assert!(!ok && !err.is_empty(), "{command}");
+    }
+}
+
+/// The types debug metadata describes, C++'s and Rust's, are those the DWARF
+/// of the object it compiles to does.
+#[test]
+fn types_are_the_object_s() {
+    for (bitcode, object) in [
+        (LAYOUTS, testdata!("layouts.o")),
+        (ENUMS, testdata!("enums.o")),
+    ] {
+        let types = |image: &str| {
+            let (ok, out, err) = run(&["types", image]);
+            assert!(ok, "{image}: {err}");
+            out
+        };
+        let said = types(bitcode);
+        assert_eq!(said, types(object));
+        assert!(said.lines().count() > 10, "{said}");
     }
 }
 

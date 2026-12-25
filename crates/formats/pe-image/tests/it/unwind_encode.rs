@@ -51,6 +51,7 @@ fn x64_handler_and_its_data() {
         }),
         epilogs: None,
         operations: x64_prolog(),
+        padding: 0,
         tail: X64UnwindTail::Handler {
             exception: true,
             termination: true,
@@ -130,6 +131,7 @@ fn x64_version_2_epilogs() {
         frame: None,
         epilogs: Some(epilogs),
         operations: x64_prolog()[1..].to_vec(),
+        padding: 0,
         tail: X64UnwindTail::None,
     };
     let (bytes, _) = encoded_x64(&unwind);
@@ -211,6 +213,7 @@ fn x64_operation_forms() {
             operation,
         })
         .collect(),
+        padding: 0,
         tail: X64UnwindTail::None,
     };
     let (bytes, _) = encoded_x64(&unwind);
@@ -246,8 +249,8 @@ fn x64_operation_forms() {
 #[test]
 fn x64_what_decoding_refuses() {
     // Version 3; unknown flags; an operation (7) not defined; a code whose
-    // slots run past the count; a padding slot that isn't zero.
-    let refused: [(&[u8], UnwindDataError); 6] = [
+    // slots run past the count.
+    let refused: [(&[u8], UnwindDataError); 5] = [
         (&[0x03, 0, 0, 0], UnwindDataError::Unsupported("version")),
         (&[0x41, 0, 0, 0], UnwindDataError::Unsupported("flags")),
         (
@@ -258,15 +261,29 @@ fn x64_what_decoding_refuses() {
             &[0x01, 0, 1, 0, 4, 0x01, 0, 0],
             UnwindDataError::Unsupported("an operation's slots past the count"),
         ),
-        (
-            &[0x01, 4, 1, 0, 4, 0x30, 9, 9],
-            UnwindDataError::Unsupported("padding slot"),
-        ),
         (&[0x09, 0, 0, 0, 1], UnwindDataError::Truncated),
     ];
     for (bytes, error) in refused {
         assert_eq!(X64Unwind::decode(bytes), Err(error), "{bytes:02X?}");
     }
+}
+
+/// What a compiler leaves in the slot after an odd count is kept (Native
+/// AOT's: its runtime's data starts there).
+#[test]
+fn x64_padding_is_kept() {
+    let bytes = [0x01, 4, 1, 0, 4, 0x30, 0, 9];
+    let mut unwind = X64Unwind::decode(&bytes).unwrap();
+    assert_eq!(unwind.padding, 0x0900);
+    let mut out = Vec::new();
+    unwind.encode(&mut out).unwrap();
+    assert_eq!(out, bytes);
+    // (With no codes, there is no slot for it.)
+    unwind.operations.clear();
+    assert_eq!(
+        unwind.encode(&mut Vec::new()),
+        Err(UnwindDataError::OutOfRange("padding of an even count"))
+    );
 }
 
 #[test]

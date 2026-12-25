@@ -82,7 +82,7 @@ pub fn recorded(image: &turbonop_image::AnyImage<'_>) -> Environment {
             }
         }
         // (An object records no link, and bytecode has none.)
-        AnyImage::CoffObject(_) | AnyImage::Bytecode(_) => {}
+        AnyImage::CoffObject(_) | AnyImage::Bytecode(_) | AnyImage::Bitcode(_) => {}
     }
     out
 }

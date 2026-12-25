@@ -379,3 +379,31 @@ fn sections_of_one_name() {
     let told = order(&many, &many[..99]).unwrap();
     assert_eq!(told, "order, from number 100 on: s | ");
 }
+
+/// Sections of one name that nothing tells apart (each function's debug
+/// information in an object) are compared together, not paired as they come;
+/// and the lines of contents that differ are no more than were asked for.
+#[test]
+fn sections_nothing_tells_apart() {
+    let (old, new) = (
+        testdata("coff/loose/msvc-od-a.obj"),
+        testdata("coff/loose/msvc-od-b.obj"),
+    );
+    let r = diff(&options(&old, &new)).unwrap();
+    let told = lines(&r, "sections");
+    let debug: Vec<_> = told.iter().filter(|l| l.contains(".debug$S")).collect();
+    assert_eq!(debug.len(), 1, "{told:#?}");
+    assert!(debug[0].starts_with(".debug$S: 17 | 17 sections, "));
+    assert!(debug[0].ends_with(" are the same in both"), "{debug:?}");
+
+    let mut few = options(&old, &new);
+    few.rows = 2;
+    let r = diff(&few).unwrap();
+    let part = r.parts.iter().find(|p| p.key == "sections").unwrap();
+    assert_eq!(part.summary.len(), 3, "{:#?}", part.summary);
+    assert_eq!(part.summary[2], "2 more sections' contents differ");
+
+    // Of one object, nothing.
+    let r = diff(&options(&old, &old)).unwrap();
+    assert_eq!(lines(&r, "sections"), [""; 0]);
+}

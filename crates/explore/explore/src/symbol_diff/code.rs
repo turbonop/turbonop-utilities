@@ -268,6 +268,11 @@ fn listing(
         let name = &blocks[0].name;
         return whole(crate::disasm::bytecode::unplaced(&program.debug, name));
     }
+    if program.debug.bitcode().is_some() {
+        let name = &blocks[0].name;
+        let text = crate::disasm::bitcode::unplaced(&program.debug, name);
+        return Ok(text.map(|t| t.lines().skip(1).map(str::to_string).collect()));
+    }
     let arch = arch_of(x, blocks[0]);
     if turbonop_program_model::clr::is_managed(data) && arch == Arch::Msil {
         return whole(crate::disasm::clr::unplaced(data, &blocks[0].name));

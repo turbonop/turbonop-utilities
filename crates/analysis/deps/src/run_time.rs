@@ -221,7 +221,7 @@ pub(crate) fn extend(ctx: &mut Ctx<'_>, names: Names<'_>) {
             Format::Pe => pe::check_loaded_later(ctx, new.start),
             Format::Elf => elf::check_loaded_later(ctx, new.start),
             Format::MachO => macho::check_modules(ctx, new.clone()),
-            Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
+            Format::Wasm | Format::Coff | Format::Bytecode(_) | Format::Bitcode => {}
         }
     }
     for m in new.clone() {
@@ -232,7 +232,7 @@ pub(crate) fn extend(ctx: &mut Ctx<'_>, names: Names<'_>) {
                 Format::MachO => macho::exports_count(ctx, m),
                 Format::Wasm => wasm::exports_count(ctx, m),
                 Format::Bytecode(_) => bytecode::exports_count(ctx, m),
-                Format::Coff => 0,
+                Format::Coff | Format::Bitcode => 0,
             };
         }
     }
@@ -365,7 +365,7 @@ fn looked_up(ctx: &Ctx<'_>, m: usize, symbol: &str) -> ImportStatus {
             Format::Elf => elf::has_symbol(ctx, m, symbol),
             Format::MachO => macho::has_symbol(ctx, m, symbol),
             Format::Wasm => wasm::has_symbol(ctx, m, symbol),
-            Format::Pe | Format::Coff | Format::Bytecode(_) => None,
+            Format::Pe | Format::Coff | Format::Bytecode(_) | Format::Bitcode => None,
         };
         match has {
             Some(true) => return ImportStatus::Found,

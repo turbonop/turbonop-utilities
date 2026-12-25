@@ -110,6 +110,19 @@ pub enum SymbolKind {
     ArchiveFile,
     /// A native library in one.
     NativeLibrary,
+    /// Another name for a function or variable (LLVM bitcode's aliases and
+    /// ifuncs).
+    Alias,
+    /// A function or variable that a bitcode module uses and doesn't define
+    /// (named `[declaration] <its name>` if another module of the file does).
+    Declaration,
+    /// What LLVM bitcode has of a function or variable besides its
+    /// instructions or initial value (named `[metadata] <its name>`,
+    /// charged to it): its record, name, and attachments.
+    BitcodeMetadata,
+    /// What no one function or variable of a bitcode file has: its types,
+    /// debug information, strings.
+    BitcodeTable,
     /// A function no symbol names, found by what the image keeps when it
     /// is stripped (see [`crate::inferred`]): called `sub_` and its address.
     Inferred,
@@ -161,6 +174,10 @@ impl SymbolKind {
             K::ZipEntry => "zip-entry",
             K::ArchiveFile => "archive-file",
             K::NativeLibrary => "native-library",
+            K::Alias => "alias",
+            K::Declaration => "declaration",
+            K::BitcodeMetadata => "bitcode-metadata",
+            K::BitcodeTable => "bitcode-table",
             K::Inferred => "inferred",
         }
     }
@@ -209,12 +226,16 @@ impl SymbolKind {
             SymbolKind::ZipEntry => "ZipEntrySymbol",
             SymbolKind::ArchiveFile => "ArchiveFileSymbol",
             SymbolKind::NativeLibrary => "NativeLibrarySymbol",
+            SymbolKind::Alias => "AliasSymbol",
+            SymbolKind::Declaration => "DeclarationSymbol",
+            SymbolKind::BitcodeMetadata => "BitcodeMetadataSymbol",
+            SymbolKind::BitcodeTable => "BitcodeTableSymbol",
             SymbolKind::Inferred => "InferredFunctionSymbol",
         }
     }
 
     /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 41] = [
+    pub const ALL: [SymbolKind; 45] = [
         SymbolKind::Function,
         SymbolKind::PrimaryBlock,
         SymbolKind::SeparatedBlock,
@@ -255,6 +276,10 @@ impl SymbolKind {
         SymbolKind::ZipEntry,
         SymbolKind::ArchiveFile,
         SymbolKind::NativeLibrary,
+        SymbolKind::Alias,
+        SymbolKind::Declaration,
+        SymbolKind::BitcodeMetadata,
+        SymbolKind::BitcodeTable,
         SymbolKind::Inferred,
     ];
 
@@ -273,7 +298,10 @@ impl SymbolKind {
             SymbolKind::HandlerMap => "[handlerMap]",
             SymbolKind::IpToStateMap => "[ip2state]",
             SymbolKind::SegmentMap => "[seg2ip2state]",
-            SymbolKind::ClrMetadata | SymbolKind::BytecodeMetadata => "[metadata]",
+            SymbolKind::ClrMetadata
+            | SymbolKind::BytecodeMetadata
+            | SymbolKind::BitcodeMetadata => "[metadata]",
+            SymbolKind::Declaration => "[declaration]",
             SymbolKind::ZipEntry => "[ZIP]",
             _ => return None,
         })
@@ -316,6 +344,9 @@ pub fn build(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Resu
     }
     if let Some(bytecode) = debug.bytecode() {
         return Ok(crate::bytecode::symbols(bytecode));
+    }
+    if let Some(bitcode) = debug.bitcode() {
+        return Ok(crate::bitcode::symbols(bitcode));
     }
     let symbols = native(image, debug, model)?;
     if debug.pdb().is_some() && crate::clr::is_mixed(image) {
@@ -764,7 +795,7 @@ fn literal(image: &AnyImage<'_>, debug: &DebugInfo<'_>, s: &DebugSymbol) -> Opti
 
 /// The name of the string literal of `bytes`, its characters each `width`
 /// bytes: `` `string': "text" ``, up to its terminator.
-fn literal_name(bytes: &[u8], width: u64) -> String {
+pub(crate) fn literal_name(bytes: &[u8], width: u64) -> String {
     let text = match width {
         2 => {
             let units: Vec<u16> = bytes

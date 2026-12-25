@@ -13,6 +13,7 @@ crate's tests (`crates/formats/llvm-bitcode/tests`) compare against those.
 | `shapes-windows.bc` | `shapes.cpp` at `-O1 -g` for Windows: the funclets (`catchswitch`, `catchpad`, `catchret`, `cleanuppad`, `cleanupret`), MSVC's mangling and RTTI, unnamed globals (`@0`). |
 | `kinds-thin.bc` | `kinds.c` at `-O2 -flto=thin`: a ThinLTO summary, a symbol table (`irsymtab`), and the string table. |
 | `every.bc` | `every.ll`, assembled by `opt`: every instruction, type, constant, linkage, comdat kind, and global property clang doesn't make, and a symbol table. |
+| `rare.bc` | `rare.ll`, assembled by `opt`: allocations in the data layout's address space, scalable vectors of one number, AVR's calling conventions, module-level assembly for several targets, types only debug records name, one source location in two functions, and a number LLVM cuts short. |
 | `embed-darwin.bc` | `embed.c` at `-O1 -flto` for macOS: bitcode in Darwin's wrapper. |
 | `embed-elf.o`, `embed-macho.o`, `embed-coff.obj`, `embed-wasm.o` | `embed.c` with `-fembed-bitcode`: bitcode and the command line in each object format's sections. |
 | `multi.bc` | `llvm-cat -b kinds-thin.bc every.bc`: two modules, each with its string table. |
@@ -29,6 +30,7 @@ The oracles' outputs, each beside its file:
   `--dump-blockinfo --show-binary-blobs`).
 - `<file>.ll`: `llvm-dis`.
 - `<file>.symtab.txt`: `llvm-lto2 dump-symtab`.
+- `<file>.nm.txt`: `llvm-nm`: each symbol's letter and name.
 
 They are compared byte for byte (`.gitattributes` keeps them as they
 were written, with `\n` line ends).

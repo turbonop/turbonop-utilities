@@ -1,6 +1,7 @@
 //! A function's instructions, in any format; two functions' compared; and
 //! where a function is defined.
 
+pub(crate) mod bitcode;
 pub(crate) mod bytecode;
 pub(crate) mod clr;
 mod clr_native;
@@ -528,6 +529,9 @@ fn disassembly_of(session: &Session, request: &Request<'_>) -> Result<Disassembl
     }
     if bytecode::is_bytecode(&data) {
         return bytecode::disassembly(session, request, labels, sources);
+    }
+    if turbonop_image::is_bitcode(&data) {
+        return bitcode::disassembly(session, request, sources);
     }
     let by_symbols = AnyImage::parse_with(&data, session.slice()).is_ok_and(|image| {
         image.pe().is_some() || image.coff_object().is_some() || image.static_library().is_some()

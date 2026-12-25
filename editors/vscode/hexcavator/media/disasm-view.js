@@ -71,6 +71,9 @@
 
   /** An instruction's text, colored, its labels and its call's callee links. */
   function instruction(line) {
+    if (listing().isa === "llvm-ir") {
+      return irInstruction(line);
+    }
     // (A WebAssembly one's is indented by the blocks it is in.)
     const m = /^(\s*\S+)(\s*)(.*)$/.exec(line.text) || [line.text, line.text, "", ""];
     const out = [el("span", { class: "mn" + (line.flow !== "next" ? " flow-" + line.flow : "") }, m[1]), m[2]];
@@ -111,6 +114,46 @@
       }
     }
     return out;
+  }
+
+  /** LLVM IR's: its values light as registers do, and what it names by `@` is
+   *  a link to its code. */
+  function irInstruction(line) {
+    return irParts(line.text).map(({ kind, text }) => {
+      switch (kind) {
+        case "operation":
+          return el("span", { class: "mn" + (line.flow !== "next" ? " flow-" + line.flow : "") }, text);
+        case "value":
+          return regSpan(text);
+        case "label":
+          return labelBlock(text) === null ? text : el("a", { class: "lbl", href: "#", onclick: (e) => { e.preventDefault(); goToLabel(text); } }, text);
+        case "number":
+          return el("span", { class: "num" }, text);
+        case "symbol": {
+          // (Its name without the `@`, and the quotes.)
+          const name = text.replace(/^@"?|"$/g, "");
+          if (line.flow !== "call" || name.startsWith("llvm.")) {
+            return text;
+          }
+          return el(
+            "a",
+            {
+              class: "callee",
+              href: "#",
+              title: `Disassemble ${name} (Ctrl+click: in a page of its own); right-click for more`,
+              "data-vscode-context": hexcSymbolContext(state.message.file, name, "code"),
+              onclick: (e) => {
+                e.preventDefault();
+                post({ command: "disassemble", name });
+              },
+            },
+            text
+          );
+        }
+        default:
+          return text;
+      }
+    });
   }
 
   /** A register, by its family: hovering lights every use; a click pins it. */

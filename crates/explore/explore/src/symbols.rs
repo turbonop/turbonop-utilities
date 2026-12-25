@@ -189,7 +189,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         from,
         columns: found.columns.clone(),
         rows: found.rows(&table, from..from.saturating_add(limit)),
-        notes: crate::session::notes(&opened),
+        notes: crate::session::notes_of_sizes(&opened),
     };
     turbonop_program::dispose(table);
     turbonop_program::dispose((model, symbols, modules, lines, opened));

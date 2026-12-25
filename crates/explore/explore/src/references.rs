@@ -170,7 +170,7 @@ pub struct Summary {
     /// The bytes of all the functions and data that are symbols'.
     pub size: u64,
     /// Whose terms the reasons are in: `msvc`, `elf`, `macho`,
-    /// `managed`, `bytecode`.
+    /// `managed`, `bytecode`, `llvm-bitcode`.
     #[serde(serialize_with = "linker_name")]
     pub linker: Linker,
     /// Why what is unreachable can't be known, if it can't: nothing is then
@@ -193,6 +193,7 @@ fn linker_name<S: serde::Serializer>(linker: &Linker, serializer: S) -> Result<S
         Linker::MachO => "macho",
         Linker::Managed => "managed",
         Linker::Bytecode => "bytecode",
+        Linker::Bitcode => "llvm-bitcode",
         _ => "msvc",
     })
 }
@@ -379,15 +380,12 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
     };
     let mut notes = graph.notes;
-    if matches!(x.linker, Linker::Managed | Linker::Bytecode) {
-        let why = match request.question {
-            Question::Vtables { .. } => Some(managed::VTABLES),
-            Question::Identical { .. } => Some(managed::IDENTICAL),
-            _ => None,
-        };
-        let why = why.map(|why| why.of_bytecode(x.linker == Linker::Bytecode));
-        notes.extend(why.map(|why| format!("{}: {why}", request.image.display())));
-    }
+    let why = match request.question {
+        Question::Vtables { .. } => managed::VTABLES.of_linker(x.linker),
+        Question::Identical { .. } => managed::IDENTICAL.of_linker(x.linker),
+        _ => None,
+    };
+    notes.extend(why.map(|why| format!("{}: {why}", request.image.display())));
     Ok(Response { notes, found })
 }
 

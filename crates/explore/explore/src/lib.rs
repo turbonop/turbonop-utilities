@@ -27,6 +27,7 @@ pub mod about;
 pub mod annotations;
 pub mod at;
 pub mod batch;
+mod bodiless;
 pub mod budget;
 pub mod data;
 pub mod deps;
@@ -136,6 +137,7 @@ fn format_word(format: turbonop_image::Format) -> &'static str {
         Format::MachO => "macho",
         Format::Wasm => "wasm",
         Format::Bytecode(kind) => kind.word(),
+        Format::Bitcode => "llvm-bitcode",
     }
 }
 

@@ -215,7 +215,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             Err(e) => return Err(e),
         }
         gathered
-    } else if program.debug.clr().is_some() || program.debug.bytecode().is_some() {
+    } else if program.debug.clr().is_some()
+        || program.debug.bytecode().is_some()
+        || program.debug.bitcode().is_some()
+    {
         gather::of_a_managed_program(session, &program)?
     } else {
         gather::recommendations(session, &program)?

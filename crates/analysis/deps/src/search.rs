@@ -159,6 +159,7 @@ pub(crate) fn identify(
                 | AnyImage::ElfObject(_)
                 | AnyImage::Wasm(_)
                 | AnyImage::Bytecode(_)
+                | AnyImage::Bitcode(_)
                 | AnyImage::StaticLibrary(_),
             )
             | Err(_) => None,
@@ -176,7 +177,7 @@ pub(crate) fn identify(
         Format::Pe | Format::Elf | Format::MachO | Format::Bytecode(_) => {}
         // (A module, not a relocatable object, which nothing loads.)
         Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}
-        Format::Wasm | Format::Coff => return None,
+        Format::Wasm | Format::Coff | Format::Bitcode => return None,
     }
     Some(Identified {
         format: image.format(),
@@ -228,7 +229,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                 key: Key::Wasm { memory64 },
             })
         }
-        Format::Bytecode(_) => None,
+        Format::Bytecode(_) | Format::Bitcode => None,
     }
 }
 
@@ -246,7 +247,8 @@ pub(crate) fn host_sysroot(format: Format) -> Option<PathBuf> {
         | Format::Elf
         | Format::MachO
         | Format::Wasm
-        | Format::Bytecode(_) => return None,
+        | Format::Bytecode(_)
+        | Format::Bitcode => return None,
     };
     root.is_dir().then_some(root)
 }

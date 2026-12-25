@@ -183,7 +183,7 @@ impl Loaded {
             Format::Pe | Format::Coff => ModuleFile::Pe,
             Format::Elf => ModuleFile::Elf(Box::default()),
             Format::MachO => ModuleFile::MachO(Box::default()),
-            Format::Wasm | Format::Bytecode(_) => ModuleFile::Wasm,
+            Format::Wasm | Format::Bytecode(_) | Format::Bitcode => ModuleFile::Wasm,
         };
         Self {
             map,
@@ -406,7 +406,7 @@ fn build(
         Format::Elf => ctx.elf = elf::State::new(&mut ctx),
         Format::MachO => ctx.macho = macho::State::new(&mut ctx),
         Format::Bytecode(_) => ctx.bytecode = bytecode::State::new(&loaded),
-        Format::Wasm | Format::Coff => {}
+        Format::Wasm | Format::Coff | Format::Bitcode => {}
     }
     let name = root.file_name().map_or_else(
         || root.display().to_string(),
@@ -429,7 +429,7 @@ fn build(
             Format::MachO => macho::check(&mut ctx),
             // (What a host provides isn't a module to check; nothing loads
             // a COFF object.)
-            Format::Wasm | Format::Coff | Format::Bytecode(_) => {}
+            Format::Wasm | Format::Coff | Format::Bytecode(_) | Format::Bitcode => {}
         }
     }
     ctx.graph.searched = ctx.searched();
@@ -491,7 +491,7 @@ impl Ctx<'_> {
             Format::Wasm => wasm::wanted(self, m),
             // (Nothing loads a COFF object: a root is an image.)
             Format::Bytecode(_) => bytecode::wanted(self, m),
-            Format::Coff => Vec::new(),
+            Format::Coff | Format::Bitcode => Vec::new(),
         }
     }
 
@@ -543,7 +543,7 @@ impl Ctx<'_> {
             Format::Elf => elf::searched(self),
             Format::MachO => macho::searched(self),
             Format::Wasm => wasm::searched(self),
-            Format::Coff | Format::Bytecode(_) => Vec::new(),
+            Format::Coff | Format::Bytecode(_) | Format::Bitcode => Vec::new(),
         }
     }
 
@@ -571,7 +571,9 @@ impl Ctx<'_> {
             Format::MachO => macho::resolve(self, loader, name, kind),
             Format::Wasm => wasm::resolve(self, loader, name, kind),
             Format::Bytecode(_) => bytecode::resolve(self, loader, name, kind),
-            Format::Coff => Resolved::Other(Status::Missing { tried: Vec::new() }),
+            Format::Coff | Format::Bitcode => {
+                Resolved::Other(Status::Missing { tried: Vec::new() })
+            }
         }
     }
 

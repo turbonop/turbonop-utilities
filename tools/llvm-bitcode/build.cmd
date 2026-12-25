@@ -1,6 +1,6 @@
 @echo off
 rem Builds the LLVM bitcode fixtures in testdata\llvm-bitcode from kinds.c,
-rem shapes.cpp, embed.c, and every.ll, with clang and the LLVM tools in
+rem shapes.cpp, embed.c, every.ll, and rare.ll, with clang and the LLVM tools in
 rem %LLVM_BIN% (by default an LLVM build at
 rem C:\jm\dev\llvm-project\build-release\bin), and writes the oracles'
 rem outputs beside them with oracle.py: llvm-dis's IR (.ll),
@@ -30,6 +30,8 @@ rem ThinLTO's object: a summary, a string table, and a symbol table.
 rem Every instruction, type, and constant clang doesn't make, assembled by
 rem opt (with no passes), which writes a symbol table where llvm-as doesn't.
 "%LLVM_BIN%\opt.exe" "%SRC%every.ll" -o every.bc || exit /b 1
+rem What other targets' modules have.
+"%LLVM_BIN%\opt.exe" "%SRC%rare.ll" -o rare.bc || exit /b 1
 rem Darwin's LTO object: bitcode in its wrapper (0x0B17C0DE).
 "%CC%" --target=x86_64-apple-macos11 -O1 -flto -c "%SRC%embed.c" -o embed-darwin.bc || exit /b 1
 rem Bitcode embedded in each object format (-fembed-bitcode).
@@ -48,6 +50,6 @@ rem optimization remarks (RMRK), with BLOCKINFO naming their blocks.
 if not exist warn.dia exit /b 1
 "%CC%" %LINUX% -O2 -c "%SRC%embed.c" -o remarks.o -fsave-optimization-record=bitstream -foptimization-record-file=embed.opt.bitstream || exit /b 1
 
-for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc kinds-thin.bc every.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
+for %%f in (kinds.bc shapes-linux.bc shapes-windows.bc kinds-thin.bc every.bc rare.bc embed-darwin.bc embed-elf.o embed-macho.o embed-coff.obj embed-wasm.o multi.bc libbitcode.a warn.dia embed.opt.bitstream) do copy /y %%f "%OUT%\%%f" >nul || exit /b 1
 python "%SRC%oracle.py" "%LLVM_BIN%" "%OUT%" || exit /b 1
 exit /b 0

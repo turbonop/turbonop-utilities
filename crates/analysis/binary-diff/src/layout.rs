@@ -1,7 +1,7 @@
 //! How the images are laid out: their bytes, headers, sections, and
 //! segments, compared.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 use turbonop_image::{AnyImage, FileType, ImageView};
@@ -285,12 +285,8 @@ pub(crate) fn order(x: &[Row], y: &[Row]) -> Option<String> {
     Some(format!("order{at}: {} | {}", list(x), list(y)))
 }
 
-/// Two tables compared: how many entries, their order, and each entry with
-/// its namesake.
+/// Two tables compared: their order, and each entry with its namesake.
 fn rows(p: &mut Part, a: &Side<'_, '_>, x: &[Row], y: &[Row]) -> Vec<(usize, usize)> {
-    if x.len() != y.len() {
-        p.add(format!("count: {} | {}", x.len(), y.len()));
-    }
     let is_object = a.image.kind() == FileType::Object;
     // (An object's sections' order says nothing.)
     if !is_object && let Some(order) = order(x, y) {
@@ -324,8 +320,7 @@ fn rows(p: &mut Part, a: &Side<'_, '_>, x: &[Row], y: &[Row]) -> Vec<(usize, usi
 
 /// Those of `x` and `y` that aren't among `pairs`.
 fn lone(p: &mut Part, x: &[Row], y: &[Row], pairs: &[(usize, usize)]) {
-    let (in_a, in_b): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) =
-        pairs.iter().copied().unzip();
+    let (in_a, in_b): (BTreeSet<_>, BTreeSet<_>) = pairs.iter().copied().unzip();
     for (rows, paired, side) in [(x, in_a, "a"), (y, in_b, "b")] {
         for (_, r) in rows.iter().enumerate().filter(|(i, _)| !paired.contains(i)) {
             p.add(format!("{} is only in {side}", r.told()));
@@ -359,13 +354,28 @@ pub(crate) fn sections(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part 
     let (mut x, mut y) = (tables.sections(a), tables.sections(b));
     hold(a, &mut x);
     hold(b, &mut y);
+    if x.len() != y.len() {
+        p.add(format!("count: {} | {}", x.len(), y.len()));
+    }
+    let (mut of_x, mut of_y): (Vec<usize>, Vec<usize>) =
+        ((0..x.len()).collect(), (0..y.len()).collect());
+    if a.image.kind() == FileType::Object {
+        together(&mut p, (a, &x, &mut of_x), (b, &y, &mut of_y));
+        x = of_x.iter().map(|&i| x[i].clone()).collect();
+        y = of_y.iter().map(|&j| y[j].clone()).collect();
+    }
     let pairs = rows(&mut p, a, &x, &y);
     // Each section's contents.
+    let mut differ = 0;
     for &(i, j) in &pairs {
-        let (Some(ca), Some(cb)) = (section_data(a, i), section_data(b, j)) else {
+        let (Some(ca), Some(cb)) = (section_data(a, of_x[i]), section_data(b, of_y[j])) else {
             continue;
         };
         if ca != cb {
+            differ += 1;
+            if differ > o.rows {
+                continue;
+            }
             let same = ca.iter().zip(cb).filter(|(x, y)| x == y).count();
             p.note(format!(
                 "{} contents differ ({} | {} bytes; {} of the first {} the same)",
@@ -377,8 +387,65 @@ pub(crate) fn sections(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part 
             ));
         }
     }
+    if differ > o.rows {
+        p.note(format!(
+            "{} more sections' contents differ",
+            differ - o.rows
+        ));
+    }
     lone(&mut p, &x, &y, &pairs);
     p
+}
+
+/// An object's or a library's sections of one name that nothing tells apart
+/// (a function's debug information, say, one for each), compared together:
+/// how many there are, and how many of each side are the other's, byte for
+/// byte. They are taken out of the sections left to compare one by one.
+fn together(
+    p: &mut Part,
+    (a, x, of_x): (&Side<'_, '_>, &[Row], &mut Vec<usize>),
+    (b, y, of_y): (&Side<'_, '_>, &[Row], &mut Vec<usize>),
+) {
+    type Groups<'r> = BTreeMap<&'r str, Vec<usize>>;
+    fn groups(rows: &[Row]) -> Groups<'_> {
+        let mut out = Groups::new();
+        for (i, r) in rows.iter().enumerate().filter(|(_, r)| r.holds.is_none()) {
+            out.entry(&r.name).or_default().push(i);
+        }
+        out
+    }
+    let (gx, gy) = (groups(x), groups(y));
+    let of = |groups: &Groups<'_>, name: &str| groups.get(name).cloned().unwrap_or_default();
+    let names: BTreeSet<&str> = gx.keys().chain(gy.keys()).copied().collect();
+    for name in names {
+        let (ix, iy) = (of(&gx, name), of(&gy, name));
+        if ix.len().max(iy.len()) < 2 {
+            continue;
+        }
+        let mut count: HashMap<&[u8], usize> = HashMap::default();
+        let (mut in_x, mut in_y) = (0, 0);
+        for data in ix.iter().filter_map(|&i| section_data(a, i)) {
+            *count.entry(data).or_default() += 1;
+            in_x += data.len();
+        }
+        let mut same = 0;
+        for data in iy.iter().filter_map(|&j| section_data(b, j)) {
+            in_y += data.len();
+            if let Some(left) = count.get_mut(data).filter(|n| **n > 0) {
+                *left -= 1;
+                same += 1;
+            }
+        }
+        if same < ix.len().max(iy.len()) {
+            p.add(format!(
+                "{name}: {} | {} sections, {in_x} | {in_y} bytes; {same} are the same in both",
+                ix.len(),
+                iy.len()
+            ));
+        }
+        of_x.retain(|i| ix.binary_search(i).is_err());
+        of_y.retain(|j| iy.binary_search(j).is_err());
+    }
 }
 
 /// What the file holds of section `i`.
@@ -396,6 +463,9 @@ pub(crate) fn segments(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Part 
     let mut p = Part::new("segments", "Segments", o.rows);
     let tables = tables::of(a.image);
     let (x, y) = (tables.segments(a), tables.segments(b));
+    if x.len() != y.len() {
+        p.add(format!("count: {} | {}", x.len(), y.len()));
+    }
     let pairs = rows(&mut p, a, &x, &y);
     lone(&mut p, &x, &y, &pairs);
     p

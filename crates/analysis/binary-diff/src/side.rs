@@ -73,6 +73,9 @@ pub(crate) struct Side<'p, 'd> {
     /// What it says of itself, if it is a file of Java's or Android's
     /// bytecode.
     pub bytecode: Option<&'p turbonop_debuginfo::bytecode_backend::BytecodeInfo<'d>>,
+    /// What each function, variable, and alias is, by address, if it is a
+    /// file of LLVM bitcode.
+    pub bitcode: Option<turbonop_hash::Map<u64, turbonop_fingerprint::Item>>,
     /// The names both images have (to describe addresses alike).
     pub names: Names,
     /// Every name this image has.
@@ -150,6 +153,9 @@ impl<'p, 'd> Side<'p, 'd> {
                 .and_then(|p| p.debug.dwarf())
                 .filter(|d| !d.is_none() && !d.units().is_empty()),
             bytecode: program.and_then(|p| p.debug.bytecode()),
+            bitcode: program
+                .and_then(|p| p.debug.bitcode())
+                .map(turbonop_references::bitcode::items),
             lengths: crate::runtime::function_lengths(image),
             contrib_starts: all
                 .contribution_starts()

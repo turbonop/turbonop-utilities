@@ -12,9 +12,8 @@ use turbonop_program::data::address_of;
 use turbonop_program_model::bytecode::method_named;
 
 use super::{Body, Code, Disassembly, Request, Sources, of_file};
-use crate::{Error, Session};
+use crate::{Error, Session, bodiless};
 
-const NO_BODY: &str = "it has no bytecode: it is abstract, or native";
 const UNREAD: &str = "its bytecode can't be read";
 
 /// The method `request` names.
@@ -41,7 +40,10 @@ pub(super) fn disassembly(
     let name = method.name.clone();
     let isa = program.image.arch().name();
     let Some(body) = info.body(method) else {
-        let why = if method.has_code { UNREAD } else { NO_BODY };
+        let why = match method.has_code {
+            true => UNREAD.to_string(),
+            false => bodiless::explained(path, info, method).reason,
+        };
         let text = format!("{name}:\n  // {why}\n");
         return Ok(Disassembly::plain(name, isa, Body::Text { text }));
     };
@@ -95,7 +97,7 @@ pub(crate) fn unplaced(debug: &DebugInfo<'_>, name: &str) -> Result<String, Stri
     let method = method_named(info, name)?;
     let name = method.name.clone();
     if !method.has_code {
-        return Ok(format!("{name}:\n  // {NO_BODY}\n"));
+        return Ok(format!("{name}:\n  // {}\n", bodiless::declared(method)));
     }
     let mut body = info.body(method).ok_or(UNREAD)?;
     for i in &mut body.instructions {

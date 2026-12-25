@@ -139,7 +139,7 @@ fn coff_details(o: &turbonop_coff_object::ObjectFile<'_>) -> Vec<String> {
 /// they define, their instructions), or another bitstream's blocks.
 fn bitcode_details(data: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(bc) = turbonop_llvm_ir::Bitcode::parse(data) else {
+    let Ok(bc) = turbonop_llvm_module::Bitcode::parse(data) else {
         if let Ok(s) = turbonop_llvm_bitcode::Stream::new(data) {
             out.push(format!("{} top-level blocks", s.top_blocks().len()));
         }
@@ -169,7 +169,7 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
         let aliases = m
             .aliases
             .iter()
-            .filter(|a| a.kind == turbonop_llvm_ir::AliasKind::Alias)
+            .filter(|a| a.kind == turbonop_llvm_module::AliasKind::Alias)
             .count();
         out.push(format!(
             "{indent}{} functions defined, {} declared; {} globals, {} aliases, {} ifuncs, {} comdats",
@@ -210,6 +210,9 @@ fn bitcode_details(data: &[u8]) -> Vec<String> {
             ));
         }
     }
+    if let Some(e) = &bc.rest {
+        out.push(format!("damaged: {e}"));
+    }
     if let Some(st) = bc.symtab {
         // (The symbols LTO links: llvm-nm's and llvm-lto2's.)
         use turbonop_llvm_bitcode::symtab::flags;
@@ -232,7 +235,7 @@ fn embedded_bitcode(data: &[u8]) -> Vec<String> {
         .iter()
         .filter(|e| e.container != turbonop_llvm_bitcode_embedded::Container::File)
         .map(|e| {
-            let triple = turbonop_llvm_ir::Bitcode::parse(e.data)
+            let triple = turbonop_llvm_module::Bitcode::parse(e.data)
                 .ok()
                 .and_then(|b| {
                     b.modules

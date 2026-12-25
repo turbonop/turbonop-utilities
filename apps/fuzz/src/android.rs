@@ -76,7 +76,7 @@ fn formats(data: &[u8]) {
     ];
     for d in documents.iter().flatten() {
         let _ = d.render();
-        let _ = d.to_xml(|_| None);
+        let _ = d.to_xml(&turbonop_android::Names::default());
         let _ = Manifest::of(d, table.as_ref());
     }
 }

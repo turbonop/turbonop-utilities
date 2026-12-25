@@ -4,8 +4,9 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use turbonop_android::names::Symbols;
 use turbonop_android::table::Listed;
-use turbonop_android::{Document, Table, proto_table, xml};
+use turbonop_android::{Document, Names, Table, proto_table, xml};
 use turbonop_core::Result;
 use turbonop_image::BytecodeKind;
 use turbonop_zip::{Archive, Entry};
@@ -18,8 +19,8 @@ const START: usize = 4096;
 /// A package whose files are items.
 pub(super) struct Package<'d> {
     archive: Archive<'d>,
-    /// The names of the resources in its table, by their ids.
-    names: BTreeMap<u32, String>,
+    /// The names in its table.
+    names: Names,
 }
 
 impl<'d> Package<'d> {
@@ -30,7 +31,7 @@ impl<'d> Package<'d> {
 
     /// Compiled XML (either kind) as XML.
     pub(super) fn xml(&self, data: &[u8]) -> Result<String> {
-        Ok(document(data)?.to_xml(|id| self.names.get(&id).cloned()))
+        Ok(document(data)?.to_xml(&self.names))
     }
 }
 
@@ -104,7 +105,7 @@ pub(super) fn package_items(
     });
     let mut left = most_bytes(size);
     let mut cut = false;
-    let mut names = BTreeMap::new();
+    let mut names = Names::default();
     let mut found: Vec<(Group, Item<'_>)> = Vec::new();
     for (entry, read) in archive.entries().iter().zip(read) {
         let Some((group, start)) = read else { continue };
@@ -182,7 +183,7 @@ fn is_table(path: &str) -> bool {
 struct TableItems<'a, 'd> {
     path: &'a str,
     left: &'a mut usize,
-    names: &'a mut BTreeMap<u32, String>,
+    names: &'a mut Names,
     cut: &'a mut bool,
     items: Vec<Item<'d>>,
 }
@@ -206,7 +207,34 @@ impl TableItems<'_, '_> {
                 self.add(several.then_some(&*p.name), &kind, table.listed(p, of));
             }
         }
+        for p in &table.packages {
+            for (id, is_flags, values) in table.symbol_ids(p) {
+                self.add_symbols(id, is_flags, &values);
+            }
+        }
         Ok(())
+    }
+
+    /// Adds what the values of the attribute `id` are called: each value,
+    /// and the id of its name.
+    fn add_symbols(&mut self, id: u32, is_flags: bool, values: &[(u32, u32)]) {
+        let mut of = Symbols {
+            is_flags,
+            values: Vec::new(),
+        };
+        for (value, name) in values {
+            let Some(name) = self.names.resources.get(name) else {
+                continue;
+            };
+            let name = name.split_once('/').map_or(&**name, |n| n.1);
+            let Some(rest) = self.left.checked_sub(name.len() + 32) else {
+                *self.cut = true;
+                break;
+            };
+            *self.left = rest;
+            of.values.push((*value, name.to_string()));
+        }
+        self.names.symbols.entry(id).or_insert(of);
     }
 
     fn add(&mut self, package: Option<&str>, kind: &str, values: impl Iterator<Item = Listed>) {
@@ -228,7 +256,7 @@ impl TableItems<'_, '_> {
                 break;
             };
             *self.left = rest;
-            let known = self.names.entry(id);
+            let known = self.names.resources.entry(id);
             known.or_insert_with(|| format!("{kind}/{name}"));
             pairs.push((shown, value));
         }

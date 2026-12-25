@@ -13,6 +13,8 @@
 //!   [`proto_table`] lists the values of a bundle's, `resources.pb`.
 //!   An Android library's manifest is XML as it is written
 //!   ([`Document::parse_text`]).
+//! - [`names`]: what resources and the values of attributes are called:
+//!   Android's own, and a package's.
 //! - [`manifest`]: what an application says of itself, out of its manifest:
 //!   its package, version, SDK levels, permissions, and how its native
 //!   libraries are installed.
@@ -44,6 +46,10 @@
 //!   eye, and a few lines of it in hexcavator's tests.
 //!   Once by hand too, of the resource table of Android 16's platform
 //!   (291,700 lines) and a sample of its compiled XML: the same.
+//! - The names of Android's own resources, flags, and enumerations are those
+//!   that `aapt2 dump resources` gives of an SDK's platform (37): the table is
+//!   made of its text, by tools/android/platform_names.py. Only the public
+//!   ones, whose ids never change, are there.
 //! - `apksigner`: the same, for the schemes and the certificates' digests.
 //! - A bundle's table: `tests/it/oracle.rs` compares the bundle's with that of
 //!   the APK of the same sources, and every qualifier with those of the table
@@ -63,6 +69,7 @@ use turbonop_global_alloc as _;
 mod chunk;
 pub mod config;
 pub mod manifest;
+pub mod names;
 pub mod proto;
 pub mod proto_table;
 pub mod signing;
@@ -75,6 +82,7 @@ mod written;
 pub mod xml;
 
 pub use manifest::Manifest;
+pub use names::Names;
 pub use strings::StringPool;
 pub use table::Table;
 pub use value::Value;

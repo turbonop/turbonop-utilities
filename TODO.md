@@ -673,8 +673,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
   - **Packages**: the parts of an app bundle's resource table in `size`, as an
-    APK's; the names of Android's own resources, flags, and enumerations in
-    compiled XML.
+    APK's.
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's;
     source stamps; DSA and P-521
     keys (a JAR's too).

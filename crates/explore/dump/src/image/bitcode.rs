@@ -62,6 +62,9 @@ pub(super) fn dump(
         Ok(bitcode) => bitcode,
         Err(e) => return Ok(Err(Error::damaged(name)(e))),
     };
+    if let Some(e) = &bitcode.rest {
+        notes.push(format!("warning: {name}: not all of it can be read: {e}"));
+    }
     for (i, m) in bitcode.modules.iter().enumerate() {
         if i > 0 || options.headers {
             writeln!(out)?;

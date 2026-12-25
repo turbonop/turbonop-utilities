@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use turbonop_android::table::Listed;
-use turbonop_android::{Document, Table, xml};
+use turbonop_android::{Document, Table, proto_table, xml};
 use turbonop_core::Result;
 use turbonop_image::BytecodeKind;
 use turbonop_zip::{Archive, Entry};
@@ -95,7 +95,7 @@ pub(super) fn package_items(
     let read = archive.par_map(|e| {
         let name = e.name();
         let group = Group::of(&name).filter(|_| !e.is_dir())?;
-        if name == "resources.arsc" {
+        if is_table(&name) {
             return Some((group, archive.read(e).unwrap_or_default()));
         }
         // (What doesn't read is listed all the same, and said to be so when
@@ -109,12 +109,18 @@ pub(super) fn package_items(
     for (entry, read) in archive.entries().iter().zip(read) {
         let Some((group, start)) = read else { continue };
         let name = entry.name().into_owned();
-        if name == "resources.arsc"
-            && let Ok(table) = Table::parse(&start)
-        {
-            let items = table_items(&table, &mut left, &mut names, &mut cut);
-            found.extend(items.into_iter().map(|i| (group, i)));
-            continue;
+        if is_table(&name) {
+            let mut of = TableItems {
+                path: &name,
+                left: &mut left,
+                names: &mut names,
+                cut: &mut cut,
+                items: Vec::new(),
+            };
+            if of.read(&start).is_ok() {
+                found.extend(of.items.into_iter().map(|i| (group, i)));
+                continue;
+            }
         }
         let size = usize::try_from(entry.uncompressed_size).unwrap_or(usize::MAX);
         let bytes = size.saturating_add(3 * name.len());
@@ -162,51 +168,79 @@ pub(super) fn package_items(
     }
 }
 
-/// The values of `table`, an item for each type (`string`), as long as
+/// Whether the file `path` is a resource table: an APK's, or that of one of
+/// a bundle's modules.
+fn is_table(path: &str) -> bool {
+    matches!(
+        path.rsplit('/').next(),
+        Some("resources.arsc" | "resources.pb")
+    )
+}
+
+/// The values of a table, an item for each type (`string`), as long as
 /// there are bytes `left`.
-fn table_items<'d>(
-    table: &Table<'_>,
-    left: &mut usize,
-    names: &mut BTreeMap<u32, String>,
-    cut: &mut bool,
-) -> Vec<Item<'d>> {
-    let mut items = Vec::new();
-    let several = table.packages.len() > 1;
-    for p in &table.packages {
-        for of in p.type_ids() {
-            let kind = p.type_name(of).unwrap_or_else(|| format!("{of:#04x}"));
-            let name = match several {
-                true => format!("{}:{kind}", p.name),
-                false => kind.clone(),
-            };
-            let mut pairs = Vec::new();
-            for l in table.listed(p, of) {
-                let Listed {
-                    id,
-                    name,
-                    config,
-                    value,
-                } = l;
-                let shown = match config.is_empty() {
-                    true => name.clone(),
-                    false => format!("{name} ({config})"),
-                };
-                let bytes = shown.len() + value.len() + name.len() + 64;
-                let Some(rest) = left.checked_sub(bytes) else {
-                    *cut = true;
-                    break;
-                };
-                *left = rest;
-                names.entry(id).or_insert_with(|| format!("{kind}/{name}"));
-                pairs.push((shown, value));
+struct TableItems<'a, 'd> {
+    path: &'a str,
+    left: &'a mut usize,
+    names: &'a mut BTreeMap<u32, String>,
+    cut: &'a mut bool,
+    items: Vec<Item<'d>>,
+}
+
+impl TableItems<'_, '_> {
+    fn read(&mut self, data: &[u8]) -> Result<()> {
+        if self.path.ends_with(".pb") {
+            let types = proto_table::listed(data)?;
+            let several = types.iter().any(|t| t.package != types[0].package);
+            for t in types {
+                let package = several.then_some(&*t.package);
+                self.add(package, &t.name, t.values.into_iter());
             }
-            let id = format!("resources.arsc/{name}");
-            let mut item = Item::new(id, Group::Table.name(), &name, &[], View::Table);
-            item.pairs = pairs;
-            items.push(item);
+            return Ok(());
         }
+        let table = Table::parse(data)?;
+        let several = table.packages.len() > 1;
+        for p in &table.packages {
+            for of in p.type_ids() {
+                let kind = p.type_name(of).unwrap_or_else(|| format!("{of:#04x}"));
+                self.add(several.then_some(&*p.name), &kind, table.listed(p, of));
+            }
+        }
+        Ok(())
     }
-    items
+
+    fn add(&mut self, package: Option<&str>, kind: &str, values: impl Iterator<Item = Listed>) {
+        let mut pairs = Vec::new();
+        for l in values {
+            let Listed {
+                id,
+                name,
+                config,
+                value,
+            } = l;
+            let shown = match config.is_empty() {
+                true => name.clone(),
+                false => format!("{name} ({config})"),
+            };
+            let bytes = shown.len() + value.len() + name.len() + 64;
+            let Some(rest) = self.left.checked_sub(bytes) else {
+                *self.cut = true;
+                break;
+            };
+            *self.left = rest;
+            let known = self.names.entry(id);
+            known.or_insert_with(|| format!("{kind}/{name}"));
+            pairs.push((shown, value));
+        }
+        let name = match package {
+            Some(package) => format!("{package}:{kind}"),
+            None => kind.to_string(),
+        };
+        let id = format!("{}/{name}", self.path);
+        let mut item = Item::new(id, Group::Table.name(), &name, &[], View::Table);
+        item.pairs = pairs;
+        self.items.push(item);
+    }
 }
 
 /// Which kind of picture `data` starts as: its name, and its media type.

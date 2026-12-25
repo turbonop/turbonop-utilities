@@ -9,7 +9,7 @@ use crate::xml::{Attribute, Document, Element, Kind, Node};
 
 /// A field of a message.
 #[derive(Clone, Copy, Debug)]
-enum Field<'d> {
+pub(crate) enum Field<'d> {
     /// A number, of either width.
     Number(u64),
     /// A string, bytes, or a message: where it is, too.
@@ -18,7 +18,7 @@ enum Field<'d> {
 
 /// The fields of a message.
 #[derive(Clone, Copy, Debug)]
-struct Fields<'d> {
+pub(crate) struct Fields<'d> {
     data: &'d [u8],
     at: usize,
     /// Where `data` is in the file.
@@ -26,7 +26,7 @@ struct Fields<'d> {
 }
 
 impl<'d> Fields<'d> {
-    fn new(base: usize, data: &'d [u8]) -> Self {
+    pub fn new(base: usize, data: &'d [u8]) -> Self {
         Self { data, at: 0, base }
     }
 
@@ -92,7 +92,7 @@ impl<'d> Iterator for Fields<'d> {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
@@ -101,7 +101,7 @@ fn text(bytes: &[u8]) -> String {
     clippy::cast_possible_truncation,
     reason = "a 32-bit field's upper half only repeats its sign"
 )]
-fn low(v: u64) -> u32 {
+pub(crate) fn low(v: u64) -> u32 {
     v as u32
 }
 
@@ -252,19 +252,9 @@ fn attribute(at: usize, data: &[u8]) -> Result<Attribute> {
         match f? {
             // A reference: whether an attribute, its id, its name.
             (1, Field::Bytes(at, reference)) => {
-                let (mut is_attribute, mut id) = (false, 0);
-                for f in Fields::new(at, reference) {
-                    match f? {
-                        (1, Field::Number(n)) => is_attribute = n == 1,
-                        (2, Field::Number(n)) => id = low(n),
-                        (3, Field::Bytes(_, t)) => out.reference = Some(text(t)),
-                        _ => {}
-                    }
-                }
-                out.value = match is_attribute {
-                    true => Value::Attribute(id),
-                    false => Value::Reference(id),
-                };
+                let (value, name) = self::reference(at, reference)?;
+                out.value = value;
+                out.reference = name.or(out.reference);
             }
             // A string.
             (2, Field::Bytes(at, string)) => {
@@ -275,24 +265,50 @@ fn attribute(at: usize, data: &[u8]) -> Result<Attribute> {
                 }
             }
             // A value of another type.
-            (7, Field::Bytes(at, primitive)) => {
-                for f in Fields::new(at, primitive) {
-                    out.value = match f? {
-                        (1, _) => Value::Null(false),
-                        (2, _) => Value::Null(true),
-                        (3, Field::Number(n)) => Value::Float(low(n)),
-                        (6, Field::Number(n)) => Value::Decimal(low(n)),
-                        (7, Field::Number(n)) => Value::Hexadecimal(low(n)),
-                        (8, Field::Number(n)) => Value::Boolean(n != 0),
-                        (9..=12, Field::Number(n)) => Value::Color(low(n)),
-                        (13, Field::Number(n)) => Value::Dimension(low(n)),
-                        (14, Field::Number(n)) => Value::Fraction(low(n)),
-                        _ => continue,
-                    };
-                }
+            (7, Field::Bytes(at, value)) => {
+                out.value = primitive(at, value)?.unwrap_or(out.value);
             }
             _ => {}
         }
+    }
+    Ok(out)
+}
+
+/// `Reference`: to a resource or an attribute, and its name, if it is
+/// written.
+pub(crate) fn reference(at: usize, data: &[u8]) -> Result<(Value, Option<String>)> {
+    let (mut is_attribute, mut id, mut name) = (false, 0, None);
+    for f in Fields::new(at, data) {
+        match f? {
+            (1, Field::Number(n)) => is_attribute = n == 1,
+            (2, Field::Number(n)) => id = low(n),
+            (3, Field::Bytes(_, t)) => name = Some(text(t)),
+            _ => {}
+        }
+    }
+    let value = match is_attribute {
+        true => Value::Attribute(id),
+        false => Value::Reference(id),
+    };
+    Ok((value, name))
+}
+
+/// `Primitive`: a number, a color, a truth value.
+pub(crate) fn primitive(at: usize, data: &[u8]) -> Result<Option<Value>> {
+    let mut out = None;
+    for f in Fields::new(at, data) {
+        out = Some(match f? {
+            (1, _) => Value::Null(false),
+            (2, _) => Value::Null(true),
+            (3, Field::Number(n)) => Value::Float(low(n)),
+            (6, Field::Number(n)) => Value::Decimal(low(n)),
+            (7, Field::Number(n)) => Value::Hexadecimal(low(n)),
+            (8, Field::Number(n)) => Value::Boolean(n != 0),
+            (9..=12, Field::Number(n)) => Value::Color(low(n)),
+            (13, Field::Number(n)) => Value::Dimension(low(n)),
+            (14, Field::Number(n)) => Value::Fraction(low(n)),
+            _ => continue,
+        });
     }
     Ok(out)
 }

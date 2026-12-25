@@ -414,8 +414,8 @@ bundle's, an AAR's) manifest; an APK's resource table, each type's values
 isn't code or a package of its own: compiled XML as XML, with the names of the
 resources it refers to where the table has them (the names of flags and
 enumerations are not kept in it: their numbers are shown), text, pictures, and
-the rest as bytes. (An app bundle's resource table, a protocol buffer, is shown
-as bytes.) `tools/resources` builds the test's images, and `tools/android` its
+the rest as bytes. An app bundle's resource table, a protocol buffer, is
+read as an APK's is. `tools/resources` builds the test's images, and `tools/android` its
 packages.
 
 ### Type layouts

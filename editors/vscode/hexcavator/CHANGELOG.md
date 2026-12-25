@@ -79,8 +79,8 @@ the command line; 3, it couldn't be done).
   tables, inlining), is said, not shown as none. `hexcavator diff` compares
   methods by what their tokens name, not by the rows a build gave them.
 - `hexcavator resources`, and the Resources page, of JARs, APKs, app bundles,
-  AARs, and other packages: the manifest; an APK's resource table, each type's
-  values by configuration; compiled XML as XML; pictures, text, and the other
+  AARs, and other packages: the manifest; an APK's or app bundle's resource
+  table, each type's values by configuration; compiled XML as XML; pictures, text, and the other
   files that aren't code.
 - `hexcavator deps`, of a .NET program: the shared frameworks it gets and the
   runtime's own files, the assemblies it and its libraries refer to, found as

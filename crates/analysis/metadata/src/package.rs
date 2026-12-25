@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use turbonop_android::signing::{self, SigningBlock, id};
-use turbonop_android::{Manifest, Table};
+use turbonop_android::{Manifest, Table, proto_table};
 use turbonop_core::text::thousands as num;
 use turbonop_image::BytecodeKind;
 use turbonop_java::jar::SignatureFileKind;
@@ -138,6 +138,25 @@ impl SignerCertificate {
     }
 }
 
+/// What `reference` (`@string/version`) is by default, if it is text, in
+/// `table`, a bundle's.
+fn text_in_bundle(table: &[u8], reference: &str) -> Option<String> {
+    let types = proto_table::listed(table).ok()?;
+    let mut reference = reference.to_string();
+    // (Resources can refer to others: not around and around.)
+    for _ in 0..16 {
+        let (kind, name) = reference.strip_prefix('@')?.split_once('/')?;
+        let of = types.iter().filter(|t| t.name == kind);
+        let mut values = of.flat_map(|t| &t.values);
+        let found = values.find(|v| v.name == name && v.config.is_empty())?;
+        if let Some(text) = found.value.strip_prefix('"') {
+            return Some(text.strip_suffix('"')?.to_string());
+        }
+        reference.clone_from(&found.value);
+    }
+    None
+}
+
 impl Package {
     /// What the package `data` says, if it is an Android one that says
     /// something (an AAR's manifest is text, which isn't read).
@@ -153,7 +172,16 @@ impl Package {
         let read = |name: &str| archive.read(archive.find(name)?).ok();
         let table = read("resources.arsc");
         let table = table.as_ref().and_then(|t| Table::parse(t).ok());
-        let manifest = Manifest::parse(&read(manifest)?, table.as_ref()).ok()?;
+        let mut manifest = Manifest::parse(&read(manifest)?, table.as_ref()).ok()?;
+        // (A bundle's manifest has a resource's name, not its value.)
+        if kind == BytecodeKind::AppBundle
+            && let Some(version) = &mut manifest.version_name
+            && version.starts_with('@')
+            && let Some(table) = read("base/resources.pb")
+            && let Some(found) = text_in_bundle(&table, version)
+        {
+            *version = found;
+        }
         let [
             activity_count,
             service_count,

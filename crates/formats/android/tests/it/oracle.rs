@@ -208,3 +208,43 @@ fn signatures_as_apksigner_prints_them() {
     let start = archive.central_directory().start;
     assert_eq!(SigningBlock::find(&data, start), Ok(None));
 }
+
+/// A bundle's table is made of the same sources as the APK's, and
+/// qualifiers.pb by `aapt2 convert` of qualifiers.apk's: they say the same,
+/// but that a bundle has the names of Android's own resources.
+#[test]
+fn a_bundle_s_table_is_the_apk_s() {
+    let bundle = std::fs::read(testdata("app.aab")).unwrap();
+    let bundle = entry(&Archive::parse(&bundle).unwrap(), "base/resources.pb");
+    let qualifiers = std::fs::read(testdata("qualifiers.pb")).unwrap();
+    for (ours, apk) in [(bundle, "debug.apk"), (qualifiers, "qualifiers.apk")] {
+        let data = std::fs::read(testdata(apk)).unwrap();
+        let data = entry(&Archive::parse(&data).unwrap(), "resources.arsc");
+        let table = Table::parse(&data).unwrap();
+        let package = &table.packages[0];
+        let ours = turbonop_android::proto_table::listed(&ours).unwrap();
+        let ids = package.type_ids();
+        assert_eq!(ids.len(), ours.len());
+        for (of, ours) in ids.into_iter().zip(ours) {
+            assert_eq!(ours.package, package.name);
+            assert_eq!(Some(&ours.name), package.type_name(of).as_ref());
+            let mut theirs: Vec<_> = table.listed(package, of).collect();
+            let mut values = ours.values;
+            for all in [&mut theirs, &mut values] {
+                all.sort_by(|a, b| (a.id, &a.config).cmp(&(b.id, &b.config)));
+            }
+            if ours.name == "style" {
+                assert_eq!(
+                    values[0].value,
+                    "(style) size=4 parent=android:style/Theme.Material.Light (0x01030237): \
+                     shade(0x7f020001)=2; edges(0x7f020000)=0x00000003; \
+                     size(0x7f020002)=?android:attr/actionBarSize; \
+                     colorAccent(0x01010435)=@color/accent"
+                );
+                values.remove(0);
+                theirs.remove(0);
+            }
+            assert_eq!(values, theirs);
+        }
+    }
+}

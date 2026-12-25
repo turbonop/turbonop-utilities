@@ -59,6 +59,7 @@ pub(crate) fn android(data: &[u8], s: &Scratch) {
 }
 
 fn formats(data: &[u8]) {
+    let _ = turbonop_android::proto_table::listed(data);
     let table = Table::parse(data).ok();
     if let Some(t) = &table {
         let _ = t.render();

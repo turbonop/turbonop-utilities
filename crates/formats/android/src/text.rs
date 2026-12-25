@@ -183,16 +183,7 @@ impl Table<'_> {
                     found.map(|(_, v)| v.integer().unwrap_or(0))
                 };
                 let mask = find(names::ATTRIBUTE_TYPE).unwrap_or(0);
-                let mut kinds: Vec<&str> = Vec::new();
-                if mask & 0xFFFF == 0xFFFF {
-                    kinds.push("any");
-                } else {
-                    let each = ATTRIBUTE_TYPES.iter().enumerate();
-                    kinds.extend(each.filter(|(i, _)| mask >> i & 1 != 0).map(|(_, n)| *n));
-                }
-                kinds.extend((mask & ENUM != 0).then_some("enum"));
-                kinds.extend((mask & FLAGS != 0).then_some("flags"));
-                let _ = write!(out, "(attr) type={}", kinds.join("|"));
+                let _ = write!(out, "(attr) type={}", attribute_types(mask));
                 let own: Vec<&(u32, Value)> = values
                     .iter()
                     .filter(|v| v.0 >> 16 != names::ATTRIBUTE_TYPE >> 16)
@@ -251,6 +242,20 @@ impl Table<'_> {
             }
         }
     }
+}
+
+/// The types an attribute may have, of its `mask`: `reference|color`.
+pub(crate) fn attribute_types(mask: u32) -> String {
+    let mut kinds: Vec<&str> = Vec::new();
+    if mask & 0xFFFF == 0xFFFF {
+        kinds.push("any");
+    } else {
+        let each = ATTRIBUTE_TYPES.iter().enumerate();
+        kinds.extend(each.filter(|(i, _)| mask >> i & 1 != 0).map(|(_, n)| *n));
+    }
+    kinds.extend((mask & ENUM != 0).then_some("enum"));
+    kinds.extend((mask & FLAGS != 0).then_some("flags"));
+    kinds.join("|")
 }
 
 /// Text whose lines after the first, but empty ones, are `by` further in.

@@ -28,7 +28,7 @@ What a binary holds besides its code, and what it says of itself:
   WebAssembly: its producers, target features, and custom sections.
   16-bit (NE): its resources.
   Packages (JARs, APKs, app bundles, AARs, ...): the manifest; an APK's
-      resource table, each type's values by configuration; and every file
+      or app bundle's resource table, each type's values by configuration; and every file
       that isn't code or a package of its own, compiled XML as XML.
 
 Without options, a list: each with its size and what it says, in a line.";

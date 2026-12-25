@@ -547,6 +547,13 @@ fn other_packages() {
     let text = ok(&["-show", manifest, &aab]);
     assert!(text.contains("package=\"org.turbonop.sample\""), "{text}");
     assert!(text.trim_end().ends_with("</manifest>"), "{text}");
+    let strings = line(&items, "base/resources.pb/string");
+    assert_eq!(strings.0, "Resource table");
+    assert!(
+        strings.1.contains("app_name (de): \"Beispiel\""),
+        "{}",
+        strings.1
+    );
 
     let (_, items) = listed("android/library.aar");
     assert_eq!(line(&items, "AndroidManifest.xml").0, "Manifest");

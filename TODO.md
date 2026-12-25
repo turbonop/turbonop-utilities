@@ -672,8 +672,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
-  - **Packages**: an app bundle's resource table (`resources.pb`), whose values
-    `resources` doesn't show; what an AAR's manifest, which is text, says, in
+  - **Packages**: the parts of an app bundle's resource table in `size`, as an
+    APK's; what an AAR's manifest, which is text, says, in
     `info`; the names of Android's own resources, flags, and enumerations in
     compiled XML.
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's,

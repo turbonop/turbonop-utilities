@@ -91,6 +91,7 @@ fn declared(found: &Response) -> String {
 fn absent(out: &mut String, a: &Absent, found: &Response) {
     let head = match a.why {
         Why::Ambiguous => "Not one symbol's name",
+        Why::NoBytecode => "No bytecode",
         _ => "Not in the image",
     };
     let _ = writeln!(out, "{head}: {}.", a.reason);
@@ -98,7 +99,11 @@ fn absent(out: &mut String, a: &Absent, found: &Response) {
         let _ = writeln!(out, "Not known: {what}.");
     }
     if let Some(class) = &found.member_of {
-        let _ = writeln!(out, "Declared by {class}: {}.", declared(found));
+        let how = match a.why {
+            Why::NoBytecode => String::new(),
+            _ => format!(": {}", declared(found)),
+        };
+        let _ = writeln!(out, "Declared by {class}{how}.");
     }
     if let Some(name) = &a.type_name {
         let _ = writeln!(

@@ -661,11 +661,7 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
 - **Java and Android alike.** Class files, JARs, DEX files, and packages (APKs,
   app bundles, AARs, WARs, EARs, JMODs) are a kind of
   `DebugInfo` (`turbonop_debuginfo::bytecode_backend::BytecodeInfo`): every
-  command that opens a program answers of them, or says why it can't. Left,
-  of them all:
-  - **Native methods by library**: which library of a package defines a
-    method declared `native` (by JNI's names, `Java_a_b_C_name`, where a
-    library exports them; `RegisterNatives`' aren't known).
+  command that opens a program answers of them, or says why it can't.
 - **Java.** (`turbonop-java` and `turbonop-zip` read class files and JARs.)
   Left:
   - **Bytecode on turbonop-isa**: `turbonop_java::bytecode` as a crate of

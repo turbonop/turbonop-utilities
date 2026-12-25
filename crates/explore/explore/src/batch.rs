@@ -82,7 +82,7 @@ pub struct Part {
 }
 
 /// What findings come to, in bytes of the file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Findings {
     /// Wasted by duplicated data.
@@ -92,6 +92,20 @@ pub struct Findings {
     /// Wasted by virtual functions nothing overrides, but for COM classes'
     /// (interfaces, which other code calls), as `findings` counts them.
     pub wasteful_virtuals_wasted: u64,
+    /// Of a file of bytecode: the bytes its packaging wastes, by kind (one
+    /// file's may be counted by several).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packaging_wasted: Vec<PackagingWasted>,
+}
+
+/// What one kind of waste in a file's packaging comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagingWasted {
+    /// Which (see [`turbonop_advice::packaging::Kind`]).
+    pub kind: &'static str,
+    /// The bytes.
+    pub wasted_file: u64,
 }
 
 /// A summary of each of `request`'s images, in the order of their paths
@@ -213,6 +227,14 @@ fn summary(session: &Session, path: &Path, request: &Request<'_>) -> Result<Summ
                 .filter(|v| !v.com)
                 .map(WastefulVirtual::wasted)
                 .sum(),
+            packaging_wasted: found
+                .packaging
+                .iter()
+                .map(|g| PackagingWasted {
+                    kind: g.kind.name(),
+                    wasted_file: g.size(),
+                })
+                .collect(),
         })
     } else {
         None

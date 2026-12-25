@@ -1458,8 +1458,60 @@
       ? el("a", { href: "#", class: "sym", title: title || (question.inlinee ? "Where each copy of it is" : "All that is known of it"), onclick: (e) => { e.preventDefault(); e.stopPropagation(); post({ command: "ask", ...question }); } }, text)
       : text;
 
+  /**
+   * What wastes space in a file of Java's or Android's bytecode, and in the
+   * archive it ships in: a card for each kind. (hexcavator recommend's say
+   * the same of them.)
+   */
+  function renderPackaging(f, file) {
+    const about = (n, estimate) => `${estimate ? "about " : ""}${formatSize(n)}`;
+    // (One file may be in several: the largest kind is recoverable for sure.)
+    const largest = f.packaging.reduce((n, g) => Math.max(n, g.wastedFile), 0);
+    $("header").replaceChildren(
+      el("div", { class: "title" }, el("span", { class: "name" }, baseName(file)), el("span", { class: "path", title: file }, file)),
+      el("div", { class: "chips" }, el("span", { class: "chip" + (largest ? " grows" : "") }, el("b", {}, "Largest "), formatSize(largest)))
+    );
+    $("toolbar").replaceChildren(el("span", { class: "here" }, "Size Reduction Opportunities"), el("span", { class: "level" }, "what could be smaller, how, and by how much"));
+    const main = $("main");
+    if (main) {
+      main.remove();
+    }
+    const details = $("details");
+    details.className = "findings";
+    details.replaceChildren(...(f.notes || []).map((note) => el("p", { class: "none" }, note)));
+    if (!f.packaging.length) {
+      details.append(el("p", { class: "none" }, "Nothing in it is there twice, uncompressed, or for debugging."));
+    }
+    for (const g of f.packaging) {
+      const columns = [{ label: "Bytes", numeric: true }, { label: "Copies", numeric: true }, { label: "Name" }, { label: "Of it" }];
+      const rows = g.items.map((i) => {
+        const paths = i.paths.length > 1 ? i.paths : [];
+        return [
+          { text: about(i.wastedFile, i.isEstimate), sort: i.wastedFile },
+          i.paths.length,
+          i.name,
+          [i.detail, ...paths].join("; "),
+        ];
+      });
+      const advice = g.advice.charAt(0).toUpperCase() + g.advice.slice(1);
+      details.append(
+        el(
+          "details",
+          { class: "card" },
+          el("summary", {}, el("h2", {}, g.title), el("span", { class: "chip" }, g.wastedFile ? about(g.wastedFile, g.isEstimate) : g.count.toLocaleString())),
+          el("p", {}, `${advice}.`),
+          sortableTable(columns, rows, { sort: { col: 0, desc: true } })
+        )
+      );
+    }
+  }
+
   function renderFindings() {
     const f = state.message.findings;
+    if (f.packaging) {
+      renderPackaging(f, state.message.file || "");
+      return;
+    }
     const file = state.message.file || "";
     // Build changes (hexcavator recommend): each measured, an estimate of the bytes
     // the change would save. (Not its duplicated variables: Duplicate data,

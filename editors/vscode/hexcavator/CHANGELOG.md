@@ -101,7 +101,10 @@ the command line; 3, it couldn't be done).
   signing block, or the padding that aligns them; `-d archs` has native libraries
   by what they are for. `hexcavator info` has a package's name, version, API
   levels, permissions, and signatures, its size as a file, and the least that it
-  takes installed.
+  takes installed. `hexcavator findings` and `recommend`, and the page of them, say
+  what wastes space in one: identical files, classes defined more than once, debug
+  information, files that would compress, native libraries for other processors or
+  not stripped; and which aren't aligned for 16 KB pages.
 - A file in a ZIP archive opens by the archive's path, `!/`, and its own, in every
   command: `hexcavator size app.apk!/lib/arm64-v8a/liba.so`.
 - `hexcavator size --list-sources` says what each data source is in each format,

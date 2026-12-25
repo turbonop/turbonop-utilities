@@ -292,6 +292,17 @@ test("findings compared: a class's leads to its layout, a template's to its inst
   assert.strictEqual(titled(answer, "Duplicate data").rows[0].change, -24);
 });
 
+test("findings of packages compared: a table for each kind", () => {
+  const apk = (name) => data("android", `${name}.apk`);
+  const answer = shown(["findings", "-n", "0", apk("debug"), "--", apk("release")]);
+  const stripped = titled(answer, "Native libraries not stripped");
+  assert.strictEqual(stripped.rows.length, 3);
+  assert.ok(stripped.rows.every((r) => r.change > 0 && r.old === null));
+  assert.ok(!answer.tables.some((t) => t.title === "Wasteful virtuals"));
+  const same = shown(["findings", "-n", "0", apk("sparse"), "--", apk("compact")]);
+  assert.deepStrictEqual([same.tables.length, same.notes.length > 0], [0, true]);
+});
+
 test("what a recommendation's examples name", () => {
   const of = (kind, name) => exampleLinks(kind, name).map((p) => p.link || p.text);
   assert.deepStrictEqual(of("identical-data", "a::x = b::y"), [{ about: "a::x" }, " = ", { about: "b::y" }]);

@@ -216,7 +216,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }
         gathered
     } else if program.debug.clr().is_some() || program.debug.bytecode().is_some() {
-        gather::of_an_assembly(session, &program)?
+        gather::of_a_managed_program(session, &program)?
     } else {
         gather::recommendations(session, &program)?
     };

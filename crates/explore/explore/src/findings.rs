@@ -69,10 +69,51 @@ pub struct Findings {
     pub template_families: Families,
     /// Virtual functions that needn't be.
     pub wasteful_virtuals: Virtuals,
+    /// Of a class file, a DEX file, or an archive of them: what of its
+    /// packaging does, by kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packaging: Option<Vec<Packaging>>,
     /// That no debug information was found, and what the answer rests on
     /// instead, if so.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+/// What of its packaging wastes space in a file of bytecode, of one kind.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packaging {
+    /// Which kind (see [`turbonop_advice::packaging::Kind`]).
+    pub kind: &'static str,
+    /// It, for people.
+    pub title: &'static str,
+    /// What can be done about it.
+    pub advice: &'static str,
+    /// How many there are (the request limits those given).
+    pub count: usize,
+    /// What they waste, in bytes of the file.
+    pub wasted_file: u64,
+    /// Whether some of that is a share of a compressed size, which is an
+    /// estimate.
+    pub is_estimate: bool,
+    /// Each, the most wasteful first.
+    pub items: Vec<Packaged>,
+}
+
+/// A file, a class, or a kind of processor whose files are.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Packaged {
+    /// Its name.
+    pub name: String,
+    /// What it wastes, in bytes of the file.
+    pub wasted_file: u64,
+    /// Whether that is a share of a compressed size.
+    pub is_estimate: bool,
+    /// The files it is in, or that are the same.
+    pub paths: Vec<String>,
+    /// More of it.
+    pub detail: String,
 }
 
 /// Variables with several copies.
@@ -213,10 +254,26 @@ pub struct Changes {
     pub template_families: Changed,
     /// The bytes needless virtual functions' slots take.
     pub wasteful_virtuals: Changed,
+    /// Of files of bytecode: the bytes their packaging wastes, by kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub packaging: Option<Vec<PackagingChanged>>,
     /// Each build no debug information was found for, and what the answer
     /// rests on instead.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+}
+
+/// What of their packaging wastes space in two builds, of one kind.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagingChanged {
+    /// Which kind (see [`turbonop_advice::packaging::Kind`]).
+    pub kind: &'static str,
+    /// It, for people.
+    pub title: &'static str,
+    /// What changed.
+    #[serde(flatten)]
+    pub changed: Changed,
 }
 
 /// One kind of finding in two builds.
@@ -288,6 +345,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             duplicate_data: duplicates(&new, request.limit, &compiland),
             template_families: families(&new, request.limit),
             wasteful_virtuals: virtuals(&new, request),
+            packaging: program
+                .debug
+                .bytecode()
+                .map(|_| packaging(&new, request.limit)),
             notes: managed::with(
                 crate::session::notes(&opened),
                 &program,
@@ -296,7 +357,12 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         }));
     };
     let base = session.open_or_infer(base.image, base.debug)?;
-    let old = find(session, &base.program()?)?;
+    let (old, was_bytecode) = {
+        let program = base.program()?;
+        let is_bytecode = program.debug.bytecode().is_some();
+        (find(session, &program)?, is_bytecode)
+    };
+    let is_bytecode = was_bytecode || program.debug.bytecode().is_some();
     let (was, is) = (old.known, new.known);
     let compared = findings::compare(&new, &old, request.com);
     Ok(Response::Changes(Changes {
@@ -315,6 +381,16 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             was.virtuals && is.virtuals,
             request.limit,
         ),
+        packaging: is_bytecode.then(|| {
+            let kinds = compared.packaging.into_iter();
+            kinds
+                .map(|(kind, c)| PackagingChanged {
+                    kind: kind.name(),
+                    title: kind.title(),
+                    changed: changed(c, true, request.limit),
+                })
+                .collect()
+        }),
         notes: [&opened, &base]
             .into_iter()
             .flat_map(crate::session::notes)
@@ -433,6 +509,30 @@ fn virtuals(found: &findings::Findings, request: &Request<'_>) -> Virtuals {
             })
             .collect(),
     }
+}
+
+fn packaging(found: &findings::Findings, limit: usize) -> Vec<Packaging> {
+    let groups = found.packaging.iter().map(|g| Packaging {
+        kind: g.kind.name(),
+        title: g.kind.title(),
+        advice: g.kind.advice(),
+        count: g.items.len(),
+        wasted_file: g.size(),
+        is_estimate: g.is_share(),
+        items: g
+            .items
+            .iter()
+            .take(limit)
+            .map(|i| Packaged {
+                name: i.name.clone(),
+                wasted_file: i.size,
+                is_estimate: i.is_share,
+                paths: i.places.clone(),
+                detail: i.detail.clone(),
+            })
+            .collect(),
+    });
+    groups.collect()
 }
 
 fn changed(compared: Compared, known: bool, limit: usize) -> Changed {

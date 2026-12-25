@@ -23,9 +23,12 @@ fn open(program: &str, archives: &[&str]) -> Result<Opened, Error> {
         .with_archives(&archives)
 }
 
-/// Where each object with a library is: its library's file name, its name,
-/// how that is known, and its ranges.
-fn found(program: &str, archives: &[&str]) -> Vec<(String, String, Known, Vec<(u64, u64)>)> {
+/// An object with a library: its library's file name, its name, how that is
+/// known, and its ranges.
+type Found = (String, String, Known, Vec<(u64, u64)>);
+
+/// Every object with a library.
+fn found(program: &str, archives: &[&str]) -> Vec<Found> {
     let opened = open(program, archives).unwrap();
     let program = opened.program().unwrap();
     let model = program.model().unwrap();

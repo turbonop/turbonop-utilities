@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use turbonop_image::{ImageView, SymbolSource};
+use turbonop_image::{FileType, ImageView, SymbolSource};
 use turbonop_program::Program;
 use turbonop_program_model::symbols::SymbolKind;
 
@@ -224,7 +224,7 @@ pub(crate) fn of_program(
     }
     let source = if missing {
         "the symbol table"
-    } else if program.debug.pdb().is_some() {
+    } else if program.debug.pdb().is_some() && image.kind() == FileType::Linked {
         "the PDB"
     } else {
         "the debug information"

@@ -207,6 +207,9 @@ impl Code {
 pub struct Sources {
     /// The source files, each once.
     pub files: Vec<String>,
+    /// Those of them whose text the debug information has itself (see
+    /// [`crate::sourcefiles::text`]).
+    pub embedded: Vec<String>,
     /// Each line's file (an index into `files`), and its line there.
     pub lines: Vec<Option<(usize, u32)>>,
 }
@@ -639,6 +642,9 @@ fn place_sources(code: &mut Code, program: &Program<'_>) -> Result<(), Error> {
         .map(|l| place(l.address))
         .collect();
     sources.lines = places;
+    let mut embedded = program.debug.embedded_sources();
+    embedded.retain(|path| sources.files.contains(path));
+    sources.embedded = embedded;
     code.sources = Some(sources);
     Ok(())
 }

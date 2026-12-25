@@ -6,6 +6,7 @@ pub(crate) mod rust_names;
 mod build;
 mod inline_sites;
 mod lines;
+mod managed;
 mod symbols;
 mod types;
 mod variables;
@@ -22,6 +23,7 @@ use turbonop_pdb::{Pdb, info};
 pub use build::{build_info, codeview_language};
 pub(crate) use inline_sites::{inlinee_name, last_component};
 pub(crate) use lines::{function_line_blocks, line_spans};
+pub(crate) use managed::{ManagedLocal, ManagedMethods};
 
 use inline_sites::{INLINEE_PENDING, RUST_PENDING, inlinee};
 use symbols::parameter_count;
@@ -114,6 +116,21 @@ impl<'data> PdbInfo<'data> {
 
     pub fn pdb(&self) -> &Pdb<'data> {
         &self.pdb
+    }
+
+    /// The source links given to the linker, each a stream (`sourcelink$1`
+    /// and so on, and an empty one after them; `sourcelink`, of a converted
+    /// portable PDB).
+    pub(crate) fn source_links(&self) -> Vec<Vec<u8>> {
+        let info = self.pdb.info();
+        let links = info.named_streams().iter().filter(|(name, _)| {
+            let rest = name.strip_prefix(b"sourcelink");
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(b"$"))
+        });
+        let read = links.filter_map(|&(_, index)| self.pdb.msf().stream(index).ok());
+        read.map(|data| data.to_vec())
+            .filter(|link| !link.is_empty())
+            .collect()
     }
 
     /// The sections' (virtual address, virtual size); section `n` is at

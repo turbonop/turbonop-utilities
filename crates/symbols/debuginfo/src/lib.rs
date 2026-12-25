@@ -1269,7 +1269,7 @@ pub enum DebugInfo<'data> {
     Pdb(Box<pdb_backend::PdbInfo<'data>>),
     /// DWARF (in the image, or a separate debug file).
     Dwarf(Box<dwarf_backend::DwarfInfo<'data>>),
-    /// A .NET assembly's metadata, with its portable PDB (or either alone).
+    /// A .NET assembly's metadata, with its PDB (or a portable PDB alone).
     Clr(Box<clr_backend::ClrInfo<'data>>),
     /// A file of Java's or Android's bytecode, which says itself what is in
     /// it.
@@ -1877,6 +1877,30 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Bytecode(b) => Some(b),
             _ => None,
+        }
+    }
+
+    /// The paths of the source files whose text the debug information has
+    /// itself: a portable PDB may.
+    pub fn embedded_sources(&self) -> Vec<String> {
+        self.clr()
+            .map_or_else(Vec::new, clr_backend::ClrInfo::embedded_sources)
+    }
+
+    /// The text of the source file that the debug information has as `path`,
+    /// if it has that too.
+    pub fn embedded_source(&self, path: &str) -> Option<Vec<u8>> {
+        self.clr()?.embedded_source(path)
+    }
+
+    /// The source links that the debug information has, which say where on
+    /// the Web its source files are: each is JSON, as its compiler was given
+    /// it.
+    pub fn source_links(&self) -> Vec<Vec<u8>> {
+        match self {
+            DebugInfo::Pdb(p) => p.source_links(),
+            DebugInfo::Clr(c) => c.source_links(),
+            _ => Vec::new(),
         }
     }
 

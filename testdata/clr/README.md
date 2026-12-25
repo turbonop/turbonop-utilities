@@ -27,6 +27,15 @@ they record are `R:\...`):
   (`linked.txt`).
 - `Sample.pdb`: its portable PDB.
 - `Sample.Extra.netmodule` (`Extra.cs`): a module without a manifest.
+- `Debugging.dll` and `Debugging.pdb` (`Debugging.cs`, `Debugging.Linked.cs`):
+  a program, not optimized, whose portable PDB has all that one can have:
+  the text of one of its sources, a source link (to nowhere) for both,
+  constants of every type, imports of every kind that C# writes, state
+  machines, closures, and locals of `dynamic` and tuple types.
+- `Windows/Debugging.dll` and `.pdb`: the same program, whose PDB is a
+  Windows one (`/debug:full`), which has its lines and locals too.
+- `Legacy.dll` (`Legacy.vb`): a Visual Basic library, whose PDB is in it, with
+  a default namespace, imports of the project's, and one of an XML namespace.
 - `Hello.exe` (`Hello.cs`): a 32-bit program (PE32, `32BITREQUIRED`, an
   entry point).
 - `ReadyToRun.dll` (`ReadyToRun.cs`): a program with native code beside its

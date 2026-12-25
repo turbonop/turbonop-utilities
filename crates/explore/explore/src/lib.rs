@@ -54,6 +54,7 @@ pub mod security;
 mod session;
 pub mod signature;
 pub mod size;
+mod source_link;
 pub mod sourcefiles;
 pub mod symbol_diff;
 pub mod symbolize;

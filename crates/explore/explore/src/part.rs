@@ -655,6 +655,15 @@ fn last(path: &str) -> String {
     name.to_lowercase()
 }
 
+/// A section's name without the number that tells it from others of the same
+/// name (`.text (2)`).
+fn unnumbered(name: &str) -> &str {
+    name.strip_suffix(')')
+        .and_then(|rest| rest.rsplit_once(" ("))
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        .map_or(name, |(name, _)| name)
+}
+
 /// The part of one of `kinds` that `name` names, and its whole name; and
 /// what else has just that.
 fn find<'m>(
@@ -664,9 +673,16 @@ fn find<'m>(
     kinds: &[Kind],
     by: Match,
 ) -> Result<(Part<'m>, String, Vec<Kind>), Missing> {
+    // (An object has a section of one name for each COMDAT, which the model
+    // numbers: they are one part, unless one's number is given.)
+    let whole = unnumbered(name) == name;
+    let section = |s: &'m turbonop_program_model::Section| match whole {
+        true => unnumbered(&s.name),
+        false => s.name.as_str(),
+    };
     let names = |kind| -> Vec<&'m str> {
         match kind {
-            Kind::Section => model.sections.iter().map(|s| s.name.as_str()).collect(),
+            Kind::Section => model.sections.iter().map(section).collect(),
             Kind::Group => model.groups.iter().map(|g| g.name.as_str()).collect(),
             Kind::Object => model.compilands.iter().map(|c| c.name.as_str()).collect(),
             Kind::Library => {

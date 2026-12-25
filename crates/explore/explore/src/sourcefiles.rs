@@ -5,8 +5,10 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_debuginfo::SourceLines;
+use turbonop_program::Program;
 
 use crate::session::unrecorded;
+use crate::source_link::SourceLink;
 use crate::{Error, Session, pick};
 
 /// Which image, and how much to list.
@@ -45,6 +47,23 @@ pub struct File {
     pub size: u64,
     /// How many of its lines have code.
     pub line_count: usize,
+    /// Whether the debug information has its text too.
+    pub is_embedded: bool,
+    /// Where it is on the Web, if the debug information says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// A source file's text, or where it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Text {
+    /// Its path.
+    pub source: String,
+    /// Its text, if the debug information has it.
+    pub text: Option<String>,
+    /// Where it is on the Web, if the debug information says.
+    pub url: Option<String>,
 }
 
 /// One source file's code, by line.
@@ -92,13 +111,21 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             source: lines.files.get(file as usize).cloned().unwrap_or_default(),
             size: bytes,
             line_count: of.len(),
+            is_embedded: false,
+            url: None,
         })
         .collect();
     list.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.source.cmp(&b.source)));
     let (files, bytes) = (list.len(), list.iter().map(|f| f.size).sum());
     list.truncate(request.limit);
+    let embedded: HashSet<String> = program.debug.embedded_sources().into_iter().collect();
+    let links = links(&program);
+    for file in &mut list {
+        file.is_embedded = embedded.contains(&file.source);
+        file.url = url(&links, &file.source);
+    }
     let notes = if files == 0 {
-        // (A Windows PDB of .NET code may have them: it isn't read.)
+        // (A C++/CLI image's native code may have them: it isn't read.)
         match opened.unread() {
             Some(why) => vec![why],
             None => unrecorded(&opened, program.debug.recorded().lines, "source lines"),
@@ -148,6 +175,55 @@ pub fn lines(session: &Session, request: &Request<'_>, name: &str) -> Result<Lin
     })
 }
 
+/// What the debug information has of the text of the source file `name` names
+/// (as [`lines`]'s does): a portable PDB may have it itself, and it or any
+/// PDB may say where it is on the Web. Nothing is fetched.
+///
+/// # Errors
+///
+/// As [`compute`]'s; [`Error::NotFound`], if `name` names none, or several.
+pub fn text(session: &Session, request: &Request<'_>, name: &str) -> Result<Text, Error> {
+    let opened = session.open(request.image, request.debug)?;
+    let program = opened.program()?;
+    let lines = program.source_lines()?;
+    // (One with no code may be embedded.)
+    let embedded = program.debug.embedded_sources();
+    let mut paths: Vec<&str> = lines.files.iter().map(String::as_str).collect();
+    paths.extend(embedded.iter().map(String::as_str));
+    let path = pick(paths.iter().copied(), name, "source file")?;
+    Ok(Text {
+        text: program.debug.embedded_source(path).map(|t| decoded(&t)),
+        url: url(&links(&program), path),
+        source: path.to_owned(),
+    })
+}
+
+/// The program's source links.
+fn links(program: &Program<'_>) -> Vec<SourceLink> {
+    let links = program.debug.source_links();
+    links.iter().map(|json| SourceLink::parse(json)).collect()
+}
+
+fn url(links: &[SourceLink], path: &str) -> Option<String> {
+    links.iter().find_map(|link| link.url(path))
+}
+
+/// A source file's text: UTF-16, if it says so, else UTF-8.
+fn decoded(text: &[u8]) -> String {
+    let utf16 = |rest: &[u8], unit: fn([u8; 2]) -> u16| {
+        let units = rest.as_chunks::<2>().0.iter().map(|&two| unit(two));
+        char::decode_utf16(units)
+            .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect()
+    };
+    match text {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
+        [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
+        _ => String::from_utf8_lossy(text).into_owned(),
+    }
+}
+
 /// The spans with code folded into one address counted once: the first
 /// span over each byte.
 fn distinct_spans(lines: &SourceLines) -> Vec<(u64, u64, u32, u32)> {
@@ -162,4 +238,17 @@ fn distinct_spans(lines: &SourceLines) -> Vec<(u64, u64, u32, u32)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decoded;
+
+    #[test]
+    fn a_source_file_s_encoding() {
+        assert_eq!(decoded(b"a\xC3\xA9"), "a\u{e9}");
+        assert_eq!(decoded(b"\xEF\xBB\xBFa"), "a");
+        assert_eq!(decoded(b"\xFF\xFEa\0\x00\xD8"), "a\u{fffd}");
+        assert_eq!(decoded(b"\xFE\xFF\0a\0"), "a");
+    }
 }

@@ -33,7 +33,8 @@ pub(crate) const SOURCEFILES_ABOUT: &str = "\
 An image's code by the source files it came from (from its debug
 information's line tables: a PDB's, or DWARF's): headers too, for the
 functions defined in them that weren't inlined (inlined code counts where
-it was inlined).";
+it was inlined). A portable PDB may have the files' own text, and any PDB may
+say where they are on the Web (nothing is fetched).";
 
 pub(crate) const SOURCEFILES_OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -41,6 +42,11 @@ pub(crate) const SOURCEFILES_OPTIONS: &[OptionSpec] = &[
         &["of"],
         "<name>",
         "one file's code, by line (its path, or a regular expression that matches just one)",
+    ),
+    options::value(
+        &["text"],
+        "<name>",
+        "one file's text, if the debug information has it (named as --of's)",
     ),
     options::LIMIT,
     options::JSON,
@@ -152,18 +158,36 @@ pub(crate) fn run_sourcefiles(args: &Arguments, session: &Session) -> Outcome {
         debug: args.debug(),
         limit: args.limit()?,
     };
-    match args.value("of") {
-        Some(name) => answer(
+    match (args.value("of"), args.value("text")) {
+        (Some(_), Some(_)) => Err(options::misused("give --of or --text, not both")),
+        (Some(name), None) => answer(
             args,
             sourcefiles::lines(session, &request, name)?,
             lines_text,
         ),
-        None => {
+        (None, Some(name)) => {
+            let found = sourcefiles::text(session, &request, name)?;
+            if found.text.is_none() && !args.has("json") {
+                return Err(options::Failure::Failed(no_text(&found)));
+            }
+            answer(args, found, |found| found.text.clone().unwrap_or_default())
+        }
+        (None, None) => {
             let found = sourcefiles::compute(session, &request)?;
             notes(&found.notes);
             answer(args, found, files_text)
         }
     }
+}
+
+/// Why a source file's text isn't shown.
+fn no_text(found: &sourcefiles::Text) -> String {
+    let source = &found.source;
+    let is_at = match &found.url {
+        Some(url) => format!("; it says that it is at {url}"),
+        None => String::new(),
+    };
+    format!("the debug information doesn't have the text of {source}{is_at}")
 }
 
 fn lines_text(found: &sourcefiles::Lines) -> String {
@@ -195,10 +219,11 @@ fn files_text(found: &sourcefiles::Response) -> String {
     for f in &found.files {
         let _ = writeln!(
             out,
-            "  {:>11}  {:>9}  {}",
+            "  {:>11}  {:>9}  {}{}",
             num(f.size),
             num(f.line_count),
-            f.source
+            f.source,
+            if f.is_embedded { " (embedded)" } else { "" }
         );
     }
     more(&mut out, found.files.len(), found.file_count);

@@ -171,7 +171,14 @@ impl Facts {
         let has_dwarf = debug
             .as_ref()
             .is_some_and(|d| matches!(d.kind, DebugKind::Dwarf | DebugKind::DebugMap))
-            || (kind != Kind::Linked && DwarfInfo::parse_with(data, slice).is_ok());
+            || (kind != Kind::Linked && DwarfInfo::parse_with(data, slice).is_ok())
+            || image
+                .as_ref()
+                .and_then(AnyImage::static_library)
+                .is_some_and(|library| {
+                    let mut objects = library.members().iter().map(|m| m.image.data());
+                    objects.any(|data| DwarfInfo::parse(data).is_ok())
+                });
         Facts {
             description: crate::describe(data),
             size: data.len() as u64,

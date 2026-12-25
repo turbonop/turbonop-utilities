@@ -642,9 +642,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     could.
   - **Native AOT images** (no CLI header: .NET's own metadata, the
     `__ReadyToRunHeader` of the runtime's type manager).
-  - **Portable PDBs, the rest**: local constant signatures, import scope
-    blobs, custom debug information by kind (embedded sources, source
-    link, state machine scopes, dynamic locals).
+  - **Portable PDBs, what is read but not used**: `dynamic` locals' and
+    tuples' names in a method's variables; a source file's hash, to say that
+    the file on this machine is another; and other debug information's
+    embedded sources (DWARF 5's `DW_LNCT_LLVM_source`).
+  - **Windows PDBs of .NET code**: their lines and locals are read; not their
+    constants (`S_MANCONSTANT`) and `using`s (`S_UNAMESPACE`).
   - **Custom attributes naming other assemblies' enums**: their
     underlying types are only known from those assemblies
     (`EnumTypes::add_assembly`); hexcavator should load the references it

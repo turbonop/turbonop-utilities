@@ -21,6 +21,7 @@ pub mod rust_builds;
 pub mod rust_names;
 
 pub mod attached;
+mod bitcode_member;
 mod builder;
 mod bytecode;
 mod charging;

@@ -60,6 +60,7 @@ use turbonop_elf::{
 use turbonop_elf_image::{ImageFile, Segment};
 
 use crate::attached::Attached;
+use crate::bitcode_member::{self, BitcodeMember};
 use crate::builder::{self, Architecture, At, Entry, Extent, Input, Loaded, Name, Part, Place};
 use crate::crates::Crates;
 use crate::dwarf_units::DwarfInput;
@@ -78,11 +79,7 @@ pub fn is_elf_input(data: &[u8]) -> bool {
     if Elf::is_elf(data) {
         return true;
     }
-    Archive::is_archive(data)
-        && Archive::parse(data)
-            .ok()
-            .and_then(|ar| ar.files().next())
-            .is_some_and(|m| Elf::is_elf(m.data))
+    bitcode_member::first_native(data).is_some_and(Elf::is_elf)
 }
 
 /// bloaty's `ToVMAddr`: in objects (and archives), section-relative
@@ -398,6 +395,8 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
 /// An ELF file, or an archive of them.
 struct ElfInput<'d> {
     files: Vec<ElfFile<'d>>,
+    /// The bitcode among its members.
+    bitcode: Vec<BitcodeMember<'d>>,
     /// The archive's own structures: (offset, size, name).
     archive: Vec<(u64, u64, &'static str)>,
     /// Whether it is objects': their sections stand in for segments.
@@ -453,6 +452,7 @@ impl ElfInput<'_> {
 
 impl<'d> builder::Format<'d> for ElfInput<'d> {
     fn parts(&self, part: Part, add: &mut dyn FnMut(&str, Extent)) {
+        self.bitcode.iter().for_each(|b| b.parts(part, add));
         match part {
             Part::Archive => {
                 for &(at, size, name) in &self.archive {
@@ -504,6 +504,7 @@ impl<'d> builder::Format<'d> for ElfInput<'d> {
                 },
                 member: f.member.clone(),
             })
+            .chain(self.bitcode.iter().map(BitcodeMember::input))
             .collect()
     }
 
@@ -513,11 +514,13 @@ impl<'d> builder::Format<'d> for ElfInput<'d> {
             || String::from("unknown"),
             |f| machine_name(f.elf().header().machine),
         );
-        vec![Architecture {
+        let native = Architecture {
             name,
             bytes: whole,
             memory: vec![whole],
-        }]
+        };
+        let bitcode = self.bitcode.iter().map(BitcodeMember::architecture);
+        bitcode.chain([native]).collect()
     }
 }
 
@@ -737,6 +740,7 @@ pub fn maps_with_debug(
         ));
     }
     let mut files = Vec::new();
+    let mut bitcode = Vec::new();
     let mut archive = Vec::new();
     let object;
     if Archive::is_archive(data) {
@@ -768,7 +772,10 @@ pub fn maps_with_debug(
                         });
                         index_base += sections;
                     }
-                    Err(_) => archive.push((m.data_offset, m.data.len() as u64, AR_NON_ELF)),
+                    Err(_) => match BitcodeMember::new(m.data, m.data_offset, &m.name) {
+                        Some(b) => bitcode.push(b),
+                        None => archive.push((m.data_offset, m.data.len() as u64, AR_NON_ELF)),
+                    },
                 },
             }
         }
@@ -789,6 +796,7 @@ pub fn maps_with_debug(
     }
     let input = ElfInput {
         files,
+        bitcode,
         archive,
         object,
     };

@@ -125,7 +125,8 @@ the command line; 3, it couldn't be done).
   functions, and types with their layouts from `-g`'s metadata; references,
   those to functions only declared included; IR as `llvm-dis` writes it, by block, by source line, and as a
   graph; and comparison by what instructions name, not by their numbers.
-  `hexcavator dump` writes them as `llvm-bcanalyzer` and `llvm-dis` do.
+  `hexcavator dump` writes them as `llvm-bcanalyzer` and `llvm-dis` do. In a
+  static library, bitcode counts by function, as native objects do.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
   JMODs likewise: every byte of the archive charged once, to a class or method of
   its DEX files and of the archives in it, a native library, a resource, the

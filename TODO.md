@@ -762,9 +762,11 @@ embedded in objects and archives. `hexcavator info` describes a bitcode
 file and an object's embedded bitcode, and every other command answers of a
 bitcode file. What's left:
 
-- **Bitcode in archives and objects.** Every command reads a bitcode file.
-  An archive of LTO objects, or an object's `.llvmbc`, is only described
-  (`info`): `size` could weigh its members' IR as it does a file's.
+- **Bitcode in libraries and objects.** Every command reads a bitcode file
+  (one in a library too, by its path), and `size` a library's bitcode by
+  function; the other commands, asked of the library, answer of its native
+  objects. An object's `.llvmbc` is only described (`info`), and is one
+  section to `size`.
 - **Symbols of inline assembly.** `irsymtab` has those that module-level
   assembly defines; without an assembler's view of it, `symbols` doesn't.
 - **`hexcavator init` of bitcode.** `@llvm.global_ctors` could be read: it

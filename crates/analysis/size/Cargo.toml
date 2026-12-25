@@ -15,6 +15,7 @@ turbonop-core.workspace = true
 turbonop-archive.workspace = true
 turbonop-linkmap.workspace = true
 turbonop-image.workspace = true
+turbonop-llvm-bitcode.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-coff.workspace = true
 turbonop-coff-object.workspace = true

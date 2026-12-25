@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 
 use turbonop_clr::bundle;
 use turbonop_coff::Machine;
+use turbonop_image::ImageView as _;
 use turbonop_pe_image::ImageFile;
 
 use crate::search::{Reject, directory_of, is_relative_name};
@@ -86,6 +87,9 @@ pub(crate) struct State {
     name: String,
     /// The application of the native host that the root is.
     application: Option<String>,
+    /// The same, of a host for another system than Windows, and why what it
+    /// needs isn't followed.
+    elsewhere: Option<(String, String)>,
     /// What each module read refers to, and its native libraries.
     assemblies: HashMap<usize, Assembly>,
     /// The types each has.
@@ -125,6 +129,51 @@ fn kind_of(loaded: &Loaded) -> Option<Kind> {
         bundle::Host::Alone => Kind::Host,
         bundle::Host::WithBundle(header) => Kind::Bundle(header),
     })
+}
+
+/// The state of a search for `root`, an ELF or Mach-O program: .NET's host is
+/// told, and the application it is for, which is looked at by its own path.
+pub(crate) fn of_another_system(root: &Path, loaded: &Loaded) -> State {
+    let mut state = State::default();
+    let host = loaded.image().and_then(|image| {
+        let mut sections = image.sections().iter();
+        let data = sections.find(|s| matches!(s.name, b".data" | b"__data"))?;
+        let start = usize::try_from(data.file_offset).ok()?;
+        let length = usize::try_from(data.file_size).ok()?;
+        bundled::host(loaded.data().get(start..start.checked_add(length)?)?)
+    });
+    let Some(host) = host else {
+        return state;
+    };
+    let (name, path) = match host {
+        bundle::Host::WithBundle(header) => {
+            let Ok(bundled) = Bundled::new(root, loaded.data(), header) else {
+                let why = "the .NET application in the program can't be read".into();
+                state.elsewhere = Some((".NET application".into(), why));
+                return state;
+            };
+            let name = format!("{}.dll", bundled.name().unwrap_or_else(|| stem(root)));
+            let path = bundled.path(&name);
+            (name, path)
+        }
+        bundle::Host::Alone => {
+            // (`app`'s is `app.dll`; `my.app`'s, `my.app.dll`.)
+            let name = root.file_name().unwrap_or_default().to_string_lossy();
+            let name = format!("{name}.dll");
+            let path = directory_of(root).join(&name);
+            (name, path.is_file().then_some(path))
+        }
+    };
+    let why = match path {
+        Some(path) => format!(
+            "the .NET application that this program runs: what it needs is found from its own \
+             path, {}",
+            path.display()
+        ),
+        None => "the .NET application that this program runs, which isn't with it".into(),
+    };
+    state.elsewhere = Some((name, why));
+    state
 }
 
 fn read(loaded: &Loaded) -> Option<Assembly> {
@@ -239,7 +288,14 @@ impl State {
         state.name = stem(path);
         let mut own = read(image);
         match kind {
-            Kind::Assembly => {}
+            // (In the file of its host: its program is that one.)
+            Kind::Assembly => {
+                if let Some(Ok(bundled)) = Bundled::around(path) {
+                    state.directory = directory_of(bundled.program());
+                    state.name = bundled.name().unwrap_or(state.name);
+                    state.bundled = Some(bundled);
+                }
+            }
             Kind::Bundle(header) => match Bundled::new(path, image.data(), header) {
                 Ok(bundled) => {
                     if let Some(why) = bundled.damage() {
@@ -443,9 +499,27 @@ impl State {
         matches!(self.runtime, Runtime::Core(_)) && self.application.is_none()
     }
 
+    /// The application of a host for another system, as the host names it.
+    pub fn wanted_elsewhere(&self) -> Option<Wanted> {
+        let (name, _) = self.elsewhere.as_ref()?;
+        Some(Wanted {
+            name: name.clone(),
+            kind: DepKind::Application,
+            imports: Vec::new(),
+        })
+    }
+
+    /// Why it isn't followed.
+    pub fn why_elsewhere(&self) -> Option<&str> {
+        self.elsewhere.as_ref().map(|(_, why)| &**why)
+    }
+
     /// The directory that .NET's host, the process's program, is in, where
     /// it isn't the image's own.
     pub fn host_directory(&self, ctx: &Ctx<'_>) -> Option<PathBuf> {
+        if self.is_hosted() && self.bundled.is_some() {
+            return Some(self.directory.clone());
+        }
         let own = self.directory.join(format!("{}.exe", self.name));
         if !self.is_hosted() || own.is_file() {
             return None;

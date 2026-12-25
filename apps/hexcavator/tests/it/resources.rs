@@ -499,10 +499,11 @@ fn an_android_package() {
     for expected in [
         "<LinearLayout\n    xmlns:android=\"http://schemas.android.com/apk/res/android\"\n",
         "    android:id=\"@id/root\"\n",
-        "    app:shade=\"2\"\n",
+        "    android:layout_width=\"match_parent\"\n",
+        "    app:shade=\"dark\"\n",
         "    style=\"@style/Sample.Dark\">\n    <TextView\n",
         "        android:text=\"@string/app_name\"\n",
-        "        android:textColor=\"?0x01010036\"\n",
+        "        android:textColor=\"?android:attr/textColorPrimary\"\n",
         "        android:text=\"Two &amp; three\"/>\n</LinearLayout>\n",
     ] {
         assert!(text.contains(expected), "{expected} in {text}");

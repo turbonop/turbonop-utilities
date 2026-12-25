@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use turbonop_image::{Format, ImageView};
+use turbonop_image::{FileType, Format, ImageView};
 use turbonop_program::{Opened, Program};
 
 use crate::names::{self, Names};
@@ -64,7 +64,40 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
     let mut sa = side(&pa, oa.missing_debug().is_some(), o.map[0].as_deref(), o)?;
     let mut sb = side(&pb, ob.missing_debug().is_some(), o.map[1].as_deref(), o)?;
     Side::pair(&mut sa, &mut sb);
-    let parts = tables::of(ia).parts();
+    // An object's code and data, as they are with its relocations applied:
+    // the file's say nothing of what they refer to.
+    let of_contents = |k: &str| matches!(k, "functions" | "data");
+    let files = [ia, ib].map(turbonop_image::AnyImage::placed_file);
+    let applied = match (&files[0], &files[1]) {
+        (Some(fa), Some(fb)) => match (ia.placed_in(fa), ib.placed_in(fb)) {
+            (Ok(a), Ok(b)) => Some((a, b)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut applied = match &applied {
+        Some((a, b)) => {
+            let names = |s: &Side<'_, '_>| s.all.clone();
+            let (na, nb) = (names(&sa), names(&sb));
+            Some((
+                Side::new(a, None, o.equivalent, |_| Ok(na))?,
+                Side::new(b, None, o.equivalent, |_| Ok(nb))?,
+            ))
+        }
+        None => None,
+    };
+    if let Some((a, b)) = &mut applied {
+        Side::pair(a, b);
+    }
+    // (An object has none of these: a linker makes them.)
+    const LINKED: [&str; 5] = ["segments", "libraries", "dynamic", "versions", "exports"];
+    let is_object = ia.kind() == FileType::Object && ib.kind() == FileType::Object;
+    let parts: Vec<_> = tables::of(ia)
+        .parts()
+        .iter()
+        .filter(|(k, _)| !is_object || !LINKED.contains(k))
+        .copied()
+        .collect();
     let debug = sa.dwarf.is_some() || sb.dwarf.is_some();
     let debug_parts: &[&str] = if debug { &crate::dwarf::PARTS } else { &[] };
     let known: Vec<&str> = parts
@@ -78,7 +111,10 @@ pub(crate) fn compare(o: &Options, slice: turbonop_macho::SliceChoice) -> Result
         .filter(|(k, _)| o.wants(k) && !(o.equivalent && o.only.is_none() && LAYOUT.contains(k)))
         .collect();
     let mut done: Vec<Part> =
-        turbonop_par::map_balanced(&wanted, 1, |(_, compare)| compare(&sa, &sb, o));
+        turbonop_par::map_balanced(&wanted, 1, |(k, compare)| match &applied {
+            Some((a, b)) if of_contents(k) => compare(a, b, o),
+            _ => compare(&sa, &sb, o),
+        });
     // (Of a universal file, one architecture's image is compared.)
     // (One in an archive isn't a universal file's.)
     let whole = |path: &Path, own: usize| std::fs::metadata(path).map_or(own as u64, |m| m.len());

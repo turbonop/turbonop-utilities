@@ -435,10 +435,12 @@ fn an_objects_own_functions() {
     let new = Copy::new("own-new.lib", &library(&[("y.obj", &x), ("x.obj", &y)]));
     let r = diff(&options(&old.0, &new.0)).unwrap();
     let told = lines(&r, "functions");
-    assert!(told[0].starts_with("variant() (x.obj): contents differ (0x6 bytes"));
-    assert!(told[1].starts_with("variant() (y.obj): contents differ (0x6 bytes"));
-    assert!(told[3].starts_with("30 names in both: 28 identical, "));
-    assert_eq!(told.len(), 4, "{told:#?}");
+    assert!(told[0].starts_with("refers() (x.obj): contents differ (0xe bytes"));
+    assert!(told[1].starts_with("refers() (y.obj): contents differ (0xe bytes"));
+    assert!(told[2].starts_with("variant() (x.obj): contents differ (0x6 bytes"));
+    assert!(told[3].starts_with("variant() (y.obj): contents differ (0x6 bytes"));
+    assert!(told[5].starts_with("30 names in both: 26 identical, "));
+    assert_eq!(told.len(), 6, "{told:#?}");
     let new = Copy::new("own-one.lib", &library(&[("y.obj", &y)]));
     let r = diff(&options(&old.0, &new.0)).unwrap();
     let told = lines(&r, "functions");
@@ -446,7 +448,60 @@ fn an_objects_own_functions() {
         told[0],
         "`anonymous namespace'::thrice(int): 2 | 1 of that name; one (x.obj's, 44 bytes) only in a"
     );
-    assert!(told[16].starts_with("15 names in both: 15 identical, "));
+    assert!(told[16].contains(" where they refer to what only one image names, 0 differ; "));
     assert!(told[16].ends_with("; 15 only in a, 0 only in b"));
     assert_eq!(told.len(), 17, "{told:#?}");
+}
+
+/// An object's code and data refer to things by its relocations: its bytes
+/// say nothing of what. A function that calls another function than it did
+/// differs, though its bytes are the same.
+#[test]
+fn what_an_objects_relocations_refer_to() {
+    let old = testdata("coff/loose/msvc-od-a.obj");
+    let r = diff(&options(&old, &testdata("coff/loose/msvc-od-b.obj"))).unwrap();
+    let told = lines(&r, "functions");
+    // (The same call, in the file, of another function.)
+    assert!(told[0].starts_with("refers(): contents differ (0xe bytes"));
+    assert!(told[1].starts_with("variant(): contents differ (0x6 bytes"));
+    assert!(told[9].starts_with("11 names in both: 9 identical, 0 differ only"));
+    assert_eq!(
+        lines(&r, "relocations"),
+        [
+            "refers() refers to ext_one(void): 1 | 0",
+            "refers() refers to ext_two(void): 0 | 1",
+            "56 relocations | 55",
+        ]
+    );
+    // What only a linked image has isn't said to be the same.
+    assert!(r.parts.iter().all(|p| p.key != "exports"));
+}
+
+/// An object, of each format, and a static library, is as itself.
+#[test]
+fn objects_are_as_themselves() {
+    let mut files = vec![
+        testdata("coff/objects.obj"),
+        testdata("coff/objects.lib"),
+        testdata("elf/program.a"),
+        testdata("macho/libprogram-arm64.a"),
+        testdata("layouts/layouts-arm64-macos.o"),
+    ];
+    // (Every instruction set's.)
+    let alike = std::fs::read_dir(testdata("alike/objects")).unwrap();
+    files.extend(
+        alike
+            .map(|f| f.unwrap().path())
+            .filter(|f| f.extension().is_some_and(|e| e == "o")),
+    );
+    assert!(files.len() > 30);
+    for path in files {
+        let file = path.display();
+        let r = diff(&options(&path, &path)).unwrap();
+        for p in &r.parts {
+            assert_eq!(p.differences, 0, "{file} {}: {:#?}", p.key, p.lines);
+        }
+        let of = r.parts.iter().find(|p| p.key == "functions").unwrap();
+        assert!(of.summary.iter().any(|l| l.contains("names in both")));
+    }
 }

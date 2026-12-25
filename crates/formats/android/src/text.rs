@@ -87,6 +87,31 @@ impl Table<'_> {
         }
     }
 
+    /// What the values of `p`'s attributes are called, as numbers yet: each
+    /// attribute that has names for some, whether they are flags, and each
+    /// value with the id of its name.
+    pub fn symbol_ids<'t>(
+        &'t self,
+        p: &'t Package<'_>,
+    ) -> impl Iterator<Item = (u32, bool, Vec<(u32, u32)>)> + 't {
+        let is_attributes = |t: &&Type<'_>| p.type_name(t.id).as_deref() == Some("attr");
+        let types = p.types.iter().filter(is_attributes);
+        types.flat_map(move |t| {
+            t.entries().filter_map(move |e| {
+                let e = e.ok()?;
+                let Content::Bag { values, .. } = e.content else {
+                    return None;
+                };
+                let of = values.iter().find(|v| v.0 == names::ATTRIBUTE_TYPE)?;
+                let mask = of.1.integer()?;
+                let own = values.iter().filter(|v| v.0 >> 16 != of.0 >> 16);
+                let own: Vec<_> = own.filter_map(|v| Some((v.1.integer()?, v.0))).collect();
+                let id = u32::from_be_bytes([p.id, t.id, 0, 0]) | u32::from(e.index);
+                (mask & (ENUM | FLAGS) != 0).then_some((id, mask & FLAGS != 0, own))
+            })
+        })
+    }
+
     fn render_type(&self, out: &mut String, p: &Package<'_>, of: u8) {
         let mut all: Vec<(u16, String, Entry)> = Vec::new();
         for t in p.types.iter().filter(|t| t.id == of) {

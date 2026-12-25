@@ -133,6 +133,20 @@ impl<'p, 'd> Side<'p, 'd> {
         let pointer = u64::from(image.arch().pointer_size().unwrap_or(8));
         let mut slots = image.pointer_slots();
         slots.extend(crate::elf::address_tables(image, &sections));
+        // (An object's tables of narrower addresses, its exception data
+        // among them, as its relocations say.)
+        if let Some(placement) = image.placement() {
+            slots.extend(placement.references.iter().filter_map(|r| match r.kind {
+                turbonop_image::ReferenceKind::Address(width) if u64::from(width) != pointer => {
+                    Some(PointerSlot {
+                        address: r.address,
+                        width,
+                        target: r.target,
+                    })
+                }
+                _ => None,
+            }));
+        }
         slots.sort_by_key(|s| s.address);
         slots.dedup_by_key(|s| s.address);
         Ok(Side {
@@ -194,9 +208,17 @@ impl<'p, 'd> Side<'p, 'd> {
             s.all.list.iter().map(|n| n.name.clone()).collect()
         };
         let (na, nb) = (set(a), set(b));
+        // (What an object refers to and doesn't define is never another
+        // object's guess of a name: each as it is.)
+        let outside = |s: &Self| -> Vec<String> {
+            let names = s.all.list.iter().filter(|n| s.is_outside(n.address));
+            names.map(|n| n.name.clone()).collect()
+        };
+        let (oa, ob) = (outside(a), outside(b));
         let both: turbonop_hash::Set<&str> = na
             .iter()
             .filter(|n| nb.contains(*n))
+            .chain(oa.iter().chain(&ob))
             .map(String::as_str)
             .collect();
         for s in [a, b] {
@@ -299,6 +321,13 @@ impl<'p, 'd> Side<'p, 'd> {
                 .is_some_and(|s| !s.flags.contains(SectionFlags::WRITE))
     }
 
+    /// Whether `address` is where something an object refers to, and
+    /// doesn't define, is laid out.
+    pub fn is_outside(&self, address: u64) -> bool {
+        let placement = self.image.placement();
+        placement.is_some_and(|p| p.symbol_at(address).is_some())
+    }
+
     /// What holds `address`, by the names both images have.
     pub fn named(&self, address: u64) -> Place {
         // (Inside the image, named or not; the headers by how far into the
@@ -307,9 +336,10 @@ impl<'p, 'd> Side<'p, 'd> {
             .sections
             .iter()
             .any(|x| x.mapped && address >= x.address && address - x.address < x.size)
-            // (A WebAssembly module's zeroed data is in no section: only
-            // its names say it is there.)
-            && (self.image.wasm().is_none() || self.all.at(address).is_none())
+            // (A WebAssembly module's zeroed data is in no section, nor is
+            // what an object doesn't define: only names say it is there.)
+            && (self.image.wasm().is_none() && !self.is_outside(address)
+                || self.all.at(address).is_none())
         {
             return self.header_offset(address).map(|at| {
                 let name = format!("headers+{at:#x}");

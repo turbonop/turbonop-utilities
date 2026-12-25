@@ -248,3 +248,32 @@ fn a_bundle_s_table_is_the_apk_s() {
         }
     }
 }
+
+/// The same of a bundle's: the sizes of the fields of its package and types
+/// as they are in the file, found by a few lines of Python.
+#[test]
+fn what_each_byte_of_a_bundle_s_table_is_for() {
+    let data = std::fs::read(testdata("app.aab")).unwrap();
+    let archive = Archive::parse(&data).unwrap();
+    let data = entry(&archive, "base/resources.pb");
+    let spans = turbonop_android::proto_table::spans(&data).unwrap();
+    let size = |name: &str| -> u64 {
+        let of = spans.iter().filter(|s| s.name == name);
+        of.map(|s| s.size).sum()
+    };
+    assert_eq!(size("[sources]"), 550);
+    assert_eq!(size("array"), 193);
+    assert_eq!(size("attr"), 302);
+    assert_eq!(size("color") + size("color (v31)"), 121);
+    assert_eq!(size("string") + size("string (de)"), 341);
+    assert!(size("string (de)") > 0 && size("color (v31)") > 0);
+    // In order, none in another; the rest is the package's header and names,
+    // and which tools made it.
+    assert!(
+        spans
+            .windows(2)
+            .all(|s| s[0].start + s[0].size <= s[1].start)
+    );
+    let all: u64 = spans.iter().map(|s| s.size).sum();
+    assert_eq!(all, 2940 - 3 - 4 - 21 - 54);
+}

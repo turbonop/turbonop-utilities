@@ -3,12 +3,13 @@
 //! as [`Table::listed`](crate::Table::listed) gives an APK's.
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use turbonop_core::Result;
 
 use crate::config::Config;
 use crate::proto::{Field, Fields, low, reference, text};
-use crate::table::Listed;
+use crate::table::{Listed, Span};
 use crate::text::attribute_types;
 use crate::value::Value;
 
@@ -36,6 +37,93 @@ pub fn listed(data: &[u8]) -> Result<Vec<ListedType>> {
         }
     }
     Ok(out)
+}
+
+/// What each byte of a bundle's table is for, in order, as
+/// [`Table::spans`](crate::Table::spans) says it of an APK's: a type's
+/// resources with their names and default values (`string`), their values for
+/// another configuration (`string (de)`), and where they were in the sources
+/// (`[sources]`). What no run has is the headers of what holds the others.
+///
+/// # Errors
+///
+/// If `data` isn't one, or is damaged.
+pub fn spans(data: &[u8]) -> Result<Vec<Span>> {
+    let mut out = Vec::new();
+    for field in placed(0, data) {
+        match field? {
+            (place, 1, Field::Bytes(..)) => add(&mut out, "[sources]", place),
+            (_, 2, Field::Bytes(at, package)) => {
+                for field in placed(at, package) {
+                    if let (place, 3, Field::Bytes(at, of)) = field? {
+                        type_spans(place, at, of, &mut out)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// The fields of a message, each with where it starts and ends.
+fn placed(at: usize, data: &[u8]) -> impl Iterator<Item = Result<(Range<usize>, u64, Field<'_>)>> {
+    let mut fields = Fields::new(at, data);
+    std::iter::from_fn(move || {
+        let start = fields.place();
+        let read = fields.next()?;
+        Some(read.map(|(number, field)| (start..fields.place(), number, field)))
+    })
+}
+
+/// Adds a run, to the one before it if that is of the same.
+fn add(out: &mut Vec<Span>, name: &str, place: Range<usize>) {
+    if place.is_empty() {
+        return;
+    }
+    let (start, size) = (place.start as u64, place.len() as u64);
+    match out.last_mut() {
+        Some(last) if last.name == name && last.start + last.size == start => last.size += size,
+        _ => out.push(Span {
+            name: name.into(),
+            start,
+            size,
+        }),
+    }
+}
+
+/// Adds the runs of a type, all of `place`.
+fn type_spans(place: Range<usize>, at: usize, data: &[u8], out: &mut Vec<Span>) -> Result<()> {
+    let mut name = String::from("?");
+    let mut entries = Vec::new();
+    for f in Fields::new(at, data) {
+        match f? {
+            (2, Field::Bytes(_, t)) => name = text(t),
+            (3, Field::Bytes(at, e)) => entries.push((at, e)),
+            _ => {}
+        }
+    }
+    let mut done = place.start;
+    for (at, data) in entries {
+        for field in placed(at, data) {
+            let (place, 6, Field::Bytes(at, value)) = field? else {
+                continue;
+            };
+            let mut config = Config::default();
+            for f in Fields::new(at, value) {
+                if let (1, Field::Bytes(at, c)) = f? {
+                    config = configuration(at, c)?;
+                }
+            }
+            if !config.is_default() {
+                add(out, &name, done..place.start);
+                done = place.end;
+                add(out, &format!("{name} ({config})"), place);
+            }
+        }
+    }
+    add(out, &name, done..place.end);
+    Ok(())
 }
 
 fn package(at: usize, data: &[u8], out: &mut Vec<ListedType>) -> Result<()> {

@@ -40,6 +40,14 @@ impl Demangler {
         if name.starts_with('?') {
             return self.msvc.demangle_into(name, msvc_flags, out);
         }
+        if let Some((what, function)) = exception_data(name) {
+            out.push_str(what);
+            out.push_str(" of ");
+            if !self.demangle_into(function, msvc_flags, out) {
+                out.push_str(function);
+            }
+            return true;
+        }
         if self.itanium.demangle_symbol_into(name, out) {
             return true;
         }
@@ -72,6 +80,31 @@ impl Demangler {
     }
 }
 
+/// What Microsoft's compiler names the exception data it makes for a
+/// function (`$unwind$?f@@YAXXZ`, or `$chain$0$?f@@YAXXZ`, of one of
+/// several): what it is, and the function's name.
+fn exception_data(name: &str) -> Option<(&'static str, &str)> {
+    let (kind, function) = name.strip_prefix('$')?.split_once('$')?;
+    let what = match kind {
+        "pdata" => "function table entry",
+        "unwind" => "unwind data",
+        "chain" => "chained unwind data",
+        "cppxdata" => "exception data",
+        "stateUnwindMap" => "state unwind map",
+        "tryMap" => "try block map",
+        "handlerMap" => "handler map",
+        "ip2state" => "address to state map",
+        _ => return None,
+    };
+    // (Which of a function's several.)
+    let function = match function.split_once('$') {
+        Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => function,
+    };
+    // (A function's name isn't itself such a name.)
+    (!function.is_empty() && !function.starts_with('$')).then_some((what, function))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +125,21 @@ mod tests {
                 .is_some_and(|n| n.ends_with("mycrate::foo"))
         );
         assert!(d.demangle("main", f).is_none());
+        // (Microsoft's, of the exception data of a function.)
+        for (name, told) in [
+            ("$unwind$?f@@YAXXZ", "unwind data of void __cdecl f(void)"),
+            ("$pdata$main", "function table entry of main"),
+            (
+                "$chain$2$?f@@YAXXZ",
+                "chained unwind data of void __cdecl f(void)",
+            ),
+            ("$handlerMap$0$main", "handler map of main"),
+        ] {
+            assert_eq!(d.demangle(name, f).as_deref(), Some(told));
+        }
+        for name in ["$unwind$", "$unwind$$unwind$f", "$LN5$f", "$unwind$1$", "$"] {
+            assert!(d.demangle(name, f).is_none(), "{name}");
+        }
         // A C name that is a type's mangling is a name, not the type.
         for c in ["a", "b", "c", "f", "i", "v", "Pc", "St"] {
             assert!(d.demangle(c, f).is_none(), "{c}");

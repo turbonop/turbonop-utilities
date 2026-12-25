@@ -64,6 +64,10 @@ pub struct Response {
     pub pointers: Vec<Pointer>,
     /// Its value as its type, if the debug information gives one.
     pub decoded: Option<Value>,
+    /// Its definition, if it is a variable of LLVM bitcode: its bytes are its
+    /// value's records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ir: Option<String>,
     /// If it has no type, the text found in its bytes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub strings: Vec<Text>,
@@ -215,6 +219,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             None => "unnamed".to_string(),
         },
         at,
+        ir: program
+            .debug
+            .bitcode()
+            .and_then(|info| crate::disasm::bitcode::definition(info, d.rva)),
         strings: d
             .text
             .into_iter()

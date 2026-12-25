@@ -77,7 +77,11 @@ fn text(d: &Response) -> String {
         d.address,
         d.section
     );
+    if let Some(ir) = &d.ir {
+        let _ = writeln!(out, "\n{ir}");
+    }
     match &d.decoded {
+        _ if d.ir.is_some() => {}
         Some(v) => {
             out.push('\n');
             value_text(v, 0, &mut out);

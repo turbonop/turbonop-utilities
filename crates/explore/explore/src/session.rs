@@ -87,6 +87,13 @@ pub(crate) fn notes(opened: &Opened) -> Vec<String> {
         .collect()
 }
 
+/// [`notes`], of an answer that gives sizes.
+pub(crate) fn notes_of_sizes(opened: &Opened) -> Vec<String> {
+    let mut all = notes(opened);
+    all.extend(opened.sizes_note());
+    all
+}
+
 /// What is to be said of an answer that found nothing, in debug information
 /// that doesn't record `what` (`recorded`).
 pub(crate) fn unrecorded(opened: &Opened, recorded: bool, what: &str) -> Vec<String> {

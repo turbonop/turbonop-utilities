@@ -31,10 +31,11 @@ pub(crate) fn section_offset(sections: &[Section<'_>], addr: u64) -> Option<u64>
 /// Whether `section`, of the object `view`, has an address of its own: a
 /// Mach-O object says where each is, the first at 0; another's sections are
 /// laid out, but those at 0, which would not be loaded. (A WebAssembly
-/// object's code is at its offsets, from 0, as a module's is.)
+/// object's code is at its offsets, from 0, as a module's is; and all of a
+/// bitcode file is at its.)
 pub(crate) fn is_laid_out(format: Format, section: &Section<'_>) -> bool {
     section.address != 0
-        || format == Format::MachO
+        || matches!(format, Format::MachO | Format::Bitcode)
         || format == Format::Wasm && section.flags.contains(SectionFlags::CODE)
 }
 

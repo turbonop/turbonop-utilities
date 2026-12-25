@@ -119,6 +119,21 @@ test("variables named in instructions, as windbg does", () => {
   assert.strictEqual(d.displacement("+", "zz"), null);
 });
 
+test("LLVM IR's values, symbols, and labels", () => {
+  const parts = (text) => d.irParts(text).filter((p) => p.kind).map((p) => `${p.kind} ${p.text}`);
+  const whole = (text) => d.irParts(text).map((p) => p.text).join("");
+  for (const [text, expected] of [
+    ["%8 = tail call i32 @dispatch(i32 noundef %0, i32 noundef -4)", ["value %8", "operation tail call", "symbol @dispatch", "value %0", "number -4"]],
+    ["br i1 %3, label L1, label L12", ["operation br", "value %3", "label L1", "label L12"]],
+    ['store ptr @"??_7Square@@6B@", ptr %"a b", align 8, !tbaa !13', ["operation store", 'symbol @"??_7Square@@6B@"', 'value %"a b"', "number 8"]],
+    ["ret void", ["operation ret"]],
+    ['%2 = fadd <4 x float> %1, splat (float 1.000000e+00), !x !{!"L2 %3"}', ["value %2", "operation fadd", "number 4", "value %1", "number 1.000000e+00"]],
+  ]) {
+    assert.deepStrictEqual(parts(text), expected, text);
+    assert.strictEqual(whole(text), text);
+  }
+});
+
 test("a diff's listings: without addresses, each side named by its binary", () => {
   const text = "transform(int):\n        140001040      mov         eax,ecx\n        14000108a  0:  lea         ecx,[r10+r9]\n";
   assert.strictEqual(d.withoutAddresses(text), "transform(int):\n              mov         eax,ecx\n          0:  lea         ecx,[r10+r9]\n");

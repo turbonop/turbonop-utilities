@@ -36,6 +36,9 @@ pub(super) fn names(session: &Session, subject: &Subject<'_>) -> Result<RunTime,
     if program.debug.clr().is_some() {
         return Ok(unread(crate::managed::DOTNET_LOADS.to_string()));
     }
+    if program.debug.bitcode().is_some() {
+        return Ok(unread(crate::managed::BITCODE_LOADS.to_string()));
+    }
     let found = match program.references() {
         Ok(x) => of(&loads::find(&program.image, x), x),
         Err(e) => unread(e.to_string()),

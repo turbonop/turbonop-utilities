@@ -66,8 +66,9 @@ pub fn duplicate_data(
     if debug.clr().is_some() {
         return duplicate_field_data(image, symbols);
     }
-    // (Bytecode's symbols of data are declarations.)
-    if debug.bytecode().is_some() {
+    // (Bytecode's symbols of data are declarations, and bitcode's bytes aren't
+    // the data's.)
+    if debug.bytecode().is_some() || debug.bitcode().is_some() {
         return Vec::new();
     }
     // Candidates by (name, size).
@@ -595,6 +596,15 @@ impl Known {
             };
         }
         let recorded = debug.recorded();
+        // (An address isn't where a variable's bytes start in bitcode, and its
+        // classes aren't read.)
+        if debug.bitcode().is_some() {
+            return Self {
+                duplicates: false,
+                families: true,
+                virtuals: false,
+            };
+        }
         // (A .NET type's or method's instances are made as it runs, but for
         // those compiled ahead of time; and so are its tables of virtual
         // functions.)

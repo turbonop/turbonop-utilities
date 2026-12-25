@@ -159,6 +159,7 @@ pub(crate) fn identify(
                 | AnyImage::ElfObject(_)
                 | AnyImage::Wasm(_)
                 | AnyImage::Bytecode(_)
+                | AnyImage::Bitcode(_)
                 | AnyImage::StaticLibrary(_),
             )
             | Err(_) => None,
@@ -176,7 +177,7 @@ pub(crate) fn identify(
         Format::Pe | Format::Elf | Format::MachO | Format::Bytecode(_) => {}
         // (A module, not a relocatable object, which nothing loads.)
         Format::Wasm if image.kind() != turbonop_image::FileType::Object => {}
-        Format::Wasm | Format::Coff => return None,
+        Format::Wasm | Format::Coff | Format::Bitcode => return None,
     }
     Some(Identified {
         format: image.format(),
@@ -228,7 +229,7 @@ fn arch_of(image: &AnyImage<'_>) -> Option<Arch> {
                 key: Key::Wasm { memory64 },
             })
         }
-        Format::Bytecode(_) => None,
+        Format::Bytecode(_) | Format::Bitcode => None,
     }
 }
 
@@ -246,7 +247,8 @@ pub(crate) fn host_sysroot(format: Format) -> Option<PathBuf> {
         | Format::Elf
         | Format::MachO
         | Format::Wasm
-        | Format::Bytecode(_) => return None,
+        | Format::Bytecode(_)
+        | Format::Bitcode => return None,
     };
     root.is_dir().then_some(root)
 }
@@ -345,7 +347,9 @@ impl Search {
         }
         // (A directory is there, and is no image; a pipe or a device isn't
         // opened.)
+        let member = turbonop_member::split(path).is_some();
         match std::fs::metadata(path) {
+            _ if member => {}
             Ok(m) if m.is_file() => {}
             Ok(m) if m.is_dir() => return Err(Reject::NotAnImage("a directory".into())),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -353,7 +357,14 @@ impl Search {
             }
             Ok(_) | Err(_) => return Err(Reject::Absent),
         }
-        let map = Mmap::open_named(path).map_err(|e| Reject::Unreadable(e.to_string()))?;
+        let map = match member {
+            true => match turbonop_member::open(path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(Reject::Absent),
+                opened => opened,
+            },
+            false => Mmap::open_named(path),
+        };
+        let map = map.map_err(|e| Reject::Unreadable(e.to_string()))?;
         let cputype = self.arch.as_ref().and_then(Arch::cputype);
         let Some(identified) = identify(&map, cputype, self.slice) else {
             // (A universal file without the root's slice: another

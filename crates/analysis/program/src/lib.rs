@@ -511,6 +511,16 @@ pub struct Opened {
     missing: Option<Error>,
 }
 
+/// The first of what couldn't be read, `unread`, and how much more there is.
+fn first_unread(unread: &[String]) -> Option<String> {
+    let first = unread.first()?;
+    let more = match unread.len() - 1 {
+        0 => String::new(),
+        more => format!(" (and {more} more)"),
+    };
+    Some(format!("not read: {first}{more}"))
+}
+
 impl Opened {
     /// Opens the image at `path` and finds its debug information (`debug`,
     /// if given).
@@ -581,6 +591,9 @@ impl Opened {
         if image.bytecode().is_some() {
             return self.unread_bytecode();
         }
+        if image.bitcode().is_some() {
+            return self.unread_bitcode();
+        }
         if let Some(library) = image.static_library() {
             let unread = static_library::unread(library)?;
             return Some(format!("{}: {unread}", self.path.display()));
@@ -616,16 +629,28 @@ impl Opened {
                     .to_string(),
             ),
         }
-        let unread = &info.contents().unread;
-        if let Some(first) = unread.first() {
-            let more = match unread.len() - 1 {
-                0 => String::new(),
-                more => format!(" (and {more} more)"),
-            };
-            out.push(format!("not read: {first}{more}"));
-        }
+        out.extend(first_unread(&info.contents().unread));
         let path = self.path.display();
         (!out.is_empty()).then(|| format!("{path}: {}", out.join("; ")))
+    }
+
+    /// What of a bitcode file couldn't be read.
+    fn unread_bitcode(&self) -> Option<String> {
+        let debug = self.debug.parse(self.slice).ok()?;
+        let unread = first_unread(&debug.bitcode()?.contents().unread)?;
+        Some(format!("{}: {unread}", self.path.display()))
+    }
+
+    /// What is to be known of the sizes of what is in the image, if they
+    /// aren't what they seem: that LLVM bitcode's are its IR's.
+    pub fn sizes_note(&self) -> Option<String> {
+        turbonop_image::is_bitcode(&self.data).then(|| {
+            format!(
+                "{}: LLVM bitcode: sizes are what its IR takes in the file, not what its machine \
+                 code will",
+                self.path.display()
+            )
+        })
     }
 
     /// [`Opened::open`], of an image already read: `data`, from `path` (a

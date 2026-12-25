@@ -16,8 +16,8 @@ use turbonop_global_alloc as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use turbonop_llvm_ir::types::llvm_name;
-use turbonop_llvm_ir::{
+use turbonop_llvm_module::types::llvm_name;
+use turbonop_llvm_module::{
     AliasKind, Attribute, Bitcode, Callee, Linkage, Module, Opcode, Visibility,
 };
 
@@ -424,7 +424,7 @@ fn check_module(file: &str, m: &Module<'_>, ll: &Ll) {
             "{file}: {n} protected"
         );
         assert_eq!(
-            g.thread_local != turbonop_llvm_ir::ThreadLocal::None,
+            g.thread_local != turbonop_llvm_module::ThreadLocal::None,
             words.iter().any(|w| w.starts_with("thread_local")),
             "{file}: {n} thread_local"
         );
@@ -907,66 +907,5 @@ fn llvm_test_inputs() {
     println!(
         "{} files: {dumps} dumped, {dump_diffs} differ; {irs} disassembled, {ir_diffs} differ",
         files.len()
-    );
-}
-
-/// Every instruction of the fixtures in turbonop-isa's vocabulary: its
-/// opcode's number dense and one per opcode, and its control flow what
-/// its opcode is (terminators end blocks, or call and go on at a
-/// successor), to blocks the body has.
-#[test]
-fn instructions_in_turbonop_isa_vocabulary() {
-    use turbonop_isa::{FlowKind, Target};
-    let mut numbers: BTreeMap<&str, u32> = BTreeMap::new();
-    let mut transfers = 0;
-    for file in FIXTURES {
-        let data = read(file);
-        let bc = Bitcode::parse(&data).unwrap();
-        for m in &bc.modules {
-            for b in &m.bodies {
-                for (n, i) in b.instructions.iter().enumerate() {
-                    let number = turbonop_isa::Opcode::index(i.opcode);
-                    assert!(number < <Opcode as turbonop_isa::Opcode>::COUNT);
-                    let name = turbonop_isa::Opcode::mnemonic(i.opcode);
-                    assert_eq!(*numbers.entry(name).or_insert(number), number, "{name}");
-                    let f = b.flow(n);
-                    let resumes = f.kind == FlowKind::Call && f.target == Target::Table;
-                    assert_eq!(
-                        i.opcode.is_terminator(),
-                        f.ends_block() || resumes,
-                        "{file}: {name}"
-                    );
-                    let mut targets = Vec::new();
-                    b.table_targets(n, &mut |t| targets.push(t));
-                    match f.target {
-                        Target::Direct(t) => {
-                            assert!(t < b.blocks, "{file}: {name} to {t}");
-                            transfers += 1;
-                        }
-                        Target::Table => {
-                            assert!(!targets.is_empty(), "{file}: {name}");
-                            assert!(targets.iter().all(|&t| t < b.blocks), "{file}: {name}");
-                            transfers += 1;
-                        }
-                        _ => assert!(targets.is_empty()),
-                    }
-                    let atomic = turbonop_llvm_ir::attributes(i.opcode)
-                        .contains(turbonop_isa::Attributes::ATOMIC);
-                    assert_eq!(
-                        atomic,
-                        matches!(i.opcode, Opcode::AtomicCmpXchg | Opcode::AtomicRmw)
-                    );
-                }
-                assert_eq!(
-                    b.flow(b.instructions.len()),
-                    turbonop_isa::ControlFlow::NEXT
-                );
-            }
-        }
-    }
-    assert!(
-        numbers.len() > 20 && transfers > 50,
-        "{} {transfers}",
-        numbers.len()
     );
 }

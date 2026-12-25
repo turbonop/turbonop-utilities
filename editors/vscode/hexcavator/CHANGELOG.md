@@ -98,6 +98,10 @@ the command line; 3, it couldn't be done).
   the methods and the metadata are named beside them (kind `il-code`). `disasm`
   lists each as what it is, and `why` and `refs` follow a call from managed code
   to native code and back.
+- .NET applications in one file (`PublishSingleFile`): `info` lists the files in
+  the program, `size` charges each its bytes, as stored, and `deps` follows the
+  assemblies among them as .NET's host does. Each opens in every command by the
+  program's path, `!/`, and its own: `hexcavator size app.exe!/app.dll`.
 - `hexcavator dump dotnet` (.NET Metadata, in the sidebar): a .NET assembly's
   metadata, each row of its tables with what it names; methods' IL; resources,
   with the values in `.resources` files; the native code of one compiled ahead
@@ -118,6 +122,13 @@ the command line; 3, it couldn't be done).
   them as `javap` and `dexdump` do, and lists an archive's entries. In a JAR, what
   the archive spends on each entry is apart, and the sizes of a compressed class's
   methods are said to be shares of its size, not measurements.
+- LLVM bitcode (`.bc`: clang's `-emit-llvm` and `-flto` objects, wrapped or of
+  several modules) in every command and page but `dump`: functions, variables,
+  and aliases, with every byte of the file charged once (the size of the IR,
+  which is not that of the machine code it becomes); source lines and inlined
+  functions from `-g`'s metadata; references, those to functions only declared
+  included; IR as `llvm-dis` writes it, by block, by source line, and as a
+  graph; and comparison by what instructions name, not by their numbers.
 - Android packages (APKs, app bundles, sets of APKs), AARs, WARs, EARs, and
   JMODs likewise: every byte of the archive charged once, to a class or method of
   its DEX files and of the archives in it, a native library, a resource, the

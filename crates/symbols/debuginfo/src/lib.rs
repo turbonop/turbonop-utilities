@@ -20,6 +20,7 @@
 #[cfg(test)]
 use turbonop_global_alloc as _;
 
+pub mod bitcode_backend;
 pub mod bytecode_backend;
 pub mod clr_backend;
 pub mod clr_native;
@@ -1273,6 +1274,8 @@ pub enum DebugInfo<'data> {
     /// A file of Java's or Android's bytecode, which says itself what is in
     /// it.
     Bytecode(Box<bytecode_backend::BytecodeInfo<'data>>),
+    /// A file of LLVM bitcode, with its debug metadata if it has any.
+    Bitcode(Box<bitcode_backend::BitcodeInfo<'data>>),
     /// A static library's objects', each its own.
     StaticLibrary(Box<static_library_backend::StaticLibraryInfo<'data>>),
 }
@@ -1293,6 +1296,10 @@ impl<'data> DebugInfo<'data> {
         if turbonop_image::BytecodeKind::of(data).is_some() {
             let read = bytecode_backend::BytecodeInfo::parse(data);
             return read.map(|b| DebugInfo::Bytecode(Box::new(b)));
+        }
+        if turbonop_llvm_bitcode::is_bitcode(data) {
+            let read = bitcode_backend::BitcodeInfo::parse(data);
+            return read.map(|b| DebugInfo::Bitcode(Box::new(b)));
         }
         match dwarf_backend::DwarfInfo::parse_with(data, slice) {
             Ok(d) => Ok(DebugInfo::Dwarf(Box::new(d))),
@@ -1337,7 +1344,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(_) => turbonop_codeview::registers::name(arch, n),
             DebugInfo::StaticLibrary(l) => l.register_name(arch, n),
             DebugInfo::Dwarf(_) => turbonop_dwarf::registers::name(arch, n),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1346,7 +1353,10 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::StaticLibrary(_) => None,
+            DebugInfo::Clr(_)
+            | DebugInfo::Bytecode(_)
+            | DebugInfo::Bitcode(_)
+            | DebugInfo::StaticLibrary(_) => None,
         }
     }
 
@@ -1355,7 +1365,10 @@ impl<'data> DebugInfo<'data> {
         match self {
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::StaticLibrary(_) => None,
+            DebugInfo::Clr(_)
+            | DebugInfo::Bytecode(_)
+            | DebugInfo::Bitcode(_)
+            | DebugInfo::StaticLibrary(_) => None,
         }
     }
 
@@ -1366,7 +1379,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(_) => false,
             DebugInfo::Dwarf(d) => d.matches(id),
             DebugInfo::Clr(c) => c.matches(id),
-            DebugInfo::Bytecode(_) => false,
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => false,
         }
     }
 
@@ -1380,6 +1393,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.recorded(),
             DebugInfo::Clr(c) => c.recorded(),
             DebugInfo::Bytecode(c) => c.recorded(),
+            DebugInfo::Bitcode(c) => c.recorded(),
         }
     }
 
@@ -1391,6 +1405,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.compilands(),
             DebugInfo::Clr(c) => Ok(c.compilands()),
             DebugInfo::Bytecode(c) => Ok(c.compilands()),
+            DebugInfo::Bitcode(c) => Ok(c.compilands()),
         }
     }
 
@@ -1402,7 +1417,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.publics_matching(keep),
             DebugInfo::StaticLibrary(l) => l.publics_matching(&keep),
             DebugInfo::Dwarf(_) => Vec::new(),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Vec::new(),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Vec::new(),
         }
     }
 
@@ -1415,6 +1430,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.contributions(),
             DebugInfo::Clr(c) => Ok(c.contributions()),
             DebugInfo::Bytecode(c) => Ok(c.contributions()),
+            DebugInfo::Bitcode(c) => Ok(c.contributions()),
         }
     }
 
@@ -1432,6 +1448,9 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Bytecode(b) => {
                 b.contents();
             }
+            DebugInfo::Bitcode(b) => {
+                b.contents();
+            }
         }
     }
 
@@ -1442,6 +1461,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.inline_sites(),
             DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
+            DebugInfo::Bitcode(b) => Ok(b.inline_sites(None)),
         }
     }
 
@@ -1454,6 +1474,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.inline_sites_of(function),
             DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
             DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
+            DebugInfo::Bitcode(b) => Ok(b.inline_sites(Some(function))),
         }?;
         found.sites.retain(|s| s.function == function);
         Ok(found)
@@ -1473,6 +1494,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.source_lines(),
             DebugInfo::Clr(c) => Ok(c.source_lines()),
             DebugInfo::Bytecode(c) => Ok(c.source_lines()),
+            DebugInfo::Bitcode(c) => Ok(c.source_lines()),
         }
     }
 
@@ -1490,6 +1512,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.variables(compiland, addr),
             DebugInfo::Clr(c) => Ok(c.variables(addr)),
             DebugInfo::Bytecode(c) => Ok(c.variables(addr)),
+            DebugInfo::Bitcode(_) => Ok(None),
         }
     }
 
@@ -1500,7 +1523,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(_) => None,
             DebugInfo::StaticLibrary(l) => l.frame_base(function),
             DebugInfo::Dwarf(d) => d.frame_base_expr(function),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1514,7 +1537,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(_) => Vec::new(),
             DebugInfo::StaticLibrary(l) => l.call_site_values(function, return_address),
             DebugInfo::Dwarf(d) => d.call_site_values(function, return_address),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Vec::new(),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Vec::new(),
         }
     }
 
@@ -1525,7 +1548,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.annotations().map(Some),
             DebugInfo::StaticLibrary(l) => l.annotations(),
             DebugInfo::Dwarf(_) => Ok(None),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(None),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
     }
 
@@ -1536,7 +1559,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.groups().map(Some),
             DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(None),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
     }
 
@@ -1553,6 +1576,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.symbols(),
             DebugInfo::Clr(c) => Ok(c.symbols()),
             DebugInfo::Bytecode(c) => Ok(c.symbols()),
+            DebugInfo::Bitcode(c) => Ok(c.symbols()),
         }
     }
 
@@ -1567,7 +1591,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(_) => None,
             DebugInfo::StaticLibrary(l) => l.data_symbols(),
             DebugInfo::Dwarf(d) => Some(d.data_symbols()),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1581,6 +1605,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.compile_options(),
             DebugInfo::Clr(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
             DebugInfo::Bytecode(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
+            DebugInfo::Bitcode(c) => Ok(vec![CompileOptions::default(); c.compilands().len()]),
         }
     }
 
@@ -1594,7 +1619,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.has_rust(),
             DebugInfo::StaticLibrary(l) => l.has_rust(),
             DebugInfo::Dwarf(d) => d.has_rust(),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => false,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => false,
         }
     }
 
@@ -1607,6 +1632,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Dwarf(d) => d.rust_compilands(),
             DebugInfo::Clr(c) => vec![false; c.compilands().len()],
             DebugInfo::Bytecode(c) => vec![false; c.compilands().len()],
+            DebugInfo::Bitcode(c) => vec![false; c.compilands().len()],
         }
     }
 
@@ -1618,7 +1644,7 @@ impl<'data> DebugInfo<'data> {
             // (No linker has read it.)
             DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(d) => d.discarded_functions().map(Some),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(None),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
         }
     }
 
@@ -1650,7 +1676,9 @@ impl<'data> DebugInfo<'data> {
             }
             DebugInfo::StaticLibrary(l) => l.variable_definitions(wanted),
             DebugInfo::Dwarf(d) => d.variable_definitions(wanted),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(turbonop_hash::Map::default()),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => {
+                Ok(turbonop_hash::Map::default())
+            }
         }
     }
 
@@ -1682,7 +1710,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::StaticLibrary(l) => l.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(Vec::new()),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
         }
     }
 
@@ -1705,7 +1733,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::StaticLibrary(l) => l.program_classes(),
             DebugInfo::Dwarf(d) => d.program_classes(),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(Vec::new()),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
         }
     }
 
@@ -1716,7 +1744,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.type_shape(ty),
             DebugInfo::Dwarf(d) => d.type_shape(ty),
             DebugInfo::Clr(c) => c.type_shape(ty),
-            DebugInfo::Bytecode(_) => TypeShape::Unknown,
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeShape::Unknown,
         }
     }
 
@@ -1727,7 +1755,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.type_size(ty),
             DebugInfo::Dwarf(d) => d.type_size(ty),
             DebugInfo::Clr(c) => c.type_size(ty),
-            DebugInfo::Bytecode(_) => None,
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1737,7 +1765,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.enumerators(ty),
             DebugInfo::StaticLibrary(l) => l.enumerators(ty),
             DebugInfo::Dwarf(d) => d.enumerators(ty),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1749,7 +1777,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.type_name(ty),
             DebugInfo::Dwarf(d) => d.type_name(ty),
             DebugInfo::Clr(c) => c.type_name(ty),
-            DebugInfo::Bytecode(_) => String::new(),
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => String::new(),
         }
     }
 
@@ -1762,7 +1790,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.type_name_as(ty, spelling),
             DebugInfo::Dwarf(d) => d.type_name(ty),
             DebugInfo::Clr(c) => c.type_name(ty),
-            DebugInfo::Bytecode(_) => String::new(),
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => String::new(),
         }
     }
 
@@ -1773,7 +1801,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
             DebugInfo::StaticLibrary(l) => l.compiland_spelling(compiland),
             DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => TypeSpelling::Cpp,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeSpelling::Cpp,
         }
     }
 
@@ -1784,7 +1812,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.type_spelling(ty),
             DebugInfo::StaticLibrary(l) => l.type_spelling(ty),
             DebugInfo::Dwarf(d) => d.type_spelling(ty),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => TypeSpelling::Cpp,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => TypeSpelling::Cpp,
         }
     }
 
@@ -1796,7 +1824,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.layout(ty),
             DebugInfo::Dwarf(d) => d.layout(ty),
             DebugInfo::Clr(c) => c.layout(ty),
-            DebugInfo::Bytecode(_) => None,
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1809,7 +1837,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::StaticLibrary(l) => l.layouts(),
             DebugInfo::Dwarf(d) => d.layouts(),
             DebugInfo::Clr(c) => Ok(c.layouts()),
-            DebugInfo::Bytecode(_) => Ok(Vec::new()),
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(Vec::new()),
         }
     }
 
@@ -1821,7 +1849,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.type_definition(ty),
             DebugInfo::StaticLibrary(l) => l.type_definition(ty),
             DebugInfo::Dwarf(d) => d.type_definition(ty),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 
@@ -1832,7 +1860,15 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.linker_info().map(Some),
             DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(None),
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => Ok(None),
+        }
+    }
+
+    /// The bitcode file, if this is one's.
+    pub fn bitcode(&self) -> Option<&bitcode_backend::BitcodeInfo<'data>> {
+        match self {
+            DebugInfo::Bitcode(b) => Some(b),
+            _ => None,
         }
     }
 
@@ -1882,7 +1918,7 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => Some(p.pdb()),
             DebugInfo::StaticLibrary(_) => None,
             DebugInfo::Dwarf(_) => None,
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => None,
+            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 }

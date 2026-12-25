@@ -25,6 +25,7 @@
 //!   block), and the initializer groups, whose entries the CRT calls
 //!   between bounds it names, not entry by entry.
 
+mod bitcode;
 mod bytecode;
 mod clr;
 mod elf;
@@ -35,6 +36,7 @@ mod wasm;
 
 pub use error::Error;
 
+pub use bitcode::bitcode;
 pub use bytecode::bytecode;
 pub use clr::clr;
 pub use elf::elf;
@@ -105,6 +107,9 @@ pub enum Linker {
     /// A compiler of bytecode (Java's, Android's): it writes every member
     /// of a class.
     Bytecode,
+    /// None yet: LLVM bitcode, whose functions and variables link-time
+    /// optimization can each drop or fold.
+    Bitcode,
 }
 
 /// Why what a file's roots reach doesn't say what is used.
@@ -845,6 +850,9 @@ pub fn build(
     }
     if debug.bytecode().is_some() {
         return bytecode(image, debug, symbols);
+    }
+    if debug.bitcode().is_some() {
+        return bitcode(image, debug, symbols);
     }
     let mut x = if image.coff().is_some() {
         pe(image, debug, model, symbols, unnamed)?

@@ -1241,8 +1241,13 @@ pub fn inflate_zlib(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
 /// allocating).
 const MAX_DEFLATE_RATIO: u64 = 1032;
 
-/// `packed` (raw deflate) inflated to exactly `size` bytes.
-fn inflate(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
+/// `packed` (raw deflate) inflated to exactly `size` bytes; `offset`: where
+/// it is, for an error.
+///
+/// # Errors
+///
+/// If it is damaged, or of another size.
+pub fn inflate(packed: &[u8], size: u64, offset: u64) -> Result<Vec<u8>> {
     inflate_as(packed, size, offset, false)
 }
 

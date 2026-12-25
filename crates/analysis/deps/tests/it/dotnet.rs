@@ -577,6 +577,50 @@ fn a_host() {
         .unwrap();
     assert_eq!(t.place(&g.modules[own.module]), "app/app.dll");
     assert_eq!(t.place(module(&g, own.module, "Lib ")), "app/Lib.dll");
+}
+
+/// An application in the file of its host: what is in it is taken before
+/// what is beside it (as .NET 11's host does, by its trace).
+#[test]
+fn an_application_in_one_file() {
+    for name in ["app.exe", "compressed.exe", "net5.exe", "core3.exe"] {
+        let t = windows();
+        install(&t, "8.0.1");
+        let bundle = t.fixture(&format!("../../clr/bundle/{name}"));
+        // (Whatever its file is called.)
+        t.put("nat.dll", &["net/host/fxr/9.0.0/hostfxr.dll"])
+            .put("Lib-1.dll", &["app/Lib.dll"])
+            .write("app/renamed.exe", &bundle);
+        let g = t.analyze("app/renamed.exe", &options(&t));
+        let own = g.modules[0]
+            .deps
+            .iter()
+            .find(|d| d.kind == DepKind::Application)
+            .unwrap();
+        let own = own.module;
+        let place = |m: usize| t.place(&g.modules[m]).replace('\\', "/");
+        assert_eq!(place(own), "app/renamed.exe!/app.dll", "{name}");
+        let library = module(&g, own, "Lib ");
+        assert_eq!(
+            t.place(library).replace('\\', "/"),
+            "app/renamed.exe!/Lib.dll"
+        );
+        assert_eq!(how(library), Found::Bundle);
+        assert_eq!(how(module(&g, own, "nat")), Found::Bundle, "{name}");
+        let framework = &g.modules[0].deps;
+        assert!(framework.iter().any(|d| d.kind == DepKind::Framework));
+        assert!(
+            !g.notes.iter().any(|n| n.contains("deps.json")),
+            "{:?}",
+            g.notes
+        );
+    }
+}
+
+/// One whose list of files is damaged says so.
+#[test]
+fn a_damaged_application_in_one_file() {
+    let t = core();
     let mut bundle = t.fixture("host.exe");
     let marker = [0x8b, 0x12, 0x02, 0xb9, 0x6a, 0x61, 0x20, 0x38];
     let at = bundle.windows(8).position(|w| w == marker).unwrap();
@@ -584,16 +628,12 @@ fn a_host() {
     t.write("app/app.exe", &bundle);
     let g = app(&t);
     assert!(
-        g.notes.iter().any(|n| n.contains("in one file")),
+        g.notes.iter().any(|n| n.contains("can't be read")),
         "{:?}",
         g.notes
     );
-    assert!(
-        !g.modules[0]
-            .deps
-            .iter()
-            .any(|d| d.kind == DepKind::Application)
-    );
+    let is_application = |d: &turbonop_deps::Dep| d.kind == DepKind::Application;
+    assert!(!g.modules[0].deps.iter().any(is_application));
 }
 
 fn binding(inner: &str) -> String {

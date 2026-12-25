@@ -1,12 +1,12 @@
 //! The data sources of a file of bytecode (a DEX file, a Java class, a JAR,
-//! an APK, and the like), whose program is a [`turbonop_program_model::Model`]: its compilands are
-//! its classes, its libraries their packages, and its symbols cover every
-//! byte of the file. A file is what it is in memory: a part's address is
-//! where it is in the file.
+//! an APK, and the like) or LLVM bitcode, whose program is a
+//! [`turbonop_program_model::Model`]: its compilands are its classes (or
+//! modules), its libraries their packages, and its symbols cover every byte of
+//! the file. A file is what it is in memory: a part's address is where it is
+//! in the file.
 
 use turbonop_debuginfo::bytecode_backend::BytecodeInfo;
-use turbonop_image::BytecodeFile;
-use turbonop_image::{Arch, ImageView};
+use turbonop_image::{AnyImage, Arch, ImageView as _};
 
 use crate::builder::{self, Architecture, Extent, Format, Image, Input, Name, Part, Place};
 use crate::crates::Crates;
@@ -16,7 +16,7 @@ use crate::rangemap::{Label, Labels};
 use crate::sources::{Inputs, Maps, Source};
 
 /// Builds the maps of `file` for `sources`.
-pub fn maps(file: &BytecodeFile<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
+pub fn maps(file: &AnyImage<'_>, inputs: Inputs<'_>, sources: &[Source]) -> Maps {
     let unread = Crates::default();
     let len = file.data().len() as u64;
     let of = Of { file, inputs };
@@ -26,13 +26,14 @@ pub fn maps(file: &BytecodeFile<'_>, inputs: Inputs<'_>, sources: &[Source]) -> 
 
 /// A file, and what is known of its program.
 struct Of<'a, 'd> {
-    file: &'a BytecodeFile<'d>,
+    file: &'a AnyImage<'d>,
     inputs: Inputs<'a>,
 }
 
 impl Of<'_, '_> {
-    /// The package of what is at `at`.
+    /// The package of what is at `at`, in a file of bytecode.
     fn package(&self, at: u64) -> Option<&str> {
+        self.file.bytecode()?;
         let model = self.inputs.model?;
         let i = model.pieces.partition_point(|p| p.range.addr <= at);
         let p = model.pieces.get(i.checked_sub(1)?)?;
@@ -80,7 +81,10 @@ impl<'d> Format<'d> for Of<'_, 'd> {
             memory: vec![(start, end)],
         };
         let mut out = Vec::new();
-        if self.file.bytecode().is_archive()
+        if self
+            .file
+            .bytecode()
+            .is_some_and(|f| f.bytecode().is_archive())
             && let Ok(info) = BytecodeInfo::parse(self.file.data())
         {
             let native = info.contents().native_libraries.iter();

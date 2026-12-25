@@ -104,6 +104,14 @@ pub fn check(image: &AnyImage<'_>) -> (&'static str, Vec<Check>) {
         ),
         AnyImage::MachOObject(o) => ("macho", macho::macho_checks(image, o.file().macho(), None)),
         AnyImage::Wasm(m) => ("wasm", wasm::wasm_checks(m.file())),
+        AnyImage::Bitcode(_) => (
+            "llvm-bitcode",
+            vec![c(
+                "image",
+                State::Info,
+                "LLVM bitcode: what protects its code is decided as it is compiled and linked",
+            )],
+        ),
         AnyImage::Bytecode(_) => (
             "bytecode",
             vec![c(

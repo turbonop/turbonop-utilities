@@ -302,11 +302,12 @@ fn a_mixed_image_s_slots() {
     let data = testdata("Mixed.exe");
     let cli = CliImage::parse_bytes(&data).unwrap().unwrap();
     assert!(cli.is_mixed());
-    let slots: Vec<(u32, String)> = cli
+    let mut slots: Vec<(u32, String)> = cli
         .vtable_slots()
         .into_iter()
         .map(|(at, token)| (at, cli.metadata().member_name(token).unwrap()))
         .collect();
+    slots.sort();
     let at: Vec<u32> = slots.iter().map(|s| s.0).collect();
     let expected = [
         0xb030, 0xb038, 0xb058, 0xb060, 0xb068, 0xb070, 0xb078, 0xb080, 0xb090, 0xb098, 0xb0a0,

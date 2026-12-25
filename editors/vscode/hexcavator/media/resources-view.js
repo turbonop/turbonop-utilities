@@ -293,7 +293,7 @@
   function copyText(v) {
     switch (v.view) {
       case "text":
-        return v.text;
+        return v.text === undefined ? null : v.text;
       case "strings":
         return v.strings.map(({ id, text: s }) => `${id}\t${s}`).join("\n");
       case "messages":
@@ -319,10 +319,13 @@
       v.size ? el("span", { class: "muted" }, `  ${size(v.size)}`) : null,
       el("span", { class: "spacer" }),
       copy !== null ? el("a", { href: "#", onclick: (e) => { e.preventDefault(); post({ command: "copy", text: copy, what: v.id }); } }, "Copy") : null,
-      v.size ? el("a", { href: "#", title: "write it to a file (an image as an .ico, .cur, or .bmp file)", onclick: (e) => { e.preventDefault(); post({ command: "save", id: v.id, view: v.view, name: v.name }); } }, "Save…") : null
+      v.size ? el("a", { href: "#", title: "write it to a file (an image as an .ico, .cur, or .bmp file)", onclick: (e) => { e.preventDefault(); post({ command: "save", id: v.id, view: v.view, name: v.name, isFile: !!v.isFile }); } }, "Save…") : null
     );
     let body;
-    switch (v.view) {
+    switch (v.damaged !== undefined ? "damaged" : v.view) {
+      case "damaged":
+        body = el("div", { class: "bad" }, `It can't be read: ${v.damaged}`);
+        break;
       case "version": {
         const f = v.fixed;
         body = [
@@ -372,6 +375,7 @@
         break;
       case "image":
       case "bitmap":
+      case "picture":
         body = el("div", { class: "images" }, el("figure", {}, image(v.base64, v.mime, 0, 0, v.id), el("figcaption", { class: "muted" }, v.summary || "")));
         break;
       case "table":

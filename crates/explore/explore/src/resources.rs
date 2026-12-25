@@ -1,7 +1,7 @@
 //! What a binary holds besides its code and data, and what it says of
 //! itself: a PE image's resources, a Mach-O image's Info.plist, an ELF
-//! image's notes, a WebAssembly module's custom sections (see
-//! [`turbonop_metadata::resources`]).
+//! image's notes, a WebAssembly module's custom sections, a package's files
+//! (see [`turbonop_metadata::resources`]).
 
 use std::path::Path;
 
@@ -82,6 +82,9 @@ pub struct Entry {
     pub size: usize,
     /// What it holds, in a line.
     pub summary: String,
+    /// Whether it is a file, in a package: its ID is its path.
+    #[serde(rename = "isFile", skip_serializing_if = "std::ops::Not::not")]
+    pub is_file: bool,
     /// How it is decoded.
     pub view: View,
 }
@@ -140,7 +143,9 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         Question::Item { id, most } => Response::Item(Box::new(decoded(find(id)?, most))),
         Question::File(id) => {
             let item = find(id)?;
-            let bytes = held.file(item);
+            let bytes = held
+                .file(item)
+                .map_err(|e| Error::NotFound(format!("{file}: {id}: {e}")))?;
             Response::File(File {
                 id: item.id.clone(),
                 size: bytes.len(),
@@ -172,8 +177,9 @@ fn entry(held: &Resources<'_>, item: &resources::Item<'_>) -> Entry {
         group: item.group.clone(),
         name: item.name.clone(),
         language: item.language.map(language),
-        size: item.data.len(),
+        size: item.size,
         summary: held.summary(item),
+        is_file: item.is_file(),
         view: item.view,
     }
 }

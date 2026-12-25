@@ -209,14 +209,16 @@ and what refers to it.
 What the binary holds besides its code, and what it says of itself: `hexcavator
 resources --json`. On the left, each resource (a PE image's, by type, name,
 and language), or a Mach-O image's Info.plist, entitlements, and versions,
-or an ELF image's notes, or a WebAssembly module's custom sections, grouped,
+or an ELF image's notes, or a WebAssembly module's custom sections, or a
+package's manifest, resource table, and files (a JAR's, an APK's), grouped,
 each with what it says in a line; a filter. On the right, the one selected,
 decoded (`--show`): version information as a table; a manifest, Info.plist,
 or HTML as text; string and message tables; a dialog drawn from its
 template, with its controls listed; a menu; accelerators; an icon or cursor
-group's images; a bitmap; anything else as bytes. **Save…** writes it out
+group's images; a bitmap or another picture; compiled XML as XML; anything
+else as bytes. **Save…** writes it out
 (an icon group as an `.ico` file, a cursor group as a `.cur` file, a bitmap
-as a `.bmp` file); **Copy** copies its text.
+as a `.bmp` file, a package's file by its own name); **Copy** copies its text.
 
 ## The Build Information page
 

@@ -672,13 +672,12 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
   - **javap of other JDKs**: the renderer follows JDK 21's javap; JDK 22's
     (the java.lang.classfile rewrite) writes some attributes differently.
 - **Android DEX files.** (`turbonop-dex` reads them.) Left:
-  - **Packages**: a resource table's parts by type and configuration in
-    `size`; `resources` (its values, and compiled XML as text); an AAR's
-    manifest, which is text.
+  - **Packages**: the parts of an app bundle's resource table in `size`, as an
+    APK's; the names of Android's own resources, flags, and enumerations in
+    compiled XML.
   - **Signatures**: scheme v4's (a file beside the APK, `.idsig`), v3.2's,
     and digests by a hash tree (fs-verity); source stamps; DSA and P-521
-    keys (a JAR's too); that Android 11 and later want scheme v2 or newer
-    of a package whose target SDK is 30 or more.
+    keys (a JAR's too).
   - **Optimized formats**: odex/vdex/oat (ART's AOT output, ELF with
     `oatdata`), CompactDex (`cdex`); dexdump's `-l xml` and `-g` CFGs
     aren't needed.

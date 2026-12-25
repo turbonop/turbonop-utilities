@@ -56,15 +56,18 @@ pub struct Manifest {
 }
 
 impl Manifest {
-    /// Reads the manifest `data`, of an APK or a bundle; `table` is the
+    /// Reads the manifest `data`, of an APK, a bundle, or a library; `table` is the
     /// APK's resource table, if it has one.
     ///
     /// # Errors
     ///
-    /// If it isn't compiled XML (of either kind), or is damaged.
+    /// If it isn't XML (compiled, of either kind, or as it is written), or
+    /// is damaged.
     pub fn parse(data: &[u8], table: Option<&Table<'_>>) -> Result<Self> {
         let document = if xml::is_compiled(data) {
             Document::parse(data)?
+        } else if data.trim_ascii_start().starts_with(b"<") || data.starts_with(b"\xEF\xBB\xBF") {
+            Document::parse_text(data)?
         } else {
             Document::parse_proto(data)?
         };

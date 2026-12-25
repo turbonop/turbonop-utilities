@@ -25,9 +25,11 @@ fn walk(data: &[u8]) {
     if let Ok(d) = Document::parse(data) {
         let _ = (d.render(), Manifest::of(&d, None));
     }
+    let _ = Document::parse_text(data);
     if let Ok(d) = Document::parse_proto(data) {
         let _ = (d.render(), Manifest::of(&d, None));
     }
+    let _ = turbonop_android::proto_table::listed(data);
     if let Ok(t) = Table::parse(data) {
         let _ = t.render();
     }
@@ -46,6 +48,7 @@ fn damaged_files_never_panic() {
         read("sparse.apk", "resources.arsc"),
         read("compact.apk", "resources.arsc"),
         read("app.aab", "base/manifest/AndroidManifest.xml"),
+        read("app.aab", "base/resources.pb"),
     ];
     let mut rng = Rng(0x5EED);
     for file in &files {

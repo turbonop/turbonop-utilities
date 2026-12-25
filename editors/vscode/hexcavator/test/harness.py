@@ -1735,6 +1735,15 @@ def resources_checks(exe, shot):
     dom = render(None, html_page=types_page(message, "var s = document.querySelector('.searchbox input'); s.value = 'ressourcen'; s.dispatchEvent(new Event('input'));", script="resources-view.js"))
     rows = re.findall(r'<tr class="res[^"]*" data-id="([^"]*)"', dom)
     assert rows == ["STRING/#1/1031"], rows
+    # An Android package: its layout as XML, its strings by language.
+    apk = os.path.join(REPO, "testdata", "android", "debug.apk")
+    message = {"kind": "resources", "file": apk, "list": hexcavator(exe, "resources", "--json", apk)}
+    for id, expected in (("res/layout/main.xml", 'android:text="@string/app_name"'), ("resources.arsc/string", "app_name (de)")):
+        item = hexcavator(exe, "resources", "--json", "--show", id, apk)
+        then = (f"document.querySelector('tr.res[data-id=\"{id}\"]').click();"
+                f"window.postMessage({{kind: 'item', item: {json.dumps(item)}}}, '*');")
+        dom = render(None, shot=shot("resources-" + id.split("/")[1]), html_page=types_page(message, then, script="resources-view.js"))
+        assert expected in html.unescape(dom), f"{id} of an APK"
 
 
 def table_checks(exe, image, shot):

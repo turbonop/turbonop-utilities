@@ -1524,6 +1524,7 @@ dependencies = [
 name = "turbonop-image"
 version = "0.0.7"
 dependencies = [
+ "rustc-hash",
  "turbonop-android",
  "turbonop-archive",
  "turbonop-coff",

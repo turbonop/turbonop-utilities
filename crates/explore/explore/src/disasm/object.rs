@@ -11,7 +11,7 @@ use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_listing::disasm::{self, Arch, Function, Labels};
 use turbonop_program::Program;
 
-use super::{Disassembly, Request, add_sources, decoded, function_symbol, of_file};
+use super::{Disassembly, Request, add_sources, decoded, function_symbol, of_file, wasm_decoded};
 use crate::{Error, Session};
 
 /// The function from the object's symbols and its debug information's.
@@ -46,6 +46,21 @@ pub(super) fn disassembly(
     let target = function_symbol(&program, symbols, request.function)
         .or_else(|why| raw().ok_or(why))
         .map_err(&wrong)?;
+    // (A WebAssembly object's own reader, of the one that has it.)
+    if let Some(library) = image.static_library()
+        && let Some(member) = library
+            .member_at(target.addr)
+            .and_then(|i| library.members().get(i))
+        && member.image.wasm().is_some()
+    {
+        let start = format!("{:#x}", target.addr.saturating_sub(member.base));
+        let f = turbonop_size::wasm::function(member.image_data(), &start).map_err(&wrong)?;
+        let mut found = wasm_decoded(&f.at_base(member.base), labels).map_err(&wrong)?;
+        if sources {
+            add_sources(&mut found, &program, isa, target.compiland)?;
+        }
+        return Ok(found);
+    }
     let code = image
         .bytes_at(target.addr, target.size.file)
         .ok_or_else(|| wrong(format!("{}: outside its section", target.name)))?;

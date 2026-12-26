@@ -686,6 +686,7 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
             Ok(m) => {
                 if m.starts_with('@') {
                     running = true;
+                    panicked_at = None;
                     since = Instant::now();
                 } else if let Some(fp) = m.strip_prefix("input ") {
                     input = u64::from_str_radix(fp, 16).ok();
@@ -694,7 +695,9 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                 } else if m == "over-cap" {
                     over_cap = true;
                 } else if let Some((_, at)) = m.split_once("panicked at ") {
-                    panicked_at = Some(at.trim_end_matches(':').to_string());
+                    // (The first: a link's panic is caught, and reported
+                    // by another.)
+                    panicked_at.get_or_insert(at.trim_end_matches(':').to_string());
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}

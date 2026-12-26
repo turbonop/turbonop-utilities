@@ -92,6 +92,10 @@ impl DwarfInfo<'_> {
         let pointer = |kind| TypeShape::Pointer {
             target: self.type_of(&u, &d),
             kind,
+            class: d
+                .attr(DW_AT_CONTAINING_TYPE)
+                .filter(|_| kind == PointerKind::Member)
+                .and_then(|a| self.reference(&u, a)),
             qualifiers: Qualifiers::default(),
             size: Self::uint(&u, &d, DW_AT_BYTE_SIZE).unwrap_or(u64::from(u.address_size)),
         };
@@ -414,12 +418,23 @@ pub(crate) fn basic(encoding: u64, name: &str, size: u64) -> BasicType {
             2 => BasicType::Char16,
             _ => BasicType::Char32,
         },
+        // (GCC's `long unsigned int` too, but neither's `long long`.)
+        DW_ATE_SIGNED if is_long(name) => BasicType::Long,
+        DW_ATE_UNSIGNED if is_long(name) => BasicType::ULong,
         DW_ATE_SIGNED | DW_ATE_SIGNED_CHAR | DW_ATE_SIGNED_FIXED => BasicType::Int,
         DW_ATE_UNSIGNED | DW_ATE_UNSIGNED_CHAR | DW_ATE_UNSIGNED_FIXED | DW_ATE_ADDRESS => {
             BasicType::UInt
         }
         _ => BasicType::None,
     }
+}
+
+/// Whether a C integer type's name is `long`'s, in any order of its words.
+fn is_long(name: &str) -> bool {
+    name.split(' ').filter(|&w| w == "long").count() == 1
+        && name
+            .split(' ')
+            .all(|w| matches!(w, "long" | "int" | "unsigned" | "signed"))
 }
 
 #[cfg(test)]
@@ -431,8 +446,17 @@ mod tests {
         assert_eq!(basic(u64::from(DW_ATE_SIGNED), "int", 4), BasicType::Int);
         assert_eq!(
             basic(u64::from(DW_ATE_UNSIGNED), "unsigned long", 8),
-            BasicType::UInt
+            BasicType::ULong
         );
+        assert_eq!(
+            basic(u64::from(DW_ATE_UNSIGNED), "long unsigned int", 8),
+            BasicType::ULong
+        );
+        assert_eq!(
+            basic(u64::from(DW_ATE_SIGNED), "long long int", 8),
+            BasicType::Int
+        );
+        assert_eq!(basic(u64::from(DW_ATE_SIGNED), "long", 4), BasicType::Long);
         assert_eq!(
             basic(u64::from(DW_ATE_SIGNED_CHAR), "char", 1),
             BasicType::Char

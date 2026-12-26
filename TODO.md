@@ -163,9 +163,9 @@ leave this list when they ship.
     by the function each is for, OMAP, the section headers), but the
     exception, fixup, token/RID, xdata, and pdata streams, and
     `/LinkInfo`, only as bytes.
-  - DWARF: macros aren't compared (the output says so), nor source files'
-    MD5 sums, nor the indexes (`.debug_names`, `.debug_aranges`,
-    `.debug_pubnames`, Apple's tables). Where only
+  - DWARF: an index only one image has isn't compared with the units
+    (the output says so), nor are GDB's (`.gdb_index`), nor a debug map's
+    objects' indexes. Where only
     one image names what is at an address, how many weren't compared is
     said, not which.
   - link.exe's own PDBs differ from one `/Brepro` link of the same inputs
@@ -821,6 +821,7 @@ Every command should be as fast as the hardware allows (on clang.exe,
 - **`hexcavator types` and `about`, slower than a week before**: the nightly
   benchmark of 2026-12-25 on hexcavator.exe has `types` at 734 ms from 248,
   and `about` at 989 ms from 653. (On the WebAssembly build both are faster.)
+  To be profiled.
 - **A program's symbols** (1.1 s under most commands on clang.exe): the
   PDB's symbols read (0.43 s, on every core), then named (0.15 s, on
   every core) and resolved (0.45 s); what is left is a few sequential

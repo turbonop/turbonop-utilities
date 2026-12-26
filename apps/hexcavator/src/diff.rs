@@ -38,7 +38,8 @@ pub(crate) const OPTIONS: &[OptionSpec] = &[
          relocations, exceptions, tls; ELF's and Mach-O's: segments; PE's: directories, \
          loadconfig, resources, debug, coffgroups, rich; ELF's: dynamic, versions, notes; \
          Mach-O's: loadcommands, signature; WebAssembly's: memories, tables, globals, custom; \
-         those with DWARF: modules (its units), types, symbols, lines. \
+         those with DWARF: modules (its units), types, symbols, lines, macros, \
+         sources (its files, and their MD5 sums), indexes. \
          PDBs': info, types, ids, modules, contributions, sectionmap, symbols, lines, globals, \
          publics, names, debug",
     ),

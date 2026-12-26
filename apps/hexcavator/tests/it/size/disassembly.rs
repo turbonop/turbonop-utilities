@@ -424,8 +424,8 @@ fn two_functions_compared() {
     // Two instances of one template: alike but for their element type's
     // size (the maximum size, and how a count becomes bytes).
     let image = bin("SizeBenchV2.AnalysisEngine.Tests.CppTestCasesBefore.dll");
-    let a = "std::vector<wchar_t,std::allocator<wchar_t> >::_Reallocate(unsigned int64)";
-    let b = "std::vector<int,std::allocator<int> >::_Reallocate(unsigned int64)";
+    let a = "std::vector<wchar_t,std::allocator<wchar_t> >::_Reallocate(unsigned __int64)";
+    let b = "std::vector<int,std::allocator<int> >::_Reallocate(unsigned __int64)";
     let (ok, out, err) = hexcavator(&[
         "disasm".as_ref(),
         "-compare".as_ref(),

@@ -21,7 +21,10 @@ impl Tree {
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&root).unwrap();
-        // (As the search shows it: links followed, no `\\?\`.)
+        // (As the search shows it, with links followed: macOS's temporary
+        // directory is of one. Windows' has none, and would get a `\\?\`.)
+        #[cfg(unix)]
+        let root = root.canonicalize().unwrap();
         Self {
             root,
             fixtures: Path::new(env!("CARGO_MANIFEST_DIR"))

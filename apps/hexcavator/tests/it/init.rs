@@ -169,7 +169,7 @@ fn pe_dll() {
     );
     assert_eq!(
         p[1].1,
-        ["_DllMainCRTStartup(HINSTANCE__* const, const unsigned long, void* const)"]
+        ["_DllMainCRTStartup(HINSTANCE__*, unsigned long, void*)"]
     );
     assert!(
         p.iter()
@@ -244,7 +244,10 @@ fn text() {
         out.starts_with("init-x86_64-linux-gnu: what runs before main\n"),
         "{out}"
     );
-    assert!(out.contains("\n.init_array: the loader (or, in a static program, __libc_start_main) calls these in order, before main\n"), "{out}");
+    assert!(
+        out.contains("\n.init_array: the loader calls these in order, before main\n"),
+        "{out}"
+    );
     assert!(out.contains("\n  1  first()  ./init-unix.c:25\n"), "{out}");
     assert!(
         out.contains(

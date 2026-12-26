@@ -625,6 +625,27 @@ impl Platform {
     }
 }
 
+impl Platform {
+    /// Its name as Apple writes it: `macOS`, `iOS Simulator`, `visionOS`.
+    pub const fn title(self) -> Option<&'static str> {
+        Some(match self {
+            Platform::MACOS => "macOS",
+            Platform::IOS => "iOS",
+            Platform::TVOS => "tvOS",
+            Platform::WATCHOS => "watchOS",
+            Platform::BRIDGEOS => "bridgeOS",
+            Platform::MACCATALYST => "Mac Catalyst",
+            Platform::IOSSIMULATOR => "iOS Simulator",
+            Platform::TVOSSIMULATOR => "tvOS Simulator",
+            Platform::WATCHOSSIMULATOR => "watchOS Simulator",
+            Platform::DRIVERKIT => "DriverKit",
+            Platform::XROS => "visionOS",
+            Platform::XROS_SIMULATOR => "visionOS Simulator",
+            _ => return None,
+        })
+    }
+}
+
 impl core::fmt::Display for Platform {
     /// Its [`name`](Platform::name), or `unknown(<n>)`.
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {

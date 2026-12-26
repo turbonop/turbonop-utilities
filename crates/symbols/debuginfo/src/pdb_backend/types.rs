@@ -292,6 +292,7 @@ pub(super) fn simple_shape(ti: u32) -> TypeShape {
         return TypeShape::Pointer {
             target: TypeRef(u64::from(kind(ti))),
             kind: PointerKind::Pointer,
+            class: Option::None,
             qualifiers: Qualifiers::default(),
             size,
         };
@@ -372,6 +373,7 @@ pub(super) fn record_shape(
             TypeShape::Pointer {
                 target,
                 kind,
+                class: (kind == PointerKind::Member).then(|| ti(&mut r)).flatten(),
                 qualifiers: Qualifiers {
                     is_const: attrs & ISCONST != 0,
                     is_volatile: attrs & ISVOLATILE != 0,

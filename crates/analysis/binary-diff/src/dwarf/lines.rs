@@ -3,10 +3,11 @@
 
 use std::cell::RefCell;
 
-use turbonop_dwarf::LineProgram;
+use turbonop_debuginfo::dwarf_backend::{DwarfInfo, UnitNumber};
 use turbonop_dwarf::consts::*;
+use turbonop_dwarf::{LineProgram, Unit};
 
-use super::entries::{Frame, Open, hash, mix};
+use super::entries::{Frame, Open, Reader, hash, mix};
 
 /// A unit's line table, and its files.
 pub(super) struct Lines<'r> {
@@ -43,9 +44,22 @@ pub(super) struct Rows<'l, 'r> {
 
 impl<'r> Lines<'r> {
     pub fn of(open: &Open<'r, '_, '_, '_>) -> Option<Lines<'r>> {
-        let info = open.reader.info;
+        Self::read(open.reader, open.number, DwarfInfo::lines_at)
+    }
+
+    /// Those of unit `number` without their rows: the files alone.
+    pub fn files_of(reader: &'r Reader<'_, '_, '_>, number: UnitNumber) -> Option<Lines<'r>> {
+        Self::read(reader, number, DwarfInfo::line_header_at)
+    }
+
+    fn read<'s, 'd: 'r>(
+        reader: &'r Reader<'s, '_, 'd>,
+        number: UnitNumber,
+        read: impl Fn(&'r DwarfInfo<'d>, &Unit<'r>, u64) -> Option<LineProgram<'r>>,
+    ) -> Option<Lines<'r>> {
+        let info = reader.info;
         // (A split unit's are its skeleton's.)
-        let number = open.reader.skeleton(open.number).unwrap_or(open.number);
+        let number = reader.skeleton(number).unwrap_or(number);
         let (unit, abbrevs) = info.open_unit(number)?;
         let root = unit.entry(abbrevs, unit.dies)?;
         let offset = unit.uint(&root.attr(DW_AT_STMT_LIST)?.value)?;
@@ -54,7 +68,7 @@ impl<'r> Lines<'r> {
             .and_then(|a| unit.string(&a.value))
             .map_or_else(Vec::new, |s| s.bytes.to_vec());
         Some(Lines {
-            program: info.lines_at(&unit, offset)?,
+            program: read(info, &unit, offset)?,
             comp_dir,
             files: RefCell::default(),
         })
@@ -71,6 +85,16 @@ impl<'r> Lines<'r> {
         };
         let dir = String::from_utf8_lossy(dir.unwrap_or(&self.comp_dir)).into_owned();
         relative(&path, &dir).to_owned()
+    }
+
+    /// Every file's path, and its MD5 sum if the table has it.
+    pub fn all(&self) -> impl Iterator<Item = (String, Option<[u8; 16]>)> {
+        // (Before DWARF 5 files are numbered from 1.)
+        let first = u64::from(self.program.version < 5);
+        (0..)
+            .zip(&self.program.files)
+            .filter(move |(i, f)| *i >= first && !f.name.is_empty())
+            .map(|(i, f)| (self.path(i), f.md5))
     }
 
     /// The hash of file `index`'s path.

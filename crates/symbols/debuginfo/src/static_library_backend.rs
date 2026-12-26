@@ -249,8 +249,14 @@ impl<'data> StaticLibraryInfo<'data> {
         }));
     }
 
-    pub(crate) fn source_lines(&self) -> Result<SourceLines> {
-        let all = self.each(|_, m| m.debug.source_lines())?;
+    pub(crate) fn source_lines(&self, innermost: bool) -> Result<SourceLines> {
+        let all = self.each(|_, m| {
+            if innermost {
+                m.debug.innermost_source_lines()
+            } else {
+                m.debug.source_lines()
+            }
+        })?;
         let mut out = SourceLines::default();
         let mut known: HashMap<String, u32> = HashMap::default();
         for (i, own) in all.into_iter().enumerate() {

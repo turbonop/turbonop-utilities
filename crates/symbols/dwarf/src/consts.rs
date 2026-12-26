@@ -561,6 +561,22 @@ pub const APPLE_HEADER_SIZE: usize = 20;
 /// The atom that is a DIE's offset.
 pub const DW_ATOM_DIE_OFFSET: u16 = 1;
 
+// Macro entries (`.debug_macro`; the first four, `.debug_macinfo`'s too).
+pub const DW_MACRO_DEFINE: u8 = 0x1;
+pub const DW_MACRO_UNDEF: u8 = 0x2;
+pub const DW_MACRO_START_FILE: u8 = 0x3;
+pub const DW_MACRO_END_FILE: u8 = 0x4;
+pub const DW_MACRO_DEFINE_STRP: u8 = 0x5;
+pub const DW_MACRO_UNDEF_STRP: u8 = 0x6;
+pub const DW_MACRO_IMPORT: u8 = 0x7;
+pub const DW_MACRO_DEFINE_SUP: u8 = 0x8;
+pub const DW_MACRO_UNDEF_SUP: u8 = 0x9;
+pub const DW_MACRO_IMPORT_SUP: u8 = 0xA;
+pub const DW_MACRO_DEFINE_STRX: u8 = 0xB;
+pub const DW_MACRO_UNDEF_STRX: u8 = 0xC;
+/// `.debug_macinfo`'s, for a vendor's own.
+pub const DW_MACINFO_VENDOR_EXT: u8 = 0xFF;
+
 // Name index attributes (`.debug_names`).
 pub const DW_IDX_COMPILE_UNIT: u16 = 1;
 pub const DW_IDX_TYPE_UNIT: u16 = 2;

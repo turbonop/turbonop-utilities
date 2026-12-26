@@ -25,7 +25,7 @@ use turbonop_image::{AnyImage, ImageView};
 use turbonop_xref::Edge;
 
 use crate::xref::Xref;
-use turbonop_elf::{DynamicTag, FileType, Machine, SegmentType};
+use turbonop_elf::{FileType, Machine, SegmentType};
 use turbonop_program_model::Model;
 
 /// A phase of loading: what runs, in order.
@@ -241,24 +241,26 @@ fn pe_startup(
     }
 }
 
-/// `DT_FLAGS_1`'s flag of a position-independent program.
-const DF_1_PIE: u64 = 0x0800_0000;
-
 fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> Startup {
     use turbonop_image::{InitializerList, When};
     let h = elf.header();
-    // (A position-independent program is a shared object by its type: it
-    // names its loader, or, linked statically, says so in DT_FLAGS_1.)
-    let program = image.elf_image().is_some_and(|i| {
-        i.segments().iter().any(|s| s.kind == SegmentType::INTERP)
-            || i.dynamic()
-                .iter()
-                .any(|d| d.tag == DynamicTag::FLAGS_1 && d.value & DF_1_PIE != 0)
-    });
+    let program = image
+        .elf_image()
+        .is_some_and(turbonop_elf_image::ImageFile::is_position_independent_program);
     let library = h.kind == FileType::SharedObject && !program;
     // (Thumb functions' addresses have their low bit set.)
     let code = |v: u64| if h.machine == Machine::ARM { v & !1 } else { v };
     let lists = image.initializers();
+    // (Not every program has a C library: a freestanding one's entry
+    // point is its own.)
+    // (An imported one may have its version: `@GLIBC_2.34`.)
+    let starts = elf.symbols().iter().any(|s| {
+        let name = s.name.split(|&b| b == b'@').next();
+        name == Some(&b"__libc_start_main"[..])
+    });
+    let loader = image
+        .elf_image()
+        .is_some_and(|i| i.segments().iter().any(|s| s.kind == SegmentType::INTERP));
     let of = |pick: &dyn Fn(&InitializerList) -> bool| -> Vec<Entry> {
         lists
             .iter()
@@ -286,17 +288,23 @@ fn elf_startup(image: &AnyImage<'_>, elf: &turbonop_elf::Elf<'_>, x: &Xref) -> S
     });
     phases.push(Phase {
         name: ".init_array".into(),
-        detail: if library {
-            "the loader calls these when the library is loaded, in order"
-        } else {
-            "the loader (or, in a static program, __libc_start_main) calls these in order, before main"
+        detail: match (library, loader, starts) {
+            (true, ..) => "the loader calls these when the library is loaded, in order",
+            (_, true, _) => "the loader calls these in order, before main",
+            (_, _, true) => "__libc_start_main calls these in order, before main",
+            _ => "only the program's own start can call these: it has no loader to",
         },
         entries: of(&|l| l.when == When::Init && l.section.is_some() && l.name != ".ctors"),
     });
     if !library && h.entry != 0 {
         phases.push(Phase {
             name: "the entry point".into(),
-            detail: "the loader jumps to it (_start) once everything is loaded; it calls __libc_start_main, which calls main",
+            detail: match (loader, starts) {
+                (true, true) => "the loader jumps to it (_start) once everything is loaded; it calls __libc_start_main, which calls main",
+                (true, false) => "the loader jumps to it once everything is loaded",
+                (false, true) => "the system starts the program at it (_start); it calls __libc_start_main, which calls main",
+                (false, false) => "the system starts the program at it",
+            },
             entries: vec![entry(x, code(h.entry), None)],
         });
     }

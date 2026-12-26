@@ -80,6 +80,100 @@ fn sizes_by_symbol_and_compile_unit() {
     );
 }
 
+/// Types are spelled as C++ spells them, and a listing names what is called
+/// with its parameters (`largest<>()` could be either one).
+#[test]
+fn names_are_cpps() {
+    // (The module has neither function.)
+    for (format, size) in [
+        ("exe", "unsigned __int64"),
+        ("elf", "unsigned long"),
+        ("macho", "unsigned long"),
+    ] {
+        let names = ["symbols", "@", "name~'^(atexit|memset)' select name"];
+        let out = ok(&names, format);
+        assert!(out.contains("atexit(void (*)())"), "{format}: {out}");
+        let memset = format!("memset(void*, int, {size})");
+        assert!(out.contains(&memset), "{format}: {out}");
+    }
+    let calls = |format, name| {
+        let listing = ok(&["disasm", "@", "run"], format);
+        assert!(listing.contains(name), "{format}: {listing}");
+    };
+    calls("exe", "shop::largest<int>(const int*, int)");
+    for format in ["elf", "macho"] {
+        calls(format, "shop::largest<int>(int const*, int)");
+    }
+}
+
+/// Every symbol of a compiland's is placed in it, data that a PDB lists
+/// apart from any module too.
+#[test]
+fn data_has_its_compiland() {
+    for format in FORMATS {
+        let args = ["symbols", "@", "name~price_table$ select compiland"];
+        let out = ok(&args, format);
+        assert!(out.contains("shop"), "{format}: {out}");
+    }
+}
+
+/// Inlined code is its own file's in every format: a PDB's line tables have
+/// the line of the call, and what was inlined apart from them.
+#[test]
+fn inlined_code_is_where_it_was_written() {
+    for format in FORMATS {
+        // (`shop::clamp`, which is only ever inlined.)
+        let out = ok(&["sourcefiles", "@", "--of", r"shop\.h$"], format);
+        assert!(out.lines().any(|l| l.ends_with("  62")), "{format}: {out}");
+    }
+    let bytes = |format| {
+        let out = ok(&["sourcefiles", "@", "--of", r"shop\.h$"], format);
+        out.split(": ")
+            .nth(1)
+            .unwrap()
+            .split(" from")
+            .next()
+            .map(str::to_string)
+    };
+    assert_eq!(bytes("exe"), bytes("elf"));
+    // (And in the sizes.)
+    let lines = ok(&["size", "@", "-d", "inlines", "--limit", "0"], "exe");
+    assert!(lines.contains("shop.h:62"), "{lines}");
+}
+
+/// `info` says what each is; the startup of one with no C library doesn't
+/// call for one.
+#[test]
+fn what_each_is() {
+    for (format, kind) in [
+        ("exe", "program, "),
+        ("elf", "position-independent executable, entry "),
+        ("macho", "executable, entry "),
+        ("wasm", "WebAssembly module"),
+    ] {
+        let out = ok(&["info", "@"], format);
+        assert!(out.contains(kind), "{format}: {out}");
+    }
+    assert!(ok(&["info", "@"], "macho").contains("for macOS 13.0 and later"));
+    let init = ok(&["init", "@"], "elf");
+    assert!(
+        init.contains("the system starts the program at it"),
+        "{init}"
+    );
+    assert!(!init.contains("__libc_start_main"), "{init}");
+}
+
+/// A type's name after the image is its layout's.
+#[test]
+fn a_types_name_alone() {
+    for format in FORMATS {
+        let named = ok(&["types", "@", "shop::Order"], format);
+        let layout = ok(&["types", "--layout", "shop::Order", "@"], format);
+        assert_eq!(named, layout, "{format}");
+        assert!(named.contains("shop::Order"), "{format}: {named}");
+    }
+}
+
 /// The names as the linker has them, where the file or its debug information
 /// says (a WebAssembly module's `name` section has functions' demangled).
 #[test]

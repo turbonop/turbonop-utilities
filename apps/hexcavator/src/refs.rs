@@ -170,10 +170,10 @@ fn summary(s: &Summary, inferred: bool, only: bool) -> String {
 fn totals(out: &mut String, s: &Summary, inferred: bool) {
     let _ = writeln!(
         out,
-        "{} functions and data, {} references, {} roots",
+        "{} functions and data, {}, {}",
         num(s.node_count),
-        num(s.reference_count),
-        num(s.root_count)
+        crate::out::counted(s.reference_count, "reference", "references"),
+        crate::out::counted(s.root_count, "root", "roots")
     );
     if s.undefined_count > 0 {
         let _ = writeln!(
@@ -247,6 +247,10 @@ fn references_text(r: &References) -> String {
     let _ = writeln!(out, "  referred to by:");
     referrers(&mut out, "    ", &r.referrers);
     if r.node.undefined {
+        return out;
+    }
+    if r.references.is_empty() {
+        let _ = writeln!(out, "  refers to nothing");
         return out;
     }
     let _ = writeln!(out, "  refers to:");

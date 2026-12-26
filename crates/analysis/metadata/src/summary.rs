@@ -368,8 +368,10 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     if let Some(r) = pe.rich() {
         let objects: u64 = r.entries.iter().map(|e| u64::from(e.count)).sum();
         out.push(format!(
-            "Rich header: {} tool builds, {objects} objects{}",
-            r.entries.len(),
+            "Rich header: {}, {} {}{}",
+            count(r.entries.len(), "tool build", "tool builds"),
+            num(usize::try_from(objects).unwrap_or(usize::MAX)),
+            if objects == 1 { "object" } else { "objects" },
             if r.valid {
                 ""
             } else {
@@ -394,7 +396,7 @@ fn pe_details(pe: &turbonop_pe_image::ImageFile<'_>) -> Vec<String> {
     }
     let bound = pe.bound_imports();
     if !bound.is_empty() {
-        out.push(format!("{} bound imports", bound.len()));
+        out.push(count(bound.len(), "bound import", "bound imports"));
     }
     out
 }
@@ -481,10 +483,75 @@ pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{} {}", num(n), if n == 1 { one } else { many })
 }
 
-/// Of a Mach-O image: its Objective-C metadata,
-/// function starts, compact unwind, and code signature.
+/// Of a Mach-O image: its kind and entry point, its own name and the
+/// libraries it needs, its platform, its Objective-C metadata, function
+/// starts, compact unwind, and code signature.
 fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
-    let mut out = Vec::new();
+    use turbonop_macho::{FileType, LoadCommandType, version_string};
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    let kind = match m.header().filetype {
+        FileType::EXECUTE => "executable",
+        FileType::DYLIB | FileType::FVMLIB => "shared library",
+        FileType::BUNDLE => "bundle (a plug-in)",
+        FileType::DYLINKER => "dynamic linker",
+        FileType::DYLIB_STUB => "shared library's stub",
+        FileType::DSYM => "debug information (a dSYM's)",
+        FileType::KEXT_BUNDLE => "kernel extension",
+        FileType::FILESET => "kernel collection",
+        FileType::CORE => "core dump",
+        FileType::PRELOAD => "firmware (preloaded)",
+        _ => "unknown kind",
+    };
+    let mut out = vec![match m.entry() {
+        Some(entry) => format!("{kind}, entry {entry:#x}"),
+        None => kind.to_string(),
+    }];
+    if let Some(name) = m.install_name() {
+        out.push(format!("install name: {}", text(name)));
+    }
+    let libraries = m.dylibs();
+    for (label, weak) in [("needs", false), ("uses if there", true)] {
+        let named: Vec<String> = libraries
+            .iter()
+            .filter(|d| (d.cmd == LoadCommandType::LOAD_WEAK_DYLIB) == weak)
+            .map(|d| text(d.name))
+            .collect();
+        if !named.is_empty() {
+            out.push(format!("{label}: {}", named.join(", ")));
+        }
+    }
+    for path in m.rpaths() {
+        out.push(format!("rpath: {}", text(path)));
+    }
+    for b in m.macho().build_versions() {
+        let title = b.platform.title().map(str::to_string);
+        out.push(format!(
+            "for {} {} and later{}",
+            title.unwrap_or_else(|| b.platform_name()),
+            version_string(b.minos),
+            if b.sdk == 0 {
+                String::new()
+            } else {
+                format!(" (SDK {})", version_string(b.sdk))
+            }
+        ));
+    }
+    if let Some(id) = m.macho().uuid() {
+        let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+        out.push(format!(
+            "UUID: {}-{}-{}-{}-{}",
+            &hex[..8],
+            &hex[8..12],
+            &hex[12..16],
+            &hex[16..20],
+            &hex[20..]
+        ));
+    }
+    out.push(format!(
+        "{}, {}",
+        count(m.sections().len(), "section", "sections"),
+        count(m.symbols().len(), "symbol", "symbols")
+    ));
     let objc = m.objc();
     if !objc.classes.is_empty() || !objc.categories.is_empty() || !objc.protocols.is_empty() {
         let methods: usize = objc
@@ -517,21 +584,21 @@ fn macho_details(m: &turbonop_macho_image::ImageFile<'_>) -> Vec<String> {
     }
     let starts = m.function_starts();
     if !starts.is_empty() {
-        out.push(format!("{} function starts", starts.len()));
+        out.push(count(starts.len(), "function start", "function starts"));
     }
     if let Some(u) = m.unwind_info() {
         out.push(format!(
-            "compact unwind: {} entries, {}",
-            u.entries().len(),
+            "compact unwind: {}, {}",
+            count(u.entries().len(), "entry", "entries"),
             count(u.personalities().count(), "personality", "personalities")
         ));
     }
     if let Some(sig) = m.code_signature() {
         match sig.directory {
             Some(d) => out.push(format!(
-                "code signature: {} ({} pages){}",
+                "code signature: {} ({}){}",
                 String::from_utf8_lossy(d.identifier),
-                d.code_slots,
+                count(d.code_slots as usize, "page", "pages"),
                 d.team.map_or_else(String::new, |t| format!(
                     ", team {}",
                     String::from_utf8_lossy(t)
@@ -559,7 +626,10 @@ fn elf_details(
     let kind = match e.header().kind {
         FileType::Relocatable => "relocatable object",
         FileType::Executable => "executable",
-        FileType::SharedObject if segments.iter().any(|s| s.kind == SegmentType::INTERP) => {
+        FileType::SharedObject
+            if image
+                .is_some_and(turbonop_elf_image::ImageFile::is_position_independent_program) =>
+        {
             "position-independent executable"
         }
         FileType::SharedObject => "shared object",
@@ -639,10 +709,10 @@ fn wasm_details(m: &turbonop_wasm::Module<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let defined = m.functions().len();
     out.push(format!(
-        "{} functions ({} imported), {} data segments",
-        num(defined),
+        "{} ({} imported), {}",
+        count(defined, "function", "functions"),
         num(m.imported_functions()),
-        num(m.data_segments().len())
+        count(m.data_segments().len(), "data segment", "data segments")
     ));
     let custom: Vec<String> = m
         .sections()

@@ -69,6 +69,12 @@ they record are `R:\...`):
   `tools/clr/Ran.cs` lists them. `crossgen/Trim.dll` is it compiled ahead of
   time for x64 Windows, and `.map` its compiler's map. `crates/analysis/references/tests/trimming.rs`
   compares both with what `recommend` says nothing uses.
+- `TrimKinds.dll` (`TrimKinds.cs`), `TrimReflection.dll` (`TrimReflection.cs`):
+  two more such programs, and what of them ran: more of what C# has, and
+  what finds members by reflection.
+- `illink/`: what Microsoft's trimmer (ILLink 11.0.0) leaves of those three.
+  `tools/clr/illink.cmd` makes them, given the trimmer: it is a NuGet package
+  of Microsoft's, and not in this repository. The same test compares them.
 - `Case.dll` (`Case.cs`): names that differ only in case.
 - `bundle/`: .NET applications in one file each (what `dotnet publish
   /p:PublishSingleFile=true` makes): as .NET 6 and later have it (`app.exe`),

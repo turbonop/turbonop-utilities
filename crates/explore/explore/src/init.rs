@@ -176,6 +176,7 @@ pub fn callees(session: &Session, request: &Request<'_>, node: u32) -> Result<Ca
 
 /// The functions of a program, as they are given.
 struct Functions<'x, 'data> {
+    program: &'x Program<'data>,
     image: &'x AnyImage<'data>,
     x: &'x Xref,
     locator: turbonop_debuginfo::Locator<'x, 'data>,
@@ -186,6 +187,7 @@ struct Functions<'x, 'data> {
 impl<'x, 'data> Functions<'x, 'data> {
     fn new(program: &'x Program<'data>, x: &'x Xref) -> Self {
         Self {
+            program,
             image: &program.image,
             x,
             locator: program.debug.locator(),
@@ -214,12 +216,28 @@ impl<'x, 'data> Functions<'x, 'data> {
         }
     }
 
+    /// Where the function `name` starts in the source, of those folded
+    /// together at `start`: its file and line, if they are known to be its.
+    fn line_among(&self, start: u64, name: &str) -> Option<(String, u32)> {
+        let symbols = self.program.symbols().ok()?;
+        let from = symbols.partition_point(|s| s.addr < start);
+        let mut here = symbols[from..].iter().take_while(|s| s.addr == start);
+        let symbol = here.find(|s| s.name == name)?;
+        let lines = self.program.source_lines().ok()?;
+        let span = turbonop_program_model::source_lines::first_span(&lines, symbol)?;
+        Some((lines.files.get(span.file as usize)?.clone(), span.line))
+    }
+
     /// The function `n`, alone.
     fn one(&mut self, n: u32, edge: Option<Edge>) -> Function {
         let node = self.x.graph.nodes().get(n as usize);
         let (start, end) = node.map_or((0, 0), |n| (n.start, n.end));
-        let place = self.locator.function_line(start, end);
         let name = self.x.names.get(n as usize);
+        let place = match (self.x.aliases.get(n as usize), name) {
+            // (At its address are the lines of each folded with it.)
+            (Some(others), Some(name)) if !others.is_empty() => self.line_among(start, name),
+            _ => self.locator.function_line(start, end),
+        };
         Function {
             node: Some(n),
             name: name.cloned().unwrap_or_else(|| "?".to_string()),

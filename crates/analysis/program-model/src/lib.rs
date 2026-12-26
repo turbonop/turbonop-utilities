@@ -46,6 +46,7 @@ pub mod pe;
 pub mod pe_symbols;
 pub mod range;
 pub mod rsrc;
+pub mod source_lines;
 mod structures;
 pub mod symbols;
 pub mod table;

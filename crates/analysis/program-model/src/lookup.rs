@@ -229,6 +229,12 @@ const MADE_FOR: [&str; 14] = [
     "non-transaction clone for ",
 ];
 
+/// Whether `shown` says first what it is of what it names: `[pdata] f(int)`
+/// is what unwinds `f`, on x64 and ARM64.
+fn is_labeled(shown: &str) -> bool {
+    shown.starts_with('[') && shown.contains("] ")
+}
+
 /// How `shown` answers to `name`, if it does.
 fn rank(name: &str, shown: &str) -> Option<Rank> {
     if name.is_empty() {
@@ -242,6 +248,7 @@ fn rank(name: &str, shown: &str) -> Option<Rank> {
     if MADE_FOR
         .iter()
         .any(|m| shown.starts_with(m) && !name.starts_with(m))
+        || is_labeled(shown) && !name.starts_with('[')
     {
         return None;
     }
@@ -409,6 +416,24 @@ mod tests {
         assert_eq!(find("vtable for a::b", &[(1, "vtable for a::b")]), Ok(1));
         // In a template's scope.
         assert_eq!(find("push", &[(1, "vec<a::T>::push(a::T)")]), Ok(1));
+    }
+
+    #[test]
+    fn what_unwinds_a_function_is_not_it() {
+        let names = [
+            "a::C::f(int)",
+            "[pdata] a::C::f(int)",
+            "[unwind] a::C::f(int)",
+            "[chain-unwind] a::C::f(int)",
+        ];
+        let find = |name: &str| {
+            let mut found = Lookup::new(name);
+            found.offer_names(&names, |n| n, |i| i);
+            found.all()
+        };
+        assert_eq!(find("f"), [0]);
+        assert_eq!(find("a::C::f"), [0]);
+        assert_eq!(find("[pdata] a::C::f(int)"), [1]);
     }
 
     #[test]

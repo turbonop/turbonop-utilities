@@ -409,6 +409,16 @@ fn extended_numbering() {
 }
 
 #[test]
+fn names_in_no_section() {
+    // (elf-model's finding: a reserved e_shstrndx, which a fresh layout wrote
+    // as an extended number.)
+    let o = object(Class::Elf64, Endian::Little, 62);
+    let mut bytes = o.write().unwrap();
+    bytes[62..64].copy_from_slice(&[0x01, 0xFF]);
+    assert!(Object::parse(&bytes).is_err());
+}
+
+#[test]
 fn section_0_has_no_contents_whatever_its_type() {
     // (elf-model's findings: section 0 typed, with a size and offset that
     // span the file, read as contents and written back with size 0.)

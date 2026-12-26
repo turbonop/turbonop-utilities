@@ -232,6 +232,9 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     };
     let shstrndx = if u32::from(shstrndx_raw) == section_index::XINDEX {
         s0.link
+    } else if u32::from(shstrndx_raw) >= section_index::LORESERVE {
+        // (Another reserved number is no section's.)
+        return Err(bad_at(shnum_at + 2, "string table's section number"));
     } else {
         u32::from(shstrndx_raw)
     };

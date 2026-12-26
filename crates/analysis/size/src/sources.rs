@@ -271,6 +271,21 @@ pub fn crate_of(name: &str) -> Option<String> {
     {
         name = function;
     }
+    // What Visual C++ makes for a variable, and what is in a function's
+    // block, are the variable's and the function's:
+    // `` `dynamic initializer for 'a::x'' ``, `` `a::f'::`2'::C::g ``.
+    for made in [
+        "`dynamic initializer for '",
+        "`dynamic atexit destructor for '",
+    ] {
+        name = name.strip_prefix(made).unwrap_or(name);
+    }
+    if name.starts_with('`') && !name.starts_with("`string'") {
+        name = name.trim_start_matches('`');
+        if name.starts_with("anonymous namespace'::") {
+            return Some("(anonymous namespace)".to_string());
+        }
+    }
     // (A template's has its return type first, and `f(std::string)` is
     // global.)
     // (Visual C++'s have none here, and spaces in what it quotes:
@@ -279,7 +294,7 @@ pub fn crate_of(name: &str) -> Option<String> {
         true => name,
         false => without_return_type(name),
     };
-    if name.starts_with("(anonymous namespace)::") || name.starts_with("`anonymous namespace'::") {
+    if name.starts_with("(anonymous namespace)::") {
         return Some("(anonymous namespace)".to_string());
     }
     let head = name.split('(').next().unwrap_or(name);

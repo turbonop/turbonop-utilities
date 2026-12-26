@@ -1,5 +1,9 @@
 //! Source lines, and annotations.
 
+use std::collections::hash_map::Entry;
+
+use turbonop_codeview::lines::LineBlock;
+
 use super::*;
 
 impl<'data> PdbInfo<'data> {
@@ -80,6 +84,7 @@ impl<'data> PdbInfo<'data> {
         let mut files: Vec<String> = Vec::new();
         let mut file_index: HashMap<String, u32> = HashMap::default();
         let mut spans = Vec::new();
+        let mut shared = Vec::new();
         for module in dbi.modules() {
             let Some(stream) = self.pdb.module_stream(module)? else {
                 continue;
@@ -88,11 +93,14 @@ impl<'data> PdbInfo<'data> {
             // A module's checksum offsets name its files: look each up once.
             let mut by_offset: HashMap<u32, u32> = HashMap::default();
             let mut entries = Vec::new();
-            for group in &function_line_blocks(&stream) {
+            for (group, others_differ) in &folded_line_blocks(&stream) {
                 let Some(block) = group.first() else { continue };
                 let Some(start) = rva_in(&self.sections, block.segment, block.offset) else {
                     continue;
                 };
+                if *others_differ {
+                    shared.push((start, compiland));
+                }
                 entries.clear();
                 for b in group {
                     let file = *by_offset.entry(b.file).or_insert_with(|| {
@@ -125,7 +133,12 @@ impl<'data> PdbInfo<'data> {
             }
         }
         spans.sort_by_key(|s| (s.addr, s.size));
-        Ok(crate::SourceLines { files, spans })
+        shared.sort_unstable();
+        Ok(crate::SourceLines {
+            files,
+            spans,
+            shared,
+        })
     }
 }
 
@@ -135,20 +148,49 @@ impl<'data> PdbInfo<'data> {
 /// it).
 pub(crate) fn function_line_blocks<'s>(
     stream: &'s turbonop_pdb::ModuleStream<'_>,
-) -> Vec<Vec<turbonop_codeview::lines::LineBlock<'s>>> {
+) -> Vec<Vec<LineBlock<'s>>> {
+    let blocks = folded_line_blocks(stream).into_iter();
+    blocks.map(|(blocks, _)| blocks).collect()
+}
+
+/// [`function_line_blocks`], each with whether another function folded into
+/// the same code has other lines.
+fn folded_line_blocks<'s>(
+    stream: &'s turbonop_pdb::ModuleStream<'_>,
+) -> Vec<(Vec<LineBlock<'s>>, bool)> {
     use turbonop_codeview::lines::{parse_lines, subsection};
-    let mut seen = turbonop_hash::Set::default();
-    let mut out = Vec::new();
+    let same = |a: &[LineBlock<'_>], b: &[LineBlock<'_>]| {
+        let lines = |b: &[LineBlock<'_>]| -> Vec<(u32, u32, u32)> {
+            let of = |b: &LineBlock<'_>| {
+                let file = b.file;
+                let lines = b.lines.iter();
+                lines
+                    .map(|l| (file, l.offset.get(), l.line()))
+                    .collect::<Vec<_>>()
+            };
+            b.iter().flat_map(of).collect()
+        };
+        lines(a) == lines(b)
+    };
+    let mut seen: HashMap<(u16, u32, u32), usize> = HashMap::default();
+    let mut out: Vec<(Vec<LineBlock<'s>>, bool)> = Vec::new();
     for (kind, body) in stream.subsections() {
         if kind != subsection::DEBUG_S_LINES {
             continue;
         }
         let mut blocks = Vec::new();
         let _ = parse_lines(body, &mut blocks);
-        if let Some(b) = blocks.first()
-            && seen.insert((b.segment, b.offset, b.code_size))
-        {
-            out.push(blocks);
+        let Some(b) = blocks.first() else { continue };
+        match seen.entry((b.segment, b.offset, b.code_size)) {
+            Entry::Vacant(at) => {
+                at.insert(out.len());
+                out.push((blocks, false));
+            }
+            Entry::Occupied(at) => {
+                if let Some((first, others_differ)) = out.get_mut(*at.get()) {
+                    *others_differ = *others_differ || !same(first, &blocks);
+                }
+            }
         }
     }
     out

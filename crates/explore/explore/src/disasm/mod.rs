@@ -22,6 +22,7 @@ use turbonop_program::Program;
 use turbonop_program::data::address_of;
 use turbonop_program::variables::Variable;
 use turbonop_program_model::lookup::Lookup;
+use turbonop_program_model::source_lines;
 use turbonop_program_model::symbols::{Symbol, SymbolKind as Kind};
 
 use crate::{Address, Error, Session};
@@ -392,16 +393,12 @@ fn definition(session: &Session, request: &Request<'_>) -> Result<Definition, Er
     let address = address.ok_or_else(|| Error::NotFound(format!("no function named '{name}'")))?;
     session.check()?;
     let lines = program.source_lines()?;
-    let (start, size, kind) = match symbol {
-        Some(s) => (s.addr, s.size.vm, s.kind),
-        None => (
-            address,
-            0,
-            turbonop_program_model::symbols::SymbolKind::Function,
-        ),
+    let span = match symbol {
+        Some(s) => source_lines::first_span(&lines, s),
+        None => source_lines::span_at(&lines, address, None),
     };
-    let span = crate::about::first_span(&lines, start, size, kind)
-        .ok_or_else(|| Error::NotFound(format!("{name}: the line tables don't cover its code")))?;
+    let span = span
+        .ok_or_else(|| Error::NotFound(format!("{name}: the line tables don't say where it is")))?;
     // DWARF: the function's own declaration (an optimized function's first
     // row may be its body's), its DIE the symbol's reference.
     let declared = matches!(program.debug, DebugInfo::Dwarf(_))
@@ -697,27 +694,28 @@ fn add_sources(
     let Body::Code(code) = &mut found.body else {
         return Ok(());
     };
-    place_sources(code, program)?;
+    place_sources(code, program, compiland)?;
     let at = code.address.wrapping_sub(program.image.image_base());
     code.variables = Some(program.variables(compiland, at, isa));
     Ok(())
 }
 
-/// Gives a listing each instruction's source line.
-fn place_sources(code: &mut Code, program: &Program<'_>) -> Result<(), Error> {
+/// Gives a listing, of a function of `compiland`'s, each instruction's source
+/// line.
+fn place_sources(
+    code: &mut Code,
+    program: &Program<'_>,
+    compiland: Option<u32>,
+) -> Result<(), Error> {
     let base = program.image.image_base();
     let lines = program.source_lines()?;
     let mut sources = Sources::default();
     let mut indexes: HashMap<u32, usize> = HashMap::new();
     let mut place = |address: u64| -> Option<(usize, u32)> {
         let rva = address.checked_sub(base)?;
-        let i = lines
-            .spans
-            .partition_point(|s| s.addr <= rva)
-            .checked_sub(1)?;
-        let span = &lines.spans[i];
+        let span = source_lines::span_at(&lines, rva, compiland)?;
         // (Line 0: code of no line, as DWARF has it.)
-        if span.line == 0 || rva - span.addr >= span.size.max(1) {
+        if span.line == 0 {
             return None;
         }
         let name = lines.files.get(span.file as usize)?;

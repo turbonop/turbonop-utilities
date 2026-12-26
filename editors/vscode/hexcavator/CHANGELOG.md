@@ -312,6 +312,17 @@ the command line; 3, it couldn't be done).
 - What makes a C++ header's variable (`__cxx_global_var_init`) is of the compile
   unit whose copy the linker kept, and starts at the variable's line, not at
   line 0 of any unit that has a copy; `hexcavator init` says where each is.
+- Visual C++ programs: a member function of a class in an unnamed namespace, or
+  of a lambda or a class local to a function, is named once, as the linker names
+  it (`` `anonymous namespace'::C::f ``, `` `f'::`2'::<lambda_1>::operator() ``),
+  not after its class spelled in another way; its class goes by that name in
+  `hexcavator types` too. Code by namespace counts these under their namespaces.
+- The source of a function that identical code folding merged with others is its
+  own, not that of whichever was linked last; where a compile unit has several of
+  them, nothing says which lines are whose, and none is given.
+- A function of an x64 or ARM64 PE image is found by its short name, or part of
+  it: its unwind data, listed under the same name, no longer makes the name
+  ambiguous.
 - A unit's language is C++17, C++20, or C17 where its compiler says so: DWARF 5
   has nothing past C++14 and C11, and `hexcavator` says "or later" of those.
 - A Rust `static` of a Linux program built with line tables only

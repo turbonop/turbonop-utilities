@@ -563,6 +563,10 @@ pub struct SourceLines {
     pub files: Vec<String>,
     /// Sorted by address.
     pub spans: Vec<LineSpan>,
+    /// Where functions of one unit (an address, and the compiland) are folded
+    /// together, each with lines of its own: `spans` has only one's, and
+    /// nothing says whose. Sorted.
+    pub shared: Vec<(u64, u32)>,
 }
 
 /// What a [`Symbol`] is.

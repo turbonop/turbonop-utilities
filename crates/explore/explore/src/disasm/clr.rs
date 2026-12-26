@@ -105,7 +105,7 @@ pub(super) fn disassembly(
             if sources {
                 let opened = session.open(path, request.debug)?;
                 let program = opened.managed_program()?;
-                place_sources(&mut code, &program)?;
+                place_sources(&mut code, &program, None)?;
                 let at = u64::from(row.rva);
                 code.variables = Some(program.variables(None, at, image.arch()));
                 if let Some(pdb) = program.debug.clr().and_then(ClrInfo::pdb) {

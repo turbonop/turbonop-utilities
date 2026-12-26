@@ -1,5 +1,6 @@
 //! The PDB backend.
 
+pub(crate) mod cpp_names;
 mod rust_enums;
 pub(crate) mod rust_names;
 
@@ -310,7 +311,11 @@ fn symbol(kind: SymbolKind, addr: u64, name: &[u8]) -> DebugSymbol {
         kind,
         addr,
         size: None,
-        name: lossy(name),
+        name: match kind {
+            // (As linked.)
+            SymbolKind::Public => lossy(name),
+            _ => cpp_names::unhashed(lossy(name)),
+        },
         compiland: None,
         global: false,
         thread_local: false,

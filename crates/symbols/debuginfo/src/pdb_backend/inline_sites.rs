@@ -236,18 +236,20 @@ pub(super) fn inlinee(
     let mut r = Reader::new(rec.data);
     let scope = r.u32_le().ok()?;
     let ty = r.u32_le().ok()?;
-    let name = lossy(r.cstr().ok()?);
+    let name = super::cpp_names::unhashed(lossy(r.cstr().ok()?));
     let qualified = match rec.kind {
         leaf::LF_FUNC_ID if scope != 0 => {
             let s = ids.record(TypeIndex(scope)).and_then(|s| s.name());
             match s {
-                Some(s) if !s.is_empty() => format!("{}::{name}", lossy(s)),
+                Some(s) if !s.is_empty() => {
+                    format!("{}::{name}", super::cpp_names::respell(lossy(s)))
+                }
                 _ => name,
             }
         }
         leaf::LF_FUNC_ID => name,
         leaf::LF_MFUNC_ID => {
-            let class = formatter.name(TypeIndex(scope));
+            let class = super::cpp_names::respell(formatter.name(TypeIndex(scope)));
             // Id records name constructors and destructors `{ctor}` and
             // `{dtor}`; procedures, by the class's own name.
             // (A lambda's class, `<lambda_1>`, has no name of its own to

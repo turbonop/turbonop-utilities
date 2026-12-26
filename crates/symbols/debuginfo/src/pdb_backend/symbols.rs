@@ -388,7 +388,7 @@ pub(super) fn module_symbols(
         let from = params.partition_point(|q| q.0 < k);
         let to = params.partition_point(|q| q.0 <= k);
         out[i].function = Some(Box::new(EnclosingFunction {
-            name: lossy(p.name),
+            name: cpp_names::unhashed(lossy(p.name)),
             ty: TypeRef(u64::from(p.ty)),
             params: params[from..to]
                 .iter()

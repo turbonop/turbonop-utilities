@@ -40,6 +40,7 @@ mod ltcg;
 mod managed;
 mod mcp;
 mod mingw;
+mod msvc_names;
 mod native_aot;
 mod objects;
 mod part;

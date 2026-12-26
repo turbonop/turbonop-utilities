@@ -386,3 +386,136 @@ fn a_damaged_windows_pdb_of_a_program() {
         }
     }
 }
+
+/// Where native code's variables are: of each machine, a method's arguments
+/// are, as it starts, in the registers that its system's calls have them in;
+/// and the local that `Guarded` keeps over its `try` is in one that calls
+/// keep.
+#[test]
+fn native_variables() {
+    use turbonop_core::Arch;
+    for (name, arch, [first, second], kept) in [
+        ("x64-windows", Arch::X64, ["rcx", "rdx"], "rbx"),
+        ("x86-windows", Arch::X86, ["ecx", "edx"], "esi"),
+        ("arm64-windows", Arch::Arm64, ["x0", "x1"], "x19"),
+        ("x64-linux", Arch::X64, ["rdi", "rsi"], "rbx"),
+        ("arm-linux", Arch::Arm, ["r0", "r1"], "r5"),
+        ("arm64-osx", Arch::Arm64, ["x0", "x1"], "x19"),
+    ] {
+        let image = fixture(&format!("crossgen/{name}.dll"));
+        let info = DebugInfo::parse(&image).unwrap();
+        let native = info.clr().unwrap().native().unwrap();
+        let of = |method: &str| {
+            let is_it = |n: &str| n.starts_with("[native]") && n.contains(method);
+            let index = native.functions().iter().position(|f| is_it(&f.name));
+            let range = native.range(index.unwrap());
+            let found = info.variables(None, range.start).unwrap().unwrap();
+            assert_eq!((found.start, found.end), (range.start, range.end));
+            let mut places = Vec::new();
+            for v in found.variables {
+                for r in v.ranges {
+                    assert!(range.start <= r.start && r.start < r.end && r.end <= range.end);
+                    let Place::Register(register) = r.place else {
+                        panic!("{name} {method}: {:?}", r.place);
+                    };
+                    let register = info.register_name(arch, register).unwrap();
+                    places.push((v.name.clone(), r.start == range.start, register));
+                }
+            }
+            places
+        };
+        let in_register = |variable: &str, at_first: bool, register: &str| {
+            (variable.to_string(), at_first, register.to_string())
+        };
+        assert_eq!(
+            of("::Add("),
+            [
+                in_register("a", true, first),
+                in_register("b", true, second)
+            ],
+            "{name}"
+        );
+        // (What says its type argument: the first, but x86's, the last.)
+        let context = if arch == Arch::X86 { second } else { first };
+        let expected = in_register("[type arguments]", true, context);
+        assert!(of("::Same<").contains(&expected), "{name}");
+        let guarded = of("::Guarded(");
+        assert!(
+            guarded.contains(&in_register("V_0", false, kept)),
+            "{name}: {guarded:?}"
+        );
+    }
+}
+
+/// An image named by `R2R_IMAGE`, for x64 Windows: each argument that is in a
+/// register as its method starts is in the one that its place among the
+/// arguments has, and the others are where a call leaves them.
+#[test]
+#[ignore = "needs an image"]
+fn native_arguments_of_another_image() {
+    let image = std::fs::read(std::env::var("R2R_IMAGE").unwrap()).unwrap();
+    let info = DebugInfo::parse(&image).unwrap();
+    let clr = info.clr().unwrap();
+    let (native, md) = (clr.native().unwrap(), clr.image().unwrap().metadata());
+    let (mut count, mut pushed) = (0, 0);
+    for (i, f) in native.functions().iter().enumerate() {
+        let start = native.range(i).start;
+        let method = native.method_of(i).filter(|_| f.part == 0);
+        let own = method.and_then(|m| turbonop_debuginfo::clr_native::definition(md, &m.method));
+        let Some(token) = own else { continue };
+        let row: turbonop_clr::tables::MethodDefRow = md.row(token.rid()).unwrap();
+        let Some(il) = info.variables(None, u64::from(row.rva)).unwrap() else {
+            continue;
+        };
+        let native = info.variables(None, start).unwrap().unwrap();
+        // What is in memory is in the frame.
+        for r in native.variables.iter().flat_map(|v| &v.ranges) {
+            if let Place::Relative { register, .. } | Place::Pointed { register, .. } = r.place {
+                let base = info.register_name(turbonop_core::Arch::X64, register);
+                assert!(
+                    ["rsp", "rbp"].map(Some).contains(&base.as_deref()),
+                    "{}: {base:?}",
+                    f.name
+                );
+            }
+        }
+        // (What the compiler passes besides moves the others along.)
+        if native
+            .variables
+            .iter()
+            .any(|v| v.param && v.name.starts_with('['))
+        {
+            continue;
+        }
+        let arguments: Vec<&str> = il
+            .variables
+            .iter()
+            .filter(|v| v.param)
+            .map(|v| v.name.as_str())
+            .collect();
+        for v in native.variables.iter().filter(|v| v.param) {
+            for r in v.ranges.iter().filter(|r| r.start == start) {
+                let at = arguments.iter().position(|a| *a == v.name).unwrap();
+                // (Past the return address, and four's room.)
+                if let Place::Relative { offset, .. } = r.place {
+                    assert_eq!(offset, 8 * (at as i32 + 1), "{}: {}", f.name, v.name);
+                    pushed += 1;
+                }
+                if let Place::Register(register) = r.place {
+                    let register = info
+                        .register_name(turbonop_core::Arch::X64, register)
+                        .unwrap();
+                    let general = ["rcx", "rdx", "r8", "r9"][at];
+                    assert!(
+                        register == general || register == format!("xmm{at}"),
+                        "{}: {}",
+                        f.name,
+                        v.name
+                    );
+                    count += 1;
+                }
+            }
+        }
+    }
+    println!("{count} arguments in registers, {pushed} on the stack");
+}

@@ -23,6 +23,8 @@ pub(super) enum What {
     Unwind(u32),
     /// A method's exception clauses: its first function's index.
     Clauses(u32),
+    /// A method's debug information: its first function's index.
+    Debug(u32),
     /// A function's entry in the table of them.
     Entry(u32),
     /// A cell the runtime fills in: its index.

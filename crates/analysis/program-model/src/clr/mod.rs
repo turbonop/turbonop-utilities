@@ -266,7 +266,7 @@ fn groups(
     };
     let kind = |p: &Piece| match p.what {
         What::Native(_) => "[ReadyToRun code]",
-        What::Unwind(_) | What::Clauses(_) | What::Entry(_) | What::Cell(_) => {
+        What::Unwind(_) | What::Clauses(_) | What::Debug(_) | What::Entry(_) | What::Cell(_) => {
             "[ReadyToRun tables]"
         }
         What::Structure(s, _)
@@ -450,6 +450,7 @@ impl Types<'_, '_> {
             What::Native(_)
             | What::Unwind(_)
             | What::Clauses(_)
+            | What::Debug(_)
             | What::Entry(_)
             | What::Cell(_) => self.native?.describe(what),
             What::Structure(s, kind) => {

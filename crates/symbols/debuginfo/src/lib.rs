@@ -398,6 +398,13 @@ pub enum Place {
         /// The offset from the CFA.
         offset: i32,
     },
+    /// Where the pointer in memory at an offset from a register points.
+    Pointed {
+        /// The register (by number).
+        register: u16,
+        /// The pointer's offset from it.
+        offset: i32,
+    },
     /// In a slot of a .NET method's frame: a parameter's (IL's `ldarg`) or
     /// a local's (`ldloc`), by its number. Where that is, the runtime's
     /// compiler decides.
@@ -1395,7 +1402,8 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(_) => turbonop_codeview::registers::name(arch, n),
             DebugInfo::StaticLibrary(l) => l.register_name(arch, n),
             DebugInfo::Dwarf(_) => turbonop_dwarf::registers::name(arch, n),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
+            DebugInfo::Clr(_) => clr_native::register_name(arch, n),
+            DebugInfo::Bytecode(_) | DebugInfo::Bitcode(_) => None,
         }
     }
 

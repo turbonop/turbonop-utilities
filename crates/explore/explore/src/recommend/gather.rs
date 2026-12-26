@@ -5,9 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use turbonop_advice::cargo_profile::{Settings, is_rust_program};
-use turbonop_advice::recommend::{Link, Recommendation, recommend};
+use turbonop_advice::recommend::{Link, Recommendation, Terms, recommend};
 use turbonop_advice::{findings, packaging};
 use turbonop_clr::EntryPoint;
+use turbonop_debuginfo::DebugInfo;
 use turbonop_debuginfo::clr_backend::ClrInfo;
 use turbonop_deps::DepKind;
 use turbonop_image::{AnyImage, ImageView};
@@ -98,6 +99,16 @@ pub(super) fn structural_only(image: &AnyImage<'_>) -> Gathered {
     }
 }
 
+/// What gives the template, or generic, that a function of `debug`'s is an
+/// instance of.
+fn family_of(debug: &DebugInfo<'_>) -> fn(&str) -> Option<String> {
+    use turbonop_program_model::templates::{dotnet_family, template_family};
+    match debug.native_aot() {
+        Some(_) => dotnet_family,
+        None => template_family,
+    }
+}
+
 /// What the code and data of `program`, which has no debug information,
 /// recommend: functions of the same code that aren't folded, or nearly the
 /// same, read-only data defined more than once, and cleanups nothing can
@@ -118,7 +129,8 @@ pub(super) fn by_its_code(
     let rust = Settings::of_symbols(image).is_some();
     let compiled = turbonop_references::compiled::Compiled::of(debug);
     let folds = turbonop_references::fingerprint::foldable(image, model, x);
-    let near = turbonop_references::fingerprint::near_identical(image, model, x, &folds);
+    let near =
+        turbonop_references::fingerprint::near_identical(image, model, x, &folds, family_of(debug));
     session.check()?;
     let duplicates = findings::duplicate_data(image, debug, symbols);
     let evidence = Link::evidence(image, debug, &compiled);
@@ -132,7 +144,7 @@ pub(super) fn by_its_code(
     out.extend(identical_data(image, x, &duplicates));
     let handled = turbonop_references::exceptions::exceptions(image, x, symbols);
     out.extend(noexcept(x, &handled, toolchain, rust));
-    out.extend(near_identical(&near, rust));
+    out.extend(near_identical(&near, Terms::of(debug, rust)));
     Ok(out)
 }
 
@@ -228,7 +240,13 @@ fn gathered(session: &Session, program: &Program<'_>) -> Result<Gathered, Error>
     let fingerprints = || {
         let folds = turbonop_references::fingerprint::foldable(image, model, x);
         // Templates' instantiations alike but for constants, sizes, callees.
-        let near = turbonop_references::fingerprint::near_identical(image, model, x, &folds);
+        let near = turbonop_references::fingerprint::near_identical(
+            image,
+            model,
+            x,
+            &folds,
+            family_of(debug),
+        );
         (folds.classes, near)
     };
     // (Made before the work that wants them is split: a pool's thread
@@ -335,7 +353,10 @@ fn gathered(session: &Session, program: &Program<'_>) -> Result<Gathered, Error>
             })
             .collect(),
     });
-    recs.extend(turbonop_advice::recommend::near_identical(&near, rust));
+    recs.extend(turbonop_advice::recommend::near_identical(
+        &near,
+        Terms::of(debug, rust),
+    ));
     // And what the image's structure says.
     recs.extend(turbonop_advice::recommend::structural(image));
     if let Some(p) = &profile {

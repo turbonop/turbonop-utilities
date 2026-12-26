@@ -1871,7 +1871,7 @@ impl<'data> DebugInfo<'data> {
     /// (See [`DebugInfo::type_spelling`] for which it is.)
     pub fn type_name(&self, ty: TypeRef) -> String {
         match self {
-            DebugInfo::NativeAot(n) => n.debug().type_name(ty),
+            DebugInfo::NativeAot(n) => n.dotnet_name(n.debug().type_name(ty)),
             DebugInfo::Pdb(p) => p.type_name_as(ty, p.type_spelling(ty)),
             DebugInfo::StaticLibrary(l) => l.type_name(ty),
             DebugInfo::Dwarf(d) => d.type_name(ty),
@@ -1886,7 +1886,7 @@ impl<'data> DebugInfo<'data> {
     /// structure and of a C++ one alike. (DWARF names each language's own.)
     pub fn type_name_as(&self, ty: TypeRef, spelling: TypeSpelling) -> String {
         match self {
-            DebugInfo::NativeAot(n) => n.debug().type_name_as(ty, spelling),
+            DebugInfo::NativeAot(n) => n.dotnet_name(n.debug().type_name_as(ty, spelling)),
             DebugInfo::Pdb(p) => p.type_name_as(ty, spelling),
             DebugInfo::StaticLibrary(l) => l.type_name_as(ty, spelling),
             DebugInfo::Dwarf(d) => d.type_name(ty),
@@ -1928,7 +1928,7 @@ impl<'data> DebugInfo<'data> {
     /// a definition here.
     pub fn layout(&self, ty: TypeRef) -> Option<layout::Layout> {
         match self {
-            DebugInfo::NativeAot(n) => n.debug().layout(ty),
+            DebugInfo::NativeAot(n) => Some(n.dotnet_layout(n.debug().layout(ty)?)),
             DebugInfo::Pdb(p) => p.layout(ty),
             DebugInfo::StaticLibrary(l) => l.layout(ty),
             DebugInfo::Dwarf(d) => d.layout(ty),
@@ -1943,7 +1943,10 @@ impl<'data> DebugInfo<'data> {
     /// names them.)
     pub fn layouts(&self) -> Result<Vec<layout::Layout>> {
         match self {
-            DebugInfo::NativeAot(n) => n.debug().layouts(),
+            DebugInfo::NativeAot(n) => {
+                let all = n.debug().layouts()?.into_iter();
+                Ok(all.map(|l| n.dotnet_layout(l)).collect())
+            }
             DebugInfo::Pdb(p) => p.layouts(),
             DebugInfo::StaticLibrary(l) => l.layouts(),
             DebugInfo::Dwarf(d) => d.layouts(),

@@ -121,6 +121,7 @@ pub struct Slot {
 }
 
 /// What isn't known of an image with no debug information.
+const CPP_UNNAMED: &str = "without debug information, only .NET's own types' tables are known: not those of its runtime's C++ classes";
 const UNNAMED: &str = "without debug information, a class's table is known only by its symbol or its type information (RTTI): there may be others";
 
 /// Finds an image's tables.
@@ -184,7 +185,11 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         })
         .collect();
     let mut notes = managed::with(crate::session::notes(&opened), &program, managed::VTABLES);
-    notes.extend(program.debug.is_none().then(|| UNNAMED.to_string()));
+    let is_dotnet = program.debug.native_aot().is_some();
+    notes.extend(program.debug.is_none().then(|| match is_dotnet {
+        true => CPP_UNNAMED.to_string(),
+        false => UNNAMED.to_string(),
+    }));
     Ok(Response {
         table_count,
         tables,

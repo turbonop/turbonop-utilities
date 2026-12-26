@@ -45,7 +45,7 @@ pub(super) struct Named {
 }
 
 /// The types and methods by the compiler's names for them.
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Names {
     /// `None`: of more than one.
     known: Map<String, Option<Named>>,
@@ -68,6 +68,12 @@ impl Names {
         if known.as_ref().is_some_and(|k| *k != named) {
             *known = None;
         }
+    }
+
+    /// The name of the type that the compiler calls `mangled`.
+    pub(super) fn ty(&self, mangled: &str) -> Option<&str> {
+        let known = self.known.get(mangled)?.as_ref()?;
+        (!known.is_code).then_some(known.name.as_str())
     }
 
     /// What `symbol` is, named so, if it is something of a type's or

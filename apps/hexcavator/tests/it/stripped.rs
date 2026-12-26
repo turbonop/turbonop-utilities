@@ -419,6 +419,37 @@ fn vtables_by_their_type_information() {
     }
 }
 
+/// ARM64's unwind data covers a function's frame alone, which may start after
+/// a test and end before the return that the test goes to: the function is
+/// all of it (`Circle`'s deleting destructor, and what its PDB says of it).
+#[test]
+fn functions_with_a_frame_in_the_middle() {
+    let name = "raise-image/fixup-arm64-tnl.exe";
+    let dir = Stripped::new("shrink-wrapped");
+    let near = |path: &Path| -> Vec<(u64, u64)> {
+        let (out, _) = run(&["symbols", "--json", "--limit", "0", path.to_str().unwrap()]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        let mut found: Vec<(u64, u64)> = v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let at = r["rva"].as_str().unwrap().trim_start_matches("0x");
+                (
+                    u64::from_str_radix(at, 16).unwrap(),
+                    r["vm"].as_u64().unwrap(),
+                )
+            })
+            .filter(|(at, size)| *size > 0 && (0x1330..0x1358).contains(at))
+            .collect();
+        found.sort();
+        found
+    };
+    let all = near(&testdata(name));
+    assert_eq!(all, [(0x1330, 40)]);
+    assert_eq!(near(&dir.image(name)), all);
+}
+
 /// Without type information, a class's table is found where code stores its
 /// address, and said to be likely one: as long as it is, and no other (the
 /// C++ runtime's classes' here, which no code makes an object of).

@@ -204,7 +204,8 @@ the command line; 3, it couldn't be done).
   table no longer runs on into an array of functions after it.
 - The functions found in a stripped x86 or x64 image are nearer the ones there
   are: import thunks and those of delay-loaded functions each, and neither
-  jump tables, padding, nor parts of functions.
+  jump tables, padding, nor parts of functions. In an ARM64 Windows image, a
+  function whose frame is made after a test is one, not three.
 - The thread-local variables an ELF or COFF object defines are among its
   symbols, with what refers to them.
 - `hexcavator recommend --importers`, of a WebAssembly module: the exports the

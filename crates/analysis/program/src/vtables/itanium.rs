@@ -11,10 +11,12 @@
 //!
 //! A word is a function if the image says it holds the address of code or
 //! an import's (`__cxa_pure_virtual`, from the C++ runtime): by its
-//! relocations, or in an image that has none, by its value. A place left
-//! null (a pure virtual function nothing defines, in a static program)
-//! before the first function can't be told from an offset, and isn't
-//! listed.
+//! relocations, or in an image that has none, by its value. Null words
+//! between the type information and a function, or two functions, are places
+//! left null: an abstract class's destructors (GCC's), or a pure virtual
+//! function nothing defines, in a static program. (Another table's header
+//! has type information between; before the first function of a table without
+//! any, they can't be told from offsets, and aren't listed.)
 //!
 //! A table no symbol names (a stripped image's) is found by its class's
 //! type information, which holds the class's name: see [`unnamed`].
@@ -152,6 +154,24 @@ impl Words<'_> {
         }
     }
 
+    /// How many null words are at `at`, before a function (0 if something
+    /// else is after them).
+    fn nulls(&self, at: u64, sections: &[(String, Span)]) -> u64 {
+        /// The most places in a row left null.
+        const MOST: u64 = 1 << 10;
+        let mut count = 0;
+        while count < MOST {
+            let here = at.checked_add(count * u64::from(self.width));
+            match here.and_then(|here| self.word(here, sections)) {
+                Some(Word::Value(0)) => count += 1,
+                Some(Word::Code(_)) => return count,
+                Some(Word::Import(name)) if !is_abi_table(&name) => return count,
+                _ => return 0,
+            }
+        }
+        0
+    }
+
     /// The mangled name of the class whose type information is at `rtti`
     /// (`N4shop5ShapeE`), if one is: the address of its own class's table,
     /// then its name's.
@@ -181,6 +201,11 @@ impl Words<'_> {
     }
 }
 
+/// Whether the import `name` is the table of a type information's own class.
+fn is_abi_table(name: &str) -> bool {
+    name.starts_with("vtable for ")
+}
+
 /// The tables of the symbol `t` (of class `class`).
 pub(super) fn tables(
     t: &TableAt<'_>,
@@ -197,6 +222,8 @@ pub(super) fn tables(
     let mut before: [Option<Word>; 2] = [None, None];
     let mut current: Option<Vtable> = None;
     let mut rtti = None;
+    // How many of the next words are places left null.
+    let mut nulls = 0;
     for i in 0..count {
         let Some(here) = t.addr.checked_add(i * width) else {
             break;
@@ -211,6 +238,22 @@ pub(super) fn tables(
                 (*target, names, own)
             }
             Word::Import(name) if i >= 2 => (0, [name.clone()].into(), [].into()),
+            Word::Value(0)
+                if nulls > 0
+                    || matches!(before[1], Some(Word::Address(_))) && current.is_none()
+                    || current.is_some() =>
+            {
+                if nulls == 0 {
+                    nulls = words.nulls(here, sections).min(count - i);
+                }
+                if nulls == 0 {
+                    out.extend(current.take());
+                    before = [before[1].take(), Some(word)];
+                    continue;
+                }
+                nulls -= 1;
+                (0, [].into(), [].into())
+            }
             _ => {
                 out.extend(current.take());
                 before = [before[1].take(), Some(word)];
@@ -277,10 +320,12 @@ fn class_at(
 /// The tables none of `named` is: each of `pointers` (its data's: where
 /// each is, and what it points to) to a class's type information, with the
 /// offset to the whole object before it and a function after it, is the
-/// start of one. (One of a class with no type information, `-fno-rtti`'s,
+/// start of one, which ends before the next of `taken`, the addresses that
+/// code or data has, if they are known. (One of a class with no type information, `-fno-rtti`'s,
 /// nothing tells from any other data.)
 pub(super) fn unnamed(
     pointers: &[(u64, u64)],
+    taken: &[u64],
     named: &[Vtable],
     at: &At<'_>,
     sections: &[(String, Span)],
@@ -295,7 +340,7 @@ pub(super) fn unnamed(
     let function = |at: u64| match words.word(at, sections)? {
         Word::Code(target) => Some((target, None)),
         // (Of data's, a type information's own table is one.)
-        Word::Import(name) if !name.starts_with("vtable for ") => Some((0, Some(name))),
+        Word::Import(name) if !is_abi_table(&name) => Some((0, Some(name))),
         _ => None,
     };
     let mut out = Vec::new();
@@ -303,7 +348,16 @@ pub(super) fn unnamed(
         let (Some(start), Some(top)) = (slot.checked_add(width), slot.checked_sub(width)) else {
             continue;
         };
-        if known.contains(&start) || function(start).is_none() {
+        let end = taken.get(taken.partition_point(|&a| a <= start));
+        let end = end.copied().unwrap_or(u64::MAX);
+        // The places left null at `at`: before a function of this table.
+        let nulls = |at: u64| {
+            let nulls = words.nulls(at, sections);
+            let function = at.saturating_add(nulls * width);
+            if function < end { nulls } else { 0 }
+        };
+        let first = start.saturating_add(nulls(start) * width);
+        if known.contains(&start) || known.contains(&first) || function(first).is_none() {
             continue;
         }
         let offset = match words.word(top, sections) {
@@ -318,10 +372,25 @@ pub(super) fn unnamed(
         };
         let mut slots = Vec::new();
         let mut here = start;
-        while let Some((target, import)) = function(here) {
-            let (names, own) = match import {
-                Some(name) => ([name].into(), [].into()),
-                None => at.names(target, &class),
+        let mut left = nulls(start);
+        while here < end {
+            // (Past its functions, only destructors' two: more may be
+            // padding, before what nothing refers to.)
+            if left == 0 && !slots.is_empty() && !taken.is_empty() {
+                left = Some(nulls(here)).filter(|&n| n == 2).unwrap_or(0);
+            }
+            let (target, names, own) = if left > 0 {
+                left -= 1;
+                (0, [].into(), [].into())
+            } else {
+                match function(here) {
+                    Some((_, Some(name))) => (0, [name].into(), [].into()),
+                    Some((target, None)) => {
+                        let (names, own) = at.names(target, &class);
+                        (target, names, own)
+                    }
+                    None => break,
+                }
             };
             slots.push(Slot {
                 offset: here - start,
@@ -387,4 +456,140 @@ fn base_at(
             .find_map(|s: &Symbol| s.name.strip_prefix("typeinfo for ").map(str::to_string))
             .or_else(|| class_at(base, sections, words, &mut Demangler::new()))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use turbonop_program_model::Size;
+    use turbonop_program_model::symbols::SymbolKind;
+
+    const TABLES: u64 = 0x2000;
+
+    /// The tables of data that holds `held`, a word each (0, or an address),
+    /// from [`TABLES`] on: by `size` bytes of a symbol, and, with none, by
+    /// type information, where `taken` has addresses. Each: where it is, and
+    /// its functions (0 for a place left null).
+    fn found(held: &[u64], taken: &[u64]) -> [Vec<(u64, Vec<u64>)>; 2] {
+        let span = |addr, executable| Span {
+            addr,
+            size: 0x1000,
+            executable,
+        };
+        let sections = [
+            (".text".into(), span(0x1000, true)),
+            (".data".into(), span(TABLES, false)),
+        ];
+        let slots: Vec<PointerSlot> = (0..)
+            .map(|i| TABLES + 8 * i)
+            .zip(held)
+            .filter(|s| *s.1 != 0)
+            .map(|(address, &to)| PointerSlot {
+                address,
+                width: 8,
+                target: Some(to),
+            })
+            .collect();
+        // (After them, a type information's name.)
+        let bytes = |at: u64, n: u64| {
+            let mut data = vec![0; 8 * held.len()];
+            data.resize(0x800, 0);
+            data.extend(b"1A\0");
+            data.resize(0x1000, 0);
+            let from = usize::try_from(at.checked_sub(TABLES)?).ok()?;
+            let to = from.checked_add(usize::try_from(n).ok()?)?;
+            data.get(from..to).map(<[u8]>::to_vec)
+        };
+        let words = Words {
+            slots: &slots,
+            in_place: false,
+            imports: &[],
+            bytes: &bytes,
+            functions: &[],
+            wasm: false,
+            width: 8,
+            thumb: false,
+            endian: Endian::Little,
+        };
+        let size = 8 * held.len() as u64;
+        let table = Symbol {
+            addr: TABLES,
+            size: Size {
+                file: size,
+                vm: size,
+            },
+            kind: SymbolKind::Data,
+            folded: false,
+            name: "vtable for A".into(),
+            compiland: None,
+            file_static: false,
+        };
+        let symbols = [table];
+        let at = At::new(&symbols);
+        let t = TableAt {
+            addr: TABLES,
+            folded: false,
+            name: "vtable for A",
+            size,
+            by_rtti: false,
+        };
+        let pointers: Vec<(u64, u64)> = slots
+            .iter()
+            .filter_map(|s| Some((s.address, s.target?)))
+            .collect();
+        [
+            tables(&t, "A", &at, &sections, &words),
+            unnamed(&pointers, taken, &[], &at, &sections, &words),
+        ]
+        .map(|all| {
+            all.iter()
+                .map(|t| (t.rva, t.slots.iter().map(|s| s.target).collect()))
+                .collect()
+        })
+    }
+
+    /// Type information, and its class's name, where `found` has them.
+    const INFO: u64 = TABLES + 8 * 10;
+    const NAME: u64 = TABLES + 0x800;
+
+    /// GCC leaves an abstract class's destructors null: they are places in
+    /// its table all the same, before its functions, or among them.
+    #[test]
+    fn destructors_left_null() {
+        let [f, g] = [0x1010, 0x1020];
+        for (places, functions) in [
+            ([0, 0, f, g], vec![0, 0, f, g]),
+            ([f, 0, 0, g], vec![f, 0, 0, g]),
+            ([f, g, 0, 0], vec![f, g]),
+        ] {
+            let [a, b, c, d] = places;
+            let held = [0, INFO, a, b, c, d, 0, 0, 0, 0, INFO, NAME];
+            let expected = vec![(TABLES + 16, functions)];
+            // (What is after it in memory has an address of its own.)
+            let taken = [TABLES + 16, INFO, NAME];
+            assert_eq!(found(&held, &taken), [expected.clone(), expected]);
+        }
+    }
+
+    /// A second table's header, between two tables' functions, is none of
+    /// either's.
+    #[test]
+    fn two_tables_of_a_class() {
+        let [f, g] = [0x1010, 0x1020];
+        let held = [0, INFO, f, 0, INFO, 0, 0, g, 0, 0, INFO, NAME];
+        let expected = vec![(TABLES + 16, vec![f]), (TABLES + 40, vec![0, 0, g])];
+        assert_eq!(found(&held, &[]), [expected.clone(), expected]);
+    }
+
+    /// A stripped image's table ends where code has the address of what is
+    /// after it, though that is of functions too.
+    #[test]
+    fn functions_after_a_table() {
+        let [f, g] = [0x1010, 0x1020];
+        let held = [0, INFO, f, g, f, f, 0, 0, 0, 0, INFO, NAME];
+        let [_, unbounded] = found(&held, &[]);
+        assert_eq!(unbounded, [(TABLES + 16, vec![f, g, f, f])]);
+        let [_, bounded] = found(&held, &[TABLES + 32]);
+        assert_eq!(bounded, [(TABLES + 16, vec![f, g])]);
+    }
 }

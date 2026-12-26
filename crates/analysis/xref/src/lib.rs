@@ -25,8 +25,8 @@ mod scan;
 mod sweep;
 
 pub use scan::{
-    Arch, CodeRef, Memory, Mode, Part, Via, scan, scan_absolute, scan_image, scan_parts,
-    scan_stores, scan_with,
+    Arch, CodeRef, Held, Memory, Mode, Part, Via, scan, scan_absolute, scan_held, scan_image,
+    scan_parts, scan_with,
 };
 
 /// One node: `[start, end)`, and whether it is code.

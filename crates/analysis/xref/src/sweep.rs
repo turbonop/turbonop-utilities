@@ -33,15 +33,15 @@ use turbonop_isa::{
     Assignments, Base, ControlFlow, Delay, FlowKind, MemoryAccess, Register, RegisterSet,
 };
 
-use crate::scan::{CodeRef, Part, Via};
+use crate::scan::{CodeRef, Held, Part, Via};
 
 /// What a sweep finds besides references, if it is wanted.
 #[derive(Default)]
 pub(crate) struct Wanted<'o> {
     /// See [`crate::scan_parts`].
     pub parts: Option<&'o mut Vec<Part>>,
-    /// See [`crate::scan_stores`].
-    pub stored: Option<&'o mut Vec<u64>>,
+    /// See [`crate::scan_held`].
+    pub held: Option<&'o mut Vec<Held>>,
 }
 
 mod state;
@@ -143,8 +143,8 @@ pub(crate) fn sweep<I: Assignments>(
     // (In address order, as each was made: an address reported when it's
     // used is its computing instruction's.)
     out[first..].sort_by_key(|r| r.from);
-    if let Some(stored) = wanted.stored {
-        stored.append(&mut state.stored);
+    if let Some(held) = wanted.held {
+        held.append(&mut state.held);
     }
     if let Some(parts) = wanted.parts {
         parts.append(&mut state.found_parts);
@@ -163,7 +163,7 @@ impl<I: Assignments> Reader<'_, I> {
             held_base: vec![false; self.count],
             parts: vec![Parts::default(); self.count],
             found_parts: Vec::new(),
-            stored: Vec::new(),
+            held: Vec::new(),
         };
         let options = self.options;
         for &(r, value) in options.initial.iter().chain(options.pinned) {
@@ -247,6 +247,10 @@ impl<I: Assignments> Reader<'_, I> {
             && value >= 0x1_0000
         {
             step.found(value.wrapping_sub(bias), Via::AddressOf);
+            state.held.push(Held {
+                address: self.wrap(value.wrapping_sub(bias)),
+                stored: false,
+            });
         }
         // Its memory: the access is the reference (and its base, a use).
         for m in self.isa.memory_accesses(&self.context, i, pc) {

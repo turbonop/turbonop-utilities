@@ -199,6 +199,9 @@ the command line; 3, it couldn't be done).
   hold their address. They are said to be likely tables, and have no class's name.
   With a stripped PDB, a lambda's table names its own functions among the
   identical ones folded with them.
+- `hexcavator vtables` lists the destructors that GCC leaves null in an abstract
+  class's table, which starts at the first of them; and, in a stripped image, a
+  table no longer runs on into an array of functions after it.
 - The thread-local variables an ELF or COFF object defines are among its
   symbols, with what refers to them.
 - `hexcavator recommend --importers`, of a WebAssembly module: the exports the

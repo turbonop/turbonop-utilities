@@ -367,6 +367,30 @@ pub fn has_rust(image: &AnyImage<'_>, debug: Option<&DebugInfo<'_>>) -> bool {
             .any(|s| std::str::from_utf8(s.name).is_ok_and(turbonop_demangle::rust::is_rust))
 }
 
+/// A crate, as a symbol names it: its name, and its stable ID if known.
+type Key<'a> = (&'a str, Option<u64>);
+/// The packages each crate's functions begin in, and how many do.
+type Votes<'a> = HashMap<Key<'a>, Vec<(u32, usize)>>;
+
+/// The package of the crate `key`, whose functions begin in several
+/// (`found`): the one most of them do, where each of the rest is the only one
+/// another crate's (of `votes`) begin in. (A method a trait provides, `<shop::Book as
+/// shelf::Price>::twice`, is of the trait's crate, and can begin with code
+/// of the type's, inlined.)
+fn but_for_others<'a>(key: &Key<'a>, found: &[(u32, usize)], votes: &Votes<'a>) -> Option<u32> {
+    let of_another = |p: u32| {
+        votes
+            .iter()
+            .any(|(k, v)| k.0 != key.0 && matches!(v[..], [(only, _)] if only == p))
+    };
+    let mut left = found.iter().filter(|v| !of_another(v.0));
+    let (Some(&(one, most)), None) = (left.next(), left.next()) else {
+        return None;
+    };
+    let rest: usize = found.iter().filter(|v| v.0 != one).map(|v| v.1).sum();
+    (most > rest).then_some(one)
+}
+
 impl Crates {
     /// The crates of `image`, as it and its debug information say.
     pub fn read(image: &AnyImage<'_>, debug: Option<&DebugInfo<'_>>) -> Crates {
@@ -520,10 +544,10 @@ impl Crates {
         packages: &mut HashMap<Package, u32>,
         settle: &impl Fn(Package) -> Package,
     ) {
-        // Each crate, and the packages its functions begin in.
-        type Key<'a> = (&'a str, Option<u64>);
+        // Each crate, and the packages its functions begin in, with how many
+        // do.
         let mut order: Vec<Key<'_>> = Vec::new();
-        let mut votes: HashMap<Key<'_>, Vec<u32>> = HashMap::default();
+        let mut votes: Votes<'_> = HashMap::default();
         for s in symbols {
             // (A unit may name its crate, and not where it is from.)
             let placed = |&c: &u32| {
@@ -549,10 +573,11 @@ impl Crates {
                 order.push(key);
                 Vec::new()
             });
-            if let Some(p) = found
-                && !list.contains(&p)
-            {
-                list.push(p);
+            if let Some(p) = found {
+                match list.iter_mut().find(|v| v.0 == p) {
+                    Some(v) => v.1 += 1,
+                    None => list.push((p, 1)),
+                }
             }
         }
         // The packages the image's own strings name (where panics are).
@@ -568,10 +593,14 @@ impl Crates {
             // crate's: the package of its name is meant, if there is one.)
             let of_name: Vec<u32> = found
                 .iter()
-                .copied()
+                .map(|v| v.0)
                 .filter(|&p| self.packages[p as usize].is_of(name))
                 .collect();
-            let found = if of_name.is_empty() { found } else { &of_name };
+            let found = &match of_name[..] {
+                [] => but_for_others(key, found, &votes)
+                    .map_or_else(|| found.iter().map(|v| v.0).collect(), |one| vec![one]),
+                _ => of_name,
+            };
             // (A unit that names its crate without its ID, an incremental
             // build's: the crate there, or the only one of the name. A
             // library's and a program's of one name and place are one.)
@@ -719,6 +748,11 @@ impl Crates {
     /// generic function, the crate that caused it to be compiled.
     pub fn compiled_by(&self, address: u64) -> Option<&Crate> {
         self.all.get(self.unit_at(address)?.of? as usize)
+    }
+
+    /// The crate the unit `unit` (a compiland's number) is of, if known.
+    pub(crate) fn of_unit(&self, unit: usize) -> Option<&Crate> {
+        self.all.get(self.units.get(unit)?.of? as usize)
     }
 
     /// The crate with the stable ID `id`.

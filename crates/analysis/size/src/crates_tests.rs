@@ -250,3 +250,23 @@ fn crates_of_units() {
         ]
     );
 }
+
+#[test]
+fn a_crate_by_where_most_of_it_is() {
+    let shop = ("shop", Some(1));
+    let shelf = ("shelf", Some(2));
+    let list = ("list", Some(3));
+    let (of_shop, of_shelf, of_list) = (10, 20, 30);
+    let mut votes = Votes::default();
+    votes.insert(shop, vec![(of_shop, 5)]);
+    let of = |found: &[(u32, usize)], votes: &_| but_for_others(&shelf, found, votes);
+    assert_eq!(of(&[(of_shop, 2), (of_shelf, 9)], &votes), Some(of_shelf));
+    // Fewer of its functions there; or another's place that isn't known to
+    // be one.
+    assert_eq!(of(&[(of_shop, 9), (of_shelf, 2)], &votes), None);
+    assert_eq!(of(&[(of_shelf, 9), (of_list, 1)], &votes), None);
+    votes.insert(list, vec![(of_list, 1), (of_shop, 1)]);
+    assert_eq!(of(&[(of_shelf, 9), (of_list, 1)], &votes), None);
+    // (Every one another's.)
+    assert_eq!(of(&[(of_shop, 9)], &votes), None);
+}

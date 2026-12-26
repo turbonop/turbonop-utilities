@@ -23,8 +23,16 @@ fn all_the_same(r: &Report, what: &str) {
     assert_eq!(r.parts.len(), super::PARTS.len(), "{what}");
     for p in &r.parts {
         let key = p.key;
-        assert_eq!(p.not_compared, None, "{what}: {key}");
+        // (Another form may have another index.)
+        let why = p.not_compared.as_deref();
+        if key == "indexes" && why.is_some_and(|w| w.contains(" has .debug_")) {
+            continue;
+        }
+        assert_eq!(why, None, "{what}: {key}");
         assert_eq!(p.differences, 0, "{what}: {key}: {:?}", p.lines);
+        if super::tables::PARTS.contains(&key) && p.summary == ["neither's DWARF has any"] {
+            continue;
+        }
         let compared = p.summary.iter().any(|l| l.contains(" the same, 0 differ"));
         assert!(compared, "{what}: {key}: {:?}", p.summary);
         assert!(
@@ -113,6 +121,105 @@ fn one_programs_dwarf_in_other_forms() {
     }
 }
 
+/// Macros, source files, and indexes, in each form, of a program and
+/// another version of it.
+#[test]
+fn macros_sources_and_indexes() {
+    for (a, b, index, code) in [
+        (
+            "clang5",
+            "clang5-later",
+            ".debug_names",
+            "run(int), 0x28 bytes | 0x38 bytes",
+        ),
+        (
+            "clang4",
+            "clang4-later",
+            ".debug_pubnames",
+            "run(int), 0x28 bytes | 0x38 bytes",
+        ),
+        (
+            "gcc5",
+            "gcc5-later",
+            ".debug_gnu_pubnames",
+            "scaled(int), 0x22 bytes | scaled(int), 0x28 bytes",
+        ),
+    ] {
+        let file = |name: &str| testdata(&format!("dwarf-tables/{name}"));
+        let r = dwarf(&file(a), &file(b));
+        assert_eq!(
+            differences(&r, "macros"),
+            [
+                "ADDED: only in b",
+                "LATER: only in b",
+                "LIMIT: 4 | 8",
+                "REMOVED: only in a"
+            ],
+            "{a}"
+        );
+        assert_eq!(
+            differences(&r, "indexes"),
+            [
+                format!(".debug_aranges: main.c: {code}"),
+                format!("{index}: added: only in b")
+            ],
+            "{a}"
+        );
+        let sources = differences(&r, "sources");
+        if a == "clang5" {
+            assert_eq!(sources.len(), 1, "{sources:?}");
+            assert!(sources[0].starts_with("counts.c: MD5 "), "{sources:?}");
+        } else {
+            assert!(sources.is_empty(), "{sources:?}");
+        }
+    }
+}
+
+/// The same macros and names in other forms are the same; what only one
+/// image has is said not to be compared.
+#[test]
+fn macros_and_indexes_in_other_forms() {
+    for (a, b, note) in [
+        (
+            "clang4",
+            "clang5",
+            "only b has .debug_names, which isn't compared",
+        ),
+        ("gcc4", "gcc5", ""),
+        ("gcc4", "gcc4-strict", ""),
+    ] {
+        let file = |name: &str| testdata(&format!("dwarf-tables/{name}"));
+        let r = dwarf(&file(a), &file(b));
+        for key in super::tables::PARTS {
+            assert!(differences(&r, key).is_empty(), "{a} {b} {key}");
+        }
+        let said = |key| lines(&r, key).join("\n");
+        assert!(!said("macros").contains("elsewhere"), "{}", said("macros"));
+        assert!(said("indexes").contains(note), "{}", said("indexes"));
+        assert_eq!(
+            said("sources").contains("only b's DWARF has the files' MD5 sums"),
+            a == "clang4"
+        );
+    }
+    let r = dwarf(
+        &testdata("dwarf-tables/gcc5"),
+        &testdata("elf/dwarf5-x86_64-linux-gnu"),
+    );
+    let macros = r.parts.iter().find(|p| p.key == "macros").unwrap();
+    let why = macros.not_compared.as_deref();
+    assert_eq!(why, Some("only a's DWARF records any"));
+    // Apple's tables.
+    let r = dwarf(
+        &testdata("four-formats/shop.macho.dwarf"),
+        &testdata("four-formats/shop-v2.macho.dwarf"),
+    );
+    let indexes = differences(&r, "indexes");
+    assert_eq!(indexes.len(), 3, "{indexes:?}");
+    assert!(indexes[0].starts_with(".debug_aranges: shop.cpp: run(int), 0x"));
+    assert_eq!(indexes[1], "__apple_names: _ZN4shop6refundEi: only in b");
+    assert_eq!(indexes[2], "__apple_names: refund: only in b");
+}
+
 /// Clang says where a variable is after its loop only in DWARF 5, by an
 /// address DWARF 4 can't index: one difference, whatever else is written
 /// otherwise.
@@ -144,7 +251,18 @@ fn units_in_another_order() {
     let first = u32::from_le_bytes(data[info.start..info.start + 4].try_into().unwrap());
     let first = usize::try_from(first).unwrap() + 4;
     assert!(first < info.len());
+    let moved = u32::try_from(info.len() - first).unwrap();
     data[info].rotate_left(first);
+    // The index of their code leads to where they are now.
+    let index = section(&data, ".debug_aranges");
+    let mut at = index.start;
+    while at < index.end {
+        let word = |at: usize| u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+        let size = usize::try_from(word(at)).unwrap();
+        let unit = if word(at + 6) == 0 { moved } else { 0 };
+        data[at + 6..at + 10].copy_from_slice(&unit.to_le_bytes());
+        at += 4 + size;
+    }
     let new = Copy::new("reordered", &data);
     all_the_same(&dwarf(&old, &new.0), "reordered");
 }
@@ -300,7 +418,7 @@ fn objects_of_every_processor() {
 /// panic, nor without end.
 #[test]
 fn damaged_dwarf() {
-    let files: [(&str, &[&str]); 4] = [
+    let files: [(&str, &[&str]); 7] = [
         (
             "elf/dwarf5-x86_64-linux-gnu",
             &[
@@ -324,6 +442,18 @@ fn damaged_dwarf() {
         (
             "four-formats/shop.elf",
             &[".debug_info", ".debug_abbrev", ".debug_line"],
+        ),
+        (
+            "dwarf-tables/clang5",
+            &[".debug_macro", ".debug_names", ".debug_aranges"],
+        ),
+        (
+            "dwarf-tables/gcc4",
+            &[".debug_macro", ".debug_gnu_pubnames"],
+        ),
+        (
+            "dwarf-tables/clang4",
+            &[".debug_macinfo", ".debug_pubtypes"],
         ),
     ];
     let mut state = 0x9E37_79B9_7F4A_7C15_u64;

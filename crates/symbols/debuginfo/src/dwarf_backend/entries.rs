@@ -4,7 +4,8 @@
 //! `.dwo` or `.dwp`, a debug map's objects), and what a reference, a
 //! range, or an address in it means.
 
-use turbonop_dwarf::{Abbrevs, Attr, Die, LineProgram, Unit};
+use turbonop_dwarf::macros::Macros;
+use turbonop_dwarf::{Abbrevs, Attr, Die, LineProgram, Unit, UnitSection};
 
 use super::{DwarfInfo, Kind, TypeRef, locate, to_ref};
 
@@ -90,6 +91,41 @@ impl DwarfInfo<'_> {
     /// 0, which is then no discarded code's address.
     pub fn in_object(&self, u: &Unit<'_>) -> bool {
         self.is_object(u.source)
+    }
+
+    /// The entry at `offset` of the file's own `.debug_info`, which its
+    /// indexes are of.
+    pub fn own_entry(&self, offset: u64) -> TypeRef {
+        to_ref(0, UnitSection::Info, offset)
+    }
+
+    /// The unit whose header is at `offset` of the file's own
+    /// `.debug_info`, as its indexes name units. (The first is at 0, where
+    /// no entry can be.)
+    pub fn own_unit_at(&self, offset: u64) -> Option<UnitNumber> {
+        let units = &self.index().units;
+        units
+            .binary_search_by_key(&(0, UnitSection::Info, offset), |m| {
+                (m.file, m.section, m.offset)
+            })
+            .ok()
+    }
+
+    /// The macros at `offset` of `.debug_macro` of `u`'s file; of its
+    /// `.debug_macinfo`, if `macinfo`.
+    pub fn macros_at(&self, u: &Unit<'_>, offset: u64, macinfo: bool) -> Option<Macros<'_>> {
+        let s = self.sections_of(u.source, &[Kind::Macro, Kind::Macinfo]);
+        if macinfo {
+            Macros::of_macinfo(&s, offset)
+        } else {
+            Macros::new(&s, offset, u.str_offsets_base)
+        }
+    }
+
+    /// The line program at `offset` of `u`'s file, without its rows.
+    pub fn line_header_at(&self, u: &Unit<'_>, offset: u64) -> Option<LineProgram<'_>> {
+        let s = self.sections_of(u.source, &[Kind::Line]);
+        turbonop_dwarf::line_header(&s, offset, u.address_size)
     }
 
     /// The line program at `offset` of `u`'s file.

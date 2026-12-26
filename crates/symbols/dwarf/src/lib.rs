@@ -4,7 +4,9 @@
 //! (`.debug_str`, `.debug_line_str`, `.debug_str_offsets`, `.debug_addr`),
 //! range lists (`.debug_ranges`, `.debug_rnglists`), location lists
 //! (`.debug_loc`), address ranges (`.debug_aranges`), and name tables
-//! (`.debug_pubnames`, `.debug_pubtypes`); call frame information
+//! (`.debug_pubnames`, `.debug_pubtypes`, GNU's, and Apple's:
+//! [`accelerators`]); macros (`.debug_macro`, `.debug_macinfo`:
+//! [`macros`]); call frame information
 //! (`.eh_frame`, `.debug_frame`: [`cfi`]); and expression evaluation
 //! ([`expr`]).
 //!
@@ -25,11 +27,13 @@ use alloc::vec::Vec;
 
 use turbonop_core::{Endian, leb128};
 
+pub mod accelerators;
 pub mod cfi;
 pub mod consts;
 pub mod exception_table;
 pub mod expr;
 mod line;
+pub mod macros;
 pub mod names;
 pub mod ops;
 pub mod registers;
@@ -62,6 +66,15 @@ pub struct Sections<'d> {
     pub pubtypes: &'d [u8],
     /// `.debug_names`.
     pub names: &'d [u8],
+    /// `.debug_macro`.
+    pub macros: &'d [u8],
+    pub macinfo: &'d [u8],
+    pub gnu_pubnames: &'d [u8],
+    pub gnu_pubtypes: &'d [u8],
+    pub apple_names: &'d [u8],
+    pub apple_types: &'d [u8],
+    pub apple_namespaces: &'d [u8],
+    pub apple_objc: &'d [u8],
 }
 
 impl<'d> Sections<'d> {
@@ -84,6 +97,14 @@ impl<'d> Sections<'d> {
             pubnames: &[],
             pubtypes: &[],
             names: &[],
+            macros: &[],
+            macinfo: &[],
+            gnu_pubnames: &[],
+            gnu_pubtypes: &[],
+            apple_names: &[],
+            apple_types: &[],
+            apple_namespaces: &[],
+            apple_objc: &[],
         }
     }
 
@@ -108,6 +129,10 @@ impl<'d> Sections<'d> {
             b"pubnames" => &mut self.pubnames,
             b"pubtypes" => &mut self.pubtypes,
             b"names" => &mut self.names,
+            b"macro" => &mut self.macros,
+            b"macinfo" => &mut self.macinfo,
+            b"gnu_pubnames" => &mut self.gnu_pubnames,
+            b"gnu_pubtypes" => &mut self.gnu_pubtypes,
             _ => return false,
         };
         *slot = data;

@@ -88,6 +88,7 @@ impl<'data> DwarfInfo<'data> {
             inlinees,
             params,
             sites,
+            unplaced: None,
         })
     }
 }

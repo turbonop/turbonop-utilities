@@ -356,6 +356,14 @@ impl<'data> ClrInfo<'data> {
             .as_ref()
     }
 
+    /// What was inlined into its native code: which methods into which.
+    pub(crate) fn inline_sites(&self) -> crate::Result<crate::InlineSites> {
+        let (Some(native), Some(image)) = (self.native(), &self.image) else {
+            return Ok(crate::InlineSites::default());
+        };
+        native.inline_sites(image.metadata())
+    }
+
     pub(crate) fn matches(&self, id: &DebugId<'_>) -> bool {
         let DebugId::Pdb { guid, .. } = id else {
             return false;

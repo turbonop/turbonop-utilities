@@ -37,6 +37,11 @@ const MACOS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../testdata/clr/crossgen/arm64-osx.dll"
 );
+/// `UNUSED`, compiled ahead of time.
+const INLINING: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../testdata/clr/crossgen/Trim.dll"
+);
 /// A C++/CLI program, native code and IL together (tools/clr/Mixed.cpp).
 const MIXED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/clr/Mixed.exe");
 /// One of which some is used and some isn't (tools/clr/Trim.cs).
@@ -820,4 +825,35 @@ fn a_mixed_image_without_its_pdb_says_so() {
     let il = json("disasm", &[alone, "Counter::get_Total"]);
     assert_eq!(il["isa"], "msil");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// What was inlined, of a list that says which methods into which alone.
+#[test]
+fn inlined_without_places() {
+    let v = json("inlines", &["-n", "0", INLINING]);
+    assert_eq!((&v["unplaced"], &v["size"]), (&true.into(), &0.into()));
+    assert_eq!(v["inlineeCount"], 24);
+    let made = "Program/<Count>d__6::.ctor(int32)";
+    let first = &v["inlinees"][0];
+    assert_eq!(
+        (&first["name"], &first["functionCount"]),
+        (&made.into(), &3.into())
+    );
+    // (By the C# that Count(int) is: it makes one.)
+    let v = json("inlines", &["--of", made, INLINING]);
+    let functions = v["functions"].as_array().unwrap();
+    let count = "[native] Program::Count(int32)";
+    assert!(functions.iter().any(|f| f["function"] == count), "{v}");
+    assert_eq!(v["sites"], serde_json::json!([]));
+    let v = json("about", &[INLINING, count]);
+    assert_eq!(v["inlinedUnplaced"], true);
+    assert_eq!(v["inlinedFunctions"][0]["name"], made);
+    // Nothing claims bytes that aren't known.
+    for arguments in [&["inlines", INLINING][..], &["about", INLINING, count]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+            .args(arguments)
+            .output();
+        let text = String::from_utf8(out.unwrap().stdout).unwrap();
+        assert!(text.contains(made) && !text.contains(" 0 bytes"), "{text}");
+    }
 }

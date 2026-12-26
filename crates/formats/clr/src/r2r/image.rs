@@ -374,7 +374,7 @@ impl<'d> ReadyToRun<'d> {
     }
 
     /// The bytes of the section of type `ty`, if it has one.
-    fn table(&self, ty: u32) -> Result<Option<&'d [u8]>> {
+    pub(super) fn table(&self, ty: u32) -> Result<Option<&'d [u8]>> {
         self.header
             .section(ty)
             .filter(|s| s.size > 0)

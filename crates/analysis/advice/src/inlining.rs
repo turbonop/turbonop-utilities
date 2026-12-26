@@ -137,11 +137,15 @@ impl Inlinee {
 /// The inlined functions of `sites`, each weighed ([`Inlinee`]), on `arch`
 /// (none if its calls' costs aren't known); `defined` says whether a
 /// function of a name (an inlinee's) is in the image out of line. Largest
-/// saving first.
+/// saving first. (None, if the sites' places, and so their bytes, aren't
+/// known.)
 pub fn weigh(sites: &InlineSites, arch: Arch, defined: &dyn Fn(&str) -> bool) -> Vec<Inlinee> {
     let Some(cost) = CallCost::of(arch) else {
         return Vec::new();
     };
+    if sites.unplaced.is_some() {
+        return Vec::new();
+    }
     #[derive(Clone, Default)]
     struct Acc {
         copies: u64,
@@ -227,6 +231,7 @@ mod tests {
             inlinees: vec!["big".into(), "small".into(), "once".into()],
             params: vec![Some(1), Some(2), Some(3)],
             sites,
+            unplaced: None,
         };
         let w = weigh(&s, Arch::X64, &|n| n == "once");
         let get = |n: &str| w.iter().find(|i| i.name == n).unwrap();
@@ -252,6 +257,7 @@ mod tests {
                 site(0, 0x100, 0x120, 9),
                 site(0, 0x200, 0x210, 8),
             ],
+            unplaced: None,
         };
         let mut counts: Vec<_> = weigh(&sites, Arch::X64, &|_| false)
             .into_iter()

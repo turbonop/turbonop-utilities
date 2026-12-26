@@ -905,7 +905,7 @@ fn clr(data: &[u8], s: &Scratch) {
 /// A ReadyToRun image's native tables: each method, its name, its fixups,
 /// and its code's IL; and each import cell.
 fn ready_to_run(cli: &turbonop_clr::CliImage<'_>) {
-    use turbonop_clr::r2r::{debug, exceptions, names::Namer};
+    use turbonop_clr::r2r::{debug, exceptions, inlining, names::Namer};
     let Ok(Some(image)) = cli.native_image() else {
         return;
     };
@@ -922,6 +922,12 @@ fn ready_to_run(cli: &turbonop_clr::CliImage<'_>) {
     }
     for c in image.cells() {
         let _ = c.fixup.map(|f| namer.fixup(&f));
+    }
+    for i in inlining::inlined(&image).unwrap_or_default() {
+        let _ = namer.method(&i.inlinee);
+        for m in &i.inliners {
+            let _ = namer.method(m);
+        }
     }
     let _ = image.owner();
 }

@@ -8,5 +8,6 @@ mod debugging;
 mod framework;
 mod hostile;
 mod image;
+mod inlining;
 mod native;
 mod walk;

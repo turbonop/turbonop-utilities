@@ -38,6 +38,18 @@ const link = (table, row, label) => table.columns.find((c) => c.label === label)
 const tests = [];
 const test = (name, f) => tests.push([name, f]);
 
+test("inlined methods of a .NET image, whose places and sizes it doesn't say", () => {
+  const image = data("clr", "crossgen", "Trim.dll");
+  const [table] = shown(["inlines", "-n", "0", image]).tables;
+  assert.deepStrictEqual(table.columns.map((c) => c.label), ["Functions", "Function"]);
+  const { inlinee } = link(table, table.rows[0], "Function");
+  const copies = shown(["inlines", "-n", "0", "--of", inlinee, image]);
+  assert.deepStrictEqual(copies.tables.map((t) => t.title), ["Functions it is inlined into"]);
+  assert.strictEqual(copies.tables[0].rows.length, table.rows[0].functionCount);
+  const about = shown(["about", image, copies.tables[0].rows[0].function]);
+  assert.deepStrictEqual(titled(about, "Inlined into it").columns.map((c) => c.label), ["Function"]);
+});
+
 test("the commands with tables of their own", () => {
   assert.strictEqual(h.shapeOf(["types", "-n", "0", "a", "--", "b"]), "typesDiff");
   assert.strictEqual(h.shapeOf(["types", "--layout", "T", "a", "--", "b"]), "layoutDiff");

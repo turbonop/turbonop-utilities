@@ -102,8 +102,7 @@ pub fn wasm(
             };
             if let Some(v) = memory.filter(|&v| v != 0)
                 && let Some(to) = turbonop_image::WASM_MEMORY.checked_add(v)
-                && let Some(n) = b.node_at(to)
-                && !b.nodes()[n as usize].code
+                && let Some(to) = datum_of(b.nodes(), b.node_at(to), to)
             {
                 // (That address: unlabeled data is split there.)
                 out.push((from(pc), to, Edge::Address));
@@ -131,6 +130,23 @@ pub fn wasm(
     let mut x = finish(b, &infos, roots, debug, arch, Linker::Elf, |_| true)?;
     units_of_data(&mut x, symbols, |_| true);
     Ok(x)
+}
+
+/// The most bytes between two data that align the second.
+const PADDING: u64 = 16;
+
+/// The address that `to`, which code has, in linear memory, refers to data
+/// by: itself, in the datum `at` of `nodes`; or, in the padding after one,
+/// that one's start. (A loop that counts up to zero has the address of its
+/// table's end, and no other.)
+fn datum_of(nodes: &[Node], at: Option<u32>, to: u64) -> Option<u64> {
+    if let Some(n) = at {
+        return (!nodes.get(n as usize)?.code).then_some(to);
+    }
+    let after = nodes.partition_point(|n| n.start <= to);
+    let before = nodes.get(after.checked_sub(1)?)?;
+    let past = to.checked_sub(before.end)?;
+    (!before.code && past < PADDING).then_some(before.start)
 }
 
 /// A module's roots: its exports, its start function, and the functions its
@@ -276,4 +292,34 @@ fn referred(b: &Builder, symbol: u64, target: Option<u64>) -> u64 {
     target
         .filter(|&to| b.node_at(to) == b.node_at(symbol))
         .unwrap_or(symbol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_table_by_its_end() {
+        let node = |start, end, code| Node { start, end, code };
+        let nodes = [
+            node(0x10, 0x20, true),
+            node(0x100, 0x1a2, false),
+            node(0x1a4, 0x1b0, false),
+        ];
+        let of = |to: u64| {
+            let at = nodes.iter().position(|n| n.start <= to && to < n.end);
+            datum_of(&nodes, at.map(|i| i as u32), to)
+        };
+        assert_eq!(of(0x120), Some(0x120));
+        // (The padding after it; then the next, by its start.)
+        assert_eq!(of(0x1a2), Some(0x100));
+        assert_eq!(of(0x1a3), Some(0x100));
+        assert_eq!(of(0x1a4), Some(0x1a4));
+        // The last's end; and what is too far to be one's padding, before
+        // all, or code's.
+        assert_eq!(of(0x1b0), Some(0x1a4));
+        for to in [0x1c0, 0x8, 0x18, 0x20, u64::MAX] {
+            assert_eq!(of(to), None, "{to:#x}");
+        }
+    }
 }

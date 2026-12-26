@@ -87,7 +87,7 @@ impl<'d, 'data> Namer<'d, 'data> {
     }
 
     /// Whether `compiland` is rustc's.
-    fn is_rust(&self, compiland: Option<u32>) -> bool {
+    pub(crate) fn is_rust(&self, compiland: Option<u32>) -> bool {
         compiland
             .and_then(|c| self.rust_compilands.get(usize::try_from(c).ok()?))
             .is_some_and(|&rust| rust)

@@ -23,6 +23,7 @@ mod image_symbols;
 mod kind;
 mod literals;
 mod resolve;
+mod rust_paths;
 mod thread_local;
 mod vtables;
 
@@ -159,6 +160,7 @@ const UNNAMED: &str = "(anonymous)";
 /// each with its own cache.)
 fn name_symbols(image: &AnyImage<'_>, debug: &DebugInfo<'_>, shown: &mut [DebugSymbol]) {
     let namer = crate::names::Namer::of_every_language(debug);
+    let paths = rust_paths::of(image, debug, &namer, shown);
     turbonop_par::for_each_chunk_mut(shown, 2048, |part| {
         let mut namer = namer.fork();
         let mut demangler = turbonop_demangle::itanium::Demangler::new();
@@ -176,6 +178,8 @@ fn name_symbols(image: &AnyImage<'_>, debug: &DebugInfo<'_>, shown: &mut [DebugS
                 }
             } else if debug.native_aot().is_some_and(|n| n.is_type(s.compiland)) {
                 // (.NET's names have their signatures.)
+            } else if let Some(name) = rust_paths::whole(&paths, &namer, s) {
+                s.name = name;
             } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
                 let ty = turbonop_debuginfo::TypeRef(s.type_index);
                 s.name = namer.function_of(s.compiland, &s.name, ty);

@@ -711,7 +711,7 @@ impl Program<'_> {
         }
         let build = || {
             let mut model = model::model(&self.image, &self.debug)?;
-            turbonop_size::libraries::name_from_units(&mut model, &self.debug);
+            turbonop_size::libraries::name_from_units(&mut model, &self.image, &self.debug);
             if !self.archives.is_empty() {
                 archives::name(&mut model, &self.image, &self.archives, self.slice);
             }

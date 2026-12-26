@@ -528,6 +528,18 @@ function about(json) {
       unsorted: true,
     });
   }
+  if ((json.namesakes || []).length) {
+    tables.push({
+      title: "Others of its name",
+      columns: [
+        textColumn("address", "Address", { mono: true, link: (r) => ({ about: r.address }) }),
+        sizeColumn("vm", "Size"),
+        textColumn("compiland", "Object", { link: (r) => (r.compiland ? { part: r.compiland, kind: "object" } : null) }),
+        textColumn("source", "Source", { link: sourceLink, text: (r) => (r.source ? `${r.source}:${r.line}` : "") }),
+      ],
+      rows: json.namesakes,
+    });
+  }
   if ((json.foldedNames || []).length) {
     tables.push({ title: "Folded into it", columns: [textColumn("name", "Name", { link: (r) => leads("function", r.name) })], rows: json.foldedNames.map((name) => ({ name })) });
   }

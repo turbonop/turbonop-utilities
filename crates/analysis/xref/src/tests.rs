@@ -74,6 +74,17 @@ fn x86_64_tables_by_image_offset() {
         refs_with_base(&scaled, 0x1000, 0),
         [(0x1007, 0x8000, Via::AddressOf)]
     );
+    // And unscaled: an index, plus the offset of a table from 1 on.
+    let offset = [
+        0x48, 0x8D, 0x15, 0xF9, 0xEF, 0xFF, 0xFF, // 1000: lea rdx, [rip-1007h] -> 0
+        0x48, 0x8D, 0x80, 0xFF, 0x7F, 0x00, 0x00, // 1007: lea rax, [rax+7FFFh]
+        0x48, 0x01, 0xD0, // 100e: add rax, rdx
+    ];
+    assert_eq!(
+        refs_with_base(&offset, 0x1000, 0),
+        [(0x1007, 0x7FFF, Via::AddressOf)]
+    );
+    assert_eq!(refs_with_base(&offset[7..], 0x1000, 0), []);
     // A jump ahead carries the register past code that overwrites it.
     let jumped = [
         0x48, 0x8D, 0x0D, 0xF9, 0xEF, 0xFF, 0xFF, // 1000: lea rcx, [rip-1007h] -> 0

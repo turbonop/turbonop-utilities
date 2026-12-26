@@ -209,6 +209,17 @@ fn present(out: &mut String, s: &Present, found: &Response) {
     if let Some(p) = &s.pgo {
         pgo(out, p);
     }
+    if !s.namesakes.is_empty() {
+        let _ = writeln!(
+            out,
+            "\nOthers of its name, {} (each by its address):",
+            num(s.namesakes.len())
+        );
+        for n in &s.namesakes {
+            let from = n.compiland.as_deref().unwrap_or("");
+            let _ = writeln!(out, "  {} {:>11} bytes  {from}", n.address, num(n.vm));
+        }
+    }
     if !s.folded_names.is_empty() {
         let _ = writeln!(
             out,

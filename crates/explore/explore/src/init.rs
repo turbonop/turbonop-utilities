@@ -1,10 +1,13 @@
 //! What runs when an image is loaded, before its `main` (see
 //! [`turbonop_references::startup`]), with what each function calls.
 
+use std::cell::OnceCell;
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
+use turbonop_debuginfo::SourceLines;
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_program::Program;
 use turbonop_references::startup;
@@ -118,6 +121,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     session.check()?;
     let found = startup::startup(&program.image, x, model);
     let mut functions = Functions::new(&program, x);
+    functions.many = found.phases.iter().map(|p| p.entries.len()).sum::<usize>() > MANY;
     let phases = found
         .phases
         .iter()
@@ -174,6 +178,10 @@ pub fn callees(session: &Session, request: &Request<'_>, node: u32) -> Result<Ca
     })
 }
 
+/// From how many initializers on every line of the program is read, on every
+/// core, and not those of each function's object as it comes.
+const MANY: usize = 64;
+
 /// The functions of a program, as they are given.
 struct Functions<'x, 'data> {
     program: &'x Program<'data>,
@@ -182,6 +190,9 @@ struct Functions<'x, 'data> {
     locator: turbonop_debuginfo::Locator<'x, 'data>,
     /// Those given in a tree.
     seen: HashSet<u32>,
+    /// Whether there are [`MANY`].
+    many: bool,
+    lines: OnceCell<Option<Arc<SourceLines>>>,
 }
 
 impl<'x, 'data> Functions<'x, 'data> {
@@ -192,6 +203,8 @@ impl<'x, 'data> Functions<'x, 'data> {
             x,
             locator: program.debug.locator(),
             seen: HashSet::new(),
+            many: false,
+            lines: OnceCell::new(),
         }
     }
 
@@ -220,11 +233,15 @@ impl<'x, 'data> Functions<'x, 'data> {
     /// together at `start`: its file and line, if they are known to be its.
     fn line_among(&self, start: u64, name: &str) -> Option<(String, u32)> {
         let symbols = self.program.symbols().ok()?;
+        // (Read once: it is of every line of the program.)
+        let lines = self
+            .lines
+            .get_or_init(|| self.program.source_lines().ok())
+            .as_deref()?;
         let from = symbols.partition_point(|s| s.addr < start);
         let mut here = symbols[from..].iter().take_while(|s| s.addr == start);
         let symbol = here.find(|s| s.name == name)?;
-        let lines = self.program.source_lines().ok()?;
-        let span = turbonop_program_model::source_lines::first_span(&lines, symbol)?;
+        let span = turbonop_program_model::source_lines::first_span(lines, symbol)?;
         Some((lines.files.get(span.file as usize)?.clone(), span.line))
     }
 
@@ -236,6 +253,9 @@ impl<'x, 'data> Functions<'x, 'data> {
         let place = match (self.x.aliases.get(n as usize), name) {
             // (At its address are the lines of each folded with it.)
             (Some(others), Some(name)) if !others.is_empty() => self.line_among(start, name),
+            (_, Some(name)) if self.many => self
+                .line_among(start, name)
+                .or_else(|| self.locator.function_line(start, end)),
             _ => self.locator.function_line(start, end),
         };
         Function {

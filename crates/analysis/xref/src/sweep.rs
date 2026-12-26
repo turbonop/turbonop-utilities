@@ -366,6 +366,26 @@ impl<I: Assignments> Reader<'_, I> {
         }
     }
 
+    /// Where the address `m` computes is, if it is an unknown index plus a
+    /// table's offset from the image's address, which a register holds, or
+    /// held (a jump may come here), and is added after: `lea rax,
+    /// [rax+table-1]`, then `add rax, r8`. (Only of
+    /// an address computed: an access of memory has the image's in it.)
+    fn offset_from_base(&self, state: &State, m: &MemoryAccess<I::Register>) -> Option<u64> {
+        let base = self.base_value?;
+        let Base::Register(r) = m.base else {
+            return None;
+        };
+        let index = m.index.map(|x| x.register);
+        let unknown = [Some(r), index]
+            .into_iter()
+            .flatten()
+            .all(|r| self.storage(r).is_some() && read(state, r).is_none());
+        let held = || state.held_base.iter().any(|&held| held);
+        (unknown && m.displacement >= 0x1000 && held())
+            .then(|| base.wrapping_add_signed(m.displacement))
+    }
+
     /// What the access `m` refers to.
     fn access(&self, state: &mut State, step: &mut Step<I>, m: &MemoryAccess<I::Register>) {
         // (A segment's, `fs:[rip]`, is a thread's or the system's: no

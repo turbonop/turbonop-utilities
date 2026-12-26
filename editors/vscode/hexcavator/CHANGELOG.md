@@ -323,6 +323,19 @@ the command line; 3, it couldn't be done).
 - A function of an x64 or ARM64 PE image is found by its short name, or part of
   it: its unwind data, listed under the same name, no longer makes the name
   ambiguous.
+- A function's static variable is found by its own name (`table`, for
+  `table (in int f(int))`); where several functions have one, they are listed.
+- A function that only calls another, or starts by it, is said to be where it
+  opens, not at its first line with code.
+- x64 programs: a table that code indexes from 1, by its offset from the image's
+  address, is no longer called unreachable.
+- `init` is several times faster on a program with many initializers.
+- `about` a function that shares its name with others (`static` ones of several
+  files) gives its own bytes, not all of theirs together, and lists the others,
+  each to be asked for by its address.
+- A function described by DWARF that starts with code inlined into it is said to
+  be defined where it is, not where that code is.
+- `relocations` names what no symbol does by its object: `[.rdata of shop.obj]`.
 - A unit's language is C++17, C++20, or C17 where its compiler says so: DWARF 5
   has nothing past C++14 and C11, and `hexcavator` says "or later" of those.
 - A Rust `static` of a Linux program built with line tables only

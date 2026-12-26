@@ -36,9 +36,14 @@ pub(crate) fn unhashed(name: String) -> String {
         let hash = &from.as_bytes()[HASHED.len()..];
         let is_one = hash.len() >= DIGITS
             && hash[..DIGITS].iter().all(u8::is_ascii_hexdigit)
-            && hash[DIGITS..].starts_with(b"::")
+            // (Or alone: the scope of an inlined function.)
+            && (hash.len() == DIGITS || hash[DIGITS..].starts_with(b"::"))
             && !out.ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
         let end = if is_one {
+            // (`?A0x25bfb7d4::f`, too: how it names the function of a static.)
+            if out.ends_with('?') {
+                out.pop();
+            }
             out.push_str(NAMED);
             HASHED.len() + DIGITS
         } else {
@@ -152,6 +157,10 @@ mod tests {
                 "f<a::`anonymous namespace'::C *,`a::`anonymous namespace'::g'::`2'::<lambda_1> >",
             ),
             ("A0x25bfb7d4::C", "`anonymous namespace'::C"),
+            ("?A0x25bfb7d4::f", "`anonymous namespace'::f"),
+            ("?A0x::f", "?A0x::f"),
+            ("a::?A0x25bfb7d4", "a::`anonymous namespace'"),
+            ("A0x25bfb7d4e", "A0x25bfb7d4e"),
             ("BA0x25bfb7d4::C", "BA0x25bfb7d4::C"),
             ("A0x25bfb7d::C::A0x", "A0x25bfb7d::C::A0x"),
             // (Nothing that isn't one, and nothing amiss with what is cut.)

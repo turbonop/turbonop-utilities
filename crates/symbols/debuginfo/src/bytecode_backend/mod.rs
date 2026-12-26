@@ -732,6 +732,7 @@ impl<'data> BytecodeInfo<'data> {
             files,
             spans,
             shared: Vec::new(),
+            openings: Vec::new(),
         }
     }
 

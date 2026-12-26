@@ -163,7 +163,7 @@ fn json_is_whole_or_counts() {
         assert_eq!(length(&v[list]), 1, "{list}");
         assert!(v[count].as_u64().unwrap() >= 1, "{count}");
     }
-    assert_eq!(v["symbolCount"], 34);
+    assert_eq!(v["symbolCount"], 37);
 
     let v = json(&[
         "sourcefiles",

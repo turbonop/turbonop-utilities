@@ -26,7 +26,8 @@ pub fn span_at(lines: &SourceLines, addr: u64, compiland: Option<u32>) -> Option
 }
 
 /// The span that says where `symbol` starts: the first of its code with a
-/// line, if any has one, in its own unit's table, if that has its code. None
+/// line (or the line it opens at, if no code is of that), if any has one, in
+/// its own unit's table, if that has its code. None
 /// if it is one of several functions of the unit, folded together, and each
 /// has a line there: nothing says which is whose.
 ///
@@ -49,7 +50,13 @@ pub fn first_span<'l>(lines: &'l SourceLines, symbol: &Symbol) -> Option<&'l Lin
         Some((one && !shared(first)).then_some(first))
     };
     if let Some(first) = known(here) {
-        return first;
+        let opening = |first: &LineSpan| {
+            let key = (symbol.addr, first.compiland);
+            let of = &lines.openings;
+            let i = of.partition_point(|s| (s.addr, s.compiland) < key);
+            of.get(i).filter(|s| (s.addr, s.compiland) == key)
+        };
+        return first.map(|first| opening(first).unwrap_or(first));
     }
     let past = lines.spans.partition_point(|s| s.addr <= symbol.addr);
     let end = symbol.addr.saturating_add(symbol.size.vm);
@@ -70,6 +77,7 @@ mod tests {
         SourceLines {
             files: Vec::new(),
             shared: Vec::new(),
+            openings: Vec::new(),
             spans: spans
                 .iter()
                 .map(|&(addr, size, file, line, compiland)| LineSpan {
@@ -119,6 +127,22 @@ mod tests {
         lines.shared.push((0x10, 2));
         let first = |of| first_span(&lines, &symbol(0x10, 6, of)).map(|s| s.line);
         assert_eq!((first(Some(0)), first(Some(2))), (Some(7), None));
+    }
+
+    #[test]
+    fn code_of_no_opening_line() {
+        let mut lines = lines(&[(0x10, 5, 0, 20, 3)]);
+        lines.openings.push(LineSpan {
+            size: 0,
+            line: 19,
+            ..lines.spans[0]
+        });
+        let first = |addr, of| first_span(&lines, &symbol(addr, 5, of)).map(|s| s.line);
+        assert_eq!(
+            (first(0x10, Some(3)), first(0x10, None)),
+            (Some(19), Some(19))
+        );
+        assert_eq!(first(0x12, Some(3)), Some(20));
     }
 
     #[test]

@@ -188,8 +188,8 @@ fn short(path: &str) -> String {
     path
 }
 
-/// `path` with each `directory/..` in it taken out, as it is written (no
-/// link followed).
+/// `path` with each `directory/..`, and each `.` in it but the first, taken
+/// out, as it is written (no link followed).
 fn without_parents(path: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for part in path.split('/') {
@@ -197,6 +197,7 @@ fn without_parents(path: &str) -> String {
             ("..", Some(&last)) if !matches!(last, "" | "." | "..") && !last.ends_with(':') => {
                 out.pop();
             }
+            (".", Some(_)) => {}
             _ => out.push(part),
         }
     }

@@ -567,6 +567,10 @@ pub struct SourceLines {
     /// together, each with lines of its own: `spans` has only one's, and
     /// nothing says whose. Sorted.
     pub shared: Vec<(u64, u32)>,
+    /// The lines functions open at, of those with no code of that line (one
+    /// that starts by calling another opens where it calls it): `spans` has
+    /// only lines with code. Of size 0, sorted by address and compiland.
+    pub openings: Vec<LineSpan>,
 }
 
 /// What a [`Symbol`] is.

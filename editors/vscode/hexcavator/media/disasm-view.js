@@ -332,7 +332,7 @@
         el(
           "td",
           {},
-          v.ranges.map((r, i) => [i ? ", " : "", el("span", { class: "reg-like", title: `${hex(r.start)} to ${hex(r.end)}${r.gaps.length ? ` (${r.gaps.length} gaps)` : ""}` }, place(r)), el("span", { class: "muted" }, ` ${hex(r.start)}–${hex(r.end)}`)])
+          v.ranges.map((r, i) => [i ? ", " : "", el("span", { class: "reg-like", title: `${hex(r.start)} to ${hex(r.end)}${r.gaps.length ? ` (${plural(r.gaps.length, "gap")})` : ""}` }, place(r)), el("span", { class: "muted" }, ` ${hex(r.start)}–${hex(r.end)}`)])
         )
       )
     );
@@ -641,7 +641,7 @@
       facts.push(l.isa);
     }
     if (hasCode()) {
-      facts.push(`${l.size} bytes`, `${l.lines.length} instructions`, `${l.blocks.length} blocks`);
+      facts.push(plural(l.size, "byte"), plural(l.lines.length, "instruction"), plural(l.blocks.length, "block"));
     }
     $("header").replaceChildren(
       el("div", { class: "title" }, el("span", { class: "name", title: l.name }, l.name), el("span", { class: "path", title: m.file }, baseName(m.file))),

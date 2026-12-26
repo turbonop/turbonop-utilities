@@ -103,7 +103,7 @@
         el("span", { class: "chip" + (l.waste ? " grows" : "") }, el("b", {}, "Padding "), l.incomplete ? "unknown" : `${l.waste.toLocaleString()} B`),
         // What it owns in the binary (an image's types): its functions'
         // code, and its static members, vtables, and RTTI.
-        l.owns ? el("span", { class: "chip", title: `${l.owns.functionCount} functions` }, el("b", {}, "Code "), `${l.owns.codeSize.toLocaleString()} B`) : null,
+        l.owns ? el("span", { class: "chip", title: plural(l.owns.functionCount, "function") }, el("b", {}, "Code "), `${l.owns.codeSize.toLocaleString()} B`) : null,
         l.owns ? el("span", { class: "chip", title: "static members, vtables, RTTI" }, el("b", {}, "Data "), `${l.owns.dataSize.toLocaleString()} B`) : null
       )
     );
@@ -227,7 +227,7 @@
     return el(
       "section",
       { class: "owns" },
-      el("h3", {}, `In the binary: ${o.functionCount} functions (${o.codeSize.toLocaleString()} B of code), ${o.dataSize.toLocaleString()} B of data`),
+      el("h3", {}, `In the binary: ${plural(o.functionCount, "function")} (${o.codeSize.toLocaleString()} B of code), ${o.dataSize.toLocaleString()} B of data`),
       o.symbols.length
         ? table
         : el("p", { class: "muted" }, "None of its code or data is in the binary."),

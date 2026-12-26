@@ -91,6 +91,40 @@ impl<'data> DwarfInfo<'data> {
         .to_string()
     }
 
+    /// The symbol a function says it has (its `DW_AT_linkage_name`), through
+    /// its specification or origin.
+    pub(super) fn linkage_attribute(&self, r: TypeRef) -> Option<String> {
+        self.along(r, |u, d| {
+            Self::string(u, d, DW_AT_LINKAGE_NAME)
+                .or_else(|| Self::string(u, d, DW_AT_MIPS_LINKAGE_NAME))
+        })
+    }
+
+    /// Whether a function is said to be visible outside its unit, by itself,
+    /// its specification, or its origin.
+    pub(super) fn is_external(&self, r: TypeRef) -> bool {
+        self.along(r, |_, d| d.flag(DW_AT_EXTERNAL).then_some(()))
+            .is_some()
+    }
+
+    /// What `of` first gives of the DIE `r`, its specification, its origin,
+    /// and so on.
+    fn along<T>(&self, r: TypeRef, of: impl Fn(&Unit<'_>, &Die<'_>) -> Option<T>) -> Option<T> {
+        let mut at = r;
+        for _ in 0..MAX_CHAIN {
+            let (u, _, d) = self.die(at)?;
+            if let Some(found) = of(&u, &d) {
+                return Some(found);
+            }
+            at = d
+                .attr(DW_AT_SPECIFICATION)
+                .or_else(|| d.attr(DW_AT_ABSTRACT_ORIGIN))
+                .and_then(|a| self.reference(&u, a))
+                .filter(|&n| n != at)?;
+        }
+        None
+    }
+
     /// The name of a function's symbol: its `DW_AT_linkage_name` (or
     /// `DW_AT_MIPS_linkage_name`), else its name (C's), through its
     /// specification or origin.

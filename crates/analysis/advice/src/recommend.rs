@@ -692,6 +692,19 @@ mod tests {
         assert_eq!(judged("_Z1fv", "_Z1gv"), (true, false));
         let merged = "_RNvXss_NtCs1kUfppBMPy7_4core3fmtuNtB5_5Debug3fmt";
         assert_eq!(judged(merged, merged), (false, false));
+        // One that kept code calls was folded; unless a compiler's copy of
+        // it is what's called.
+        let calls = |defined: &[&str]| {
+            let d = turbonop_debuginfo::DiscardedFunctions {
+                dropped: vec!["_Z1fv".into()],
+                called: vec!["_Z1fv".into()],
+                shared: false,
+            };
+            let defined = defined.iter().map(|n| n.as_bytes().to_vec()).collect();
+            link::calls_folded(&d, Some(&defined))
+        };
+        assert!(calls(&["main", "_Z1gv", "_Z1gv.part.0"]));
+        assert!(!calls(&["main", "_Z1fv.part.0"]));
     }
 
     /// Advice in Rust's terms: #[inline(never)], generics, LTO; and no

@@ -26,6 +26,66 @@ const OMIT: u8 = 0xFF;
 /// assert_eq!(length(&table[..5], turbonop_core::Endian::Little, 8), None);
 /// ```
 pub fn length(data: &[u8], endian: Endian, address_size: u8) -> Option<usize> {
+    read(data, endian, address_size).map(|t| t.length)
+}
+
+/// The types (`std::type_info`s, in C++) that the table at the start of
+/// `data`, which is at `address`, catches or allows: the address each entry
+/// refers to, the type's or (if the table says so, `DW_EH_PE_indirect`) that
+/// of a pointer to it. None of `catch (...)`, nor of what is relative to
+/// anything but the entry. `None` if it isn't such a table, or is cut short.
+///
+/// ```
+/// use turbonop_dwarf::exception_table::types;
+/// // Types of 4 bytes, relative to where they are; a call that catches 1.
+/// let table = [0xFF, 0x1B, 12, 1, 4, 0, 5, 9, 1, 1, 0, 0x20, 0, 0, 0];
+/// let types = types(&table, 0x1000, turbonop_core::Endian::Little, 8);
+/// assert_eq!(types, Some(vec![0x100B + 0x20]));
+/// ```
+pub fn types(data: &[u8], address: u64, endian: Endian, address_size: u8) -> Option<Vec<u64>> {
+    let table = read(data, endian, address_size)?;
+    let Some(size) = size(table.types, address_size) else {
+        return Some(Vec::new());
+    };
+    let signed = table.types & 0x08 != 0;
+    // (`DW_EH_PE_absptr` and `DW_EH_PE_pcrel`; and any `DW_EH_PE_indirect`.)
+    let relative = match table.types & 0x70 {
+        0 => false,
+        0x10 => true,
+        _ => return Some(Vec::new()),
+    };
+    let entry = |&index: &u64| {
+        let back = index.checked_mul(size)?;
+        let at = u64::try_from(table.types_end).ok()?.checked_sub(back)?;
+        let mut r = Reader::new(data, usize::try_from(at).ok()?, endian);
+        let value = r.uint(usize::try_from(size).ok()?)?;
+        let value = match signed {
+            true => crate::sext(value, u32::try_from(size).ok()?),
+            false => value,
+        };
+        let base = if relative {
+            address.checked_add(at)?
+        } else {
+            0
+        };
+        (value != 0).then(|| base.wrapping_add(value))
+    };
+    Some(table.used.iter().filter_map(entry).collect())
+}
+
+/// What a table says.
+struct Table {
+    length: usize,
+    /// How its types are encoded, and where they end.
+    types: u8,
+    types_end: usize,
+    /// Those its actions and specifications name, counted from 1, back from
+    /// the end.
+    used: BTreeSet<u64>,
+}
+
+/// Reads the table at the start of `data`.
+fn read(data: &[u8], endian: Endian, address_size: u8) -> Option<Table> {
     let mut r = Reader::new(data, 0, endian);
     // Where landing pads are counted from, if not the function's start.
     let encoding = r.u8()?;
@@ -60,6 +120,7 @@ pub fn length(data: &[u8], endian: Endian, address_size: u8) -> Option<usize> {
     read.sort_unstable();
     read.dedup();
     let mut seen = BTreeSet::new();
+    let mut used = BTreeSet::new();
     while let Some(at) = read.pop() {
         if !seen.insert(at) {
             continue;
@@ -73,29 +134,52 @@ pub fn length(data: &[u8], endian: Endian, address_size: u8) -> Option<usize> {
             let next = usize::try_from(i64::try_from(next_from).ok()?.checked_add(next)?).ok()?;
             read.push(next.checked_sub(actions).map(|_| next)?);
         }
+        if let Ok(catches) = u64::try_from(filter)
+            && catches > 0
+            && types != OMIT
+        {
+            used.insert(catches);
+        }
         // An exception specification: a list after the types.
         if filter < 0 && types != OMIT {
             let list = usize::try_from(filter.checked_neg()? - 1).ok()?;
             let mut r = Reader::new(data, types_end.checked_add(list)?, endian);
-            while r.uleb()? != 0 {}
+            loop {
+                match r.uleb()? {
+                    0 => break,
+                    allows => used.insert(allows),
+                };
+            }
             end = end.max(r.pos);
         }
     }
-    (end <= data.len()).then_some(end)
+    (end <= data.len()).then_some(Table {
+        length: end,
+        types,
+        types_end,
+        used,
+    })
 }
 
 /// Passes a value of `encoding` (`DW_EH_PE_*`).
 fn skip(r: &mut Reader<'_>, encoding: u8, address_size: u8) -> Option<()> {
-    let size = match encoding & 0x0F {
-        0 => u64::from(address_size),
-        1 => return r.uleb().map(|_| ()),
-        9 => return r.sleb().map(|_| ()),
-        2 | 0xA => 2,
-        3 | 0xB => 4,
-        4 | 0xC => 8,
-        _ => return None,
-    };
-    r.bytes(size).map(|_| ())
+    match encoding & 0x0F {
+        1 => r.uleb().map(|_| ()),
+        9 => r.sleb().map(|_| ()),
+        _ => r.bytes(size(encoding, address_size)?).map(|_| ()),
+    }
+}
+
+/// How many bytes a value of `encoding` takes, if that is one number.
+fn size(encoding: u8, address_size: u8) -> Option<u64> {
+    match encoding & 0x0F {
+        _ if encoding == OMIT => None,
+        0 => Some(u64::from(address_size)),
+        2 | 0xA => Some(2),
+        3 | 0xB => Some(4),
+        4 | 0xC => Some(8),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -132,6 +216,30 @@ mod tests {
         let fixed = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 3, 13];
         let fixed = [&fixed[..], &[0; 13]].concat();
         assert_eq!(of(&fixed), Some(25));
+    }
+
+    /// Those named by an action or a specification; relative, and not.
+    #[test]
+    fn types_caught() {
+        let of = |data: &[u8]| types(data, 0x1000, Endian::Little, 8);
+        let relative = [
+            0xFF, 0x9B, 18, 1, 4, 0, 5, 9, 1, // Indirect, relative: a call.
+            2, 1, 1, 0, // Catch the second, then the first.
+            0x10, 0, 0, 0, 0xF0, 0xFF, 0xFF, 0xFF, // 0x100D + 16, 0x1011 - 16.
+        ];
+        assert_eq!(of(&relative), Some(alloc::vec![0x1001, 0x101D]));
+        // `catch (...)` has no type.
+        let mut any = relative;
+        any[17..].fill(0);
+        assert_eq!(of(&any), Some(alloc::vec![0x101D]));
+        // A type before the table is none of its.
+        let mut before = relative;
+        before[9] = 60;
+        assert_eq!(of(&before), Some(alloc::vec![0x1001]));
+        // Absolute, of 4 bytes; and with no types at all.
+        let absolute = [0xFF, 3, 12, 1, 4, 0, 5, 9, 1, 1, 0, 0x78, 0x56, 0x34, 0x12];
+        assert_eq!(of(&absolute), Some(alloc::vec![0x1234_5678]));
+        assert_eq!(of(&[0xFF, 0xFF, 1, 4, 0, 5, 9, 0]), Some(Vec::new()));
     }
 
     #[test]

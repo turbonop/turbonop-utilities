@@ -345,11 +345,14 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   charged to its unit where the crate has several units: nothing in the file
   says which of them it is of (one of statics alone has no debug information).
   Nor is one in an `impl`, whose mangled name isn't read for its crate.
-- With line tables only (`debug = "line-tables-only"`), DWARF names a function
+- With line tables only (`debug = "line-tables-only"`, or Clang's
+  `-gline-tables-only`), DWARF names a function
   inlined into others by the last part of its name (`push`, `new`), and it has
   no symbol to say the rest: `inlines`, and advice about inlining, show that
   and its file (`new (alloc/src/vec/mod.rs)`), where two of one name in a file
   are one.
+- Functions that one symbol has several names for, of one last part (two lambdas
+  of a function that GCC found alike), have no scope: which it is isn't known.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
 
 ## Code and tests

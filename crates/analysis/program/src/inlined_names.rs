@@ -1,7 +1,7 @@
 //! Which of the functions of one name a copy of an inlined function is of.
 //!
-//! With line tables only (`debug = "line-tables-only"`), rustc describes an
-//! inlined function in DWARF by the last part of its name: `new`,
+//! With line tables only (`debug = "line-tables-only"`,
+//! `-gline-tables-only`), rustc and Clang describe an inlined function in DWARF by the last part of its name: `new`,
 //! `{closure#0}`. It has no symbol to say the rest. But the lines of its own
 //! code are of the file it is written in: `new (alloc/src/vec/mod.rs)`.
 
@@ -11,14 +11,14 @@ use turbonop_debuginfo::{DebugInfo, InlineSite, InlineSites, LineSpan, SourceLin
 use turbonop_hash::Map as HashMap;
 
 /// Names each inlined function of `sites` that has no path (of rustc's units,
-/// with `debug`'s DWARF) with its file, by `lines`. Two of a name in one file
+/// or with nothing but its name, in `debug`'s DWARF) with its file, by `lines`. Two of a name in one file
 /// stay one; so does what has no code of its own to say.
 pub(crate) fn with_files(
     sites: &mut InlineSites,
     debug: &DebugInfo<'_>,
     lines: impl FnOnce() -> Option<std::sync::Arc<SourceLines>>,
 ) {
-    if debug.dwarf().is_none() || !debug.has_rust() {
+    if debug.dwarf().is_none() || !debug.has_rust() && !sites.only_named.contains(&true) {
         return;
     }
     let pathless: Vec<bool> = sites.inlinees.iter().map(|n| !has_path(n)).collect();
@@ -29,7 +29,8 @@ pub(crate) fn with_files(
     let named_by_file: Vec<bool> = turbonop_par::map_range(sites.sites.len(), 64 * 1024, |i| {
         let s = &sites.sites[i];
         pathless.get(s.inlinee as usize) == Some(&true)
-            && rust.get(s.compiland as usize) == Some(&true)
+            && (rust.get(s.compiland as usize) == Some(&true)
+                || sites.only_named.get(s.inlinee as usize) == Some(&true))
     });
     if !named_by_file.contains(&true) {
         return;
@@ -217,6 +218,7 @@ mod tests {
             inlinees: vec!["new".into(); 3],
             params: vec![None; 3],
             unplaced: None,
+            only_named: Vec::new(),
             sites: vec![
                 site(0, 0, 0, &[(0x100, 0x30), (0x200, 4)]),
                 site(1, 1, 0, &[(0x104, 0x20)]),
@@ -242,6 +244,7 @@ mod tests {
             inlinees: vec!["eq".into()],
             params: vec![None],
             unplaced: None,
+            only_named: Vec::new(),
             sites: vec![site(0, 0, 0, &[(0x100, 4)])],
         };
         assert_eq!(files_of(&sites, &spans, &[true]), [None]);

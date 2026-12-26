@@ -64,7 +64,7 @@ use turbonop_elf::{SectionType, SegmentType, SymbolBinding, SymbolVisibility, se
 use turbonop_image::PointerSlot;
 use turbonop_program_model::Model;
 use turbonop_program_model::data::{Loaded, data_words, file_bytes, file_bytes_in};
-use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{BLOCK_OF, Symbol, SymbolKind};
 
 /// Why a node is a root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -399,6 +399,8 @@ fn attach_exception_data(b: &mut Builder, image: &turbonop_image::AnyImage<'_>) 
             let end = at.saturating_add(tables.size(image, at));
             attached.extend(b.node_at(at));
             attached.extend(within(b, at, end));
+            let types = tables.types(image, at);
+            attached.extend(types.into_iter().filter_map(|t| b.node_at(t)));
         }
         attached.extend(f.personality.and_then(|p| b.node_at(p)));
         attached.sort_unstable();
@@ -675,7 +677,40 @@ fn common(
         }
     }
     word_edges(&mut b, &infos, &words);
+    attach_blocks(&mut b, symbols);
     (b, infos)
+}
+
+/// A function's code away from the rest of it (its cold part, with the
+/// landing pads that only its exception data names) is there for it.
+fn attach_blocks(b: &mut Builder, symbols: &[Symbol]) {
+    let mut functions: rustc_hash::FxHashMap<(Option<u32>, &str), Vec<u64>> =
+        rustc_hash::FxHashMap::default();
+    for s in symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::PrimaryBlock)
+    {
+        let of = functions.entry((s.compiland, &s.name)).or_default();
+        of.push(s.addr);
+    }
+    if functions.is_empty() {
+        return;
+    }
+    for s in symbols
+        .iter()
+        .filter(|s| s.kind == SymbolKind::SeparatedBlock)
+    {
+        let name = s.name.strip_prefix(BLOCK_OF).unwrap_or(&s.name);
+        let Some(block) = b.node_starting_at(s.addr) else {
+            continue;
+        };
+        // (Several of one name, in one unit: any of them may be its.)
+        for &function in functions.get(&(s.compiland, name)).into_iter().flatten() {
+            if let Some(function) = b.node_starting_at(function).filter(|&f| f != block) {
+                b.edge(function, block, Edge::Attached);
+            }
+        }
+    }
 }
 
 /// The function an entry point's `address` is in. (Data isn't one: a file

@@ -23,16 +23,16 @@ mod image_symbols;
 mod kind;
 mod literals;
 mod resolve;
-mod rust_paths;
 mod thread_local;
 mod vtables;
+mod whole_names;
 
 use image_symbols::{Sizes, undescribed, with_image_symbols};
 pub use kind::SymbolKind;
 use literals::literal;
 pub(crate) use literals::literal_name;
 pub use literals::{string_literal_length, string_name};
-pub use resolve::from_debug_symbols;
+pub use resolve::{BLOCK_OF, from_debug_symbols};
 use vtables::size_vtables;
 
 /// A symbol of the image.
@@ -160,7 +160,7 @@ const UNNAMED: &str = "(anonymous)";
 /// each with its own cache.)
 fn name_symbols(image: &AnyImage<'_>, debug: &DebugInfo<'_>, shown: &mut [DebugSymbol]) {
     let namer = crate::names::Namer::of_every_language(debug);
-    let paths = rust_paths::of(image, debug, &namer, shown);
+    let whole = whole_names::of(image, debug, shown);
     turbonop_par::for_each_chunk_mut(shown, 2048, |part| {
         let mut namer = namer.fork();
         let mut demangler = turbonop_demangle::itanium::Demangler::new();
@@ -178,7 +178,7 @@ fn name_symbols(image: &AnyImage<'_>, debug: &DebugInfo<'_>, shown: &mut [DebugS
                 }
             } else if debug.native_aot().is_some_and(|n| n.is_type(s.compiland)) {
                 // (.NET's names have their signatures.)
-            } else if let Some(name) = rust_paths::whole(&paths, &namer, s) {
+            } else if let Some(name) = whole_names::whole(&whole, &mut namer, s) {
                 s.name = name;
             } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
                 let ty = turbonop_debuginfo::TypeRef(s.type_index);

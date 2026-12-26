@@ -234,6 +234,7 @@ impl<'data> NativeCode<'data> {
             inlinees,
             sites,
             unplaced: Some(unplaced),
+            only_named: Vec::new(),
         })
     }
 

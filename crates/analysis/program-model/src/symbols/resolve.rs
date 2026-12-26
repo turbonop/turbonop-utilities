@@ -8,6 +8,10 @@ use super::literals::LITERAL;
 use super::{Symbol, SymbolKind, string_literal_length};
 use crate::{Model, Size};
 
+/// What the name of a separated block of a function's code begins with: its
+/// function's follows.
+pub const BLOCK_OF: &str = "Block of code in ";
+
 /// A candidate symbol at one address, before folding is resolved.
 struct Candidate<'a> {
     kind: SymbolKind,
@@ -58,15 +62,12 @@ fn rank(kind: SymbolKind) -> u8 {
 /// How a symbol is taken, and its name so far. (`None`: it isn't shown.)
 fn taken(s: &DebugSymbol, split: &HashSet<u64>) -> Option<(SymbolKind, String)> {
     let (kind, name) = match s.kind {
-        DebugKind::Function if split.contains(&s.addr) => (
-            SymbolKind::PrimaryBlock,
-            format!("Block of code in {}", s.name),
-        ),
+        // (The block a function starts with goes by its name.)
+        DebugKind::Function if split.contains(&s.addr) => {
+            (SymbolKind::PrimaryBlock, s.name.clone())
+        }
         DebugKind::Function => (SymbolKind::Function, s.name.clone()),
-        DebugKind::SeparatedBlock => (
-            SymbolKind::SeparatedBlock,
-            format!("Block of code in {}", s.name),
-        ),
+        DebugKind::SeparatedBlock => (SymbolKind::SeparatedBlock, format!("{BLOCK_OF}{}", s.name)),
         DebugKind::Thunk => (SymbolKind::Thunk, s.name.clone()),
         // A thread-local's offset is in the TLS template, not an address
         // (it can land anywhere: in the import address table, say).

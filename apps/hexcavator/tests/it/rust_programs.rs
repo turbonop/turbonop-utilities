@@ -220,6 +220,15 @@ fn whole_names_with_line_tables_only() {
             .iter()
             .any(|n| n.starts_with("last") || n.starts_with("twice"))
     );
+    // What is inlined has no symbol: it is told by its file.
+    let out = hexcavator(image, &["inlines", "--limit", "0"]);
+    for name in [
+        "  unwrap_or<u32> (core/src/option.rs)",
+        "  price (/build/paths/src/lib.rs)",
+        "  eq<&dyn shelf::prices::Price> (core/src/ptr/non_null.rs)",
+    ] {
+        assert!(out.lines().any(|l| l.ends_with(name)), "{name}: {out}");
+    }
     // (A table ends where its section does: a pointer in the next isn't a
     // method.)
     let out = hexcavator(image, &["vtables"]);

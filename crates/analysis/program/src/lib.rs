@@ -29,6 +29,7 @@ pub mod classes;
 pub mod data;
 mod debug_files;
 mod error;
+mod inlined_names;
 pub mod locate;
 pub mod maps;
 mod static_library;
@@ -835,7 +836,9 @@ impl Program<'_> {
     /// If the debug information is damaged.
     pub fn inline_sites(&self) -> Result<Arc<InlineSites>, Error> {
         cache::remember(&self.files(), self.slice, "inline sites", || {
-            self.debug.inline_sites()
+            let mut sites = self.debug.inline_sites()?;
+            inlined_names::with_files(&mut sites, &self.debug, || self.source_lines().ok());
+            Ok(sites)
         })
         .map_err(Error::format(self.debug_path))
     }

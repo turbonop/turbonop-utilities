@@ -295,7 +295,7 @@ the command line; 3, it couldn't be done).
   `debug = "line-tables-only"`: its functions have their whole names
   (`core::ptr::drop_glue<shop::Order>`, not `drop_glue<shop::Order>`), an
   incremental build's code is its crates', and its trait objects' vtables are
-  found.
+  found. What is inlined, which has no symbol, is told apart by its file.
 - A Rust `static` of a Linux program built with line tables only
   (`debug = "line-tables-only"`, the standard library's too) is its compile
   unit's, where the symbol table proves it: its crate has only one unit, or

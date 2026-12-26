@@ -7,6 +7,9 @@
 //! hash stream also gives each record's hash bucket, so a lookup by name
 //! only has to look at records in the name's bucket.
 
+mod lazy;
+mod whole;
+
 use std::sync::OnceLock;
 
 use turbonop_core::{Error, ErrorKind, Reader, Result, U16Le, U32Le, pod, read_at, read_slice_at};
@@ -14,6 +17,9 @@ use turbonop_core::{Error, ErrorKind, Reader, Result, U16Le, U32Le, pod, read_at
 use crate::hash::hash_v1;
 use crate::msf::{Msf, Run, SN_NIL, StreamData};
 use turbonop_codeview::types::{TypeIndex, TypeRecord, TypeSource, leaf};
+
+pub use lazy::LazyTypeStream;
+pub use whole::{PackedRecords, whole_records_in_place, whole_records_packed};
 
 pod! {
     /// A range of the hash stream: its offset and length.
@@ -74,409 +80,10 @@ const MAX_WALKING_LOOKUPS: u32 = 256;
 /// The most hash buckets indexed (MSVC uses 0x3FFFF).
 const MAX_BUCKETS: usize = 1 << 20;
 
-/// The most bytes [`LazyTypeStream::with_record`] reads for a record (from
-/// the index entry before it to the next): MSVC and LLVM index every 8 KB.
-const MAX_LAZY_READ: u32 = 1 << 20;
-
-/// A TPI or IPI stream read a record at a time: its header and its hash
-/// stream's index, then, for each lookup, only the records from the index
-/// entry before it to the next (a few KB). For a few lookups in a large
-/// PDB, whose type stream would take longer to read whole than they.
-pub struct LazyTypeStream<'m, 'data> {
-    msf: &'m Msf<'data>,
-    stream: u32,
-    header: TpiHeader,
-    /// (type index, offset), sorted.
-    index: Vec<(u32, u32)>,
-}
-
-impl<'m, 'data> LazyTypeStream<'m, 'data> {
-    /// Stream `stream` (the TPI or IPI) of `msf`, and its hash stream's
-    /// index.
-    pub fn new(msf: &'m Msf<'data>, stream: u32) -> Result<Self> {
-        let header = read_header(msf, stream)?;
-        let hash = u32::from(header.hash_stream_index.get());
-        let b = &header.index_offset_buffer;
-        let mut index = Vec::new();
-        if hash != u32::from(SN_NIL) && msf.stream_size(hash).is_some() {
-            let data = msf.read(hash, u64::from(b.offset.get()), u64::from(b.length.get()))?;
-            let n = (data.len() / size_of::<TypeIndexOffset>()) as u64;
-            let entries: &[TypeIndexOffset] = read_slice_at(&data, 0, n).unwrap_or(&[]);
-            index = entries
-                .iter()
-                .map(|e| (e.type_index.get(), e.offset.get()))
-                .collect();
-            // (A hostile index out of order is no index.)
-            if !index.is_sorted() {
-                index.clear();
-            }
-        }
-        Ok(Self {
-            msf,
-            stream,
-            header,
-            index,
-        })
-    }
-
-    /// Reads record `ti` and gives it to `f`: `None` if there is no such
-    /// record, or reaching it would mean reading more than a megabyte (a
-    /// stream without an index).
-    pub fn with_record<R>(&self, ti: TypeIndex, f: impl FnOnce(TypeRecord<'_>) -> R) -> Option<R> {
-        let (begin, end) = (
-            self.header.type_index_begin.get(),
-            self.header.type_index_end.get(),
-        );
-        if ti.0 < begin || ti.0 >= end {
-            return None;
-        }
-        let i = self.index.partition_point(|e| e.0 <= ti.0);
-        let (mut cur, from) = i.checked_sub(1).map_or((begin, 0), |i| self.index[i]);
-        let to = self
-            .index
-            .get(i)
-            .map_or(self.header.type_record_bytes.get(), |e| e.1);
-        let len = to.checked_sub(from).filter(|&n| n <= MAX_LAZY_READ)?;
-        let start = u64::from(self.header.header_size.get()) + u64::from(from);
-        let data = self.msf.read(self.stream, start, u64::from(len)).ok()?;
-        let mut r = Reader::new(&data);
-        loop {
-            let rec = TypeRecord::read(&mut r).ok()?;
-            if cur == ti.0 {
-                return Some(f(rec));
-            }
-            cur = cur.checked_add(1)?;
-        }
-    }
-}
-
-/// Every record of stream `stream` (the TPI or IPI) of `msf`, whole (its
-/// length, kind and data), in order, read where it lies: borrowed from the
-/// file when its bytes are in one run of contiguous blocks (almost all of
-/// them), copied only when they cross into a block elsewhere. The stream
-/// is never gathered whole (a compiler's PDB's are scattered: gathering
-/// them copies every byte). Records stop at the first that doesn't fit.
-pub fn whole_records_in_place<'data>(
-    msf: &Msf<'data>,
-    stream: u32,
-) -> Result<Vec<StreamData<'data>>> {
-    let mut out = Vec::new();
-    walk_whole(msf, stream, |r| match r {
-        Whole::Expect(count) => out.reserve(count),
-        Whole::InFile(_, b) => out.push(StreamData::Borrowed(b)),
-        Whole::Copied(c) => out.push(c),
-    })?;
-    Ok(out)
-}
-
-/// A type stream's records, whole, each one 4 bytes: where it lies in the
-/// file, or (with [`PackedRecords::COPIED`] set) where it is in `copies`,
-/// for a record that crosses into a block elsewhere. A record's length is
-/// its first two bytes. (A `&[u8]` each would be 16 bytes: for the 100
-/// million records of a large link's type servers, 1.2 GB more to touch.)
-#[derive(Clone, Debug, Default)]
-pub struct PackedRecords {
-    /// Each record's offset: in the file, or in `copies`.
-    pub offsets: Vec<u32>,
-    /// The records that cross blocks, copied.
-    pub copies: Vec<u8>,
-}
-
-impl PackedRecords {
-    /// The bit of an offset that says it is in `copies`.
-    pub const COPIED: u32 = 1 << 31;
-
-    /// How many records.
-    pub fn len(&self) -> usize {
-        self.offsets.len()
-    }
-
-    /// Whether there are none.
-    pub fn is_empty(&self) -> bool {
-        self.offsets.is_empty()
-    }
-
-    /// Record `i`, whole, of a PDB whose file is `file`.
-    pub fn get<'a>(&'a self, file: &'a [u8], i: usize) -> Option<&'a [u8]> {
-        let o = *self.offsets.get(i)?;
-        let (from, at) = if o & Self::COPIED != 0 {
-            (&self.copies[..], (o & !Self::COPIED) as usize)
-        } else {
-            (file, o as usize)
-        };
-        let len = usize::from(u16::from_le_bytes([*from.get(at)?, *from.get(at + 1)?])) + 2;
-        from.get(at..at + len)
-    }
-}
-
-/// [`whole_records_in_place`], packed ([`PackedRecords`]). Unsupported for
-/// a file of 2 GB or more (its offsets don't fit).
-pub fn whole_records_packed(msf: &Msf<'_>, stream: u32) -> Result<PackedRecords> {
-    let (out, large) = match packed_in_parallel(msf, stream, MIN_PARALLEL_PART as u64)? {
-        Some(done) => done,
-        None => {
-            let mut packer = Packer::default();
-            walk_whole(msf, stream, |r| packer.take(r))?;
-            (packer.out, packer.large)
-        }
-    };
-    if large {
-        return Err(Error::new(
-            ErrorKind::Unsupported,
-            0,
-            "a PDB of 2 GB or more, packed",
-        ));
-    }
-    Ok(out)
-}
-
-/// [`PackedRecords`] made a record at a time; `large` if an offset
-/// didn't fit.
-#[derive(Default)]
-struct Packer {
-    out: PackedRecords,
-    large: bool,
-}
-
-impl Packer {
-    fn take(&mut self, r: Whole<'_>) {
-        let out = &mut self.out;
-        match r {
-            Whole::Expect(count) => out.offsets.reserve(count),
-            Whole::InFile(at, _) => match u32::try_from(at) {
-                Ok(o) if o & PackedRecords::COPIED == 0 => out.offsets.push(o),
-                _ => self.large = true,
-            },
-            Whole::Copied(c) => match u32::try_from(out.copies.len()) {
-                Ok(o) if o & PackedRecords::COPIED == 0 => {
-                    out.offsets.push(o | PackedRecords::COPIED);
-                    out.copies.extend_from_slice(&c);
-                }
-                _ => self.large = true,
-            },
-        }
-    }
-
-    /// `part`'s records after these.
-    fn append(&mut self, part: Packer) {
-        self.large |= part.large;
-        let base = self.out.copies.len();
-        let shifted = part.out.offsets.iter().map(|&o| {
-            if o & PackedRecords::COPIED == 0 {
-                Some(o)
-            } else {
-                u32::try_from(base + (o & !PackedRecords::COPIED) as usize)
-                    .ok()
-                    .filter(|o| o & PackedRecords::COPIED == 0)
-                    .map(|o| o | PackedRecords::COPIED)
-            }
-        });
-        for o in shifted {
-            match o {
-                Some(o) => self.out.offsets.push(o),
-                None => self.large = true,
-            }
-        }
-        self.out.copies.extend_from_slice(&part.out.copies);
-    }
-}
-
-/// [`whole_records_packed`]'s walk, in parts at once: split where the hash
-/// stream's index gives a record's offset. `None` if the stream is small,
-/// or its index disagrees with the records (each part must end where the
-/// next begins, with as many records as the index says): walked whole.
-/// Parts of `min_part` bytes at least.
-fn packed_in_parallel(
-    msf: &Msf<'_>,
-    stream: u32,
-    min_part: u64,
-) -> Result<Option<(PackedRecords, bool)>> {
-    let threads = turbonop_par::threads();
-    let Some((start, end, count)) = whole_bounds(msf, stream)? else {
-        return Ok(None);
-    };
-    if threads < 2 || end - start < 2 * min_part {
-        return Ok(None);
-    }
-    let lazy = LazyTypeStream::new(msf, stream)?;
-    let begin = lazy.header.type_index_begin.get();
-    let index = &lazy.index;
-    let parts = usize::try_from((end - start) / min_part)
-        .unwrap_or(usize::MAX)
-        .clamp(2, threads * 4);
-    let step = index.len().div_ceil(parts).max(1);
-    // Starts (records before it, offset in the stream): the first record,
-    // then index entries in order, within the stream.
-    let mut starts: Vec<(usize, u64)> = vec![(0, start)];
-    for &(ti, off) in index.iter().skip(step).step_by(step) {
-        let &(n, at) = starts.last().expect("one");
-        let (Some(k), at_now) = (ti.checked_sub(begin), start + u64::from(off)) else {
-            return Ok(None);
-        };
-        let k = k as usize;
-        if k <= n || k >= count || at_now <= at || at_now >= end {
-            return Ok(None);
-        }
-        starts.push((k, at_now));
-    }
-    if starts.len() < 2 {
-        return Ok(None);
-    }
-    let runs = msf.stream_runs(stream).unwrap_or_default();
-    let bounds: Vec<(u64, usize, Option<u64>)> = starts
-        .iter()
-        .enumerate()
-        .map(|(i, &(n, at))| {
-            let next = starts.get(i + 1);
-            (at, next.map_or(count, |s| s.0) - n, next.map(|s| s.1))
-        })
-        .collect();
-    let walked = turbonop_par::map(&bounds, 1, |&(at, records, next)| {
-        let mut part = Packer::default();
-        part.out.offsets.reserve(records);
-        let reached = walk_part(msf, stream, &runs, at, next.unwrap_or(end), end, |r| {
-            part.take(r);
-        });
-        // (The last part: as the whole walk would end it.)
-        let fits = match (reached, next) {
-            (Ok(r), Some(n)) => r == n && part.out.offsets.len() == records,
-            (Ok(_), None) => true,
-            (Err(_), _) => false,
-        };
-        (part, fits)
-    });
-    let mut out = Packer::default();
-    out.out
-        .offsets
-        .reserve(count.min(usize::try_from((end - start) / MIN_RECORD_SIZE as u64).unwrap_or(0)));
-    for (part, fits) in walked {
-        if !fits {
-            return Ok(None);
-        }
-        out.append(part);
-    }
-    Ok(Some((out.out, out.large)))
-}
-
-/// A whole record as [`walk_whole`] finds it: in the file (its offset
-/// there, and its bytes), or copied; first, how many there may be.
-enum Whole<'data> {
-    Expect(usize),
-    InFile(u64, &'data [u8]),
-    Copied(StreamData<'data>),
-}
-
-/// Walks the whole records of stream `stream` (see
-/// [`whole_records_in_place`]): `each` is told how many there may be,
-/// then given each one, in order.
-fn walk_whole<'data>(
-    msf: &Msf<'data>,
-    stream: u32,
-    mut each: impl FnMut(Whole<'data>),
-) -> Result<()> {
-    let Some((start, end, count)) = whole_bounds(msf, stream)? else {
-        return Ok(());
-    };
-    // (Each record takes 4 bytes at least: the header is no bound on what
-    // to allocate.)
-    each(Whole::Expect(
-        count.min((end - start) as usize / MIN_RECORD_SIZE),
-    ));
-    let runs = msf.stream_runs(stream).unwrap_or_default();
-    walk_part(msf, stream, &runs, start, end, end, each).map(|_| ())
-}
-
 /// The header of stream `stream` (the TPI or IPI) of `msf`, read alone.
 fn read_header(msf: &Msf<'_>, stream: u32) -> Result<TpiHeader> {
     let head = msf.read(stream, 0, size_of::<TpiHeader>() as u64)?;
     read_at::<TpiHeader>(&head, 0).copied()
-}
-
-/// Stream `stream`'s records: where they begin and end in it, and how
-/// many its header says there are; `None` if there's no such stream.
-fn whole_bounds(msf: &Msf<'_>, stream: u32) -> Result<Option<(u64, u64, usize)>> {
-    if stream == u32::from(SN_NIL) || msf.stream_size(stream).is_none() {
-        return Ok(None);
-    }
-    let header = read_header(msf, stream)?;
-    let start = u64::from(header.header_size.get());
-    let end = start + u64::from(header.type_record_bytes.get());
-    // (A stream shorter than its header says is an error, as for
-    // `TypeStream::parse`.)
-    if u64::from(msf.stream_size(stream).unwrap_or(0)) < end {
-        return Err(Error::new(ErrorKind::Truncated, 0, "type records"));
-    }
-    let count = header
-        .type_index_end
-        .get()
-        .saturating_sub(header.type_index_begin.get());
-    Ok(Some((start, end, count as usize)))
-}
-
-/// Walks stream `stream`'s whole records (its runs of blocks `runs`) from
-/// offset `from`, those that begin before `until`, as far as `end`: gives
-/// each to `each`. Where the walk stopped.
-fn walk_part<'data>(
-    msf: &Msf<'data>,
-    stream: u32,
-    runs: &[Run],
-    from: u64,
-    until: u64,
-    end: u64,
-    mut each: impl FnMut(Whole<'data>),
-) -> Result<u64> {
-    // The records are sliced from the run of blocks that holds them, read
-    // once (when the file is mapped); one that crosses into the next run is
-    // read on its own.
-    let mut at = from;
-    let mut run = runs.partition_point(|r| r.stream_end() <= at);
-    // The current run: its offset in the stream, in the file, and its bytes.
-    let mut current: Option<(u64, u64, &'data [u8])> = None;
-    while at < until && at + 2 <= end {
-        while run < runs.len() && runs[run].stream_end() <= at {
-            run += 1;
-            current = None;
-        }
-        if current.is_none()
-            && let Some(r) = runs.get(run)
-            && let Ok(StreamData::Borrowed(b)) = msf.file_bytes(r.file_offset, r.len)
-        {
-            current = Some((r.stream_offset, r.file_offset, b));
-        }
-        // (Where `n` bytes from `at` are in the current run: their offset
-        // in the file, and the bytes.)
-        let within = |n: u64| -> Option<(u64, &'data [u8])> {
-            let (s, f, b) = current?;
-            let o = usize::try_from(at - s).ok()?;
-            Some((f + (at - s), b.get(o..o + usize::try_from(n).ok()?)?))
-        };
-        let len = match within(2) {
-            Some((_, b)) => [b[0], b[1]],
-            None => {
-                let l = msf.read(stream, at, 2)?;
-                if l.len() < 2 {
-                    break;
-                }
-                [l[0], l[1]]
-            }
-        };
-        let whole = 2 + u64::from(u16::from_le_bytes(len));
-        if at + whole > end {
-            break;
-        }
-        match within(whole) {
-            Some((f, b)) => each(Whole::InFile(f, b)),
-            None => {
-                let r = msf.read(stream, at, whole)?;
-                if r.len() as u64 != whole {
-                    break;
-                }
-                each(Whole::Copied(r));
-            }
-        }
-        at += whole;
-    }
-    Ok(at)
 }
 
 /// The offsets of up to `count` records of `records` from offset `at`
@@ -891,7 +498,7 @@ mod tests {
 
     /// An `LF_STRUCTURE` named `name`, with unique name `unique`, of
     /// `size` bytes, a forward reference if `forward`.
-    fn structure(name: &str, unique: &str, size: u16, forward: bool) -> Vec<u8> {
+    pub(super) fn structure(name: &str, unique: &str, size: u16, forward: bool) -> Vec<u8> {
         let mut body = Vec::new();
         body.extend_from_slice(&0u16.to_le_bytes()); // member count
         let property = prop::HAS_UNIQUE_NAME | if forward { prop::FWDREF } else { 0 };
@@ -947,7 +554,7 @@ mod tests {
 
     /// A type stream of `records` (from 0x1000), its hash stream (number
     /// 1) holding only `index`'s (type index, offset) pairs.
-    fn indexed(records: &[Vec<u8>], index: &[(u32, u32)]) -> (Vec<u8>, Vec<u8>) {
+    pub(super) fn indexed(records: &[Vec<u8>], index: &[(u32, u32)]) -> (Vec<u8>, Vec<u8>) {
         let bytes: Vec<u8> = records.concat();
         let mut header = Vec::new();
         for v in [
@@ -1071,71 +678,6 @@ mod tests {
         let lazy = LazyTypeStream::new(&msf, 0).unwrap();
         assert!(lazy.with_record(TypeIndex(0x1000 + 299), |_| ()).is_none());
         assert!(LazyTypeStream::new(&msf, 7).is_err());
-    }
-
-    /// Records packed in parts at once are those packed in one walk, from
-    /// a fragmented stream (records crossing blocks, copied): with the
-    /// index right, wrong (an offset off by 4, a record's offset given to
-    /// the next), out of order, none, and with the stream cut short.
-    #[test]
-    fn records_packed_in_parts_are_one_walks() {
-        let records: Vec<Vec<u8>> = (0..300)
-            .map(|i| structure(&format!("S{i}"), &format!(".?AUS{i}@@"), i as u16, false))
-            .collect();
-        let mut index = Vec::new();
-        let mut at = 0u32;
-        for (i, r) in records.iter().enumerate() {
-            if i % 37 == 0 {
-                index.push((0x1000 + i as u32, at));
-            }
-            at += r.len() as u32;
-        }
-        let mut off_by_four = index.clone();
-        off_by_four[3].1 += 4;
-        let mut next_records = index.clone();
-        next_records[2].0 += 1;
-        let mut reversed = index.clone();
-        reversed.reverse();
-        let ordered = index.clone();
-        for (case, index) in [ordered, off_by_four, next_records, reversed, Vec::new()]
-            .iter()
-            .enumerate()
-        {
-            for cut in [0, 7] {
-                let (whole, hash) = indexed(&records, index);
-                let mut tpi = whole[..whole.len() - cut].to_vec();
-                let n = u32::try_from(tpi.len() - 56).unwrap();
-                tpi[16..20].copy_from_slice(&n.to_le_bytes());
-                // (The hash stream is stream 0; the records', stream 1,
-                // fragmented.)
-                tpi[20..22].copy_from_slice(&0u16.to_le_bytes());
-                let file = crate::msf::tests::build(&[&hash, &tpi]);
-                let msf = Msf::parse(&file).unwrap();
-                let mut one = Packer::default();
-                walk_whole(&msf, 1, |r| one.take(r)).unwrap();
-                assert!(
-                    one.out
-                        .offsets
-                        .iter()
-                        .any(|o| o & PackedRecords::COPIED != 0),
-                    "case {case}: no record crosses blocks"
-                );
-                let parts = packed_in_parallel(&msf, 1, 64).unwrap();
-                if let Some((out, large)) = &parts {
-                    assert!(!large);
-                    assert_eq!(out.offsets, one.out.offsets, "case {case}, cut {cut}");
-                    assert_eq!(out.copies, one.out.copies, "case {case}, cut {cut}");
-                }
-                if case == 0 && turbonop_par::threads() > 1 {
-                    assert!(parts.is_some(), "cut {cut}");
-                }
-                if case == 1 || case == 2 {
-                    assert!(parts.is_none(), "case {case}");
-                }
-                let packed = whole_records_packed(&msf, 1).unwrap();
-                assert_eq!(packed.offsets, one.out.offsets);
-            }
-        }
     }
 
     /// A stream whose first type index is the last there is: iterating

@@ -169,7 +169,22 @@ impl<I: Assignments> Reader<'_, I> {
                 step.consumed = step.consumed.union(&by.used);
             }
             // (A store uses what it stores.)
-            Destination::Memory(_) => {}
+            Destination::Memory(_) => {
+                if let Value::Term(t) = value
+                    && let Some(k) = term(state, t)
+                {
+                    let constant =
+                        self.options.mask == 0xFFFF_FFFF || self.options.absolute.is_some();
+                    let at = match k.kind {
+                        Kind::Address | Kind::Object | Kind::Pointer => Some(k.value),
+                        Kind::Word | Kind::Constant if constant && k.value >= 0x1000 => {
+                            Some(k.value.wrapping_sub(self.options.bias))
+                        }
+                        _ => None,
+                    };
+                    state.stored.extend(at.map(|at| self.wrap(at)));
+                }
+            }
         }
     }
 

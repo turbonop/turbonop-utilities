@@ -419,6 +419,54 @@ fn vtables_by_their_type_information() {
     }
 }
 
+/// Without type information, a class's table is found where code stores its
+/// address, and said to be likely one: as long as it is, and no other (the
+/// C++ runtime's classes' here, which no code makes an object of).
+#[test]
+fn virtual_function_tables_without_rtti() {
+    let dir = Stripped::new("nortti");
+    let tables = |path: &Path| -> Vec<Value> {
+        let (out, _) = run(&["vtables", "--json", "--limit", "0", path.to_str().unwrap()]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["tables"].as_array().unwrap().clone()
+    };
+    let what = |t: &Value| {
+        let slots = t["slots"].as_array().unwrap();
+        let targets: Vec<Value> = slots.iter().map(|s| s["target"].clone()).collect();
+        (t["address"].clone(), targets)
+    };
+    for file in ["-x64.elf", "-arm64.elf", "-arm.elf", ".macho"] {
+        let name = format!("vtables/itanium-nortti{file}");
+        let all = tables(&testdata(&name));
+        assert!(all.iter().all(|t| t["byUse"].is_null()), "{name}");
+        let made = all
+            .iter()
+            .filter(|t| t["class"].as_str().unwrap().starts_with("demo::"));
+        let found = tables(&dir.image(&name));
+        assert_eq!(found.len(), 4, "{name}");
+        assert_eq!(
+            made.map(what).collect::<Vec<_>>(),
+            found.iter().map(what).collect::<Vec<_>>(),
+            "{name}"
+        );
+        for t in &found {
+            assert_eq!(t["byUse"], true, "{name}");
+            assert_eq!(t["class"], "", "{name}");
+            assert!(t["name"].as_str().unwrap().starts_with("vtable_"));
+        }
+    }
+    // MSVC's (/GR-): Square's, Badge's two, and three lambdas'.
+    for arch in ["x64", "arm64", "x86"] {
+        let name = format!("vtables/vtables-nortti-{arch}.exe");
+        let found = tables(&dir.image(&name));
+        let lengths: Vec<usize> = found
+            .iter()
+            .map(|t| t["slots"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(lengths, [3, 3, 2, 6, 6, 6], "{name}");
+    }
+}
+
 /// What a stripped Rust program doesn't show isn't denied: with no names,
 /// nothing says that there is no Rust in it.
 #[test]

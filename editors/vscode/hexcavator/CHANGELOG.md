@@ -194,6 +194,9 @@ the command line; 3, it couldn't be done).
 - `hexcavator dump --json`: what a file holds (sections, symbols, relocations,
   imports, exports), the same for every format; of a static library, what every
   member does.
+- `hexcavator vtables` finds virtual function tables in a stripped image built
+  without type information (`/GR-`, `-fno-rtti`), by the code and data that
+  hold their address. They are said to be likely tables, and have no class's name.
 - The thread-local variables an ELF or COFF object defines are among its
   symbols, with what refers to them.
 - `hexcavator recommend --importers`, of a WebAssembly module: the exports the

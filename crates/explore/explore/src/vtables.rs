@@ -66,6 +66,11 @@ pub struct Table {
     pub sized: bool,
     /// Whether it was found, and named, by its RTTI (no symbol names it).
     pub by_rtti: bool,
+    /// Whether it was found only by its use, code storing its address, as a
+    /// constructor does, or data holding it: likely a table, of a class nothing names. (Left out
+    /// if it wasn't.)
+    #[serde(skip_serializing_if = "crate::is_false")]
+    pub by_use: bool,
     /// What a Rust trait object's table says of the object.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub instance: Option<Object>,
@@ -122,7 +127,7 @@ pub struct Slot {
 
 /// What isn't known of an image with no debug information.
 const CPP_UNNAMED: &str = "without debug information, only .NET's own types' tables are known: not those of its runtime's C++ classes";
-const UNNAMED: &str = "without debug information, a class's table is known only by its symbol or its type information (RTTI): there may be others";
+const UNNAMED: &str = "without debug information, a class's table is known only by its symbol, its type information (RTTI), or the code and data that hold its address (likely a table, and unnamed): there may be others";
 
 /// Finds an image's tables.
 ///
@@ -169,6 +174,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             section: t.section,
             sized: t.sized,
             by_rtti: t.by_rtti,
+            by_use: t.by_use,
             instance: t.object.map(|o| Object {
                 size: o.size,
                 align: o.align,

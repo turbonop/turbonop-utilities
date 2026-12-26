@@ -240,6 +240,7 @@ pub(super) fn tables(
                 section: section.clone(),
                 sized: true,
                 by_rtti: false,
+                by_use: false,
                 object: None,
                 slots: Vec::new(),
             }
@@ -345,6 +346,7 @@ pub(super) fn unnamed(
             section: section_of(sections, start).map_or_else(String::new, |(n, _)| n.clone()),
             sized: false,
             by_rtti: true,
+            by_use: false,
             object: None,
             slots,
         });

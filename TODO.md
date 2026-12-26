@@ -19,7 +19,7 @@ leave this list when they ship.
     aren't found: only their function's exception data names them (it is
     read, but not to find functions).
   - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
-    aren't told from other pointers.
+    aren't found in WebAssembly. (Elsewhere, by what holds their address.)
   - Findings, types, and source lines still need debug information.
 - **Hexcavator, `symbols`' source column, of DWARF's functions**: the file of
   their first code, which may be of a function inlined there. (`about` and `init`

@@ -131,6 +131,8 @@ impl Parts {
 pub(crate) struct Options<'a, R> {
     /// Addresses' width: 32-bit code's wrap at 32 bits.
     pub mask: u64,
+    /// What an absolute address is less, to be one of the code's.
+    pub bias: u64,
     /// The registers a call may clobber (the ABI's caller-saved ones).
     pub clobbered: &'a dyn Fn(R) -> bool,
     /// What registers hold at the code's start (PowerPC64's r12 and MIPS's
@@ -200,6 +202,8 @@ pub(super) struct State {
     pub(super) parts: Vec<Parts>,
     /// The parts of the references reported.
     pub(super) found_parts: Vec<Part>,
+    /// The addresses stored in memory (see [`crate::scan_stores`]).
+    pub(super) stored: Vec<u64>,
 }
 
 impl State {

@@ -2143,6 +2143,7 @@ dependencies = [
  "turbonop-image",
  "turbonop-isa-code",
  "turbonop-linkmap",
+ "turbonop-listing",
  "turbonop-macho",
  "turbonop-macho-image",
  "turbonop-member",

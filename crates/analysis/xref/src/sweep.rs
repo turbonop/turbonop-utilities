@@ -35,6 +35,15 @@ use turbonop_isa::{
 
 use crate::scan::{CodeRef, Part, Via};
 
+/// What a sweep finds besides references, if it is wanted.
+#[derive(Default)]
+pub(crate) struct Wanted<'o> {
+    /// See [`crate::scan_parts`].
+    pub parts: Option<&'o mut Vec<Part>>,
+    /// See [`crate::scan_stores`].
+    pub stored: Option<&'o mut Vec<u64>>,
+}
+
 mod state;
 mod values;
 
@@ -96,7 +105,7 @@ pub(crate) fn sweep<I: Assignments>(
     address: u64,
     options: &Options<'_, I::Register>,
     out: &mut Vec<CodeRef>,
-    parts_out: Option<&mut Vec<Part>>,
+    wanted: Wanted<'_>,
 ) -> u64 {
     let first = out.len();
     let count = usize::from(I::Register::STORAGE_COUNT);
@@ -134,7 +143,10 @@ pub(crate) fn sweep<I: Assignments>(
     // (In address order, as each was made: an address reported when it's
     // used is its computing instruction's.)
     out[first..].sort_by_key(|r| r.from);
-    if let Some(parts) = parts_out {
+    if let Some(stored) = wanted.stored {
+        stored.append(&mut state.stored);
+    }
+    if let Some(parts) = wanted.parts {
         parts.append(&mut state.found_parts);
         parts.sort_unstable_by_key(|p| (p.instruction, p.to, p.relative));
         parts.dedup();
@@ -151,6 +163,7 @@ impl<I: Assignments> Reader<'_, I> {
             held_base: vec![false; self.count],
             parts: vec![Parts::default(); self.count],
             found_parts: Vec::new(),
+            stored: Vec::new(),
         };
         let options = self.options;
         for &(r, value) in options.initial.iter().chain(options.pinned) {

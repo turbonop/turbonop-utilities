@@ -164,13 +164,31 @@ impl EncodedInstruction {
                     });
                 }
             }
-            op::STR_64_LDST_POS | op::STR_32_LDST_POS => {
-                let wide = opcode == op::STR_64_LDST_POS;
+            op::STR_64_LDST_POS
+            | op::STR_32_LDST_POS
+            | op::STUR_64_LDST_UNSCALED
+            | op::STUR_32_LDST_UNSCALED => {
+                let wide = matches!(opcode, op::STR_64_LDST_POS | op::STUR_64_LDST_UNSCALED);
                 if let Some(m) = self.memory_accesses(address).next() {
                     out[0] = Some(Assignment::new(
                         Destination::Memory(m),
                         Value::Term(read(rd(wide, Thirty1::Zero))),
                     ));
+                }
+            }
+            // (Two stores, one after the other in memory.)
+            op::STP_64_LDSTPAIR_OFF | op::STP_32_LDSTPAIR_OFF => {
+                let wide = opcode == op::STP_64_LDSTPAIR_OFF;
+                let size: u32 = if wide { 8 } else { 4 };
+                if let Some(mut m) = self.memory_accesses(address).next() {
+                    m.size = Some(size);
+                    let store = |m, field| {
+                        let r = register(field, wide, Thirty1::Zero);
+                        Assignment::new(Destination::Memory(m), Value::Term(read(r)))
+                    };
+                    let first = store(m, w);
+                    m.displacement = m.displacement.wrapping_add(i64::from(size));
+                    out = [Some(first), Some(store(m, w >> 10))];
                 }
             }
             op::BL_ONLY_BRANCH_IMM => out[0] = Some(link),

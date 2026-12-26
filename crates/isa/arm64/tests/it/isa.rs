@@ -341,6 +341,28 @@ fn assignments() {
             ..
         }]
     ));
+    // stp x8, xzr, [x0, #16]: two stores, one after the other.
+    let stores = |w| {
+        of(w)
+            .into_iter()
+            .map(|a| match a.destination {
+                Destination::Memory(m) => (m.displacement, m.size, a.value),
+                _ => panic!("{a:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        stores(0xa901_7c08),
+        [
+            (16, Some(8), term(Term::Register(x(8)))),
+            (24, Some(8), term(Term::Constant(0)))
+        ]
+    );
+    // stur w1, [x0, #-4].
+    assert_eq!(
+        stores(0xb81f_c001),
+        [(-4, Some(4), term(Term::Register(Register::W(1))))]
+    );
     // bl; blr x16: the link, and the target.
     let link = to(x(30), term(Term::Address(AT + 4)));
     assert_eq!(of(0x9400_0002), [link]);

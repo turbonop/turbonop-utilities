@@ -40,6 +40,8 @@
 //! first instruction that doesn't decode (other data in a function's
 //! range, such as a jump table, can follow its code).
 
+use crate::sweep::Wanted;
+
 /// The instruction sets (x86, x64, ARM64, 32-bit ARM, RISC-V, LoongArch,
 /// PowerPC, and MIPS code is scanned; others have no references found).
 pub use turbonop_core::Arch;
@@ -166,9 +168,43 @@ pub fn scan_with(
     out: &mut Vec<CodeRef>,
 ) -> u64 {
     crate::generic::scan(
-        arch, mode, code, address, image_base, bias, memory, out, None,
+        arch,
+        mode,
+        code,
+        address,
+        image_base,
+        bias,
+        memory,
+        out,
+        Wanted::default(),
     )
     .unwrap_or(address)
+}
+
+/// [`scan_with`], and the addresses the code stores, into `stored`: those a
+/// register holds when it is stored in memory (as a C++ constructor stores
+/// its class's virtual function table's in the object), and constants (x86's
+/// `mov [ecx], table`, and 32-bit ARM's), less `bias`, which may be only
+/// numbers.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_stores(
+    arch: Arch,
+    mode: Mode,
+    code: &[u8],
+    address: u64,
+    image_base: Option<u64>,
+    bias: u64,
+    memory: &Memory<'_>,
+    out: &mut Vec<CodeRef>,
+    stored: &mut Vec<u64>,
+) {
+    let wanted = Wanted {
+        stored: Some(stored),
+        ..Wanted::default()
+    };
+    crate::generic::scan(
+        arch, mode, code, address, image_base, bias, memory, out, wanted,
+    );
 }
 
 /// One instruction whose bits hold (part of) an address a reference is to
@@ -213,7 +249,10 @@ pub fn scan_parts(
         bias,
         memory,
         out,
-        Some(parts),
+        Wanted {
+            parts: Some(parts),
+            ..Wanted::default()
+        },
     )
     .is_some()
 }

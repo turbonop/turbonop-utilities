@@ -21,6 +21,8 @@
 //! constructors take its table's (and an object initialized in the image
 //! holds it), and nothing takes that of a slot inside one. A table with no
 //! symbol that nothing refers to, right after one, is read as more of it.
+//! (With no symbols and no RTTI, what code stores in objects, or data
+//! points to, is likely a table: see [`stored`].)
 //!
 //! Identical functions folded into one (`/OPT:ICF`) leave a slot with
 //! several names. Names of the table's own class come first; when more than
@@ -41,6 +43,7 @@ use crate::Program;
 mod itanium;
 mod native_aot;
 mod rust;
+mod stored;
 
 /// A virtual function table.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +67,10 @@ pub struct Vtable {
     /// Whether it was found by its RTTI (no symbol names it), and named
     /// for its class's type descriptor.
     pub by_rtti: bool,
+    /// Whether it was found only by its use, code storing its address (as a
+    /// constructor stores its class's) or data holding it: likely a table, of a class nothing
+    /// names ([`Vtable::class`] is empty).
+    pub by_use: bool,
     /// What a Rust type's table says of its objects.
     pub object: Option<Object>,
     /// Its slots, in order.
@@ -252,22 +259,13 @@ pub struct RttiTable {
     pub name: String,
 }
 
-/// The addresses of `slots` that `image`'s code takes, or its data holds:
-/// where a table, or whatever else has pointers, starts. A PE image's, code
-/// read function by function (as `symbols` say where each starts).
-fn taken(
-    image: &AnyImage<'_>,
+/// `image`'s code, function by function (as `symbols` say where each
+/// starts): where each piece is, and its bytes.
+fn code_pieces<'a>(
+    image: &'a AnyImage<'_>,
     symbols: &[Symbol],
-    slots: &[PointerSlot],
     sections: &[(String, Span)],
-) -> Vec<u64> {
-    let is_slot = |at: &u64| slots.binary_search_by_key(at, |s| s.address).is_ok();
-    // (Among them 32-bit x86 code's, whose instructions hold addresses.)
-    let mut out: Vec<u64> = slots
-        .iter()
-        .filter_map(|s| s.target)
-        .filter(is_slot)
-        .collect();
+) -> Vec<(u64, &'a [u8])> {
     let mut starts: Vec<u64> = sections
         .iter()
         .filter(|(_, s)| s.executable)
@@ -281,29 +279,40 @@ fn taken(
         .collect();
     starts.sort_unstable();
     starts.dedup();
-    let pieces: Vec<(u64, u64)> = starts
-        .windows(2)
-        .map(|w| (w[0], w[1] - w[0]))
-        .filter(|&(at, _)| in_code(sections, at))
-        .collect();
-    let (arch, base) = (image.arch(), image.image_base());
-    let sections = image.sections();
+    let held = image.sections();
     // (What the file holds of it: a section's code ends before its last
     // page does.)
     let code = |at: u64, size: u64| {
-        let of = sections
+        let of = held
             .iter()
             .find(|s| at >= s.address && at - s.address < s.vm_size)?;
         let from = usize::try_from(at - of.address).ok()?;
         let held = image.section_data(of)?.get(from..)?;
         Some(&held[..held.len().min(usize::try_from(size).ok()?)])
     };
-    let refs = turbonop_par::map(&pieces, 256, |&(at, size)| {
+    starts
+        .windows(2)
+        .filter(|w| in_code(sections, w[0]))
+        .filter_map(|w| Some((w[0], code(w[0], w[1] - w[0])?)))
+        .collect()
+}
+
+/// The addresses of `slots` that a PE image's code (`pieces`:
+/// [`code_pieces`]) takes, or its data holds: where a table, or whatever
+/// else has pointers, starts.
+fn taken(image: &AnyImage<'_>, pieces: &[(u64, &[u8])], slots: &[PointerSlot]) -> Vec<u64> {
+    let is_slot = |at: &u64| slots.binary_search_by_key(at, |s| s.address).is_ok();
+    // (Among them 32-bit x86 code's, whose instructions hold addresses.)
+    let mut out: Vec<u64> = slots
+        .iter()
+        .filter_map(|s| s.target)
+        .filter(is_slot)
+        .collect();
+    let (arch, base) = (image.arch(), image.image_base());
+    let refs = turbonop_par::map(pieces, 256, |&(at, code)| {
         let mut refs = Vec::new();
-        if let Some(code) = code(at, size) {
-            let mode = turbonop_isa_code::Mode::default();
-            turbonop_xref::scan_absolute(arch, mode, code, at, Some(0), base, &mut refs);
-        }
+        let mode = turbonop_isa_code::Mode::default();
+        turbonop_xref::scan_absolute(arch, mode, code, at, Some(0), base, &mut refs);
         refs.retain(|r| r.via == turbonop_xref::Via::AddressOf && is_slot(&r.to));
         refs
     });
@@ -455,6 +464,7 @@ fn find(
             section: section.map(|(n, _)| n.clone()).unwrap_or_default(),
             sized,
             by_rtti: t.by_rtti,
+            by_use: false,
             object: None,
             slots: found,
         });
@@ -641,7 +651,8 @@ impl Program<'_> {
         let taken = if self.image.pe().is_some()
             && (!rtti.is_empty() || symbols.iter().any(unsized_table))
         {
-            taken(&self.image, symbols, &slots, &sections)
+            let pieces = code_pieces(&self.image, symbols, &sections);
+            taken(&self.image, &pieces, &slots)
         } else {
             Vec::new()
         };
@@ -694,6 +705,32 @@ impl Program<'_> {
         unnamed.extend(rust::unnamed(functions, &out, &at, &sections, &words));
         if let Some(info) = self.debug.native_aot() {
             unnamed.extend(native_aot::tables(info, &at, &sections));
+        }
+        if self.debug.is_none() && self.debug.native_aot().is_none() && !words.wasm {
+            out.append(&mut unnamed);
+            let pe = self.image.pe().is_some();
+            let constant = |a: u64| {
+                let of = model
+                    .sections
+                    .iter()
+                    .find(|s| a >= s.addr && a - s.addr < s.size.vm.max(s.size.file));
+                of.is_some_and(|s| !s.code() && !(pe && s.writable()))
+            };
+            let pieces = code_pieces(&self.image, symbols, &sections);
+            let mode = turbonop_listing::disasm::code_mode(&self.image);
+            let addresses = stored::addresses(&self.image, mode, &pieces, &slots);
+            out.extend(stored::tables(
+                &addresses,
+                &out,
+                &pointers,
+                &at,
+                &sections,
+                &constant,
+                &words,
+                &|a| self.image.shown_address(a),
+                pe,
+            ));
+            out.sort_by_key(|t| t.rva);
         }
         if !unnamed.is_empty() {
             out.extend(unnamed);
@@ -946,7 +983,7 @@ mod tests {
                     },
                 ),
             ];
-            let taken = taken(&image, &[], &slots, &sections);
+            let taken = taken(&image, &code_pieces(&image, &[], &sections), &slots);
             let (first, last) = (tables[0], tables[5] + 48);
             let among: Vec<u64> = taken
                 .into_iter()

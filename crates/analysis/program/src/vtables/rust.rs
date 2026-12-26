@@ -307,7 +307,10 @@ pub(super) fn unnamed(
     starts.dedup_by_key(|s| s.0);
     let mut out = Vec::with_capacity(starts.len());
     for (k, (start, ty, object)) in starts.iter().enumerate() {
-        let end = starts.get(k + 1).map_or(u64::MAX, |s| s.0);
+        // (Nor past its section: another's pointers can follow.)
+        let next = starts.get(k + 1).map_or(u64::MAX, |s| s.0);
+        let end = section_of(sections, *start)
+            .map_or(next, |(_, s)| next.min(s.addr.saturating_add(s.size)));
         let mut words_of = Vec::new();
         for i in 3.. {
             let offset = i * width;

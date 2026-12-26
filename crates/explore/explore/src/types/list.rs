@@ -89,7 +89,7 @@ fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
 /// runtimes has: `_iobuf`, `std::_Num_base`, `a_s::<unnamed-type-u>`.
 fn may_be_rust(name: &str) -> bool {
     if name.starts_with(['&', '(', '*', '[']) {
-        return true;
+        return !name.starts_with("(anonymous");
     }
     name.split_once("::").is_some_and(|(first, rest)| {
         first.starts_with(|c: char| c.is_ascii_lowercase())
@@ -336,6 +336,7 @@ mod tests {
             "mi_page_flags_s::<unnamed-type-x>",
             "EHExceptionRecord::EHParameters",
             "__crt_stdio::state",
+            "(anonymous union)",
             "",
         ] {
             assert!(!may_be_rust(name), "{name}");

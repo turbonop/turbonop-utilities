@@ -199,3 +199,43 @@ fn findings_in_rusts_terms() {
         );
     }
 }
+
+/// With line tables only, the debug information has the last part of each
+/// function's name: the rest is its symbol's.
+#[test]
+fn whole_names_with_line_tables_only() {
+    let image = "paths-x86_64-linux";
+    let out = hexcavator(image, &["symbols", "--limit", "0"]);
+    let names: Vec<&str> = out.lines().filter_map(|l| l.split("  ").next()).collect();
+    for name in [
+        "shelf::prices::total",
+        "<shelf::lists::List<u32>>::last",
+        "<paths::goods::Lamp as shelf::prices::Price>::twice",
+        "start()",
+    ] {
+        assert!(names.contains(&name), "{name}: {out}");
+    }
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.starts_with("last") || n.starts_with("twice"))
+    );
+    // What is inlined has no symbol: it is told by its file.
+    let out = hexcavator(image, &["inlines", "--limit", "0"]);
+    for name in [
+        "  unwrap_or<u32> (core/src/option.rs)",
+        "  price (/build/paths/src/lib.rs)",
+        "  eq<&dyn shelf::prices::Price> (core/src/ptr/non_null.rs)",
+    ] {
+        assert!(out.lines().any(|l| l.ends_with(name)), "{name}: {out}");
+    }
+    // (A table ends where its section does: a pointer in the next isn't a
+    // method.)
+    let out = hexcavator(image, &["vtables"]);
+    assert!(
+        out.contains("<paths::goods::Lamp as _>::{vtable}")
+            && out.contains("<paths::goods::Lamp as shelf::prices::Price>::twice")
+            && !out.contains("shelf::prices::total"),
+        "{out}"
+    );
+}

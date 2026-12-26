@@ -226,13 +226,14 @@ fn gathered(session: &Session, program: &Program<'_>) -> Result<Gathered, Error>
     let unsectioned = link.is_none() && image.elf().is_some() && compiled.no_function_sections();
     let mut judged = link.unwrap_or_else(|| Link::evidence(image, debug, &compiled));
     // wasm-ld collects unreferenced functions and data unless given
-    // --no-gc-sections: a module that keeps none it could have dropped was
-    // linked so.
+    // --no-gc-sections: a module that keeps no function it could have
+    // dropped was linked so. (Not data: code can have its address in parts,
+    // which the module doesn't say are one's.)
     if link.is_none() && image.wasm().is_some() {
-        judged.opt_ref = !x
-            .unreached()
-            .into_iter()
-            .any(|n| matches!(x.kept(n), turbonop_references::xref::Kept::Comdat));
+        judged.opt_ref = !x.unreached().into_iter().any(|n| {
+            x.graph.nodes()[n as usize].code
+                && matches!(x.kept(n), turbonop_references::xref::Kept::Comdat)
+        });
     }
     // The analyses below are independent: each runs on its own thread
     // (and most across cores themselves). Their advice is gathered in

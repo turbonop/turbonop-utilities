@@ -291,6 +291,11 @@ the command line; 3, it couldn't be done).
 - **Dependencies** names every symbol a library lacks, not the first eight.
 - `hexcavator diff` says which parts it couldn't compare, in place of calling
   them the same.
+- A Rust program for Linux, macOS, or WebAssembly built with
+  `debug = "line-tables-only"`: its functions have their whole names
+  (`core::ptr::drop_glue<shop::Order>`, not `drop_glue<shop::Order>`), an
+  incremental build's code is its crates', and its trait objects' vtables are
+  found. What is inlined, which has no symbol, is told apart by its file.
 - A Rust `static` of a Linux program built with line tables only
   (`debug = "line-tables-only"`, the standard library's too) is its compile
   unit's, where the symbol table proves it: its crate has only one unit, or

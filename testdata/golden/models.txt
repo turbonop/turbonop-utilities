@@ -1679,6 +1679,11 @@ rust/enums-x86_64-windows.dll size:sourcefiles 53 0xe00 0x63b 0d1440f4a832abe8
 rust/enums-x86_64-windows.dll size:archs 17 0xe00 0x63b edfc79cc021e8dd9
 rust/enums-x86_64-windows.dll size:crates 55 0xe00 0x63b 72a88420621a1a4f
 rust/enums-x86_64-windows.dll size:crateorigins 55 0xe00 0x63b 2254a5746a68c457
+rust/paths-x86_64-linux sections 6 0x410 0xe28 b05b522b5d92e498
+rust/paths-x86_64-linux groups 0 0x0 0x0 cbf29ce484222325
+rust/paths-x86_64-linux compilands 6 0x0 0x0 f265ee932cd8c020
+rust/paths-x86_64-linux pieces 22 0x341 0x341 086d331b960a5a3c
+rust/paths-x86_64-linux symbols 11 0x205 0x205 79b83b461df55730
 rust/shop-arm64-macos sections 6 0x2fe0 0x2fe0 148d98f86c053ce4
 rust/shop-arm64-macos groups 0 0x0 0x0 cbf29ce484222325
 rust/shop-arm64-macos compilands 0 0x0 0x0 cbf29ce484222325

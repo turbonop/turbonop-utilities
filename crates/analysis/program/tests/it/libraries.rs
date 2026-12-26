@@ -75,6 +75,18 @@ fn rust_units_name_their_crates() {
     }
 }
 
+/// An incremental build's units don't name their crates: they are the ones
+/// whose sources' roots they have, by the names of the code from there.
+#[test]
+fn incremental_rust_units_are_their_crates() {
+    let image = testdata("rust/paths-x86_64-linux");
+    let known = ["paths", "shelf"].map(|n| (n.to_string(), Known::Crate));
+    let mut found = libraries(&image, None);
+    found.dedup();
+    assert_eq!(found, known);
+    assert!(!note(&image).unwrap().contains("isn't known"));
+}
+
 /// C++ units say nothing of the libraries their objects are in: that isn't
 /// "no library".
 #[test]

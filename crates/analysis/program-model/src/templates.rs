@@ -2,6 +2,8 @@
 
 /// `name` with every template argument list emptied (`f<int>` becomes
 /// `f<>`) and its parameter list removed, if it has template arguments.
+/// (Rust's `<a::List<u8> as b::Add<u8>>::add::<u8>` is of a type, which stays:
+/// `<a::List<> as b::Add<>>::add::<>`.)
 pub fn template_family(name: &str) -> Option<String> {
     let name = strip_parameters(name);
     if !name.contains('<') {
@@ -10,9 +12,23 @@ pub fn template_family(name: &str) -> Option<String> {
     let mut out = String::with_capacity(name.len());
     let mut depth = 0usize;
     let mut chars = name.char_indices().peekable();
+    // Whether it is in the type its name begins with.
+    let mut of_type = false;
     while let Some((i, c)) = chars.next() {
         let operator_before = name[..i].ends_with("operator");
         match c {
+            '<' if i == 0 => {
+                of_type = true;
+                out.push('<');
+            }
+            '-' if depth == 0 && of_type && name[i..].starts_with("->") => {
+                out.push_str("->");
+                chars.next();
+            }
+            '>' if depth == 0 && of_type => {
+                of_type = false;
+                out.push('>');
+            }
             '<' if operator_before => {
                 // `operator<`, `operator<<`, `operator<=`, `operator<=>`.
                 let operator = less_than_operator(&name[i..]);
@@ -295,6 +311,25 @@ mod tests {
             template_family("A<B<C<D> > >::x").as_deref(),
             Some("A<>::x")
         );
+        // Of a type, or a trait's for one, in Rust.
+        for (name, family) in [
+            (
+                "<std::thread::LocalKey<a::T>>::with::<b::F>",
+                Some("<std::thread::LocalKey<>>::with::<>"),
+            ),
+            (
+                "<a::List<u8> as b::Add<fn(u8) -> u8>>::add",
+                Some("<a::List<> as b::Add<>>::add"),
+            ),
+            (
+                "<fn(u8) -> u8 as a::T>::call::<&str>",
+                Some("<fn(u8) -> u8 as a::T>::call::<>"),
+            ),
+            ("<a::T>::new", None),
+            ("<&a::T as core::fmt::Debug>::fmt", None),
+        ] {
+            assert_eq!(template_family(name).as_deref(), family, "{name}");
+        }
         // Unbalanced names don't panic.
         assert_eq!(template_family("a<b").as_deref(), Some("a<"));
         let _ = template_family("a>b<");

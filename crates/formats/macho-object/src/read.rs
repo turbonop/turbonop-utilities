@@ -102,12 +102,22 @@ pub(crate) fn decode_relocation(w0: u32, w1: u32, endian: Endian, scatters: bool
     }
 }
 
+// Each failure is at the offset of what it reads: the header's fields at
+// 0, a load command's at its start.
+
+fn bad(what: &'static str) -> Error {
+    bad_at(0, what)
+}
+
+fn bad_at(at: u64, what: &'static str) -> Error {
+    Error::new(ErrorKind::Malformed, at, what)
+}
+
+fn unsupported(at: u64, what: &'static str) -> Error {
+    Error::new(ErrorKind::Unsupported, at, what)
+}
+
 pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
-    // (Each failure is at the offset of what it reads: the header's fields
-    // at 0, a load command's at its start.)
-    let bad = |what| Error::new(ErrorKind::Malformed, 0, what);
-    let bad_at = |at: u64, what| Error::new(ErrorKind::Malformed, at, what);
-    let unsupported = |at: u64, what| Error::new(ErrorKind::Unsupported, at, what);
     let not_macho = Error::new(ErrorKind::BadMagic, 0, "a Mach-O header");
     let magic_le = data
         .get(..4)
@@ -142,13 +152,17 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
     if end > data.len() as u64 {
         return Err(bad("load commands past the file"));
     }
-    let (seg_size, sect_size) = if wide { (72, 80) } else { (56, 68) };
     let seg_cmd = if wide {
         LoadCommandType::SEGMENT_64
     } else {
         LoadCommandType::SEGMENT
     };
 
+    let reader = Commands {
+        f,
+        wide,
+        scatters: header.cputype.scatters(),
+    };
     let mut commands = Vec::new();
     let mut placed_commands = Vec::new();
     let mut placed = Vec::new();
@@ -166,111 +180,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             .ok_or_else(|| bad_at(at, "a load command"))?;
         let (command, place) = match cmd {
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 if cmd == seg_cmd => {
-                let nsects = f
-                    .u32(at + seg_size - 8)
-                    .ok_or_else(|| bad_at(at, "a segment"))?;
-                if u64::from(cmdsize) != seg_size + u64::from(nsects) * sect_size {
-                    return Err(bad_at(at, "a segment's size"));
-                }
-                let w = if wide { 8 } else { 4 };
-                let segname = f.name(at + 8).ok_or_else(|| bad_at(at, "a segment"))?;
-                let vmaddr = f
-                    .word(at + 24, wide)
-                    .ok_or_else(|| bad_at(at, "a segment"))?;
-                let vmsize = f
-                    .word(at + 24 + w, wide)
-                    .ok_or_else(|| bad_at(at, "a segment"))?;
-                let fileoff = f
-                    .word(at + 24 + 2 * w, wide)
-                    .ok_or_else(|| bad_at(at, "a segment"))?;
-                let filesize = f
-                    .word(at + 24 + 3 * w, wide)
-                    .ok_or_else(|| bad_at(at, "a segment"))?;
-                let rest = at + 24 + 4 * w;
-                let maxprot = f.u32(rest).ok_or_else(|| bad_at(at, "a segment"))?;
-                let initprot = f.u32(rest + 4).ok_or_else(|| bad_at(at, "a segment"))?;
-                let flags = f.u32(rest + 12).ok_or_else(|| bad_at(at, "a segment"))?;
-                let mut sections = Vec::with_capacity(nsects as usize);
-                let mut placed_sections = Vec::with_capacity(nsects as usize);
-                for k in 0..u64::from(nsects) {
-                    let s = at + seg_size + k * sect_size;
-                    let e = || bad_at(at, "a section");
-                    let sectname = f.name(s).ok_or_else(e)?;
-                    let segname = f.name(s + 16).ok_or_else(e)?;
-                    let addr = f.word(s + 32, wide).ok_or_else(e)?;
-                    let size = f.word(s + 32 + w, wide).ok_or_else(e)?;
-                    let r = s + 32 + 2 * w;
-                    let offset = f.u32(r).ok_or_else(e)?;
-                    let align = f.u32(r + 4).ok_or_else(e)?;
-                    let reloff = f.u32(r + 8).ok_or_else(e)?;
-                    let nreloc = f.u32(r + 12).ok_or_else(e)?;
-                    let sflags = f.u32(r + 16).ok_or_else(e)?;
-                    let reserved1 = f.u32(r + 20).ok_or_else(e)?;
-                    let reserved2 = f.u32(r + 24).ok_or_else(e)?;
-                    let reserved3 = if wide {
-                        f.u32(r + 28).ok_or_else(e)?
-                    } else {
-                        0
-                    };
-                    let zerofill = SectionType::from_flags(sflags).is_zerofill();
-                    let contents = if zerofill {
-                        Contents::Zerofill(size)
-                    } else {
-                        Contents::Bytes(Cow::Borrowed(
-                            f.slice(u64::from(offset), size)
-                                .ok_or_else(|| bad_at(at, "a section past the file"))?,
-                        ))
-                    };
-                    if u64::from(reloff) + u64::from(nreloc) * 8 > data.len() as u64 {
-                        return Err(bad_at(at, "relocations past the file"));
-                    }
-                    let mut relocations = Vec::with_capacity(nreloc as usize);
-                    for i in 0..u64::from(nreloc) {
-                        let p = u64::from(reloff) + i * 8;
-                        let w0 = f.u32(p).ok_or_else(|| bad_at(at, "relocations"))?;
-                        let w1 = f.u32(p + 4).ok_or_else(|| bad_at(at, "relocations"))?;
-                        relocations.push(decode_relocation(
-                            w0,
-                            w1,
-                            endian,
-                            header.cputype.scatters(),
-                        ));
-                    }
-                    sections.push(Section {
-                        sectname,
-                        segname,
-                        addr,
-                        align,
-                        flags: sflags,
-                        reserved1,
-                        reserved2,
-                        reserved3,
-                        contents,
-                        relocations,
-                    });
-                    placed_sections.push(PlacedSection {
-                        offset,
-                        size: if zerofill { 0 } else { size },
-                        reloff,
-                        nreloc,
-                    });
-                }
-                (
-                    Command::Segment(Segment {
-                        segname,
-                        vmaddr,
-                        maxprot,
-                        initprot,
-                        flags,
-                        sections,
-                    }),
-                    Placed::Segment {
-                        vmsize,
-                        fileoff,
-                        filesize,
-                        sections: placed_sections,
-                    },
-                )
+                reader.segment(at, cmdsize)?
             }
             LoadCommandType::SEGMENT | LoadCommandType::SEGMENT_64 => {
                 return Err(unsupported(at, "a segment of the other width"));
@@ -302,19 +212,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
                 if dysymtab_words.is_some() {
                     return Err(unsupported(at, "two LC_DYSYMTABs"));
                 }
-                let mut words = [0u32; 18];
-                for (k, w) in words.iter_mut().enumerate() {
-                    *w = f
-                        .u32(at + 8 + 4 * k as u64)
-                        .ok_or_else(|| bad_at(at, "LC_DYSYMTAB"))?;
-                }
-                // ntoc, nmodtab, nextrefsyms, nextrel, nlocrel: images' tables.
-                if [7, 9, 11, 15, 17].iter().any(|&k| words[k] != 0) {
-                    return Err(unsupported(
-                        at,
-                        "LC_DYSYMTAB tables other than the indirect symbols",
-                    ));
-                }
+                let words = reader.dysymtab(at)?;
                 dysymtab_words = Some(words);
                 (
                     Command::Dysymtab(Dysymtab {
@@ -341,18 +239,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             | LoadCommandType::FUNCTION_VARIANT_FIXUPS
                 if cmdsize == 16 =>
             {
-                let dataoff = f.u32(at + 8).ok_or_else(|| bad_at(at, "link-edit data"))?;
-                let datasize = f.u32(at + 12).ok_or_else(|| bad_at(at, "link-edit data"))?;
-                let blob = f
-                    .slice(u64::from(dataoff), u64::from(datasize))
-                    .ok_or_else(|| bad_at(at, "link-edit data past the file"))?;
-                (
-                    Command::LinkeditData {
-                        cmd,
-                        data: Cow::Borrowed(blob),
-                    },
-                    Placed::Linkedit { dataoff, datasize },
-                )
+                reader.linkedit(at, cmd)?
             }
             _ => (
                 Command::Other {
@@ -374,54 +261,14 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
         let table = f
             .slice(u64::from(stroff), u64::from(strsize))
             .ok_or_else(|| bad_at(at, "the string table past the file"))?;
-        let entry: u64 = if wide { 16 } else { 12 };
-        if u64::from(symoff) + u64::from(nsyms) * entry > data.len() as u64 {
-            return Err(bad("the symbol table past the file"));
-        }
-        symbols.reserve(nsyms as usize);
-        for k in 0..u64::from(nsyms) {
-            let p = u64::from(symoff) + k * entry;
-            let e = || bad("symbols");
-            let name_offset = f.u32(p).ok_or_else(e)?;
-            let n_type = data[p as usize + 4];
-            let n_sect = data[p as usize + 5];
-            let n_desc = f.u16(p + 6).ok_or_else(e)?;
-            let n_value = f.word(p + 8, wide).ok_or_else(e)?;
-            let name = string(table, name_offset).ok_or_else(|| bad("a symbol's name"))?;
-            let indirect = if n_type & nlist::N_STAB == 0
-                && SymbolType::from_n_type(n_type) == SymbolType::INDR
-            {
-                let at = u32::try_from(n_value).map_err(|_| bad("an alias's target"))?;
-                Some(Cow::Borrowed(
-                    string(table, at).ok_or_else(|| bad("an alias's target"))?,
-                ))
-            } else {
-                None
-            };
-            symbols.push(Symbol {
-                name: Cow::Borrowed(name),
-                name_offset,
-                n_type,
-                n_sect,
-                n_desc,
-                n_value,
-                indirect,
-            });
-        }
+        symbols = read_symbols(&f, wide, symoff, nsyms, table)?;
         strings = Some(Cow::Borrowed(table));
     }
 
-    let mut indirect_symbols = Vec::new();
-    if let Some(words) = dysymtab_words {
-        let (off, n) = (u64::from(words[12]), u64::from(words[13]));
-        if off + n * 4 > data.len() as u64 {
-            return Err(bad("the indirect symbol table past the file"));
-        }
-        indirect_symbols.reserve(n as usize);
-        for k in 0..n {
-            indirect_symbols.push(f.u32(off + 4 * k).ok_or_else(|| bad("indirect symbols"))?);
-        }
-    }
+    let indirect_symbols = match dysymtab_words {
+        Some(words) => read_indirect_symbols(&f, &words)?,
+        None => Vec::new(),
+    };
 
     Ok(Object {
         header,
@@ -435,4 +282,232 @@ pub(crate) fn parse(data: &[u8]) -> Result<Object<'_>> {
             placed,
         }),
     })
+}
+
+/// What reading a load command takes.
+struct Commands<'d> {
+    f: Fields<'d>,
+    /// Whether the object is 64-bit.
+    wide: bool,
+    /// Whether its CPU's relocations may be scattered.
+    scatters: bool,
+}
+
+impl<'d> Commands<'d> {
+    /// The segment command at `at`, with its sections.
+    fn segment(&self, at: u64, cmdsize: u32) -> Result<(Command<'d>, Placed)> {
+        let Self { f, wide, .. } = *self;
+        let (seg_size, sect_size) = if wide { (72, 80) } else { (56, 68) };
+        let nsects = f
+            .u32(at + seg_size - 8)
+            .ok_or_else(|| bad_at(at, "a segment"))?;
+        if u64::from(cmdsize) != seg_size + u64::from(nsects) * sect_size {
+            return Err(bad_at(at, "a segment's size"));
+        }
+        let w = if wide { 8 } else { 4 };
+        let segname = f.name(at + 8).ok_or_else(|| bad_at(at, "a segment"))?;
+        let vmaddr = f
+            .word(at + 24, wide)
+            .ok_or_else(|| bad_at(at, "a segment"))?;
+        let vmsize = f
+            .word(at + 24 + w, wide)
+            .ok_or_else(|| bad_at(at, "a segment"))?;
+        let fileoff = f
+            .word(at + 24 + 2 * w, wide)
+            .ok_or_else(|| bad_at(at, "a segment"))?;
+        let filesize = f
+            .word(at + 24 + 3 * w, wide)
+            .ok_or_else(|| bad_at(at, "a segment"))?;
+        let rest = at + 24 + 4 * w;
+        let maxprot = f.u32(rest).ok_or_else(|| bad_at(at, "a segment"))?;
+        let initprot = f.u32(rest + 4).ok_or_else(|| bad_at(at, "a segment"))?;
+        let flags = f.u32(rest + 12).ok_or_else(|| bad_at(at, "a segment"))?;
+        let mut sections = Vec::with_capacity(nsects as usize);
+        let mut placed_sections = Vec::with_capacity(nsects as usize);
+        for k in 0..u64::from(nsects) {
+            let (section, place) = self.section(at, at + seg_size + k * sect_size)?;
+            sections.push(section);
+            placed_sections.push(place);
+        }
+        Ok((
+            Command::Segment(Segment {
+                segname,
+                vmaddr,
+                maxprot,
+                initprot,
+                flags,
+                sections,
+            }),
+            Placed::Segment {
+                vmsize,
+                fileoff,
+                filesize,
+                sections: placed_sections,
+            },
+        ))
+    }
+
+    /// The section whose header is at `s`, in the segment command at `at`.
+    fn section(&self, at: u64, s: u64) -> Result<(Section<'d>, PlacedSection)> {
+        let Self { f, wide, .. } = *self;
+        let w = if wide { 8 } else { 4 };
+        let e = || bad_at(at, "a section");
+        let sectname = f.name(s).ok_or_else(e)?;
+        let segname = f.name(s + 16).ok_or_else(e)?;
+        let addr = f.word(s + 32, wide).ok_or_else(e)?;
+        let size = f.word(s + 32 + w, wide).ok_or_else(e)?;
+        let r = s + 32 + 2 * w;
+        let offset = f.u32(r).ok_or_else(e)?;
+        let align = f.u32(r + 4).ok_or_else(e)?;
+        let reloff = f.u32(r + 8).ok_or_else(e)?;
+        let nreloc = f.u32(r + 12).ok_or_else(e)?;
+        let sflags = f.u32(r + 16).ok_or_else(e)?;
+        let reserved1 = f.u32(r + 20).ok_or_else(e)?;
+        let reserved2 = f.u32(r + 24).ok_or_else(e)?;
+        let reserved3 = if wide {
+            f.u32(r + 28).ok_or_else(e)?
+        } else {
+            0
+        };
+        let zerofill = SectionType::from_flags(sflags).is_zerofill();
+        let contents = if zerofill {
+            Contents::Zerofill(size)
+        } else {
+            Contents::Bytes(Cow::Borrowed(
+                f.slice(u64::from(offset), size)
+                    .ok_or_else(|| bad_at(at, "a section past the file"))?,
+            ))
+        };
+        let relocations = self.relocations(at, reloff, nreloc)?;
+        let section = Section {
+            sectname,
+            segname,
+            addr,
+            align,
+            flags: sflags,
+            reserved1,
+            reserved2,
+            reserved3,
+            contents,
+            relocations,
+        };
+        let place = PlacedSection {
+            offset,
+            size: if zerofill { 0 } else { size },
+            reloff,
+            nreloc,
+        };
+        Ok((section, place))
+    }
+
+    /// A section's relocations, for the segment command at `at`.
+    fn relocations(&self, at: u64, reloff: u32, nreloc: u32) -> Result<Vec<Relocation>> {
+        let f = self.f;
+        if u64::from(reloff) + u64::from(nreloc) * 8 > f.data.len() as u64 {
+            return Err(bad_at(at, "relocations past the file"));
+        }
+        let mut relocations = Vec::with_capacity(nreloc as usize);
+        for i in 0..u64::from(nreloc) {
+            let p = u64::from(reloff) + i * 8;
+            let w0 = f.u32(p).ok_or_else(|| bad_at(at, "relocations"))?;
+            let w1 = f.u32(p + 4).ok_or_else(|| bad_at(at, "relocations"))?;
+            relocations.push(decode_relocation(w0, w1, f.endian, self.scatters));
+        }
+        Ok(relocations)
+    }
+
+    /// The link-edit data command `cmd` at `at`, with its data.
+    fn linkedit(&self, at: u64, cmd: LoadCommandType) -> Result<(Command<'d>, Placed)> {
+        let f = self.f;
+        let dataoff = f.u32(at + 8).ok_or_else(|| bad_at(at, "link-edit data"))?;
+        let datasize = f.u32(at + 12).ok_or_else(|| bad_at(at, "link-edit data"))?;
+        let blob = f
+            .slice(u64::from(dataoff), u64::from(datasize))
+            .ok_or_else(|| bad_at(at, "link-edit data past the file"))?;
+        Ok((
+            Command::LinkeditData {
+                cmd,
+                data: Cow::Borrowed(blob),
+            },
+            Placed::Linkedit { dataoff, datasize },
+        ))
+    }
+
+    /// The words of the `LC_DYSYMTAB` at `at`.
+    fn dysymtab(&self, at: u64) -> Result<[u32; 18]> {
+        let f = self.f;
+        let mut words = [0u32; 18];
+        for (k, w) in words.iter_mut().enumerate() {
+            *w = f
+                .u32(at + 8 + 4 * k as u64)
+                .ok_or_else(|| bad_at(at, "LC_DYSYMTAB"))?;
+        }
+        // ntoc, nmodtab, nextrefsyms, nextrel, nlocrel: images' tables.
+        if [7, 9, 11, 15, 17].iter().any(|&k| words[k] != 0) {
+            return Err(unsupported(
+                at,
+                "LC_DYSYMTAB tables other than the indirect symbols",
+            ));
+        }
+        Ok(words)
+    }
+}
+
+/// The symbol table's `nsyms` symbols, at `symoff`, whose names are in
+/// `table`.
+fn read_symbols<'d>(
+    f: &Fields<'d>,
+    wide: bool,
+    symoff: u32,
+    nsyms: u32,
+    table: &'d [u8],
+) -> Result<Vec<Symbol<'d>>> {
+    let entry: u64 = if wide { 16 } else { 12 };
+    if u64::from(symoff) + u64::from(nsyms) * entry > f.data.len() as u64 {
+        return Err(bad("the symbol table past the file"));
+    }
+    let mut symbols = Vec::with_capacity(nsyms as usize);
+    for k in 0..u64::from(nsyms) {
+        let p = u64::from(symoff) + k * entry;
+        let e = || bad("symbols");
+        let name_offset = f.u32(p).ok_or_else(e)?;
+        let n_type = f.data[p as usize + 4];
+        let n_sect = f.data[p as usize + 5];
+        let n_desc = f.u16(p + 6).ok_or_else(e)?;
+        let n_value = f.word(p + 8, wide).ok_or_else(e)?;
+        let name = string(table, name_offset).ok_or_else(|| bad("a symbol's name"))?;
+        let indirect =
+            if n_type & nlist::N_STAB == 0 && SymbolType::from_n_type(n_type) == SymbolType::INDR {
+                let at = u32::try_from(n_value).map_err(|_| bad("an alias's target"))?;
+                Some(Cow::Borrowed(
+                    string(table, at).ok_or_else(|| bad("an alias's target"))?,
+                ))
+            } else {
+                None
+            };
+        symbols.push(Symbol {
+            name: Cow::Borrowed(name),
+            name_offset,
+            n_type,
+            n_sect,
+            n_desc,
+            n_value,
+            indirect,
+        });
+    }
+    Ok(symbols)
+}
+
+/// The indirect symbols' indexes, where the `LC_DYSYMTAB` of `words` says
+/// they are.
+fn read_indirect_symbols(f: &Fields<'_>, words: &[u32; 18]) -> Result<Vec<u32>> {
+    let (off, n) = (u64::from(words[12]), u64::from(words[13]));
+    if off + n * 4 > f.data.len() as u64 {
+        return Err(bad("the indirect symbol table past the file"));
+    }
+    let mut indirect_symbols = Vec::with_capacity(n as usize);
+    for k in 0..n {
+        indirect_symbols.push(f.u32(off + 4 * k).ok_or_else(|| bad("indirect symbols"))?);
+    }
+    Ok(indirect_symbols)
 }

@@ -9,158 +9,237 @@ use turbonop_image::AnyImage;
 use super::evidence::{self, Fortify, Guard, Names};
 use super::{Check, State, c, on_off};
 
+/// An ELF file, and what its checks read of it.
+struct Elf<'f, 'a> {
+    file: &'f AnyImage<'a>,
+    elf: &'f turbonop_elf::Elf<'a>,
+    /// None for an object, which has no segments or dynamic section.
+    image: Option<&'f turbonop_elf_image::ImageFile<'a>>,
+    segments: &'f [turbonop_elf_image::Segment],
+    dynamic: Vec<turbonop_elf_image::Dynamic>,
+    /// Its `DT_FLAGS` and `DT_FLAGS_1`.
+    flags: u64,
+    flags1: u64,
+}
+
 /// An ELF file's checks: an image's (`image`), or an object's (`None`: it
 /// has no segments or dynamic section).
-pub(super) fn elf_checks(
-    file: &AnyImage<'_>,
-    elf: &turbonop_elf::Elf<'_>,
-    image: Option<&turbonop_elf_image::ImageFile<'_>>,
+pub(super) fn elf_checks<'a>(
+    file: &AnyImage<'a>,
+    elf: &turbonop_elf::Elf<'a>,
+    image: Option<&turbonop_elf_image::ImageFile<'a>>,
 ) -> Vec<Check> {
+    let mut of = Elf {
+        file,
+        elf,
+        image,
+        segments: image.map_or(&[], |i| i.segments()),
+        dynamic: image
+            .map(turbonop_elf_image::ImageFile::dynamic)
+            .unwrap_or_default(),
+        flags: 0,
+        flags1: 0,
+    };
+    of.flags = of.value(DynamicTag::FLAGS).unwrap_or(0);
+    of.flags1 = of.value(DynamicTag::FLAGS_1).unwrap_or(0);
     let mut out = Vec::new();
     if elf.is_object() {
         out.push(c("image", State::Info, "a relocatable object, not linked"));
     }
-    let segs: Vec<_> = image.iter().flat_map(|i| i.segments()).collect();
-    let dynamic = image
-        .map(turbonop_elf_image::ImageFile::dynamic)
-        .unwrap_or_default();
-    let has = |tag: DynamicTag| dynamic.iter().find(|d| d.tag == tag).map(|d| d.value);
-    let flags = has(DynamicTag::FLAGS).unwrap_or(0);
-    let flags1 = has(DynamicTag::FLAGS_1).unwrap_or(0);
-    let interp = segs.iter().any(|s| s.kind == SegmentType::INTERP);
-    let dyn_type = elf.header().kind == FileType::SharedObject;
-    // PIE: a shared object that is an executable (DF_1_PIE, or an
-    // interpreter), or a library (always position-independent).
-    out.push(if !dyn_type {
-        c(
-            "PIE",
-            if elf.header().kind == FileType::Executable {
-                State::Off
-            } else {
-                State::NotApplicable
-            },
-            if elf.is_object() {
-                "an object: its link decides"
-            } else if elf.header().kind == FileType::Executable {
-                "a fixed-address executable (ET_EXEC)"
-            } else {
-                "not an executable"
-            },
-        )
-    } else if flags1 & 0x0800_0000 != 0 || interp {
-        c("PIE", State::On, "a position-independent executable")
-    } else {
-        c(
-            "PIE",
-            State::NotApplicable,
-            "a shared library (position-independent)",
-        )
-    });
-    let relro = segs.iter().any(|s| s.kind == SegmentType::GNU_RELRO);
-    let now = flags & 0x8 != 0 || flags1 & 0x1 != 0 || has(DynamicTag::BIND_NOW).is_some();
-    out.push(match (relro, now || dynamic.is_empty()) {
-        (true, true) if dynamic.is_empty() => c(
-            "RELRO",
-            State::On,
-            "PT_GNU_RELRO, and static: nothing is bound at run time",
-        ),
-        (true, true) => c(
-            "RELRO",
-            State::On,
-            "full: PT_GNU_RELRO, and bound now (-z now)",
-        ),
-        (true, false) if has(DynamicTag::JMPREL).is_none() => c(
-            "RELRO",
-            State::On,
-            "full: PT_GNU_RELRO, and there is nothing to bind lazily (no PLT relocations)",
-        ),
-        (true, false) => c(
-            "RELRO",
-            State::Partial,
-            "partial: PT_GNU_RELRO, but bound lazily (the GOT's PLT part stays writable)",
-        ),
-        (false, _) => c(
-            "RELRO",
-            if dynamic.is_empty() {
-                State::NotApplicable
-            } else {
-                State::Off
-            },
-            if elf.is_object() {
-                "an object: its link decides"
-            } else {
-                "no PT_GNU_RELRO"
-            },
-        ),
-    });
-    match segs.iter().find(|s| s.kind == SegmentType::GNU_STACK) {
-        Some(s) => out.push(c(
-            "NX stack",
-            on_off(s.flags & segment_flags::X == 0),
-            if s.flags & segment_flags::X == 0 {
-                "PT_GNU_STACK not executable"
-            } else {
-                "PT_GNU_STACK executable"
-            },
-        )),
-        // (What its absence means is the machine's: seen on Linux, x86's
-        // stack is executable, x86-64's isn't, though glibc takes a library
-        // without one to want it.)
-        None => {
-            let (state, detail) = match elf.header().machine {
-                _ if elf.is_object() => object_stack(elf),
-                _ if segs.is_empty() => (State::NotApplicable, "no segments"),
-                Machine::I386 => (
-                    State::Off,
-                    "no PT_GNU_STACK: the stack is executable by default",
-                ),
-                Machine::X86_64 if interp || !dyn_type => (
-                    State::On,
-                    "no PT_GNU_STACK: not executable by default on x86-64",
-                ),
-                Machine::X86_64 => (
-                    State::Off,
-                    "no PT_GNU_STACK: glibc gives a program that loads it an executable stack",
-                ),
-                _ => (
-                    State::Info,
-                    "no PT_GNU_STACK: the system's default for the machine",
-                ),
-            };
-            out.push(c("NX stack", state, detail));
+    out.push(of.pie());
+    out.push(of.relro());
+    out.push(of.stack());
+    out.push(of.no_writable_code());
+    out.extend(of.separate_code());
+    let names = names(elf, image);
+    out.push(of.canaries(&names));
+    out.push(of.fortify(&names));
+    out.extend(cpp_checks(&names));
+    out.extend(clang_checks(&names));
+    out.extend(of.control_flow());
+    out.push(of.no_text_relocations());
+    out.extend(of.search_paths());
+    out.push(of.symbols());
+    out
+}
+
+impl Elf<'_, '_> {
+    /// The value of its first dynamic entry of `tag`.
+    fn value(&self, tag: DynamicTag) -> Option<u64> {
+        let entry = self.dynamic.iter().find(|d| d.tag == tag)?;
+        Some(entry.value)
+    }
+
+    /// Whether it names its loader, as an executable does.
+    fn interpreted(&self) -> bool {
+        self.segments.iter().any(|s| s.kind == SegmentType::INTERP)
+    }
+
+    /// Whether it is a shared object: a library, or an executable that can be
+    /// loaded anywhere.
+    fn shared(&self) -> bool {
+        self.elf.header().kind == FileType::SharedObject
+    }
+
+    /// Whether it is loaded anywhere: a shared object that is an executable
+    /// (`DF_1_PIE`, or an interpreter), or a library (always
+    /// position-independent).
+    fn pie(&self) -> Check {
+        if !self.shared() {
+            c(
+                "PIE",
+                if self.elf.header().kind == FileType::Executable {
+                    State::Off
+                } else {
+                    State::NotApplicable
+                },
+                if self.elf.is_object() {
+                    "an object: its link decides"
+                } else if self.elf.header().kind == FileType::Executable {
+                    "a fixed-address executable (ET_EXEC)"
+                } else {
+                    "not an executable"
+                },
+            )
+        } else if self.flags1 & 0x0800_0000 != 0 || self.interpreted() {
+            c("PIE", State::On, "a position-independent executable")
+        } else {
+            c(
+                "PIE",
+                State::NotApplicable,
+                "a shared library (position-independent)",
+            )
         }
     }
-    let wx: Vec<String> = segs
-        .iter()
-        .filter(|s| {
-            s.kind == SegmentType::LOAD
-                && s.flags & segment_flags::W != 0
-                && s.flags & segment_flags::X != 0
-        })
-        .map(|s| format!("{:#x}", s.vaddr))
-        .collect();
-    out.push(if segs.is_empty() {
-        c("No W+X segments", State::NotApplicable, "no segments")
-    } else if wx.is_empty() {
-        c(
-            "No W+X segments",
-            State::On,
-            "no loadable segment is both writable and executable",
-        )
-    } else {
-        c(
-            "No W+X segments",
-            State::Off,
-            format!("writable and executable segments at {}", wx.join(", ")),
-        )
-    });
-    // Its code apart from what else it loads.
-    if let Some(first) = segs
-        .iter()
-        .find(|s| s.kind == SegmentType::LOAD && s.offset == 0 && s.filesz > 0)
-    {
+
+    /// Whether what the loader fills is read-only after.
+    fn relro(&self) -> Check {
+        let relro = self
+            .segments
+            .iter()
+            .any(|s| s.kind == SegmentType::GNU_RELRO);
+        let now = self.flags & 0x8 != 0
+            || self.flags1 & 0x1 != 0
+            || self.value(DynamicTag::BIND_NOW).is_some();
+        match (relro, now || self.dynamic.is_empty()) {
+            (true, true) if self.dynamic.is_empty() => c(
+                "RELRO",
+                State::On,
+                "PT_GNU_RELRO, and static: nothing is bound at run time",
+            ),
+            (true, true) => c(
+                "RELRO",
+                State::On,
+                "full: PT_GNU_RELRO, and bound now (-z now)",
+            ),
+            (true, false) if self.value(DynamicTag::JMPREL).is_none() => c(
+                "RELRO",
+                State::On,
+                "full: PT_GNU_RELRO, and there is nothing to bind lazily (no PLT relocations)",
+            ),
+            (true, false) => c(
+                "RELRO",
+                State::Partial,
+                "partial: PT_GNU_RELRO, but bound lazily (the GOT's PLT part stays writable)",
+            ),
+            (false, _) => c(
+                "RELRO",
+                if self.dynamic.is_empty() {
+                    State::NotApplicable
+                } else {
+                    State::Off
+                },
+                if self.elf.is_object() {
+                    "an object: its link decides"
+                } else {
+                    "no PT_GNU_RELRO"
+                },
+            ),
+        }
+    }
+
+    /// Whether its stack is executable.
+    fn stack(&self) -> Check {
+        match self
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentType::GNU_STACK)
+        {
+            Some(s) => c(
+                "NX stack",
+                on_off(s.flags & segment_flags::X == 0),
+                if s.flags & segment_flags::X == 0 {
+                    "PT_GNU_STACK not executable"
+                } else {
+                    "PT_GNU_STACK executable"
+                },
+            ),
+            // (What its absence means is the machine's: seen on Linux, x86's
+            // stack is executable, x86-64's isn't, though glibc takes a library
+            // without one to want it.)
+            None => {
+                let (state, detail) = match self.elf.header().machine {
+                    _ if self.elf.is_object() => object_stack(self.elf),
+                    _ if self.segments.is_empty() => (State::NotApplicable, "no segments"),
+                    Machine::I386 => (
+                        State::Off,
+                        "no PT_GNU_STACK: the stack is executable by default",
+                    ),
+                    Machine::X86_64 if self.interpreted() || !self.shared() => (
+                        State::On,
+                        "no PT_GNU_STACK: not executable by default on x86-64",
+                    ),
+                    Machine::X86_64 => (
+                        State::Off,
+                        "no PT_GNU_STACK: glibc gives a program that loads it an executable stack",
+                    ),
+                    _ => (
+                        State::Info,
+                        "no PT_GNU_STACK: the system's default for the machine",
+                    ),
+                };
+                c("NX stack", state, detail)
+            }
+        }
+    }
+
+    /// Whether a segment is both writable and executable.
+    fn no_writable_code(&self) -> Check {
+        let wx: Vec<String> = self
+            .segments
+            .iter()
+            .filter(|s| {
+                s.kind == SegmentType::LOAD
+                    && s.flags & segment_flags::W != 0
+                    && s.flags & segment_flags::X != 0
+            })
+            .map(|s| format!("{:#x}", s.vaddr))
+            .collect();
+        if self.segments.is_empty() {
+            c("No W+X segments", State::NotApplicable, "no segments")
+        } else if wx.is_empty() {
+            c(
+                "No W+X segments",
+                State::On,
+                "no loadable segment is both writable and executable",
+            )
+        } else {
+            c(
+                "No W+X segments",
+                State::Off,
+                format!("writable and executable segments at {}", wx.join(", ")),
+            )
+        }
+    }
+
+    /// Whether its code is apart from what else it loads.
+    fn separate_code(&self) -> Option<Check> {
+        let first = self
+            .segments
+            .iter()
+            .find(|s| s.kind == SegmentType::LOAD && s.offset == 0 && s.filesz > 0)?;
         let apart = first.flags & segment_flags::X == 0;
-        out.push(c(
+        Some(c(
             "Separate code",
             on_off(apart),
             if apart {
@@ -168,58 +247,56 @@ pub(super) fn elf_checks(
             } else {
                 "its headers, and what data is beside them, are executable (-z noseparate-code)"
             },
-        ));
+        ))
     }
-    let names = names(elf, image);
-    let reads = match elf.header().machine {
-        Machine::X86_64 => evidence::canary_reads(&evidence::code(file), true),
-        Machine::I386 => evidence::canary_reads(&evidence::code(file), false),
-        _ => 0,
-    };
-    out.push(evidence::canaries(&names, &GUARD, reads));
-    let musl = segs
-        .iter()
-        .filter(|s| s.kind == SegmentType::INTERP)
-        .filter_map(|s| image?.segment_data(s))
-        .chain(image.iter().flat_map(|i| i.needed()))
-        .any(|n| memchr::memmem::find(n, b"ld-musl").is_some() || n.starts_with(b"libc.musl"));
-    out.push(evidence::fortify(
-        &names,
-        &Fortify {
-            prefix: "",
-            functions: FORTIFIABLE,
-            rust: evidence::is_rust(file),
-            none: musl,
-        },
-    ));
-    out.extend(cpp_checks(&names));
-    out.extend(clang_checks(&names));
-    // GNU properties: x86's IBT and SHSTK, AArch64's BTI and PAC.
-    let marked = image.map_or_else(
-        || elf.gnu_properties(),
-        turbonop_elf_image::ImageFile::gnu_properties,
-    );
-    let machine = elf.header().machine;
-    if machine == Machine::X86_64 || machine == Machine::I386 {
-        out.push(c(
-            "CET IBT",
-            on_off(marked.has(gnu_property::X86_FEATURE_IBT)),
-            if marked.has(gnu_property::X86_FEATURE_IBT) {
-                "GNU_PROPERTY_X86_FEATURE_1_IBT"
-            } else {
-                "not marked IBT (every object must be)"
+
+    /// Whether its functions check their stacks.
+    fn canaries(&self, names: &Names<'_>) -> Check {
+        let reads = match self.elf.header().machine {
+            Machine::X86_64 => evidence::canary_reads(&evidence::code(self.file), true),
+            Machine::I386 => evidence::canary_reads(&evidence::code(self.file), false),
+            _ => 0,
+        };
+        evidence::canaries(names, &GUARD, reads)
+    }
+
+    /// Whether it calls the C library's checked functions.
+    fn fortify(&self, names: &Names<'_>) -> Check {
+        let musl = self
+            .segments
+            .iter()
+            .filter(|s| s.kind == SegmentType::INTERP)
+            .filter_map(|s| self.image?.segment_data(s))
+            .chain(self.image.iter().flat_map(|i| i.needed()))
+            .any(|n| memchr::memmem::find(n, b"ld-musl").is_some() || n.starts_with(b"libc.musl"));
+        evidence::fortify(
+            names,
+            &Fortify {
+                prefix: "",
+                functions: FORTIFIABLE,
+                rust: evidence::is_rust(self.file),
+                none: musl,
             },
-        ));
-        out.push(c(
-            "CET shadow stack",
-            on_off(marked.has(gnu_property::X86_FEATURE_SHSTK)),
-            if marked.has(gnu_property::X86_FEATURE_SHSTK) {
-                "GNU_PROPERTY_X86_FEATURE_1_SHSTK"
-            } else {
-                "not marked SHSTK (every object must be)"
-            },
-        ));
-    } else if machine == Machine::AARCH64 {
+        )
+    }
+
+    /// What the processor checks of its indirect branches and returns, as its
+    /// GNU properties mark it: x86's IBT and SHSTK, AArch64's BTI and PAC.
+    fn control_flow(&self) -> Vec<Check> {
+        let marked = self.image.map_or_else(
+            || self.elf.gnu_properties(),
+            turbonop_elf_image::ImageFile::gnu_properties,
+        );
+        match self.elf.header().machine {
+            Machine::X86_64 | Machine::I386 => cet(&marked),
+            Machine::AARCH64 => self.arm64_control_flow(&marked),
+            _ => Vec::new(),
+        }
+    }
+
+    /// AArch64's BTI and PAC.
+    fn arm64_control_flow(&self, marked: &turbonop_elf::GnuProperties) -> Vec<Check> {
+        let mut out = Vec::new();
         out.push(c(
             "BTI",
             on_off(marked.has(gnu_property::AARCH64_FEATURE_BTI)),
@@ -231,7 +308,7 @@ pub(super) fn elf_checks(
         ));
         // (Code signs its return addresses whether or not all of it does,
         // which is what is marked.)
-        let pac = match evidence::signed_returns(&evidence::code(file)) {
+        let pac = match evidence::signed_returns(&evidence::code(self.file)) {
             _ if marked.has(gnu_property::AARCH64_FEATURE_PAC) => {
                 (State::On, "GNU_PROPERTY_AARCH64_FEATURE_1_PAC".to_string())
             }
@@ -242,74 +319,118 @@ pub(super) fn elf_checks(
             ),
         };
         out.push(c("PAC", pac.0, pac.1));
+        out
     }
-    let text_rel = has(DynamicTag::TEXTREL).is_some() || flags & 0x4 != 0;
-    out.push(c(
-        "No text relocations",
-        if elf.is_object() {
-            State::NotApplicable
-        } else {
-            on_off(!text_rel)
-        },
-        if elf.is_object() {
-            "an object: its link decides"
-        } else if text_rel {
-            "DT_TEXTREL: the loader writes to code"
-        } else {
-            "none"
-        },
-    ));
-    let strtab = has(DynamicTag::STRTAB).and_then(|a| image?.address_to_offset(a));
-    let dstr = |off: u64| -> String {
-        let Some(base) = strtab else {
-            return String::new();
+
+    /// Whether the loader must write to its code.
+    fn no_text_relocations(&self) -> Check {
+        let text_rel = self.value(DynamicTag::TEXTREL).is_some() || self.flags & 0x4 != 0;
+        c(
+            "No text relocations",
+            if self.elf.is_object() {
+                State::NotApplicable
+            } else {
+                on_off(!text_rel)
+            },
+            if self.elf.is_object() {
+                "an object: its link decides"
+            } else if text_rel {
+                "DT_TEXTREL: the loader writes to code"
+            } else {
+                "none"
+            },
+        )
+    }
+
+    /// Where it says its libraries are.
+    fn search_paths(&self) -> Vec<Check> {
+        let mut out = Vec::new();
+        let strtab = self
+            .value(DynamicTag::STRTAB)
+            .and_then(|a| self.image?.address_to_offset(a));
+        let dstr = |off: u64| -> String {
+            let Some(base) = strtab else {
+                return String::new();
+            };
+            let data = self.elf.data();
+            let Ok(start) = usize::try_from(base.saturating_add(off)) else {
+                return String::new();
+            };
+            let Some(rest) = data.get(start..) else {
+                return String::new();
+            };
+            let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+            String::from_utf8_lossy(&rest[..end]).into_owned()
         };
-        let data = elf.data();
-        let Ok(start) = usize::try_from(base.saturating_add(off)) else {
-            return String::new();
-        };
-        let Some(rest) = data.get(start..) else {
-            return String::new();
-        };
-        let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
-        String::from_utf8_lossy(&rest[..end]).into_owned()
-    };
-    for (tag, name) in [
-        (DynamicTag::RPATH, "RPATH"),
-        (DynamicTag::RUNPATH, "RUNPATH"),
-    ] {
-        if let Some(v) = has(tag) {
-            let p = dstr(v);
-            let risky = p.split(':').any(|e| {
-                !["/", "$ORIGIN", "${ORIGIN}"]
-                    .iter()
-                    .any(|from| e.starts_with(from))
-            });
-            out.push(c(
-                if tag == DynamicTag::RPATH {
-                    "RPATH"
-                } else {
-                    "RUNPATH"
-                },
-                if risky { State::Off } else { State::Info },
-                format!(
-                    "{name} {p}{}",
-                    if risky {
-                        " (relative: found from the current directory)"
+        for (tag, name) in [
+            (DynamicTag::RPATH, "RPATH"),
+            (DynamicTag::RUNPATH, "RUNPATH"),
+        ] {
+            if let Some(v) = self.value(tag) {
+                let p = dstr(v);
+                let risky = p.split(':').any(|e| {
+                    !["/", "$ORIGIN", "${ORIGIN}"]
+                        .iter()
+                        .any(|from| e.starts_with(from))
+                });
+                out.push(c(
+                    if tag == DynamicTag::RPATH {
+                        "RPATH"
                     } else {
-                        ""
-                    }
-                ),
-            ));
+                        "RUNPATH"
+                    },
+                    if risky { State::Off } else { State::Info },
+                    format!(
+                        "{name} {p}{}",
+                        if risky {
+                            " (relative: found from the current directory)"
+                        } else {
+                            ""
+                        }
+                    ),
+                ));
+            }
         }
+        out
     }
-    let stripped = !elf.sections().iter().any(|s| s.kind == SectionType::SYMTAB);
-    out.push(c(
-        "Symbols",
-        State::Info,
-        if stripped { "stripped" } else { "not stripped" },
-    ));
-    out
+
+    /// Whether it has a symbol table.
+    fn symbols(&self) -> Check {
+        let stripped = !self
+            .elf
+            .sections()
+            .iter()
+            .any(|s| s.kind == SectionType::SYMTAB);
+        c(
+            "Symbols",
+            State::Info,
+            if stripped { "stripped" } else { "not stripped" },
+        )
+    }
+}
+
+/// x86's CET: indirect branch tracking, and the shadow stack.
+fn cet(marked: &turbonop_elf::GnuProperties) -> Vec<Check> {
+    vec![
+        c(
+            "CET IBT",
+            on_off(marked.has(gnu_property::X86_FEATURE_IBT)),
+            if marked.has(gnu_property::X86_FEATURE_IBT) {
+                "GNU_PROPERTY_X86_FEATURE_1_IBT"
+            } else {
+                "not marked IBT (every object must be)"
+            },
+        ),
+        c(
+            "CET shadow stack",
+            on_off(marked.has(gnu_property::X86_FEATURE_SHSTK)),
+            if marked.has(gnu_property::X86_FEATURE_SHSTK) {
+                "GNU_PROPERTY_X86_FEATURE_1_SHSTK"
+            } else {
+                "not marked SHSTK (every object must be)"
+            },
+        ),
+    ]
 }
 
 /// Whether an object asks for a stack that isn't executable.

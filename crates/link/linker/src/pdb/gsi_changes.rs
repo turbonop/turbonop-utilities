@@ -155,6 +155,17 @@ pub fn publics_moved(
     Ok(out)
 }
 
+/// Why a state that contradicts itself, or the last PDB, isn't used.
+const NOT_ITS_STATE: &str = "the GSI state isn't the last PDB's";
+
+/// A state's count of bytes, `total`, with `gone` of them gone and `added`
+/// more. (A damaged state's can be any.)
+fn count(total: u64, gone: u32, added: u64) -> Result<u64, String> {
+    let left = total.checked_sub(u64::from(gone));
+    left.and_then(|l| l.checked_add(added))
+        .ok_or_else(|| NOT_ITS_STATE.to_owned())
+}
+
 /// The globals and publics as changes to the last PDB's (`old`, whose GSI
 /// state is `st`; see [`turbonop_pdb_write::GsiUpdate`]), and the state
 /// after them. `modules` are this link's (see [`GsiModule`]); `globals`
@@ -186,7 +197,7 @@ pub fn update_gsi(
         [stream::GLOBALS, stream::RECORDS, stream::PUBLICS].map(crate::n32);
     let msf = turbonop_pdb::Msf::parse(old).map_err(|e| e.to_string())?;
     if msf.stream_size(records_stream) != Some(st.records_len) {
-        return Err("the GSI state isn't the last PDB's".to_owned());
+        return Err(NOT_ITS_STATE.to_owned());
     }
     let base = st.records_len;
     let mut tail: Vec<u8> = Vec::new();
@@ -233,7 +244,7 @@ pub fn update_gsi(
                 hash = hash.with(public_id(p));
             }
             let r = c.reused;
-            st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
+            st.live = count(st.live, st.publics_bytes, r.bytes)?;
             st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
             st.publics = hash;
             tail.extend_from_slice(&r.records);
@@ -280,7 +291,7 @@ pub fn update_gsi(
                     "the publics' records reused ({} edits)",
                     r.edits.len()
                 ));
-                st.live = st.live - u64::from(st.publics_bytes) + r.bytes;
+                st.live = count(st.live, st.publics_bytes, r.bytes)?;
                 st.publics_bytes = u32::try_from(r.bytes).unwrap_or(u32::MAX);
                 st.publics = hash;
                 tail.extend_from_slice(&r.records);
@@ -289,7 +300,7 @@ pub fn update_gsi(
             }
             None => {
                 let (records, stream) = gsi::publics_at(publics, base);
-                st.live = st.live - u64::from(st.publics_bytes) + records.len() as u64;
+                st.live = count(st.live, st.publics_bytes, records.len() as u64)?;
                 st.publics_bytes = crate::n32(records.len());
                 st.publics = hash;
                 tail.extend_from_slice(&records);
@@ -315,7 +326,7 @@ pub fn update_gsi(
             if gsi::deduplicated(rec) {
                 let h = crate::identity::ContentHash::of(&[rec]);
                 if let Some(e) = st.shared.get_mut(&h) {
-                    e.count += 1;
+                    e.count = e.count.checked_add(1).ok_or(NOT_ITS_STATE)?;
                 } else {
                     st.shared.insert(
                         h,
@@ -327,14 +338,14 @@ pub fn update_gsi(
                     );
                     tail.extend_from_slice(rec);
                     added.push(at - base);
-                    st.live += u64::from(len);
+                    st.live = count(st.live, 0, u64::from(len))?;
                 }
                 mine.shared.push(h);
             } else {
                 tail.extend_from_slice(rec);
                 added.push(at - base);
                 mine.own.push((at, len));
-                st.live += u64::from(len);
+                st.live = count(st.live, 0, u64::from(len))?;
             }
         }
         if let Some(old) = st.modules.insert(key.clone(), mine) {
@@ -356,14 +367,14 @@ pub fn update_gsi(
     for old in olds {
         for (o, n) in old.own {
             removed.insert(o);
-            st.live -= u64::from(n);
+            st.live = count(st.live, n, 0)?;
         }
         for h in old.shared {
             if let Some(e) = st.shared.get_mut(&h) {
-                e.count -= 1;
+                e.count = e.count.checked_sub(1).ok_or(NOT_ITS_STATE)?;
                 if e.count == 0 {
                     removed.insert(e.offset);
-                    st.live -= u64::from(e.len);
+                    st.live = count(st.live, e.len, 0)?;
                     st.shared.remove(&h);
                 }
             }
@@ -409,4 +420,18 @@ pub fn update_gsi(
         },
         st,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A damaged state's counts, less than what goes or as many as there
+    /// can be, are errors.
+    #[test]
+    fn counts_that_contradict() {
+        assert_eq!(count(10, 4, 2), Ok(8));
+        assert_eq!(count(3, 4, 2), Err(NOT_ITS_STATE.to_owned()));
+        assert_eq!(count(u64::MAX, 0, 1), Err(NOT_ITS_STATE.to_owned()));
+    }
 }

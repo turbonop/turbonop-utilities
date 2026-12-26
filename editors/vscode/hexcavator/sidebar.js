@@ -913,7 +913,7 @@ class SizeLenses {
         } else {
           lenses.push(
             new vscode.CodeLens(range, {
-              title: `${fns.length} functions, ${h.formatSize(total)} in ${where}`,
+              title: `${h.plural(fns.length, "function")}, ${h.formatSize(total)} in ${where}`,
               tooltip: fns.map((r) => `${r.name}: ${h.formatSize(r.file)}`).join("\n"),
               command: "hexcavator.pickFunction",
               arguments: [entry, fns],

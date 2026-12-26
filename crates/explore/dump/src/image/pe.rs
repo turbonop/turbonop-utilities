@@ -72,7 +72,7 @@ pub fn dump(
         ),
         (options.pdata && !options.unwindinfo, dir::EXCEPTION, &pdata),
         (options.unwindinfo, dir::EXCEPTION, &unwind_info),
-        (options.tls, dir::TLS, &super::load_config::tls),
+        (options.tls, dir::TLS, &super::tls::dump),
         (
             options.relocations,
             dir::BASERELOC,

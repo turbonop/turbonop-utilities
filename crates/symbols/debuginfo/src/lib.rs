@@ -31,6 +31,7 @@ pub mod layout;
 mod locate;
 pub mod native_aot_backend;
 pub mod options;
+pub mod rust_statics;
 pub use options::CompileOptions;
 mod pdb_backend;
 mod pdb_locate;

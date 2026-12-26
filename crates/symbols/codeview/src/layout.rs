@@ -129,6 +129,18 @@ impl Cache {
     }
 }
 
+/// A class or union's parts, being gathered from its fields.
+struct Builder<'t, 'c> {
+    types: &'t dyn TypeSource,
+    /// Whether to format the parts' type names.
+    names: bool,
+    cache: &'c mut Cache,
+    /// Whether it is a Rust type.
+    rust: bool,
+    incomplete: bool,
+    parts: Vec<Part>,
+}
+
 /// [`layout`], with the parts' type names only if `names` (formatting them
 /// is most of the work, and a list of types needs none).
 fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) -> Option<Layout> {
@@ -141,160 +153,45 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
     if udt.is_forward_ref() {
         return None;
     }
-    let formatter = TypeFormatter { types };
-    let type_name = |t: TypeIndex| {
-        if names {
-            formatter.name(t)
-        } else {
-            String::new()
-        }
+    let mut builder = Builder {
+        types,
+        names,
+        cache,
+        rust: udt.is_rust(),
+        incomplete: false,
+        parts: Vec::new(),
     };
-    let union = leaf::is_union(rec.kind);
-    let mut incomplete = false;
-    let mut parts = Vec::new();
     let mut vbases = Vec::new();
     let mut vbptr: Option<u64> = None;
     for field in fields(types, udt.field_list) {
         match field {
-            Field::BaseClass { ty, offset, .. } => {
-                let size = if cache.empty(types, ty) {
-                    0
-                } else {
-                    cache.size(&formatter, ty).unwrap_or_else(|| {
-                        incomplete = true;
-                        0
-                    })
-                };
-                parts.push(typed(
-                    part(
-                        offset,
-                        size,
-                        None,
-                        PartKind::Base,
-                        String::new(),
-                        type_name(ty),
-                    ),
-                    ty,
-                ));
-            }
+            Field::BaseClass { ty, offset, .. } => builder.base(ty, offset),
             Field::VirtualBaseClass {
                 ty, vbptr_offset, ..
             } => {
                 vbptr.get_or_insert(vbptr_offset);
                 vbases.push(ty);
             }
-            Field::VFuncTab { ty } => {
-                let size = cache.size(&formatter, ty).filter(|&s| s > 0).unwrap_or(8);
-                // A base's vfptr is the class's own: only one at offset 0.
-                if !parts
-                    .iter()
-                    .any(|p| p.offset == 0 && p.kind == PartKind::Base && p.size > 0)
-                {
-                    parts.push(part(
-                        0,
-                        size,
-                        None,
-                        PartKind::VfPtr,
-                        String::new(),
-                        String::new(),
-                    ));
-                }
-            }
+            Field::VFuncTab { ty } => builder.vfptr(ty),
             Field::Member {
                 ty, offset, name, ..
-            } => {
-                let name = String::from_utf8_lossy(name).into_owned();
-                match bitfield(types, ty) {
-                    Some((base, len, pos)) => {
-                        let size = cache.size(&formatter, base).unwrap_or(0);
-                        parts.push(typed(
-                            part(
-                                offset,
-                                size,
-                                Some((pos, len)),
-                                PartKind::Member,
-                                name,
-                                type_name(base),
-                            ),
-                            base,
-                        ));
-                    }
-                    // (Rust's `!`, which has no values and takes no room.)
-                    None if ty.0 == simple::T_NOTYPE && udt.is_rust() => {
-                        parts.push(part(
-                            offset,
-                            0,
-                            None,
-                            PartKind::Member,
-                            name,
-                            RUST_NEVER.into(),
-                        ));
-                    }
-                    None => {
-                        let size = cache.size(&formatter, ty).unwrap_or_else(|| {
-                            incomplete = true;
-                            0
-                        });
-                        parts.push(typed(
-                            part(offset, size, None, PartKind::Member, name, type_name(ty)),
-                            ty,
-                        ));
-                    }
-                }
-            }
+            } => builder.member(ty, offset, name),
             _ => {}
         }
     }
     let pointer = pointer_size(types, udt.field_list).unwrap_or(8);
-    if let Some(at) = vbptr
-        && !parts
-            .iter()
-            .any(|p| p.offset <= at && at < p.offset.saturating_add(p.size))
-    {
-        parts.push(part(
-            at,
-            pointer,
-            None,
-            PartKind::VbPtr,
-            String::new(),
-            String::new(),
-        ));
+    if let Some(at) = vbptr {
+        builder.vbptr(at, pointer);
     }
-    // Virtual bases, after the rest (rounded up to the vbptr's alignment),
-    // in order, each at its own alignment.
     if !vbases.is_empty() {
-        // (Offsets and sizes are the type records': a hostile one can be
-        // near 2^64, past any alignment. Then the virtual bases are left
-        // out.)
-        let end = parts
-            .iter()
-            .map(|p| p.offset.saturating_add(p.size))
-            .max()
-            .unwrap_or(0);
-        let mut at = end.checked_next_multiple_of(pointer).unwrap_or(u64::MAX);
-        for &b in &vbases {
-            let size = cache.size(&formatter, b).unwrap_or(0);
-            let Some(align) = size.clamp(1, pointer).checked_next_power_of_two() else {
-                break;
-            };
-            let Some(next) = at.checked_next_multiple_of(align.min(pointer)) else {
-                break;
-            };
-            at = next;
-            parts.push(typed(
-                part(
-                    at,
-                    size,
-                    None,
-                    PartKind::VirtualBase,
-                    String::new(),
-                    type_name(b),
-                ),
-                b,
-            ));
-            at = at.saturating_add(size);
-        }
+        builder.virtual_bases(&vbases, pointer);
     }
+    let Builder {
+        incomplete,
+        mut parts,
+        rust,
+        ..
+    } = builder;
     parts.sort_by_key(|p| (p.offset, p.bits.map_or(0, |b| b.0)));
     Some(Layout {
         ti,
@@ -302,10 +199,172 @@ fn build(types: &dyn TypeSource, ti: TypeIndex, names: bool, cache: &mut Cache) 
         key: udt_name(udt.unique_name.unwrap_or(udt.name)),
         incomplete,
         size: udt.size,
-        rust: udt.is_rust(),
-        union,
+        rust,
+        union: leaf::is_union(rec.kind),
         parts,
     })
+}
+
+impl Builder<'_, '_> {
+    fn type_name(&self, ti: TypeIndex) -> String {
+        if self.names {
+            TypeFormatter { types: self.types }.name(ti)
+        } else {
+            String::new()
+        }
+    }
+
+    fn size(&mut self, ti: TypeIndex) -> Option<u64> {
+        self.cache.size(&TypeFormatter { types: self.types }, ti)
+    }
+
+    /// Adds a base class.
+    fn base(&mut self, ty: TypeIndex, offset: u64) {
+        let size = if self.cache.empty(self.types, ty) {
+            0
+        } else {
+            self.size(ty).unwrap_or_else(|| {
+                self.incomplete = true;
+                0
+            })
+        };
+        self.parts.push(typed(
+            part(
+                offset,
+                size,
+                None,
+                PartKind::Base,
+                String::new(),
+                self.type_name(ty),
+            ),
+            ty,
+        ));
+    }
+
+    /// Adds the class's own pointer to a table of virtual functions.
+    fn vfptr(&mut self, ty: TypeIndex) {
+        let size = self.size(ty).filter(|&s| s > 0).unwrap_or(8);
+        // A base's vfptr is the class's own: only one at offset 0.
+        if !self
+            .parts
+            .iter()
+            .any(|p| p.offset == 0 && p.kind == PartKind::Base && p.size > 0)
+        {
+            self.parts.push(part(
+                0,
+                size,
+                None,
+                PartKind::VfPtr,
+                String::new(),
+                String::new(),
+            ));
+        }
+    }
+
+    /// Adds a member, or a bit field.
+    fn member(&mut self, ty: TypeIndex, offset: u64, name: &[u8]) {
+        let name = String::from_utf8_lossy(name).into_owned();
+        match bitfield(self.types, ty) {
+            Some((base, len, pos)) => {
+                let size = self.size(base).unwrap_or(0);
+                self.parts.push(typed(
+                    part(
+                        offset,
+                        size,
+                        Some((pos, len)),
+                        PartKind::Member,
+                        name,
+                        self.type_name(base),
+                    ),
+                    base,
+                ));
+            }
+            // (Rust's `!`, which has no values and takes no room.)
+            None if ty.0 == simple::T_NOTYPE && self.rust => {
+                self.parts.push(part(
+                    offset,
+                    0,
+                    None,
+                    PartKind::Member,
+                    name,
+                    RUST_NEVER.into(),
+                ));
+            }
+            None => {
+                let size = self.size(ty).unwrap_or_else(|| {
+                    self.incomplete = true;
+                    0
+                });
+                self.parts.push(typed(
+                    part(
+                        offset,
+                        size,
+                        None,
+                        PartKind::Member,
+                        name,
+                        self.type_name(ty),
+                    ),
+                    ty,
+                ));
+            }
+        }
+    }
+
+    /// Adds the pointer to the virtual bases' table, unless a part (a
+    /// base's) has it already.
+    fn vbptr(&mut self, at: u64, pointer: u64) {
+        if !self
+            .parts
+            .iter()
+            .any(|p| p.offset <= at && at < p.offset.saturating_add(p.size))
+        {
+            self.parts.push(part(
+                at,
+                pointer,
+                None,
+                PartKind::VbPtr,
+                String::new(),
+                String::new(),
+            ));
+        }
+    }
+
+    /// Adds the virtual bases, after the rest (rounded up to the vbptr's
+    /// alignment), in order, each at its own alignment.
+    fn virtual_bases(&mut self, vbases: &[TypeIndex], pointer: u64) {
+        // (Offsets and sizes are the type records': a hostile one can be
+        // near 2^64, past any alignment. Then the virtual bases are left
+        // out.)
+        let end = self
+            .parts
+            .iter()
+            .map(|p| p.offset.saturating_add(p.size))
+            .max()
+            .unwrap_or(0);
+        let mut at = end.checked_next_multiple_of(pointer).unwrap_or(u64::MAX);
+        for &b in vbases {
+            let size = self.size(b).unwrap_or(0);
+            let Some(align) = size.clamp(1, pointer).checked_next_power_of_two() else {
+                break;
+            };
+            let Some(next) = at.checked_next_multiple_of(align.min(pointer)) else {
+                break;
+            };
+            at = next;
+            self.parts.push(typed(
+                part(
+                    at,
+                    size,
+                    None,
+                    PartKind::VirtualBase,
+                    String::new(),
+                    self.type_name(b),
+                ),
+                b,
+            ));
+            at = at.saturating_add(size);
+        }
+    }
 }
 
 fn udt_name(name: &[u8]) -> String {

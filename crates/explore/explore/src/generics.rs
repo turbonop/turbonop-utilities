@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use turbonop_hash::{Map as HashMap, Set as HashSet};
-use turbonop_image::ImageView;
+use turbonop_image::{AnyImage, ImageView};
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 use turbonop_size::rust_names::{self, Generic};
 
@@ -141,6 +141,89 @@ struct Family {
     list: Vec<Copy>,
 }
 
+impl Family {
+    /// Takes in one of its symbols.
+    fn add(&mut self, image: &AnyImage<'_>, rust: &Rust, s: &Symbol, generic: Option<Generic>) {
+        self.generic |= generic == Some(Generic::Yes);
+        self.unsaid |= generic == Some(Generic::Unsaid);
+        self.certain &= generic.is_some();
+        if s.folded {
+            self.folded += 1;
+            return;
+        }
+        let raw = rust.mangled(s);
+        let name = raw.and_then(rust::demangled);
+        match &name {
+            Some(n) => self.mangled.push(rust_names::without_arguments(n)),
+            None => self
+                .named
+                .push(rust_names::unnamed_items(&rust_names::without_arguments(
+                    &s.name,
+                ))),
+        }
+        let name = name.unwrap_or_else(|| s.name.clone());
+        // (The older names' hashes tell what their text doesn't.)
+        self.whole.insert(match raw {
+            Some(r) if generic.is_none() => r.to_string(),
+            _ => name.clone(),
+        });
+        if self.of_crate.is_empty() {
+            self.of_crate = rust.crate_of(s).map(|c| c.0).unwrap_or_default();
+        }
+        self.list.push(Copy {
+            name,
+            address: Address(image.shown_address(s.addr)),
+            size: s.size.vm,
+            instantiated_by: rust.instantiated_by(s),
+        });
+    }
+
+    /// The function, unless it isn't generic (counted in `unsaid`, if that
+    /// isn't known) or hasn't the text of `filter`.
+    fn function(mut self, filter: Option<&str>, unsaid: &mut Unsaid) -> Option<Function> {
+        let size: u64 = self.list.iter().map(|c| c.size).sum();
+        // (Two different ones of one function: it is generic.)
+        let several = self.whole.len() > 1 && (self.unsaid || !self.certain);
+        if !self.generic && !several {
+            if self.unsaid {
+                unsaid.function_count += 1;
+                unsaid.size += size;
+            }
+            return None;
+        }
+        if self.list.is_empty() {
+            return None;
+        }
+        // (The two say it differently: `<Vec<_>>::push`, `Vec::push<_>`.)
+        let names = if self.mangled.is_empty() {
+            &self.named
+        } else {
+            &self.mangled
+        };
+        let name = rust_names::in_common(names.iter().map(String::as_str));
+        if let Some(text) = filter
+            && !crate::has_text(&name, text)
+            && !crate::has_text(&self.of_crate, text)
+        {
+            return None;
+        }
+        self.list
+            .sort_by(|a, b| (b.size, a.address).cmp(&(a.size, b.address)));
+        Some(Function {
+            name,
+            of_crate: self.of_crate,
+            certain: self.certain || self.generic,
+            instantiation_count: self.whole.len(),
+            copy_count: self.list.len(),
+            folded_count: self.folded,
+            size,
+            largest_size: self.list.first().map_or(0, |c| c.size),
+            instantiators: instantiators(self.list.iter()),
+            copies: self.list,
+        })
+    }
+}
+
 /// Finds a program's generic functions.
 ///
 /// # Errors
@@ -176,55 +259,13 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let symbols = program.symbols()?;
     session.check()?;
     let functions: Vec<&Symbol> = symbols.iter().filter(|s| rust.is_function(s)).collect();
-    // A function's mangled name says which it is exactly; the debug
-    // information's, only by those that have both.
     let mut by_debug_name: HashMap<String, String> = HashMap::default();
     let mut seen: Vec<(&Symbol, String, Option<Generic>)> = Vec::with_capacity(functions.len());
     for s in functions {
         out.code_size += s.size.vm;
-        let Some((of_crate, _)) = rust.crate_of(s) else {
-            continue;
-        };
-        let described = s.kind == SymbolKind::Function;
-        let debug_key =
-            described.then(|| format!("{of_crate} {}", rust_names::without_arguments(&s.name)));
-        let said = rust.mangled(s).and_then(rust_names::instantiation);
-        let (key, generic) = match (said, debug_key) {
-            (Some(i), debug_key) => {
-                if let Some(k) = debug_key {
-                    by_debug_name.entry(k).or_insert_with(|| i.function.clone());
-                }
-                // (Debug information's names have what arguments there are.)
-                let generic = match i.generic {
-                    Generic::Unsaid if described => {
-                        if rust_names::has_arguments(&s.name) {
-                            Generic::Yes
-                        } else {
-                            Generic::No
-                        }
-                    }
-                    g => g,
-                };
-                (i.function, Some(generic))
-            }
-            (None, Some(k)) => {
-                let generic = if rust_names::has_arguments(&s.name) {
-                    Generic::Yes
-                } else {
-                    Generic::No
-                };
-                (k, Some(generic))
-            }
-            // (A legacy name, or one not mangled.)
-            (None, None) => {
-                if rust.mangled(s).is_none() {
-                    continue;
-                }
-                let k = format!("{of_crate} {}", rust_names::without_arguments(&s.name));
-                (k, None)
-            }
-        };
-        seen.push((s, key, generic));
+        if let Some((key, generic)) = function_of(&rust, s, &mut by_debug_name) {
+            seen.push((s, key, generic));
+        }
     }
     session.check()?;
     let mut order: Vec<String> = Vec::new();
@@ -238,85 +279,17 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
                 ..Family::default()
             }
         });
-        f.generic |= generic == Some(Generic::Yes);
-        f.unsaid |= generic == Some(Generic::Unsaid);
-        f.certain &= generic.is_some();
-        if s.folded {
-            f.folded += 1;
-            continue;
-        }
-        let raw = rust.mangled(s);
-        let name = raw.and_then(rust::demangled);
-        match &name {
-            Some(n) => f.mangled.push(rust_names::without_arguments(n)),
-            None => f
-                .named
-                .push(rust_names::unnamed_items(&rust_names::without_arguments(
-                    &s.name,
-                ))),
-        }
-        let name = name.unwrap_or_else(|| s.name.clone());
-        // (The older names' hashes tell what their text doesn't.)
-        f.whole.insert(match raw {
-            Some(r) if generic.is_none() => r.to_string(),
-            _ => name.clone(),
-        });
-        if f.of_crate.is_empty() {
-            f.of_crate = rust.crate_of(s).map(|c| c.0).unwrap_or_default();
-        }
-        f.list.push(Copy {
-            name,
-            address: Address(program.image.shown_address(s.addr)),
-            size: s.size.vm,
-            instantiated_by: rust.instantiated_by(s),
-        });
+        f.add(&program.image, &rust, s, generic);
     }
     for key in &order {
-        let Some(mut f) = families.remove(key) else {
+        let Some(f) = families.remove(key) else {
             continue;
         };
-        let size: u64 = f.list.iter().map(|c| c.size).sum();
-        // (Two different ones of one function: it is generic.)
-        let several = f.whole.len() > 1 && (f.unsaid || !f.certain);
-        if !f.generic && !several {
-            if f.unsaid {
-                out.unsaid.function_count += 1;
-                out.unsaid.size += size;
-            }
-            continue;
+        if let Some(function) = f.function(request.filter, &mut out.unsaid) {
+            out.copy_count += function.copies.len();
+            out.size += function.size;
+            out.functions.push(function);
         }
-        if f.list.is_empty() {
-            continue;
-        }
-        // (The two say it differently: `<Vec<_>>::push`, `Vec::push<_>`.)
-        let names = if f.mangled.is_empty() {
-            &f.named
-        } else {
-            &f.mangled
-        };
-        let name = rust_names::in_common(names.iter().map(String::as_str));
-        if let Some(text) = request.filter
-            && !crate::has_text(&name, text)
-            && !crate::has_text(&f.of_crate, text)
-        {
-            continue;
-        }
-        f.list
-            .sort_by(|a, b| (b.size, a.address).cmp(&(a.size, b.address)));
-        out.copy_count += f.list.len();
-        out.size += size;
-        out.functions.push(Function {
-            name,
-            of_crate: f.of_crate,
-            certain: f.certain || f.generic,
-            instantiation_count: f.whole.len(),
-            copy_count: f.list.len(),
-            folded_count: f.folded,
-            size,
-            largest_size: f.list.first().map_or(0, |c| c.size),
-            instantiators: instantiators(f.list.iter()),
-            copies: f.list,
-        });
     }
     out.crates = instantiators(out.functions.iter().flat_map(|f| &f.copies));
     out.functions
@@ -324,6 +297,55 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     out.function_count = out.functions.len();
     out.functions.truncate(request.limit);
     Ok(out)
+}
+
+/// Which function a symbol is of: by its mangled name, which says so
+/// exactly, or by its crate and the debug information's name (of which
+/// `by_debug_name` gets the exact one, from those that have both). And
+/// whether it is generic, if its name can say. `None`: not a name of Rust's.
+fn function_of(
+    rust: &Rust,
+    s: &Symbol,
+    by_debug_name: &mut HashMap<String, String>,
+) -> Option<(String, Option<Generic>)> {
+    let (of_crate, _) = rust.crate_of(s)?;
+    let described = s.kind == SymbolKind::Function;
+    let debug_key =
+        described.then(|| format!("{of_crate} {}", rust_names::without_arguments(&s.name)));
+    let said = rust.mangled(s).and_then(rust_names::instantiation);
+    Some(match (said, debug_key) {
+        (Some(i), debug_key) => {
+            if let Some(k) = debug_key {
+                by_debug_name.entry(k).or_insert_with(|| i.function.clone());
+            }
+            // (Debug information's names have what arguments there are.)
+            let generic = match i.generic {
+                Generic::Unsaid if described => {
+                    if rust_names::has_arguments(&s.name) {
+                        Generic::Yes
+                    } else {
+                        Generic::No
+                    }
+                }
+                g => g,
+            };
+            (i.function, Some(generic))
+        }
+        (None, Some(k)) => {
+            let generic = if rust_names::has_arguments(&s.name) {
+                Generic::Yes
+            } else {
+                Generic::No
+            };
+            (k, Some(generic))
+        }
+        // (A legacy name, or one not mangled.)
+        (None, None) => {
+            rust.mangled(s)?;
+            let k = format!("{of_crate} {}", rust_names::without_arguments(&s.name));
+            (k, None)
+        }
+    })
 }
 
 /// The crates that instantiated `copies`, by size.

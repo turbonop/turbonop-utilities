@@ -160,42 +160,8 @@ impl Demangler<'_, '_> {
         };
         let n = self.create_text(Kind::ImplConvention, c_attr);
         self.add_child(ty, n);
-        let mut f_conv = None;
-        let mut has_clang_type = false;
-        match self.next_char() {
-            b'B' => f_conv = Some("block"),
-            b'C' => f_conv = Some("c"),
-            b'z' => match self.next_char() {
-                b'B' => {
-                    has_clang_type = true;
-                    f_conv = Some("block");
-                }
-                b'C' => {
-                    has_clang_type = true;
-                    f_conv = Some("c");
-                }
-                _ => {
-                    self.push_back();
-                    self.push_back();
-                }
-            },
-            b'M' => f_conv = Some("method"),
-            b'O' => f_conv = Some("objc_method"),
-            b'K' => f_conv = Some("closure"),
-            b'W' => f_conv = Some("witness_method"),
-            b'V' => f_conv = Some("com_method"),
-            _ => self.push_back(),
-        }
-        if let Some(f) = f_conv {
-            let attr = self.create(Kind::ImplFunctionConvention);
-            let name = self.create_text(Kind::ImplFunctionConventionName, f);
-            self.add_child(attr, name);
-            if has_clang_type {
-                let ct = self.demangle_clang_type();
-                self.add_child(attr, ct);
-            }
-            self.add_child(ty, attr);
-        }
+        let convention = self.demangle_impl_function_convention();
+        self.add_child(ty, convention);
         let coro = if self.next_if(b'A') {
             Some("yield_once")
         } else if self.next_if(b'I') {
@@ -268,6 +234,44 @@ impl Demangler<'_, '_> {
             self.tree.add_child(c, conv_ty);
         }
         self.create_type(Some(t))
+    }
+
+    /// The convention of a lowered function's calls, if it isn't Swift's own.
+    fn demangle_impl_function_convention(&mut self) -> N {
+        let mut f_conv = None;
+        let mut has_clang_type = false;
+        match self.next_char() {
+            b'B' => f_conv = Some("block"),
+            b'C' => f_conv = Some("c"),
+            b'z' => match self.next_char() {
+                b'B' => {
+                    has_clang_type = true;
+                    f_conv = Some("block");
+                }
+                b'C' => {
+                    has_clang_type = true;
+                    f_conv = Some("c");
+                }
+                _ => {
+                    self.push_back();
+                    self.push_back();
+                }
+            },
+            b'M' => f_conv = Some("method"),
+            b'O' => f_conv = Some("objc_method"),
+            b'K' => f_conv = Some("closure"),
+            b'W' => f_conv = Some("witness_method"),
+            b'V' => f_conv = Some("com_method"),
+            _ => self.push_back(),
+        }
+        let attr = self.create(Kind::ImplFunctionConvention);
+        let name = self.create_text(Kind::ImplFunctionConventionName, f_conv?);
+        self.add_child(attr, name);
+        if has_clang_type {
+            let ct = self.demangle_clang_type();
+            self.add_child(attr, ct);
+        }
+        attr
     }
 
     pub(super) fn demangle_metatype(&mut self) -> N {

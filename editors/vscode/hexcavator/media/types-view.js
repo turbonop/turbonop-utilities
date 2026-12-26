@@ -186,7 +186,7 @@
           ? "…"
           : state.query.trim()
             ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match`
-            : [state.types || !state.note ? `${state.types.toLocaleString()} types` : "", state.note].filter(Boolean).join("; ");
+            : [state.types || !state.note ? plural(state.types, "type") : "", state.note].filter(Boolean).join("; ");
     const wrap = el(
       "div",
       { class: "treewrap" },
@@ -248,7 +248,7 @@
       el("td", { class: "n", title: size == null ? "not recorded: the runtime decides it" : `${size.toLocaleString()} bytes` }, size == null ? "?" : formatSize(size)),
       el("td", { class: "n muted" }, incomplete ? "?" : waste ? formatSize(waste) : ""),
       state.hasCode
-        ? el("td", { class: "n", title: code ? `${functions} functions, ${code.toLocaleString()} bytes of code` : "no code in the binary" }, code ? formatSize(code) : "")
+        ? el("td", { class: "n", title: code ? `${plural(functions, "function")}, ${plural(code, "byte")} of code` : "no code in the binary" }, code ? formatSize(code) : "")
         : null,
       state.hasCode ? el("td", { class: "n muted", title: data ? `${data.toLocaleString()} bytes` : "" }, data ? formatSize(data) : "") : null
     );
@@ -304,7 +304,7 @@
         }
         const count = $("count");
         if (count) {
-          count.textContent = state.query.trim() ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match` : `${state.types.toLocaleString()} types`;
+          count.textContent = state.query.trim() ? `${state.rows.count.toLocaleString()} of ${state.types.toLocaleString()} types match` : plural(state.types, "type");
         }
         state.list.renew(m.from, m.from + m.types.length);
       });

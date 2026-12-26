@@ -689,6 +689,18 @@
     }
   }
 
+  /** What a chart of no change says: where there is some, if it's of the other size. */
+  function noChange() {
+    const kids = current().children || [];
+    const elsewhere = [["file", "File", "in the file"], ["vm", "Virtual", "in memory"]].find(([domain]) => domain !== state.domain && kids.some((c) => c[domain]));
+    if (!elsewhere || state.domain === "both") {
+      return "No change here.";
+    }
+    const [domain, name, where] = elsewhere;
+    const show = (e) => { e.preventDefault(); state.domain = domain; save(); render(); };
+    return ["No change here of this size. ", el("a", { href: "#", onclick: show }, `Show ${name}`), `: what changed ${where}.`];
+  }
+
   function renderTreemap() {
     const map = $("map");
     map.replaceChildren();
@@ -698,7 +710,7 @@
     const boxes = layoutNested(current(), rect, state.domain, { levels, limit: 2000 });
     state.left = boxes.left;
     if (!boxes.length) {
-      map.append(el("div", { class: "empty" }, isDiff() ? "No change here." : "Nothing more to show here."));
+      map.append(el("div", { class: "empty" }, isDiff() ? noChange() : "Nothing more to show here."));
       return;
     }
     const maxAbs = Math.max(1, ...boxes.map((b) => Math.abs(signed(b.row))));
@@ -1335,7 +1347,7 @@
       swatch.style.background = colorFor(c.name, path.length - 1, path[0]);
     }
     const act = openButton(c, path);
-    const items = c.children ? `${c.children.length}` : c.otherCount ? `${c.otherCount} rows` : "";
+    const items = c.children ? `${c.children.length}` : c.otherCount ? plural(c.otherCount, "row") : "";
     const mangled = state.mangled.get(c.name);
     const tr = el(
       "tr",
@@ -1614,7 +1626,7 @@
     const d = f.duplicateData;
     section(
       "Duplicate data",
-      `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
+      `${plural(d.count, "variable")} copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
       `${formatSize(d.wastedFile)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
       d.items.map((i) => [
@@ -1642,7 +1654,7 @@
       : null;
     section(
       "Wasteful virtuals",
-      [`${virtuals.count} classes with virtual functions that needn't be virtual: each costs a vtable slot in every class that derives from it. `, comToggle],
+      [`${plural(virtuals.count, "class", "classes")} with virtual functions that needn't be virtual: each costs a vtable slot in every class that derives from it. `, comToggle],
       `${formatSize(virtuals.wasted)} of vtable slots`,
       ["Wasted", "Per slot", "Class and functions"],
       virtuals.items.map((i) => {
@@ -1692,8 +1704,8 @@
     section(
       families,
       f.dotnet
-        ? `${t.count} generic types and methods with several instances. Those over classes share one instance's code: each value type has its own. Nearly identical instances can share a method that isn't generic.`
-        : `${t.count} templates instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
+        ? `${plural(t.count, "generic")} with several instances. Those over classes share one instance's code: each value type has its own. Nearly identical instances can share a method that isn't generic.`
+        : `${plural(t.count, "template")} instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
       `${formatSize(t.size)} in all`,
       ["Size", "Instances", "Similar", "Template"],
       t.items.map((i) => [

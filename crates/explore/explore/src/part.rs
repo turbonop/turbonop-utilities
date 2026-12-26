@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::Serialize;
-use turbonop_image::ImageView as _;
+use turbonop_image::{AnyImage, ImageView as _};
 use turbonop_program_model::libraries::{self, with_libraries};
 use turbonop_program_model::symbols::Symbol;
 use turbonop_program_model::{Model, NO_GROUP, Piece, Range, Size, range};
@@ -46,6 +46,37 @@ pub struct Within<'a> {
     pub name: &'a str,
     /// Which it is (`None`: a section, if one has that name).
     pub kind: Option<Kind>,
+}
+
+impl Request<'_> {
+    /// What the part may be.
+    fn kinds(&self) -> Result<Vec<Kind>, Error> {
+        Ok(match (self.kind, self.within) {
+            (Some(kind @ (Kind::Section | Kind::Group)), Some(_)) => {
+                return Err(Error::Request(format!(
+                    "a {} has no share of a section: an object or a library does",
+                    kind.name()
+                )));
+            }
+            (Some(kind), _) => vec![kind],
+            (None, Some(_)) => vec![Kind::Object, Kind::Library],
+            (None, None) => Kind::ALL.to_vec(),
+        })
+    }
+
+    /// What the section or group of a share may be.
+    fn places(&self) -> Result<Vec<Kind>, Error> {
+        Ok(match self.within.and_then(|w| w.kind) {
+            Some(kind @ (Kind::Object | Kind::Library)) => {
+                return Err(Error::Request(format!(
+                    "a share is of a section or a group, not of a {}",
+                    kind.name()
+                )));
+            }
+            Some(kind) => vec![kind],
+            None => vec![Kind::Section, Kind::Group],
+        })
+    }
 }
 
 /// What a part is.
@@ -216,6 +247,11 @@ struct Part<'m> {
 }
 
 impl Part<'_> {
+    /// Whether it is an object or a library: what comes from files.
+    fn is_file(&self) -> bool {
+        matches!(self.kind, Kind::Object | Kind::Library)
+    }
+
     /// Its size as the image's tables have it, if it is a section or a group.
     fn extent(&self) -> Size {
         let sum = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::default(), |a, s| a + s);
@@ -284,6 +320,134 @@ impl Part<'_> {
                 None => symbol.compiland.is_some_and(|c| self.modules.contains(&c)),
             },
         }
+    }
+}
+
+/// What is asked about: a part, or its share of a section or group.
+struct Asked<'m> {
+    part: Part<'m>,
+    /// The section or group, and its name.
+    place: Option<(Part<'m>, String)>,
+}
+
+impl Asked<'_> {
+    /// Whether `piece`'s bytes are of what is asked about.
+    fn has_piece(&self, piece: &Piece) -> bool {
+        self.part.has_piece(piece) && (self.place.as_ref()).is_none_or(|(w, _)| w.has_piece(piece))
+    }
+
+    /// The share, if it is one.
+    fn share(&self, format: turbonop_image::Format) -> Option<Share> {
+        let model = self.part.model;
+        self.place.as_ref().map(|(w, name)| Share {
+            kind: w.kind,
+            name: name.clone(),
+            description: match w.kind {
+                Kind::Section => describe::section(format, name),
+                _ => describe::group(name),
+            },
+            size: w.extent(),
+            part_total: (model.totals(|p| self.part.has_piece(p).then_some(())))
+                .remove(&())
+                .unwrap_or_default()
+                .size,
+        })
+    }
+
+    /// The sections an object or library has bytes in.
+    fn sections(&self) -> Vec<Named> {
+        let is_file = self.part.is_file();
+        let model = self.part.model;
+        named(
+            model.totals(|p| (is_file && self.has_piece(p)).then_some(p.section)),
+            |s| s.file,
+            |i| model.sections.get(i as usize).map(|s| s.name.as_str()),
+        )
+    }
+
+    /// The COFF groups of a section; or those an object or library has bytes in.
+    fn groups(&self) -> Vec<Named> {
+        let model = self.part.model;
+        // (A section's are all of them, whole: some of a group may be no object's.)
+        match self.part.kind {
+            Kind::Section => (self.part.indexes.iter())
+                .flat_map(|&i| model.section_groups(i))
+                .map(|(_, g)| Named {
+                    name: g.name.clone(),
+                    size: g.size,
+                    likely: false,
+                    possible: false,
+                })
+                .collect(),
+            Kind::Group => Vec::new(),
+            Kind::Object | Kind::Library => named(
+                model.totals(|p| (self.has_piece(p) && p.group != NO_GROUP).then_some(p.group)),
+                |s| s.file,
+                |i| model.groups.get(i as usize).map(|g| g.name.as_str()),
+            ),
+        }
+    }
+
+    /// The libraries it is from.
+    fn libraries(&self) -> Vec<Named> {
+        let model = self.part.model;
+        let mut libraries = by_name(model.totals(|p| {
+            (self.part.kind != Kind::Library && self.has_piece(p))
+                .then(|| library(model, p.compiland))?
+        }));
+        for l in &mut libraries {
+            let of = (0u32..).zip(&model.compilands);
+            let of = of.filter(|(i, _)| library(model, *i) == Some(&l.name));
+            for (_, c) in of {
+                l.likely |= c.library_known.certainty() == "likely";
+                l.possible |= c.library_known.certainty() == "possible";
+            }
+            l.likely &= !l.possible;
+        }
+        libraries
+    }
+
+    /// The objects it is from.
+    fn objects(&self) -> Vec<Named> {
+        let model = self.part.model;
+        by_name(model.totals(|p| {
+            let c = (self.part.kind != Kind::Object && self.has_piece(p))
+                .then(|| compiland(model, p.compiland))?;
+            c.filter(|c| !c.is_empty())
+        }))
+    }
+
+    /// `found`, the part's symbols, as they are shown: the largest first.
+    fn symbols(
+        &self,
+        image: &AnyImage<'_>,
+        compilands: &[turbonop_debuginfo::Compiland],
+        found: &[&Symbol],
+    ) -> Vec<PartSymbol> {
+        let model = self.part.model;
+        let mut shown: Vec<PartSymbol> = found
+            .iter()
+            .map(|s| PartSymbol {
+                name: s.name.clone(),
+                kind: s.kind.label(),
+                address: Address(image.shown_address(s.addr)),
+                size: s.size,
+                folded: s.folded,
+                compiland: (self.part.kind != Kind::Object)
+                    .then(|| match piece_of(model, s) {
+                        Some(p) => compiland(model, p.compiland),
+                        None => (compilands.get(s.compiland? as usize)).map(|c| c.name.as_str()),
+                    })
+                    .flatten()
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string),
+            })
+            .collect();
+        shown.sort_by(|a, b| {
+            let rank = |s: &PartSymbol| Reverse((s.size.file, s.size.vm));
+            (rank(a), &a.name, a.address).cmp(&(rank(b), &b.name, b.address))
+        });
+        shown
     }
 }
 
@@ -359,27 +523,8 @@ fn examine(
     request: &Request<'_>,
     by: Match,
 ) -> Result<Result<Response, Missing>, Error> {
-    let kinds = match (request.kind, request.within) {
-        (Some(kind @ (Kind::Section | Kind::Group)), Some(_)) => {
-            return Err(Error::Request(format!(
-                "a {} has no share of a section: an object or a library does",
-                kind.name()
-            )));
-        }
-        (Some(kind), _) => vec![kind],
-        (None, Some(_)) => vec![Kind::Object, Kind::Library],
-        (None, None) => Kind::ALL.to_vec(),
-    };
-    let places = match request.within.and_then(|w| w.kind) {
-        Some(kind @ (Kind::Object | Kind::Library)) => {
-            return Err(Error::Request(format!(
-                "a share is of a section or a group, not of a {}",
-                kind.name()
-            )));
-        }
-        Some(kind) => vec![kind],
-        None => vec![Kind::Section, Kind::Group],
-    };
+    let kinds = request.kinds()?;
+    let places = request.places()?;
     let opened = session.open_or_infer(request.image, request.debug)?;
     let program = opened.program()?;
     let model = program.model()?;
@@ -411,67 +556,23 @@ fn examine(
     let place_extents = place.as_ref().map(|(p, _)| p.extents());
     // (As the model has them: see `turbonop_program_model::builder::Identity`.)
     let any_case = program.image.pe().is_some() && program.debug.clr().is_none();
-    part.modules = (0u32..)
-        .zip(&compilands)
-        .filter(|(_, c)| {
-            let is = |n: &str| n == name || (any_case && n.eq_ignore_ascii_case(&name));
-            match part.kind {
-                Kind::Object => is(&c.name),
-                Kind::Library => is(&c.library),
-                Kind::Section | Kind::Group => false,
-            }
-        })
-        .map(|(i, _)| i)
-        .collect();
+    part.modules = modules_of(part.kind, &name, &compilands, any_case);
     let extents = part.extents();
-    let is_file = matches!(part.kind, Kind::Object | Kind::Library);
+    let is_file = part.is_file();
+    let asked = Asked { part, place };
+    let part = &asked.part;
 
     // Its bytes, and whose or where they are.
-    let there = |p: &Piece| place.as_ref().is_none_or(|(w, _)| w.has_piece(p));
-    let mine = |p: &Piece| part.has_piece(p) && there(p);
-    let its = model.totals(|p| mine(p).then_some(())).remove(&());
+    let its = model
+        .totals(|p| asked.has_piece(p).then_some(()))
+        .remove(&());
     let its = its.unwrap_or_default();
     let sum = |sizes: &mut dyn Iterator<Item = Size>| sizes.fold(Size::default(), |a, s| a + s);
     let size = match part.kind {
         Kind::Section | Kind::Group => part.extent(),
         Kind::Object | Kind::Library => its.size,
     };
-    let share = place.as_ref().map(|(w, name)| Share {
-        kind: w.kind,
-        name: name.clone(),
-        description: match w.kind {
-            Kind::Section => describe::section(format, name),
-            _ => describe::group(name),
-        },
-        size: w.extent(),
-        part_total: (model.totals(|p| part.has_piece(p).then_some(())))
-            .remove(&())
-            .unwrap_or_default()
-            .size,
-    });
-    let sections = named(
-        model.totals(|p| (is_file && mine(p)).then_some(p.section)),
-        |s| s.file,
-        |i| model.sections.get(i as usize).map(|s| s.name.as_str()),
-    );
-    // (A section's are all of them, whole: some of a group may be no object's.)
-    let groups = match part.kind {
-        Kind::Section => (part.indexes.iter())
-            .flat_map(|&i| model.section_groups(i))
-            .map(|(_, g)| Named {
-                name: g.name.clone(),
-                size: g.size,
-                likely: false,
-                possible: false,
-            })
-            .collect(),
-        Kind::Group => Vec::new(),
-        Kind::Object | Kind::Library => named(
-            model.totals(|p| (mine(p) && p.group != NO_GROUP).then_some(p.group)),
-            |s| s.file,
-            |i| model.groups.get(i as usize).map(|g| g.name.as_str()),
-        ),
-    };
+    let share = asked.share(format);
     let place = |describe: &dyn Fn(&str) -> Option<&'static str>, all: Vec<Named>| {
         let one = |n: Named| Place {
             description: describe(&n.name),
@@ -480,22 +581,8 @@ fn examine(
         };
         all.into_iter().map(one).collect::<Vec<Place>>()
     };
-    let mut libraries = by_name(model.totals(|p| {
-        (part.kind != Kind::Library && mine(p)).then(|| library(model, p.compiland))?
-    }));
-    for l in &mut libraries {
-        let of = (0u32..).zip(&model.compilands);
-        let of = of.filter(|(i, _)| library(model, *i) == Some(&l.name));
-        for (_, c) in of {
-            l.likely |= c.library_known.certainty() == "likely";
-            l.possible |= c.library_known.certainty() == "possible";
-        }
-        l.likely &= !l.possible;
-    }
-    let mut objects = by_name(model.totals(|p| {
-        let c = (part.kind != Kind::Object && mine(p)).then(|| compiland(model, p.compiland))?;
-        c.filter(|c| !c.is_empty())
-    }));
+    let mut libraries = asked.libraries();
+    let mut objects = asked.objects();
 
     // Its symbols, and how much of it they name.
     let symbols = program.symbols()?;
@@ -514,32 +601,11 @@ fn examine(
     } else {
         merged(extents.iter().copied())
     };
-    let mut shown: Vec<PartSymbol> = found
-        .iter()
-        .map(|s| PartSymbol {
-            name: s.name.clone(),
-            kind: s.kind.label(),
-            address: Address(program.image.shown_address(s.addr)),
-            size: s.size,
-            folded: s.folded,
-            compiland: (part.kind != Kind::Object)
-                .then(|| match piece_of(model, s) {
-                    Some(p) => compiland(model, p.compiland),
-                    None => (compilands.get(s.compiland? as usize)).map(|c| c.name.as_str()),
-                })
-                .flatten()
-                .filter(|c| !c.is_empty())
-                .map(str::to_string),
-        })
-        .collect();
-    shown.sort_by(|a, b| {
-        let rank = |s: &PartSymbol| Reverse((s.size.file, s.size.vm));
-        (rank(a), &a.name, a.address).cmp(&(rank(b), &b.name, b.address))
-    });
+    let mut shown = asked.symbols(&program.image, &compilands, &found);
 
     // (Of all of it, not of a share.)
     let mut builds = match is_file && share.is_none() {
-        true => builds(&part, &program.debug.compile_options().unwrap_or_default()),
+        true => builds(part, &program.debug.compile_options().unwrap_or_default()),
         false => Vec::new(),
     };
     let limit = match request.limit {
@@ -575,8 +641,8 @@ fn examine(
         of: sum(&mut model.sections.iter().map(|s| s.size)),
         attributed: its.size,
         named_size: common(&own, &covered),
-        sections: place(&|n| describe::section(format, n), sections),
-        groups: place(&describe::group, groups),
+        sections: place(&|n| describe::section(format, n), asked.sections()),
+        groups: place(&describe::group, asked.groups()),
         libraries,
         library_count,
         objects,
@@ -586,6 +652,28 @@ fn examine(
         builds,
         build_count,
     }))
+}
+
+/// Those of `compilands` that a part of `kind` that is `name` is, or has.
+/// (`any_case`: whatever its letters' case.)
+fn modules_of(
+    kind: Kind,
+    name: &str,
+    compilands: &[turbonop_debuginfo::Compiland],
+    any_case: bool,
+) -> BTreeSet<u32> {
+    (0u32..)
+        .zip(compilands)
+        .filter(|(_, c)| {
+            let is = |n: &str| n == name || (any_case && n.eq_ignore_ascii_case(name));
+            match kind {
+                Kind::Object => is(&c.name),
+                Kind::Library => is(&c.library),
+                Kind::Section | Kind::Group => false,
+            }
+        })
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// Those of `all` that are `part`.

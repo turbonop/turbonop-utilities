@@ -9,6 +9,8 @@ use turbonop_core::Rva;
 use turbonop_pe_image::ImageFile;
 use turbonop_pe_image::eh4::{Continuation4, Handler4, TryBlock4, UnwindEntry4};
 
+use super::entry_rva;
+
 /// Writes the data for `handler` (by name) at `data`.
 pub fn handler_data(
     out: &mut dyn Write,
@@ -27,13 +29,13 @@ pub fn handler_data(
             if let Some(info) = r.u32(data.get()) {
                 fh4(out, &r, info)?;
             }
-            gs(out, &r, data.get() + 4)?;
+            gs(out, &r, data.get().wrapping_add(4))?;
         }
         "__C_specific_handler" => scope_table(out, &r, data.get())?,
         "__GSHandlerCheck_SEH" => {
             let count = r.u32(data.get()).unwrap_or(0);
             scope_table(out, &r, data.get())?;
-            gs(out, &r, data.get() + 4 + 16 * count)?;
+            gs(out, &r, entry_rva(data.get().wrapping_add(4), count, 16))?;
         }
         "__GSHandlerCheck" => gs(out, &r, data.get())?,
         _ => {}
@@ -284,8 +286,8 @@ fn scope_table(out: &mut dyn Write, r: &Bytes<'_, '_>, at: u32) -> io::Result<()
         writeln!(out, "      (only the first {SHOWN} shown)")?;
     }
     for i in 0..n.min(SHOWN) {
-        let e = at + 4 + 16 * i;
-        let f = |k: u32| r.u32(e + 4 * k).unwrap_or(0);
+        let e = entry_rva(at.wrapping_add(4), i, 16);
+        let f = |k: u32| r.u32(entry_rva(e, k, 4)).unwrap_or(0);
         writeln!(
             out,
             "      {:08X} {:08X} {:08X} {:08X}",
@@ -319,9 +321,34 @@ fn gs(out: &mut dyn Write, r: &Bytes<'_, '_>, at: u32) -> io::Result<()> {
         writeln!(
             out,
             "    Aligned Base Offset: {:08X}",
-            r.u32(at + 4).unwrap_or(0)
+            r.u32(at.wrapping_add(4)).unwrap_or(0)
         )?;
-        writeln!(out, "    Alignment: {:08X}", r.u32(at + 8).unwrap_or(0))?;
+        writeln!(
+            out,
+            "    Alignment: {:08X}",
+            r.u32(at.wrapping_add(8)).unwrap_or(0)
+        )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::testutil::image;
+
+    /// A scope table with more entries than addresses: what follows it is
+    /// nowhere, and nothing overflows.
+    #[test]
+    fn a_scope_table_past_the_address_space() {
+        let data = image(&[0xFFFF_FFFF]);
+        let file = ImageFile::parse(&data).unwrap();
+        let mut out = Vec::new();
+        handler_data(&mut out, &file, "__GSHandlerCheck_SEH", Rva(0x1000)).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("Count of scope table entries: 4294967295"),
+            "{text}"
+        );
+    }
 }

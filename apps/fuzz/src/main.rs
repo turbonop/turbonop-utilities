@@ -571,7 +571,7 @@ fn scratch_dir() -> PathBuf {
 
 /// The scratch directory of the child `process`.
 fn scratch_dir_of(process: u32) -> PathBuf {
-    std::env::temp_dir().join(format!("turbonop-fuzz-{process}"))
+    std::env::temp_dir().join(format!("turbonop-fuzz-{process:010}"))
 }
 
 /// Runs one input, under its allocation cap.
@@ -663,11 +663,18 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
     // Read progress on a thread; the supervisor watches the clock.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
+        let mut over_cap = false;
         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            over_cap |= line.starts_with("over the cap: ");
             let message = match line.strip_prefix('\x01') {
                 Some(m) => m.to_string(),
                 // (Where it panicked.)
                 None if line.contains("panicked at ") => line,
+                // (Where it went over its cap: a backtrace's `12: a::b`.)
+                None if over_cap => match line.trim_start().split_once(": turbonop_") {
+                    Some((_, of)) if !of.starts_with("fuzz::") => format!("in turbonop_{of}"),
+                    _ => continue,
+                },
                 None => continue,
             };
             if tx.send(message).is_err() {
@@ -677,6 +684,7 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
     });
     let mut running = false;
     let mut over_cap = false;
+    let mut over_cap_in: Vec<String> = Vec::new();
     let mut panicked_at = None;
     let mut new = 0;
     let mut input = None;
@@ -694,6 +702,8 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                     new += 1;
                 } else if m == "over-cap" {
                     over_cap = true;
+                } else if let Some(function) = m.strip_prefix("in ") {
+                    over_cap_in.push(function.to_string());
                 } else if let Some((_, at)) = m.split_once("panicked at ") {
                     // (The first: a link's panic is caught, and reported
                     // by another.)
@@ -707,7 +717,11 @@ fn watch(c: &mut Child, timeout: Duration) -> Outcome {
                     return Outcome::Done(new);
                 }
                 let why = if over_cap || status.code() == Some(OVER_CAP) {
-                    "allocated more than its cap".to_string()
+                    let mut why = "allocated more than its cap".to_string();
+                    for function in over_cap_in.iter().take(5) {
+                        why += &format!(", in {function}");
+                    }
+                    why
                 } else {
                     match status.code() {
                         Some(101) => match panicked_at {
@@ -878,7 +892,9 @@ fn run(o: &Options) -> ExitCode {
 
 fn replay(t: &Target, path: &Path) -> ExitCode {
     let data = std::fs::read(path).expect("reading the input");
-    let scratch = std::env::temp_dir().join(format!("turbonop-fuzz-replay-{}", std::process::id()));
+    // (As a child's is named, as long whatever the process's number: what is
+    // linked there has the path in it, and so what is damaged of it moves.)
+    let scratch = scratch_dir_of(std::process::id());
     let _ = std::fs::create_dir_all(&scratch);
     CAP.store(cap_for(data.len()), Ordering::Relaxed);
     let start = Instant::now();

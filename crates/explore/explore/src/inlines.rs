@@ -37,8 +37,13 @@ pub struct Response {
     pub inlinee_count: usize,
     /// The bytes of all the copies.
     pub size: u64,
-    /// The functions, the most bytes first, to the limit.
+    /// The functions, the most bytes first (or, of those whose bytes aren't
+    /// recorded, those in the most functions), to the limit.
     pub inlinees: Vec<Inlinee>,
+    /// That all it has is which functions were inlined into which: a copy
+    /// is then one or more, somewhere in a function, and the sizes are 0.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
     /// Why it lists none, if that is for want of a record of them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
@@ -74,8 +79,13 @@ pub struct Copies {
     pub function_count: usize,
     /// Those functions, the most bytes first, to the limit.
     pub functions: Vec<Host>,
-    /// The copies, the most bytes first, to the limit.
+    /// The copies, the most bytes first, to the limit: none, if where they
+    /// are isn't recorded.
     pub sites: Vec<Site>,
+    /// That all it has is which functions were inlined into which: a copy
+    /// is then one or more, somewhere in a function, and the sizes are 0.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unplaced: bool,
 }
 
 /// One copy of an inlined function: a call of it that was replaced by its
@@ -108,6 +118,10 @@ pub struct Host {
     pub size: u64,
     /// How many copies are in it.
     pub copy_count: usize,
+    /// If it is the first of so many instances of a generic function, and
+    /// which of them has the copies isn't recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instance_count: Option<u32>,
 }
 
 /// Whether the debug information says what was inlined. (Names alone, a .NET
@@ -127,19 +141,21 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let inlined = Inlined::read(&program)?;
     session.check()?;
     let all = &inlined.list;
-    let notes = if let Some(note) = managed::note(&program, managed::inlines(&program)) {
-        vec![note]
-    } else if all.is_empty() {
-        let recorded = records(&opened, &program);
-        unrecorded(&opened, recorded, "inlined functions")
-    } else {
-        Vec::new()
-    };
+    let notes =
+        if let Some(note) = managed::note(&program, managed::inlines(&program, !all.is_empty())) {
+            vec![note]
+        } else if all.is_empty() {
+            let recorded = records(&opened, &program);
+            unrecorded(&opened, recorded, "inlined functions")
+        } else {
+            Vec::new()
+        };
     Ok(Response {
         site_count: inlined.own.len(),
         inlinee_count: all.len(),
         size: all.iter().map(|i| i.size).sum(),
         inlinees: all.iter().take(request.limit).cloned().collect(),
+        unplaced: inlined.found.unplaced.is_some(),
         notes,
     })
 }
@@ -159,9 +175,13 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
     let name = match inlined.answering(name).as_slice() {
         [one] => *one,
         _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
+            // (Of those there are, it is none, or several.)
+            if inlined.found.unplaced.is_some() && !inlined.list.is_empty() {
+                return e;
+            }
             let recorded = records(&opened, &program);
             let why = unrecorded(&opened, recorded, "inlined functions");
-            managed::note(&program, managed::inlines(&program))
+            managed::note(&program, managed::inlines(&program, false))
                 .or_else(|| why.into_iter().next())
                 .map_or(e, Error::NotFound)
         })?,
@@ -231,7 +251,13 @@ impl Inlined {
             });
         }
         turbonop_par::sort_by(&mut list, |a, b| {
-            b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name))
+            let functions = |i: &Inlinee| match found.unplaced {
+                Some(_) => i.function_count,
+                None => 0,
+            };
+            (b.size, functions(b))
+                .cmp(&(a.size, functions(a)))
+                .then_with(|| a.name.cmp(&b.name))
         });
         let by_name = keyed.into_iter().map(|(name, _, o)| (name, o)).collect();
         Self {
@@ -258,10 +284,21 @@ impl Inlined {
 
     /// The copies in the function at `function`.
     pub(crate) fn within(&self, function: u64) -> impl Iterator<Item = (&InlineSite, u64)> {
+        let function = self
+            .instances(function)
+            .map_or(function, |(first, _)| first);
         let of = |o: &(u32, u64)| self.copy(*o).0.function;
         let start = self.own.partition_point(|o| of(o) < function);
         let end = self.own.partition_point(|o| of(o) <= function);
         self.own[start..end].iter().map(|o| self.copy(*o))
+    }
+
+    /// If the function at `function` is one of several instances, and which
+    /// of them something is inlined into isn't recorded: the first, whose
+    /// it is said to be, and how many they are.
+    pub(crate) fn instances(&self, function: u64) -> Option<(u64, u32)> {
+        let known = self.found.unplaced.as_ref()?;
+        known.instances.get(&function).copied()
     }
 
     fn copy(&self, (site, own): (u32, u64)) -> (&InlineSite, u64) {
@@ -327,6 +364,7 @@ impl Inlined {
                 function: function(f),
                 size: bytes,
                 copy_count: copies,
+                instance_count: self.instances(f).map(|(_, count)| count),
             })
             .collect();
         functions.sort_by(|a, b| {
@@ -337,8 +375,9 @@ impl Inlined {
         let (function_count, bytes) = (functions.len(), functions.iter().map(|f| f.size).sum());
         functions.truncate(limit);
         let copies = mine.len();
+        let unplaced = self.found.unplaced.is_some();
         let start = |s: &InlineSite| s.ranges.first().map(|r| r.0);
-        let mut list = mine;
+        let mut list = if unplaced { Vec::new() } else { mine };
         list.sort_by_key(|&(s, own)| (Reverse(own), Reverse(s.size()), s.function, start(s)));
         list.truncate(limit);
         let list = list.into_iter().map(|(s, own)| Site {
@@ -358,6 +397,7 @@ impl Inlined {
             function_count,
             functions,
             sites: list.collect(),
+            unplaced,
         }
     }
 }
@@ -406,7 +446,12 @@ pub(crate) fn function_names(
     let mut out = HashMap::new();
     for s in symbols
         .iter()
-        .filter(|s| matches!(s.kind, SymbolKind::Function | SymbolKind::PrimaryBlock))
+        .filter(|s| {
+            matches!(
+                s.kind,
+                SymbolKind::Function | SymbolKind::PrimaryBlock | SymbolKind::NativeCode
+            )
+        })
         .filter(|s| wanted(s.addr))
     {
         out.entry(s.addr).or_insert(s.name.as_str());
@@ -440,6 +485,7 @@ mod tests {
             inlinees: names,
             params: vec![None; 3],
             sites,
+            unplaced: None,
         }));
         assert_eq!(inlined.within(0x100).count(), 1);
         assert_eq!(inlined.within(0x200).count(), 2);
@@ -450,5 +496,35 @@ mod tests {
             (f.name.as_str(), f.copy_count, f.function_count),
             ("f", 2, 2)
         );
+    }
+
+    /// Of what is recorded without its places, those in the most functions
+    /// are first; and of a generic function's instances, each has what any
+    /// of them may.
+    #[test]
+    fn without_places() {
+        let site = |inlinee, function| InlineSite {
+            inlinee,
+            function,
+            ranges: Vec::new(),
+            compiland: 0,
+            depth: 0,
+        };
+        let instances = [0x200, 0x300].map(|at| (at, (0x200, 2)));
+        let inlined = Inlined::new(Arc::new(InlineSites {
+            inlinees: ["a", "b"].map(String::from).to_vec(),
+            params: vec![None; 2],
+            sites: vec![site(0, 0x100), site(1, 0x100), site(1, 0x200)],
+            unplaced: Some(turbonop_debuginfo::Unplaced {
+                instances: instances.into_iter().collect(),
+            }),
+        }));
+        let names: Vec<&str> = inlined.list.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["b", "a"]);
+        assert_eq!(inlined.within(0x100).count(), 2);
+        assert_eq!(inlined.within(0x200).count(), 1);
+        assert_eq!(inlined.within(0x300).count(), 1);
+        assert_eq!(inlined.instances(0x300), Some((0x200, 2)));
+        assert_eq!(inlined.instances(0x100), None);
     }
 }

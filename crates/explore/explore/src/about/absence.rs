@@ -147,11 +147,17 @@ pub(crate) fn explain(
     // (The types are read only if nothing else has the name.)
     if let [inlined] = inlined.as_slice() {
         let copies = kept.copies_of(program, symbols, inlined, limit);
+        let functions = plural(copies.function_count as u64, "function", "functions");
+        let which = match copies.unplaced {
+            true => functions,
+            false => format!(
+                "{}, in {functions}, {} in all",
+                plural(copies.copy_count as u64, "copy", "copies"),
+                plural(copies.size, "byte", "bytes"),
+            ),
+        };
         let reason = format!(
-            "only copies of it inlined into others are: {}, in {}, {} in all; {}",
-            plural(copies.copy_count as u64, "copy", "copies"),
-            plural(copies.function_count as u64, "function", "functions"),
-            plural(copies.size, "byte", "bytes"),
+            "only copies of it inlined into others are: {which}; {}",
             match discarded.len() {
                 1 => "the linker dropped the code of its own",
                 _ => "no code of its own is in the image",

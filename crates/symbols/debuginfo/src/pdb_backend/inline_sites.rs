@@ -107,6 +107,7 @@ impl<'data> PdbInfo<'data> {
             inlinees,
             params,
             sites,
+            unplaced: None,
         })
     }
 }

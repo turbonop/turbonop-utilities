@@ -31,7 +31,7 @@
 //!
 //! Covers ECMA-335 metadata in assemblies, netmodules, and portable PDBs,
 //! and the image-level parts above. Leaves out: decoding MSIL (turbonop-msil's),
-//! ReadyToRun's garbage collection information, inlining lists, and profile
+//! ReadyToRun's garbage collection information and profile
 //! data; and Windows PDBs (turbonop-pdb's).
 //!
 //! Its oracles, and how they're checked:
@@ -72,6 +72,14 @@
 //!   filter, begins where the function table says that a function of the
 //!   method does; and each type caught is one that a clause of the IL
 //!   catches.)
+//! - What ReadyToRun's methods have inlined in them: `tests/it/inlining.rs`
+//!   (CI): each method said to be inlined into another, in
+//!   testdata/clr/crossgen's images, is one that the other's IL calls, or
+//!   that of a method inlined into it does. (By hand: of the 211,000 pairs in
+//!   .NET 6's, 8's, and 11's System.Private.CoreLib and three more of the
+//!   framework's, all but 560: calls in code that the compiler wrote itself,
+//!   and through methods that the list leaves out. In 1,027 images of .NET 6
+//!   to 11, each method with something inlined into it has native code.)
 //! - ReadyToRun, of each machine and system, and a composite image: .NET's
 //!   ahead-of-time compiler, crossgen2. `tests/it/crossgen.rs` (CI): where
 //!   each method's native code is in testdata/clr/crossgen's images, its

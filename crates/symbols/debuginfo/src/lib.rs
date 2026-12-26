@@ -96,6 +96,19 @@ pub struct InlineSites {
     pub params: Vec<Option<u32>>,
     /// The sites.
     pub sites: Vec<InlineSite>,
+    /// If all that is recorded is which functions were inlined into which:
+    /// each site then stands for at least one copy, somewhere in its
+    /// function, and has no ranges.
+    pub unplaced: Option<Unplaced>,
+}
+
+/// What is known of inlined functions that are recorded without their places.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unplaced {
+    /// The functions that are one of several instances of a generic one, by
+    /// address: the first of those, which its sites are said to be in, and
+    /// how many there are. Which of them has a copy isn't recorded.
+    pub instances: std::collections::HashMap<u64, (u64, u32)>,
 }
 
 impl InlineSite {
@@ -1510,7 +1523,8 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.inline_sites_in(None),
             DebugInfo::StaticLibrary(l) => l.inline_sites(),
             DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
+            DebugInfo::Clr(c) => c.inline_sites(),
+            DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
             DebugInfo::Bitcode(b) => Ok(b.inline_sites(None)),
         }
     }
@@ -1524,9 +1538,16 @@ impl<'data> DebugInfo<'data> {
             DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
             DebugInfo::StaticLibrary(l) => l.inline_sites_of(function),
             DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
-            DebugInfo::Clr(_) | DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
+            DebugInfo::Clr(c) => c.inline_sites(),
+            DebugInfo::Bytecode(_) => Ok(InlineSites::default()),
             DebugInfo::Bitcode(b) => Ok(b.inline_sites(Some(function))),
         }?;
+        // (Of an instance: the first one's, where they are told.)
+        let of = found
+            .unplaced
+            .as_ref()
+            .and_then(|u| u.instances.get(&function));
+        let function = of.map_or(function, |(first, _)| *first);
         found.sites.retain(|s| s.function == function);
         Ok(found)
     }

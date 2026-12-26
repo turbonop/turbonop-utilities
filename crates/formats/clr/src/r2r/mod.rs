@@ -16,6 +16,7 @@
 pub mod debug;
 pub mod exceptions;
 mod image;
+pub mod inlining;
 pub mod names;
 pub mod native;
 pub mod signature;
@@ -81,9 +82,11 @@ pub mod section {
     pub const DEBUG_INFO: u32 = 105;
     pub const INSTANCE_ENTRY_POINTS: u32 = 109;
     pub const MANIFEST_METADATA: u32 = 112;
+    pub const INLINING_INFO2: u32 = 114;
     pub const COMPONENT_ASSEMBLIES: u32 = 115;
     pub const OWNER_COMPOSITE_EXECUTABLE: u32 = 116;
     pub const MANIFEST_ASSEMBLY_MVIDS: u32 = 118;
+    pub const CROSS_MODULE_INLINE_INFO: u32 = 119;
     pub const HOT_COLD_MAP: u32 = 120;
 }
 

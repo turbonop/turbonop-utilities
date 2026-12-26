@@ -93,6 +93,14 @@ pub struct Present {
     pub blocks: Vec<Block>,
     /// The functions inlined into it.
     pub inlined_functions: Vec<InlinedFunction>,
+    /// That all there is of them is their names: how many copies, their
+    /// bytes, and how deep they are isn't recorded.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub inlined_unplaced: bool,
+    /// If it is one of so many instances of a generic function, and which
+    /// of them those were inlined into isn't recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inlined_instance_count: Option<u32>,
     /// Its copies inlined into other functions, besides its own code.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub inlined_copies: Option<Copies>,
@@ -187,7 +195,10 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
             let mut r = present(&found, main, &program, symbols, model, &inlined);
             if let Some(s) = &mut r.symbol {
                 s.source = source.map(|(file, line)| SourceLine { source: file, line });
-                if let [name] = inlined.answering(&main.name).as_slice() {
+                if let [name] = inlined
+                    .answering(crate::managed::of_il(&main.name))
+                    .as_slice()
+                {
                     let copies = inlined.copies_of(&program, symbols, name, request.limit);
                     s.inlined_copies = Some(copies);
                 }
@@ -344,6 +355,8 @@ fn present(
             folded_names: folded,
             blocks,
             inlined_functions: inlined_into(inlined, main.addr),
+            inlined_unplaced: inlined.found().unplaced.is_some(),
+            inlined_instance_count: inlined.instances(main.addr).map(|(_, count)| count),
             inlined_copies: None,
             pgo,
         }),

@@ -263,6 +263,8 @@ fn named_sections<'d>(image: &AnyImage<'d>) -> Vec<(&'d [u8], Contents<'d>)> {
     for s in image.sections() {
         let Some((name, gnu)) = crate::decompress::debug_name(s.name, b"__debug_", b"__zdebug_")
             .or_else(|| crate::decompress::debug_name(s.name, b".debug_", b".zdebug_"))
+            // (Apple's tables keep their whole names.)
+            .or_else(|| s.name.starts_with(b"__apple_").then_some((s.name, false)))
         else {
             continue;
         };

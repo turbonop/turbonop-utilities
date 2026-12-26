@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::consts::{DW_LNCT_DIRECTORY_INDEX, DW_LNCT_PATH};
+use crate::consts::{DW_LNCT_DIRECTORY_INDEX, DW_LNCT_MD5, DW_LNCT_PATH};
 use crate::*;
 use crate::{Reader, Sections};
 
@@ -13,6 +13,8 @@ use crate::{Reader, Sections};
 pub struct FileEntry<'d> {
     pub name: &'d [u8],
     pub directory: u64,
+    /// The MD5 sum of its contents, if the table has them (DWARF 5).
+    pub md5: Option<[u8; 16]>,
 }
 
 /// One row of the line table.
@@ -145,10 +147,7 @@ fn header_value<'d>(
         DW_FORM_DATA2 => HeaderValue::Uint(r.uint(2)?),
         DW_FORM_DATA4 => HeaderValue::Uint(r.uint(4)?),
         DW_FORM_DATA8 => HeaderValue::Uint(r.uint(8)?),
-        DW_FORM_DATA16 => {
-            r.bytes(16)?;
-            HeaderValue::Other
-        }
+        DW_FORM_DATA16 => HeaderValue::Sum(r.bytes(16)?.try_into().ok()?),
         DW_FORM_BLOCK => {
             let n = r.uleb()?;
             r.bytes(n)?;
@@ -161,6 +160,7 @@ fn header_value<'d>(
 enum HeaderValue<'d> {
     Str(&'d [u8]),
     Uint(u64),
+    Sum([u8; 16]),
     Other,
 }
 
@@ -183,6 +183,7 @@ fn entry_table<'d>(
         let mut e = FileEntry {
             name: b"",
             directory: 0,
+            md5: None,
         };
         // (An entry that reads nothing, with no formats or only forms
         // without data, is malformed: a count alone can't make entries.)
@@ -191,6 +192,7 @@ fn entry_table<'d>(
             match (kind, header_value(r, s, form, dwarf64)?) {
                 (DW_LNCT_PATH, HeaderValue::Str(p)) => e.name = p,
                 (DW_LNCT_DIRECTORY_INDEX, HeaderValue::Uint(d)) => e.directory = d,
+                (DW_LNCT_MD5, HeaderValue::Sum(sum)) => e.md5 = Some(sum),
                 _ => {}
             }
         }
@@ -269,7 +271,8 @@ fn read_program<'d>(
         }
         let mut files = alloc::vec![FileEntry {
             name: b"",
-            directory: 0
+            directory: 0,
+            md5: None,
         }];
         loop {
             let name = r.cstr()?;
@@ -279,7 +282,11 @@ fn read_program<'d>(
             let directory = r.uleb()?;
             r.uleb()?;
             r.uleb()?;
-            files.push(FileEntry { name, directory });
+            files.push(FileEntry {
+                name,
+                directory,
+                md5: None,
+            });
         }
         (dirs, files)
     };
@@ -369,7 +376,11 @@ fn read_program<'d>(
                         if r.uleb().is_none() || r.uleb().is_none() {
                             break;
                         }
-                        p.files.push(FileEntry { name, directory });
+                        p.files.push(FileEntry {
+                            name,
+                            directory,
+                            md5: None,
+                        });
                     }
                     4 => {
                         let Some(d) = r.uleb() else { break };

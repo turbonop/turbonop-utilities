@@ -476,8 +476,4 @@ fn unread(r: &Read<'_, '_, '_>, side: &str, key: &str, p: &mut Part) {
             r.discarded
         ));
     }
-    let macros = |n: &str| n.contains("debug_macro") || n.contains("debug_macinfo");
-    if r.reader.side.sections.iter().any(|s| macros(&s.name)) {
-        p.note(format!("{side}'s macros aren't compared"));
-    }
 }

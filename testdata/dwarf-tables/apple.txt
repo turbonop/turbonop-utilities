@@ -1,0 +1,1144 @@
+shop.macho.dwarf:	file format Mach-O arm64
+
+.apple_names contents:
+Header {
+  Magic: 0x48415348
+  Version: 0x1
+  Hash function: 0x0
+  Bucket count: 39
+  Hashes count: 78
+  HeaderData length: 12
+}
+DIE offset base: 0
+Number of atoms: 1
+Size of each hash data entry: 4
+Atoms [
+  Atom 0 {
+    Type: DW_ATOM_die_offset
+    Form: DW_FORM_data4
+  }
+]
+Bucket 0 [
+  Hash 0x20b4b24b [
+    Name@0x32c {
+      String: 0x000001df "register_one"
+      Data 0 [
+        Atom[0]: 0x000007af
+      ]
+    }
+  ]
+]
+Bucket 1 [
+  Hash 0x874078b4 [
+    Name@0x33c {
+      String: 0x00000520 "_ZNK4shop6Square4areaEv"
+      Data 0 [
+        Atom[0]: 0x00000e24
+      ]
+    }
+  ]
+  Hash 0x95d31018 [
+    Name@0x34c {
+      String: 0x00000185 "_ZN4shop5stockE"
+      Data 0 [
+        Atom[0]: 0x0000074b
+      ]
+    }
+  ]
+  Hash 0xc40bf448 [
+    Name@0x35c {
+      String: 0x000001ec "_ZN4shop12register_oneE"
+      Data 0 [
+        Atom[0]: 0x000007af
+      ]
+    }
+  ]
+]
+Bucket 2 [
+  EMPTY
+]
+Bucket 3 [
+  Hash 0xf3b5e12 [
+    Name@0x36c {
+      String: 0x000003cf "clamp"
+      Data 0 [
+        Atom[0]: 0x000004a2
+      ]
+      Data 1 [
+        Atom[0]: 0x00000a71
+      ]
+      Data 2 [
+        Atom[0]: 0x00000e4a
+      ]
+      Data 3 [
+        Atom[0]: 0x00000e73
+      ]
+    }
+  ]
+]
+Bucket 4 [
+  EMPTY
+]
+Bucket 5 [
+  EMPTY
+]
+Bucket 6 [
+  Hash 0xdb1e0f [
+    Name@0x388 {
+      String: 0x00000386 "_ZTVN4shop5ShapeE"
+      Data 0 [
+        Atom[0]: 0x00000cba
+      ]
+    }
+  ]
+  Hash 0x7c94329e [
+    Name@0x398 {
+      String: 0x0000051b "area"
+      Data 0 [
+        Atom[0]: 0x00000e24
+      ]
+      Data 1 [
+        Atom[0]: 0x00000ebf
+      ]
+    }
+  ]
+]
+Bucket 7 [
+  Hash 0xb8b0846d [
+    Name@0x3ac {
+      String: 0x000000e8 "subtract"
+      Data 0 [
+        Atom[0]: 0x0000061c
+      ]
+    }
+  ]
+  Hash 0xbd00dc57 [
+    Name@0x3bc {
+      String: 0x00000062 "measure"
+      Data 0 [
+        Atom[0]: 0x000004e9
+      ]
+    }
+  ]
+]
+Bucket 8 [
+  Hash 0x5e90b3b9 [
+    Name@0x3cc {
+      String: 0x0000009c "_ZN4shop9forgottenEi"
+      Data 0 [
+        Atom[0]: 0x0000058b
+      ]
+    }
+  ]
+  Hash 0x89eef28a [
+    Name@0x3dc {
+      String: 0x00000481 "_ZN4shop8describeEii"
+      Data 0 [
+        Atom[0]: 0x00000d32
+      ]
+    }
+  ]
+  Hash 0x926e8755 [
+    Name@0x3ec {
+      String: 0x00000438 "_ZNK4shop6Priced5priceEv"
+      Data 0 [
+        Atom[0]: 0x00000c53
+      ]
+    }
+  ]
+]
+Bucket 9 [
+  Hash 0x396f3c36 [
+    Name@0x3fc {
+      String: 0x00000398 "_ZTVN4shop6PricedE"
+      Data 0 [
+        Atom[0]: 0x00000cce
+      ]
+    }
+  ]
+]
+Bucket 10 [
+  Hash 0xb885cce [
+    Name@0x40c {
+      String: 0x000000cd "add"
+      Data 0 [
+        Atom[0]: 0x000005e2
+      ]
+    }
+  ]
+  Hash 0x67dec537 [
+    Name@0x41c {
+      String: 0x000003e8 "largest"
+      Data 0 [
+        Atom[0]: 0x00000656
+      ]
+      Data 1 [
+        Atom[0]: 0x000006c5
+      ]
+    }
+  ]
+  Hash 0xffff7d3e [
+    Name@0x430 {
+      String: 0x000004a4 "price_table_again"
+      Data 0 [
+        Atom[0]: 0x00000e03
+      ]
+    }
+  ]
+]
+Bucket 11 [
+  EMPTY
+]
+Bucket 12 [
+  Hash 0x7c9886a3 [
+    Name@0x440 {
+      String: 0x00000311 "ints"
+      Data 0 [
+        Atom[0]: 0x00000b37
+      ]
+    }
+  ]
+  Hash 0x8ab20599 [
+    Name@0x450 {
+      String: 0x000000f1 "_ZN4shop7largestIiEET_PKS1_i"
+      Data 0 [
+        Atom[0]: 0x00000656
+      ]
+    }
+  ]
+]
+Bucket 13 [
+  Hash 0x3c5eb331 [
+    Name@0x460 {
+      String: 0x00000508 "_ZTVN4shop6CircleE"
+      Data 0 [
+        Atom[0]: 0x00000fcb
+      ]
+    }
+  ]
+  Hash 0xc6c95215 [
+    Name@0x470 {
+      String: 0x00000551 "_ZNK4shop6Circle4areaEv"
+      Data 0 [
+        Atom[0]: 0x00000ebf
+      ]
+    }
+  ]
+]
+Bucket 14 [
+  Hash 0x11001cef [
+    Name@0x480 {
+      String: 0x00000355 "_GLOBAL__sub_I_shop.cpp"
+      Data 0 [
+        Atom[0]: 0x00000c78
+      ]
+    }
+  ]
+  Hash 0x459513e0 [
+    Name@0x490 {
+      String: 0x000004b6 "_ZN4shop17price_table_againE"
+      Data 0 [
+        Atom[0]: 0x00000e03
+      ]
+    }
+  ]
+]
+Bucket 15 [
+  Hash 0xcac5e6dc [
+    Name@0x4a0 {
+      String: 0x0000040d "Priced"
+      Data 0 [
+        Atom[0]: 0x00000a5b
+      ]
+    }
+  ]
+  Hash 0xefe27b54 [
+    Name@0x4b0 {
+      String: 0x0000012f "_ZN4shop7largestIdEET_PKS1_i"
+      Data 0 [
+        Atom[0]: 0x000006c5
+      ]
+    }
+  ]
+]
+Bucket 16 [
+  Hash 0xabd4ea77 [
+    Name@0x4c0 {
+      String: 0x00000406 "Circle"
+      Data 0 [
+        Atom[0]: 0x00000a0b
+      ]
+      Data 1 [
+        Atom[0]: 0x00000a25
+      ]
+    }
+  ]
+]
+Bucket 17 [
+  EMPTY
+]
+Bucket 18 [
+  Hash 0x105b4cbd [
+    Name@0x4d4 {
+      String: 0x00000414 "sides"
+      Data 0 [
+        Atom[0]: 0x00000c2e
+      ]
+      Data 1 [
+        Atom[0]: 0x00000e9c
+      ]
+    }
+  ]
+  Hash 0x50dde675 [
+    Name@0x4e8 {
+      String: 0x0000020b "_ZN4shop6chosenE"
+      Data 0 [
+        Atom[0]: 0x000007c8
+      ]
+    }
+  ]
+  Hash 0xa9dd3f4b [
+    Name@0x4f8 {
+      String: 0x00000014 "_ZN4shop5totalERKNS_5OrderE"
+      Data 0 [
+        Atom[0]: 0x00000458
+      ]
+    }
+  ]
+  Hash 0xc8bd17bc [
+    Name@0x508 {
+      String: 0x0000034b "_purecall"
+      Data 0 [
+        Atom[0]: 0x00000c15
+      ]
+    }
+  ]
+]
+Bucket 19 [
+  Hash 0x102a0798 [
+    Name@0x518 {
+      String: 0x00000432 "price"
+      Data 0 [
+        Atom[0]: 0x00000c53
+      ]
+    }
+  ]
+]
+Bucket 20 [
+  Hash 0x1375e5e4 [
+    Name@0x528 {
+      String: 0x00000286 "_ZN4shop6SquareC2Ei"
+      Data 0 [
+        Atom[0]: 0x000009cd
+      ]
+      Data 1 [
+        Atom[0]: 0x00000d93
+      ]
+    }
+  ]
+  Hash 0x20e8bf93 [
+    Name@0x53c {
+      String: 0x00000316 "doubles"
+      Data 0 [
+        Atom[0]: 0x00000b4c
+      ]
+    }
+  ]
+  Hash 0x77590e50 [
+    Name@0x54c {
+      String: 0x00000273 "_ZN4shop5ShapeC2Ev"
+      Data 0 [
+        Atom[0]: 0x000009f3
+      ]
+      Data 1 [
+        Atom[0]: 0x00000a3f
+      ]
+      Data 2 [
+        Atom[0]: 0x00000db9
+      ]
+    }
+  ]
+  Hash 0x79eb67bf [
+    Name@0x564 {
+      String: 0x0000015c "price_table"
+      Data 0 [
+        Atom[0]: 0x00000732
+      ]
+    }
+  ]
+]
+Bucket 21 [
+  Hash 0x4d1a3c50 [
+    Name@0x574 {
+      String: 0x00000044 "_ZN4shop7measureERKNS_5ShapeE"
+      Data 0 [
+        Atom[0]: 0x000004e9
+      ]
+    }
+  ]
+  Hash 0x7c9dda26 [
+    Name@0x584 {
+      String: 0x000001cb "seed"
+      Data 0 [
+        Atom[0]: 0x00000796
+      ]
+    }
+  ]
+]
+Bucket 22 [
+  Hash 0xb4995494 [
+    Name@0x594 {
+      String: 0x000001d0 "_ZN4shop4seedE"
+      Data 0 [
+        Atom[0]: 0x00000796
+      ]
+    }
+  ]
+  Hash 0xcbd051d0 [
+    Name@0x5a4 {
+      String: 0x00000227 "_ZN4shopL10operationsE"
+      Data 0 [
+        Atom[0]: 0x000007e1
+      ]
+    }
+  ]
+  Hash 0xf6668425 [
+    Name@0x5b4 {
+      String: 0x00000204 "chosen"
+      Data 0 [
+        Atom[0]: 0x000007c8
+      ]
+    }
+  ]
+]
+Bucket 23 [
+  Hash 0xb88a75a [
+    Name@0x5c4 {
+      String: 0x000002f6 "run"
+      Data 0 [
+        Atom[0]: 0x00000946
+      ]
+    }
+  ]
+  Hash 0x1375e1a3 [
+    Name@0x5d4 {
+      String: 0x0000029f "_ZN4shop6SquareC1Ei"
+      Data 0 [
+        Atom[0]: 0x000009a7
+      ]
+      Data 1 [
+        Atom[0]: 0x00000d6d
+      ]
+    }
+  ]
+  Hash 0xb01c12d4 [
+    Name@0x5e8 {
+      String: 0x00000538 "_ZNK4shop6Square5sidesEv"
+      Data 0 [
+        Atom[0]: 0x00000e9c
+      ]
+    }
+  ]
+  Hash 0xe44bf9d7 [
+    Name@0x5f8 {
+      String: 0x000002e2 "_ZN4shop6PricedC2Ev"
+      Data 0 [
+        Atom[0]: 0x00000a5b
+      ]
+    }
+  ]
+]
+Bucket 24 [
+  Hash 0x3885741 [
+    Name@0x608 {
+      String: 0x00000451 "__cxx_global_var_init"
+      Data 0 [
+        Atom[0]: 0x00000c8b
+      ]
+    }
+  ]
+  Hash 0x2407ae1a [
+    Name@0x618 {
+      String: 0x0000025d "_ZN4shop8RegisterC2Ei"
+      Data 0 [
+        Atom[0]: 0x00000852
+      ]
+    }
+  ]
+  Hash 0x3169d553 [
+    Name@0x628 {
+      String: 0x0000041a "_ZNK4shop5Shape5sidesEv"
+      Data 0 [
+        Atom[0]: 0x00000c2e
+      ]
+    }
+  ]
+  Hash 0xac2712ec [
+    Name@0x638 {
+      String: 0x0000014c "largest<double>"
+      Data 0 [
+        Atom[0]: 0x000006c5
+      ]
+    }
+  ]
+]
+Bucket 25 [
+  Hash 0x7c935271 [
+    Name@0x648 {
+      String: 0x000000d3 "_ZN4shop8subtractEii"
+      Data 0 [
+        Atom[0]: 0x0000061c
+      ]
+    }
+  ]
+  Hash 0x7f73e26a [
+    Name@0x658 {
+      String: 0x000003f0 "Register"
+      Data 0 [
+        Atom[0]: 0x00000802
+      ]
+      Data 1 [
+        Atom[0]: 0x00000852
+      ]
+    }
+  ]
+  Hash 0x8033570e [
+    Name@0x66c {
+      String: 0x00000070 "_ZN4shop6chargeERKNS_6PricedE"
+      Data 0 [
+        Atom[0]: 0x0000053a
+      ]
+    }
+  ]
+  Hash 0xf28ff2f4 [
+    Name@0x67c {
+      String: 0x00000331 "atexit"
+      Data 0 [
+        Atom[0]: 0x00000bdb
+      ]
+    }
+  ]
+  Hash 0xf65ed2cf [
+    Name@0x68c {
+      String: 0x0000008e "charge"
+      Data 0 [
+        Atom[0]: 0x0000053a
+      ]
+    }
+  ]
+]
+Bucket 26 [
+  Hash 0x1070f309 [
+    Name@0x69c {
+      String: 0x00000030 "total"
+      Data 0 [
+        Atom[0]: 0x00000458
+      ]
+    }
+  ]
+  Hash 0x1ee10e90 [
+    Name@0x6ac {
+      String: 0x000004f5 "_ZTVN4shop6SquareE"
+      Data 0 [
+        Atom[0]: 0x00000fb7
+      ]
+    }
+  ]
+  Hash 0xd0b9ab4d [
+    Name@0x6bc {
+      String: 0x000000bd "_ZN4shop3addEii"
+      Data 0 [
+        Atom[0]: 0x000005e2
+      ]
+    }
+  ]
+]
+Bucket 27 [
+  Hash 0xc097c1d [
+    Name@0x6cc {
+      String: 0x000000b1 "forgotten"
+      Data 0 [
+        Atom[0]: 0x0000058b
+      ]
+    }
+  ]
+  Hash 0xd82b830 [
+    Name@0x6dc {
+      String: 0x00000324 "memset"
+      Data 0 [
+        Atom[0]: 0x00000b89
+      ]
+    }
+  ]
+  Hash 0x2407a9d9 [
+    Name@0x6ec {
+      String: 0x00000242 "_ZN4shop8RegisterC1Ei"
+      Data 0 [
+        Atom[0]: 0x00000802
+      ]
+    }
+  ]
+  Hash 0xf61952e5 [
+    Name@0x6fc {
+      String: 0x000002b3 "_ZN4shop6CircleC2Ei"
+      Data 0 [
+        Atom[0]: 0x00000a25
+      ]
+    }
+  ]
+]
+Bucket 28 [
+  Hash 0xd1b9d5f6 [
+    Name@0x70c {
+      String: 0x000003f9 "Square"
+      Data 0 [
+        Atom[0]: 0x000009a7
+      ]
+      Data 1 [
+        Atom[0]: 0x000009cd
+      ]
+      Data 2 [
+        Atom[0]: 0x00000d6d
+      ]
+      Data 3 [
+        Atom[0]: 0x00000d93
+      ]
+    }
+  ]
+]
+Bucket 29 [
+  Hash 0x875db32d [
+    Name@0x728 {
+      String: 0x00000195 "scratch"
+      Data 0 [
+        Atom[0]: 0x00000764
+      ]
+    }
+  ]
+]
+Bucket 30 [
+  Hash 0xc49d1a1a [
+    Name@0x738 {
+      String: 0x000001af "greeting"
+      Data 0 [
+        Atom[0]: 0x0000077d
+      ]
+    }
+  ]
+  Hash 0xf329640c [
+    Name@0x748 {
+      String: 0x000001b8 "_ZN4shop8greetingE"
+      Data 0 [
+        Atom[0]: 0x0000077d
+      ]
+    }
+  ]
+  Hash 0xf6194ea4 [
+    Name@0x758 {
+      String: 0x000002ce "_ZN4shop6CircleC1Ei"
+      Data 0 [
+        Atom[0]: 0x00000a0b
+      ]
+    }
+  ]
+]
+Bucket 31 [
+  Hash 0xe17a4d6 [
+    Name@0x768 {
+      String: 0x00000400 "Shape"
+      Data 0 [
+        Atom[0]: 0x000009f3
+      ]
+      Data 1 [
+        Atom[0]: 0x00000a3f
+      ]
+      Data 2 [
+        Atom[0]: 0x00000db9
+      ]
+    }
+  ]
+  Hash 0x106149d3 [
+    Name@0x780 {
+      String: 0x0000031e "start"
+      Data 0 [
+        Atom[0]: 0x00000b62
+      ]
+    }
+  ]
+  Hash 0x10618369 [
+    Name@0x790 {
+      String: 0x0000017f "stock"
+      Data 0 [
+        Atom[0]: 0x0000074b
+      ]
+    }
+  ]
+]
+Bucket 32 [
+  Hash 0xb9d0a3bb [
+    Name@0x7a0 {
+      String: 0x00000168 "_ZN4shop11price_tableE"
+      Data 0 [
+        Atom[0]: 0x00000732
+      ]
+    }
+  ]
+  Hash 0xff36ea05 [
+    Name@0x7b0 {
+      String: 0x00000467 "__clang_vtable"
+      Data 0 [
+        Atom[0]: 0x00000cba
+      ]
+      Data 1 [
+        Atom[0]: 0x00000cce
+      ]
+      Data 2 [
+        Atom[0]: 0x00000fb7
+      ]
+      Data 3 [
+        Atom[0]: 0x00000fcb
+      ]
+    }
+  ]
+]
+Bucket 33 [
+  Hash 0x2a1314de [
+    Name@0x7cc {
+      String: 0x0000019d "_ZN4shop7scratchE"
+      Data 0 [
+        Atom[0]: 0x00000764
+      ]
+    }
+  ]
+  Hash 0x6b8cf5ae [
+    Name@0x7dc {
+      String: 0x00000569 "discount"
+      Data 0 [
+        Atom[0]: 0x00000ee6
+      ]
+      Data 1 [
+        Atom[0]: 0x00000f32
+      ]
+    }
+  ]
+  Hash 0xc183dc29 [
+    Name@0x7f0 {
+      String: 0x00000572 "_ZNK4shop6Circle8discountEv"
+      Data 0 [
+        Atom[0]: 0x00000ee6
+      ]
+      Data 1 [
+        Atom[0]: 0x00000f32
+      ]
+    }
+  ]
+]
+Bucket 34 [
+  Hash 0xe2163359 [
+    Name@0x804 {
+      String: 0x000004d3 "_ZThn16_NK4shop6Circle8discountEv"
+      Data 0 [
+        Atom[0]: 0x00000f1d
+      ]
+    }
+  ]
+]
+Bucket 35 [
+  Hash 0xfa6d4bc [
+    Name@0x814 {
+      String: 0x0000010e "largest<int>"
+      Data 0 [
+        Atom[0]: 0x00000656
+      ]
+    }
+  ]
+  Hash 0x54cf41c9 [
+    Name@0x824 {
+      String: 0x0000021c "operations"
+      Data 0 [
+        Atom[0]: 0x000007e1
+      ]
+    }
+  ]
+]
+Bucket 36 [
+  EMPTY
+]
+Bucket 37 [
+  Hash 0x37a57326 [
+    Name@0x834 {
+      String: 0x00000496 "describe"
+      Data 0 [
+        Atom[0]: 0x00000d32
+      ]
+    }
+  ]
+]
+Bucket 38 [
+  Hash 0x69f10cdc [
+    Name@0x844 {
+      String: 0x000003d5 "_ZN4shop5clampEiii"
+      Data 0 [
+        Atom[0]: 0x000004a2
+      ]
+      Data 1 [
+        Atom[0]: 0x00000a71
+      ]
+      Data 2 [
+        Atom[0]: 0x00000e4a
+      ]
+      Data 3 [
+        Atom[0]: 0x00000e73
+      ]
+    }
+  ]
+  Hash 0xa6056800 [
+    Name@0x860 {
+      String: 0x00000338 "__cxa_pure_virtual"
+      Data 0 [
+        Atom[0]: 0x00000c00
+      ]
+    }
+  ]
+]
+
+.apple_types contents:
+Header {
+  Magic: 0x48415348
+  Version: 0x1
+  Hash function: 0x0
+  Bucket count: 15
+  Hashes count: 15
+  HeaderData length: 24
+}
+DIE offset base: 0
+Number of atoms: 4
+Size of each hash data entry: 11
+Atoms [
+  Atom 0 {
+    Type: DW_ATOM_die_offset
+    Form: DW_FORM_data4
+  }
+  Atom 1 {
+    Type: DW_ATOM_die_tag
+    Form: DW_FORM_data2
+  }
+  Atom 2 {
+    Type: DW_ATOM_type_flags
+    Form: DW_FORM_data1
+  }
+  Atom 3 {
+    Type: DW_ATOM_qual_name_hash
+    Form: DW_FORM_data4
+  }
+]
+Bucket 0 [
+  Hash 0x3cc71451 [
+    Name@0xe0 {
+      String: 0x0000068b "__vtbl_ptr_type"
+      Data 0 [
+        Atom[0]: 0x0000035a
+        Atom[1]: 0x000f (DW_TAG_pointer_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x24450ac5
+      ]
+    }
+  ]
+]
+Bucket 1 [
+  Hash 0x8d712825 [
+    Name@0xf7 {
+      String: 0x000003b7 "long long"
+      Data 0 [
+        Atom[0]: 0x00000041
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xa8245799
+      ]
+      Data 1 [
+        Atom[0]: 0x00000cf0
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xa8245799
+      ]
+    }
+  ]
+  Hash 0xabd4ea77 [
+    Name@0x119 {
+      String: 0x00000406 "Circle"
+      Data 0 [
+        Atom[0]: 0x00000054
+        Atom[1]: 0x0002 (DW_TAG_class_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xd6379ba5
+      ]
+    }
+  ]
+]
+Bucket 2 [
+  Hash 0xcfa2224 [
+    Name@0x130 {
+      String: 0x000005dd "Color"
+      Data 0 [
+        Atom[0]: 0x0000024b
+        Atom[1]: 0x0004 (DW_TAG_enumeration_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x54146592
+      ]
+    }
+  ]
+]
+Bucket 3 [
+  Hash 0xf9d0b672 [
+    Name@0x147 {
+      String: 0x000003c1 "unsigned long"
+      Data 0 [
+        Atom[0]: 0x00000048
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x90b67fe6
+      ]
+      Data 1 [
+        Atom[0]: 0x00000cf7
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x90b67fe6
+      ]
+    }
+  ]
+]
+Bucket 4 [
+  Hash 0x7f73e26a [
+    Name@0x169 {
+      String: 0x000003f0 "Register"
+      Data 0 [
+        Atom[0]: 0x000002b0
+        Atom[1]: 0x0013 (DW_TAG_structure_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xcd479718
+      ]
+    }
+  ]
+]
+Bucket 5 [
+  EMPTY
+]
+Bucket 6 [
+  EMPTY
+]
+Bucket 7 [
+  EMPTY
+]
+Bucket 8 [
+  Hash 0xb888030 [
+    Name@0x180 {
+      String: 0x0000023e "int"
+      Data 0 [
+        Atom[0]: 0x0000003a
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x0c3a28a4
+      ]
+      Data 1 [
+        Atom[0]: 0x000007fb
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x0c3a28a4
+      ]
+      Data 2 [
+        Atom[0]: 0x00000e1d
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x0c3a28a4
+      ]
+    }
+  ]
+  Hash 0xdd4ca01 [
+    Name@0x1ad {
+      String: 0x000005e9 "Order"
+      Data 0 [
+        Atom[0]: 0x0000026a
+        Atom[1]: 0x0013 (DW_TAG_structure_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x54ef0d6f
+      ]
+    }
+  ]
+]
+Bucket 9 [
+  Hash 0xcac5e6dc [
+    Name@0x1c4 {
+      String: 0x0000040d "Priced"
+      Data 0 [
+        Atom[0]: 0x000000d9
+        Atom[1]: 0x0002 (DW_TAG_class_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xf528980a
+      ]
+    }
+  ]
+]
+Bucket 10 [
+  Hash 0xe17a4d6 [
+    Name@0x1db {
+      String: 0x00000400 "Shape"
+      Data 0 [
+        Atom[0]: 0x00000153
+        Atom[1]: 0x0002 (DW_TAG_class_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x5531e844
+      ]
+    }
+  ]
+]
+Bucket 11 [
+  Hash 0x7c94b391 [
+    Name@0x1f2 {
+      String: 0x000003b2 "bool"
+      Data 0 [
+        Atom[0]: 0x00000025
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x937b6a85
+      ]
+      Data 1 [
+        Atom[0]: 0x00000ce9
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x937b6a85
+      ]
+    }
+  ]
+  Hash 0xdc8c735b [
+    Name@0x214 {
+      String: 0x0000036d "__ARRAY_SIZE_TYPE__"
+      Data 0 [
+        Atom[0]: 0x0000001e
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xa64883cf
+      ]
+      Data 1 [
+        Atom[0]: 0x00000cac
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xa64883cf
+      ]
+      Data 2 [
+        Atom[0]: 0x00000fb0
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xa64883cf
+      ]
+    }
+  ]
+]
+Bucket 12 [
+  EMPTY
+]
+Bucket 13 [
+  Hash 0xd1b9d5f6 [
+    Name@0x241 {
+      String: 0x000003f9 "Square"
+      Data 0 [
+        Atom[0]: 0x000001cd
+        Atom[1]: 0x0002 (DW_TAG_class_type)
+        Atom[2]: 0x00
+        Atom[3]: 0xfc1c8724
+      ]
+    }
+  ]
+  Hash 0xf93d5b20 [
+    Name@0x258 {
+      String: 0x000003ab "double"
+      Data 0 [
+        Atom[0]: 0x00000033
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x64ad9f14
+      ]
+      Data 1 [
+        Atom[0]: 0x00000ce2
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x64ad9f14
+      ]
+    }
+  ]
+]
+Bucket 14 [
+  Hash 0x7c952063 [
+    Name@0x27a {
+      String: 0x00000381 "char"
+      Data 0 [
+        Atom[0]: 0x0000002c
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x937bd757
+      ]
+      Data 1 [
+        Atom[0]: 0x00000cb3
+        Atom[1]: 0x0024 (DW_TAG_base_type)
+        Atom[2]: 0x00
+        Atom[3]: 0x937bd757
+      ]
+    }
+  ]
+]
+
+.apple_namespaces contents:
+Header {
+  Magic: 0x48415348
+  Version: 0x1
+  Hash function: 0x0
+  Bucket count: 1
+  Hashes count: 1
+  HeaderData length: 12
+}
+DIE offset base: 0
+Number of atoms: 1
+Size of each hash data entry: 4
+Atoms [
+  Atom 0 {
+    Type: DW_ATOM_die_offset
+    Form: DW_FORM_data4
+  }
+]
+Bucket 0 [
+  Hash 0x7c9de83f [
+    Name@0x2c {
+      String: 0x0000000f "shop"
+      Data 0 [
+        Atom[0]: 0x0000004f
+      ]
+      Data 1 [
+        Atom[0]: 0x00000453
+      ]
+      Data 2 [
+        Atom[0]: 0x00000d2d
+      ]
+    }
+  ]
+]
+
+.apple_objc contents:
+Header {
+  Magic: 0x48415348
+  Version: 0x1
+  Hash function: 0x0
+  Bucket count: 1
+  Hashes count: 0
+  HeaderData length: 12
+}
+DIE offset base: 0
+Number of atoms: 1
+Size of each hash data entry: 4
+Atoms [
+  Atom 0 {
+    Type: DW_ATOM_die_offset
+    Form: DW_FORM_data4
+  }
+]
+Bucket 0 [
+  EMPTY
+]

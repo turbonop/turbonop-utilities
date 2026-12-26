@@ -18,6 +18,9 @@ pub struct IndexEntry {
     pub tag: u16,
     /// The DIE's offset in `.debug_info` (its unit's offset added).
     pub die_offset: Option<u64>,
+    /// Its unit's offset in `.debug_info`, if it is there (none for a type
+    /// unit in another file).
+    pub unit: Option<u64>,
     /// The unit's index in the index's compile units (or type units).
     pub compile_unit: Option<u64>,
     pub type_unit: Option<u64>,
@@ -238,6 +241,7 @@ fn name_index<'d>(s: &Sections<'d>, pos: usize) -> Option<(NameIndex<'d>, usize)
                 (None, Some(c)) => compile_units.get(usize::try_from(c).ok()?).copied(),
                 _ => None,
             };
+            entry.unit = unit;
             entry.die_offset = match (entry.die_offset, unit) {
                 (Some(d), Some(u)) => u.checked_add(d),
                 (d, _) => d,

@@ -14,14 +14,15 @@
 //!
 //! What only says where something is isn't compared: offsets, indices into
 //! tables, and addresses, which are told by what is there, or by how far
-//! into their function they are. Nor what repeats the rest: the indexes
-//! (`.debug_names`, `.debug_aranges`, `.debug_pubnames`, Apple's tables).
-//! Macros aren't compared, and are said not to be, where there are any.
+//! into their function they are. Macros, source files' MD5 sums, and the
+//! indexes (`.debug_names`, `.debug_aranges`, `.debug_pubnames`, Apple's
+//! tables) are parts of their own, by what they say ([`tables`]).
 
 mod details;
 mod entries;
 mod kinds;
 mod lines;
+mod tables;
 #[cfg(test)]
 mod tests;
 
@@ -37,7 +38,10 @@ use crate::{Options, Part};
 use entries::{Digest, Open, Reader, mix};
 
 /// The parts of the comparison: named as a PDB's are.
-pub(crate) const PARTS: [&str; 4] = ["modules", "types", "symbols", "lines"];
+/// The last three are [`tables`]'s.
+pub(crate) const PARTS: [&str; 7] = [
+    "modules", "types", "symbols", "lines", "macros", "sources", "indexes",
+];
 
 /// What a record is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -483,16 +487,20 @@ fn name_of(info: &DwarfInfo<'_>, entry: TypeRef) -> String {
     details::name(info, entry)
 }
 
+fn title(part: &str) -> &'static str {
+    match part {
+        "modules" => "Units (DWARF)",
+        "types" => "Types (DWARF)",
+        "symbols" => "Functions and variables (DWARF)",
+        "lines" => "Lines (DWARF)",
+        part => tables::title(part),
+    }
+}
+
 /// Compares the DWARF of `a` and `b`: the parts of [`PARTS`] asked for.
 /// None if neither has any.
 pub(crate) fn compare(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Vec<Part> {
     let wanted: Vec<&'static str> = PARTS.into_iter().filter(|p| o.wants(p)).collect();
-    let title = |part: &str| match part {
-        "modules" => "Units (DWARF)",
-        "types" => "Types (DWARF)",
-        "symbols" => "Functions and variables (DWARF)",
-        _ => "Lines (DWARF)",
-    };
     let (da, db) = match (a.dwarf, b.dwarf) {
         (Some(x), Some(y)) => (x, y),
         (None, None) => return Vec::new(),
@@ -511,10 +519,31 @@ pub(crate) fn compare(a: &Side<'_, '_>, b: &Side<'_, '_>, o: &Options) -> Vec<Pa
     if wanted.is_empty() {
         return Vec::new();
     }
+    let (entries, tables): (Vec<&'static str>, Vec<_>) =
+        wanted.iter().partition(|p| !tables::PARTS.contains(p));
+    let mut done = compare_entries(a, b, (da, db), &entries, o);
+    if !tables.is_empty() {
+        let (ra, rb) = (Reader::new(da, a), Reader::new(db, b));
+        done.extend(tables.iter().map(|key| tables::compare(&ra, &rb, key, o)));
+    }
+    done
+}
+
+/// Compares what the units' entries and lines say: the parts `wanted`.
+fn compare_entries<'x, 'y>(
+    a: &Side<'_, 'x>,
+    b: &Side<'_, 'y>,
+    (da, db): (&DwarfInfo<'x>, &DwarfInfo<'y>),
+    wanted: &[&'static str],
+    o: &Options,
+) -> Vec<Part> {
+    if wanted.is_empty() {
+        return Vec::new();
+    }
     let (ra, rb) = (Read::new(da, a), Read::new(db, b));
     wanted
-        .into_iter()
-        .map(|key| {
+        .iter()
+        .map(|&key| {
             let mut p = Part::new(key, title(key), o.rows);
             let lacking: Vec<String> = [ra.lacks(key, "a"), rb.lacks(key, "b")]
                 .into_iter()

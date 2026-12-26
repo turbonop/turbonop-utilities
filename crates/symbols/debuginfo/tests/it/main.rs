@@ -7,6 +7,7 @@ mod bitcode;
 mod bytecode;
 mod clr;
 mod dwarf;
+mod dwarf_tables;
 mod hostile_dwarf;
 mod hostile_pdb;
 mod locate;

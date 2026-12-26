@@ -33,12 +33,20 @@ pub(super) enum Kind {
     Pubnames,
     Pubtypes,
     Names,
+    Macro,
+    Macinfo,
+    GnuPubnames,
+    GnuPubtypes,
+    AppleNames,
+    AppleTypes,
+    AppleNamespaces,
+    AppleObjc,
 }
 
 /// How many kinds there are.
-const KINDS: usize = Kind::Names as usize + 1;
+const KINDS: usize = Kind::AppleObjc as usize + 1;
 /// The kinds that aren't read with DIEs.
-const APART: [Kind; 7] = [
+const APART: [Kind; 15] = [
     Kind::Loc,
     Kind::Loclists,
     Kind::Line,
@@ -46,6 +54,14 @@ const APART: [Kind; 7] = [
     Kind::Pubnames,
     Kind::Pubtypes,
     Kind::Names,
+    Kind::Macro,
+    Kind::Macinfo,
+    Kind::GnuPubnames,
+    Kind::GnuPubtypes,
+    Kind::AppleNames,
+    Kind::AppleTypes,
+    Kind::AppleNamespaces,
+    Kind::AppleObjc,
 ];
 
 impl Kind {
@@ -70,6 +86,14 @@ impl Kind {
             b"pubnames" => Self::Pubnames,
             b"pubtypes" => Self::Pubtypes,
             b"names" => Self::Names,
+            b"macro" => Self::Macro,
+            b"macinfo" => Self::Macinfo,
+            b"gnu_pubnames" => Self::GnuPubnames,
+            b"gnu_pubtypes" => Self::GnuPubtypes,
+            b"__apple_names" => Self::AppleNames,
+            b"__apple_types" => Self::AppleTypes,
+            b"__apple_namespac" => Self::AppleNamespaces,
+            b"__apple_objc" => Self::AppleObjc,
             _ => return None,
         })
     }
@@ -160,6 +184,14 @@ impl<'d> DebugSections<'d> {
             pubnames: apart(Kind::Pubnames),
             pubtypes: apart(Kind::Pubtypes),
             names: apart(Kind::Names),
+            macros: apart(Kind::Macro),
+            macinfo: apart(Kind::Macinfo),
+            gnu_pubnames: apart(Kind::GnuPubnames),
+            gnu_pubtypes: apart(Kind::GnuPubtypes),
+            apple_names: apart(Kind::AppleNames),
+            apple_types: apart(Kind::AppleTypes),
+            apple_namespaces: apart(Kind::AppleNamespaces),
+            apple_objc: apart(Kind::AppleObjc),
         }
     }
 

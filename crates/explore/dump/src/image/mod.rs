@@ -20,6 +20,7 @@ mod library;
 mod load_config;
 mod pe;
 mod readobj;
+mod tls;
 mod unwind;
 mod x64_eh;
 

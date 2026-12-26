@@ -168,22 +168,9 @@ impl<'a> SymbolTable<'a> {
         (addr < end).then_some(Cow::Borrowed(&g.name))
     }
 
-    /// The line span `s` starts in: the first of its code with a line, if
-    /// any has one. (What a compiler makes of a variable's initializer
-    /// starts with line 0, of no file in particular: each unit that has a
-    /// copy says its own.)
+    /// The line span `s` starts in.
     fn line_of(&self, s: &Symbol) -> Option<&'a turbonop_debuginfo::LineSpan> {
-        let spans = &self.lines?.spans;
-        let past = spans.partition_point(|l| l.addr <= s.addr);
-        let first = spans[..past]
-            .last()
-            .filter(|l| s.addr < l.addr.saturating_add(l.size))?;
-        if first.line > 0 {
-            return Some(first);
-        }
-        let end = s.addr.saturating_add(s.size.vm);
-        let rest = spans[past..].iter().take_while(|l| l.addr < end);
-        rest.into_iter().find(|l| l.line > 0).or(Some(first))
+        crate::source_lines::first_span(self.lines?, s)
     }
 
     /// The compiland of the model whose contribution `addr` is in: the

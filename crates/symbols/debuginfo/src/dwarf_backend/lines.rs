@@ -56,7 +56,11 @@ impl<'data> DwarfInfo<'data> {
             spans.append(&mut unit);
         }
         spans.sort_unstable_by_key(|l| (l.addr, l.size));
-        Ok(SourceLines { files, spans })
+        Ok(SourceLines {
+            files,
+            spans,
+            shared: Vec::new(),
+        })
     }
 
     /// The line table of the unit `m` (a compile or skeleton unit), its

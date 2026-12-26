@@ -313,12 +313,53 @@ fn without_parameters(name: &str) -> String {
         Some((kind, function)) => (format!("{kind}] "), function),
         None => (String::new(), name),
     };
-    if function.starts_with('`') {
+    // (`` `dynamic initializer for 'x'' ``, not `` `f'::`2'::C::g ``.)
+    if function.starts_with('`') && !function.contains("'::`") {
         return name.to_string();
     }
     let function = turbonop_program_model::templates::strip_parameters(function);
     let function = function.strip_prefix("enum ").unwrap_or(function);
-    kind + function
+    kind + &once(function)
+}
+
+/// `function` with its class once: SizeBench puts the class's name before the
+/// function's own, which already starts with it, where the PDB spells the two
+/// in different ways (``f::__l2::C::`f'::`2'::C::g``).
+fn once(function: &str) -> String {
+    let alike = |s: &str| {
+        s.replace("anonymous-namespace", "anonymous namespace")
+            .replace("::__l", "::")
+            .replace(['`', '\''], "")
+    };
+    for (i, _) in function.match_indices("::") {
+        let (class, whole) = (&function[..i], &function[i + 2..]);
+        if alike(whole).starts_with(&(alike(class) + "::")) && whole.contains('`') {
+            return whole.to_string();
+        }
+        // (A lambda's own is only its last part.)
+        if let Some((own, rest)) = whole.split_once("::")
+            && own.starts_with("<lambda_")
+            && class.ends_with(own)
+        {
+            return format!("{class}::{rest}");
+        }
+    }
+    function.to_string()
+}
+
+#[test]
+fn classes_once() {
+    for (theirs, once_each) in [
+        ("f::__l2::C::`f'::`2'::C::g", "`f'::`2'::C::g"),
+        (
+            "`anonymous-namespace'::C::`anonymous namespace'::C::g",
+            "`anonymous namespace'::C::g",
+        ),
+        ("a::f::<lambda_0a>::<lambda_0a>::h", "a::f::<lambda_0a>::h"),
+        ("a::a::b", "a::a::b"),
+    ] {
+        assert_eq!(once(theirs), once_each);
+    }
 }
 
 /// Compares the symbols of an image (with its PDB) with SizeBench's; with

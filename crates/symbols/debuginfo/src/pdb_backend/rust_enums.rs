@@ -25,7 +25,7 @@ use turbonop_codeview::types::{Numeric, TypeSource};
 use turbonop_codeview::{TypeFormatter, TypeIndex};
 use turbonop_pdb::SymbolHash;
 
-use super::{BasicType, PdbInfo, TypeShape, rust_names, simple_shape, to_ref};
+use super::{BasicType, PdbInfo, TypeShape, cpp_names, rust_names, simple_shape, to_ref};
 use crate::TypeSpelling;
 use crate::layout::{
     DiscriminantRange, Layout, Part, PartKind, Selector, Variant, VariantPart, fill,
@@ -127,7 +127,7 @@ impl RustEnums<'_, '_> {
             let (name, recorded) = rust_names::respell(l.name.clone());
             (name, recorded, TypeSpelling::Rust)
         } else {
-            (l.name.clone(), None, TypeSpelling::Cpp)
+            (cpp_names::respell(l.name.clone()), None, TypeSpelling::Cpp)
         };
         if let Some(d) = &mut discriminant
             && self.named

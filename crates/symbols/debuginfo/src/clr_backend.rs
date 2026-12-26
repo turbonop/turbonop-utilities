@@ -524,7 +524,11 @@ impl<'data> ClrInfo<'data> {
         let mut spans: Vec<LineSpan> = per.into_iter().flatten().collect();
         spans.extend(self.native_lines(files.len()));
         spans.sort_by_key(|s| s.addr);
-        SourceLines { files, spans }
+        SourceLines {
+            files,
+            spans,
+            shared: Vec::new(),
+        }
     }
 
     /// The source lines of the native code of function `index`: where each

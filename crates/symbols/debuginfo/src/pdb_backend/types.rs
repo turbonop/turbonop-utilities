@@ -23,7 +23,7 @@ impl<'data> PdbInfo<'data> {
             let (name, recorded) = if udt.is_rust() {
                 rust_names::respell(lossy(udt.name))
             } else {
-                (lossy(udt.name), None)
+                (cpp_names::respell(lossy(udt.name)), None)
             };
             let mut class = Class {
                 name,
@@ -143,7 +143,7 @@ impl<'data> PdbInfo<'data> {
             let (name, recorded) = rust_names::respell(l.name);
             (name, recorded, crate::TypeSpelling::Rust)
         } else {
-            (l.name, None, crate::TypeSpelling::Cpp)
+            (cpp_names::respell(l.name), None, crate::TypeSpelling::Cpp)
         };
         let parts = l
             .parts
@@ -161,8 +161,10 @@ impl<'data> PdbInfo<'data> {
                     name: p.name,
                     type_name: if named && typed && p.type_name.is_empty() {
                         self.type_name_as(ty, spelling)
-                    } else {
+                    } else if l.rust {
                         p.type_name
+                    } else {
+                        cpp_names::respell(p.type_name)
                     },
                     ty,
                 }
@@ -390,13 +392,13 @@ pub(super) fn record_shape(
         k if leaf::is_class(k) || leaf::is_union(k) => {
             let rec = turbonop_codeview::TypeRecord { kind, data };
             TypeShape::Udt {
-                name: lossy(rec.udt()?.name),
+                name: cpp_names::respell(lossy(rec.udt()?.name)),
             }
         }
         leaf::LF_ENUM => {
             let rec = turbonop_codeview::TypeRecord { kind, data };
             TypeShape::Enum {
-                name: lossy(rec.udt()?.name),
+                name: cpp_names::respell(lossy(rec.udt()?.name)),
             }
         }
         leaf::LF_ARRAY => {

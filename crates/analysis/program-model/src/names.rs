@@ -121,20 +121,17 @@ impl<'d, 'data> Namer<'d, 'data> {
         let signature = &self.signatures[&ty];
         let mut out = String::with_capacity(name.len() + signature.suffix.len() + 8);
         // A member function is named `Class::name`: the class's name, then
-        // the name without
-        // the class's prefix. When the recorded name doesn't start with
-        // the class's name (local classes, lambdas), it is kept whole.
-        match &signature.class {
-            Some(class) if !class.is_empty() => {
-                let rest = name
-                    .strip_prefix(class.as_str())
-                    .and_then(|r| r.strip_prefix("::"))
-                    .unwrap_or(&name);
-                out.push_str(class);
-                out.push_str("::");
-                out.push_str(rest);
-            }
-            _ => out.push_str(&name),
+        // the name without the class's prefix.
+        match signature.class.as_deref().filter(|c| !c.is_empty()) {
+            Some(class) => match in_class(&name, class) {
+                InClass::Whole => out.push_str(&name),
+                InClass::Rest(rest) => {
+                    out.push_str(class);
+                    out.push_str("::");
+                    out.push_str(rest);
+                }
+            },
+            None => out.push_str(&name),
         }
         out.push_str(&signature.suffix);
         out
@@ -485,6 +482,40 @@ fn truncate(name: &mut String, max: usize) {
     }
 }
 
+/// How a member function's recorded name goes with its class's.
+#[derive(Debug, PartialEq, Eq)]
+enum InClass<'n> {
+    /// It has the class's in full, spelled in its own way.
+    Whole,
+    /// This is what follows the class's.
+    Rest(&'n str),
+}
+
+/// How `name`, a member function's of `class`, goes with that.
+fn in_class<'n>(name: &'n str, class: &str) -> InClass<'n> {
+    use crate::members::{normalize, scopes};
+    if let Some(rest) = name.strip_prefix(class)
+        && let Some(rest) = rest.strip_prefix("::")
+    {
+        return InClass::Rest(rest);
+    }
+    // (Its class by its last part, as `class`'s is, and where that starts.)
+    let last = |of: &str| scopes(of).first().map_or(0, |s| s.len() + "::".len());
+    let Some(own) = scopes(name).first().copied() else {
+        return InClass::Rest(name);
+    };
+    let (at, of) = (last(own), last(class));
+    let part = |s: &str, at: usize| s.get(at..).map(normalize);
+    if part(own, at) != part(class, of) {
+        return InClass::Rest(name);
+    }
+    match name.get(own.len() + "::".len()..) {
+        // (`<lambda_0a61>::operator()` of `f::<lambda_0a61>`.)
+        Some(rest) if at == 0 && of > 0 => InClass::Rest(rest),
+        _ => InClass::Whole,
+    }
+}
+
 /// `name` without its ` __ptr64` qualifiers.
 pub fn strip_ptr64(name: &str) -> std::borrow::Cow<'_, str> {
     if name.contains(" __ptr64") {
@@ -582,6 +613,32 @@ mod tests {
         assert_eq!(name(BasicType::Float, 8), "double");
         assert_eq!(name(BasicType::Float, 10), "__float80");
         assert_eq!(name(BasicType::Int, 3), "int?");
+    }
+
+    #[test]
+    fn members_in_their_classes() {
+        use InClass::{Rest, Whole};
+        for (name, class, how) in [
+            ("a::C::f", "a::C", Rest("f")),
+            ("f", "a::C", Rest("f")),
+            ("a::C<B>::f", "a::C<struct B>", Whole),
+            ("a::C<B>::D::operator()", "a::C<struct B>::D", Whole),
+            // (Another class's, and one that only starts as it does.)
+            ("a::E::f", "a::C", Rest("a::E::f")),
+            ("a::CC::f", "a::C", Rest("a::CC::f")),
+            (
+                "<lambda_0a61>::operator()",
+                "a::f::<lambda_0a61>",
+                Rest("operator()"),
+            ),
+            (
+                "`a::f'::`2'::<lambda_1>::operator()",
+                "`a::f'::`2'::<lambda_1>",
+                Rest("operator()"),
+            ),
+        ] {
+            assert_eq!(in_class(name, class), how, "{name}");
+        }
     }
 
     #[test]

@@ -728,7 +728,11 @@ impl<'data> BytecodeInfo<'data> {
             });
         }
         spans.sort_by_key(|s| s.addr);
-        SourceLines { files, spans }
+        SourceLines {
+            files,
+            spans,
+            shared: Vec::new(),
+        }
     }
 
     pub(crate) fn frames(&self, addr: u64) -> Vec<Frame> {

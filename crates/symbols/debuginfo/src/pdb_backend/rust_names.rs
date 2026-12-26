@@ -158,7 +158,7 @@ impl PdbInfo<'_> {
     pub fn type_name_as(&self, ty: TypeRef, spelling: TypeSpelling) -> String {
         match spelling {
             TypeSpelling::Cpp => match self.pdb.types() {
-                Ok(types) => TypeFormatter { types }.name(index(ty)),
+                Ok(types) => super::cpp_names::respell(TypeFormatter { types }.name(index(ty))),
                 Err(_) => String::new(),
             },
             TypeSpelling::Rust => {

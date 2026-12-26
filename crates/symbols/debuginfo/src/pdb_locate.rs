@@ -16,6 +16,7 @@ use turbonop_codeview::symbols::{Symbol, kind};
 use turbonop_pdb::{DbiStream, LazyTypeStream, ModuleStream, StringTable};
 
 use crate::locate::{Frame, MAX_FRAMES};
+use crate::pdb_backend::cpp_names;
 use crate::pdb_backend::{
     PdbInfo, function_line_blocks, inlinee_name, last_component, line_spans, rust_names, rva_in,
 };
@@ -179,7 +180,10 @@ impl<'a, 'data> PdbLocator<'a, 'data> {
             }
             _ => return Vec::new(),
         };
-        let function = rust_names::spell(String::from_utf8_lossy(name).into_owned(), t.rust);
+        let function = rust_names::spell(
+            cpp_names::unhashed(String::from_utf8_lossy(name).into_owned()),
+            t.rust,
+        );
         let sites = proc_sites(&t.stream, base, scope_end);
         // (Annotations' offsets are from the procedure's start.)
         let Ok(offset) = u32::try_from(addr - start) else {
@@ -284,11 +288,12 @@ fn lazy_inlinee(
         let mut r = turbonop_core::Reader::new(rec.data);
         let scope = r.u32_le().ok()?;
         let _ty = r.u32_le().ok()?;
-        Some((rec.kind, scope, lossy(r.cstr().ok()?)))
+        Some((rec.kind, scope, cpp_names::unhashed(lossy(r.cstr().ok()?))))
     })??;
     let named = |s: &LazyTypeStream<'_, '_>, ti: u32| {
         s.with_record(TypeIndex(ti), |r| r.name().map(lossy))
             .flatten()
+            .map(cpp_names::respell)
     };
     Some(match kind {
         leaf::LF_FUNC_ID if scope != 0 => match named(ids, scope) {

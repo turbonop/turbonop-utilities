@@ -463,9 +463,9 @@ integer "" "int" @0x0+4 = "1"
 ## __scrt_ucrt_dll_is_in_use @0xc030
 integer "" "const int" @0x0+4 = "1"
 ## WINRT_abi_val @0xc038
-pointer "" "winrt::impl::natvis::abi_val::__l2::variant (void*, const wchar_t *, int) &" @0x0+8 = "0x1400036d0" -> 0x1400036d0
+pointer "" "`winrt::impl::natvis::abi_val'::`2'::variant (void*, const wchar_t *, int) &" @0x0+8 = "0x1400036d0" -> 0x1400036d0
 ## WINRT_get_val @0xc040
-pointer "" "winrt::impl::natvis::abi_val::__l2::variant (winrt::Windows::Foundation::IInspectable *, const wchar_t *, int) &" @0x0+8 = "0x1400037e0" -> 0x1400037e0
+pointer "" "`winrt::impl::natvis::abi_val'::`2'::variant (winrt::Windows::Foundation::IInspectable *, const wchar_t *, int) &" @0x0+8 = "0x1400037e0" -> 0x1400037e0
 ## GS_ExceptionRecord @0xcde0
 struct "" "_EXCEPTION_RECORD" @0x0+152
   integer "ExceptionCode" "unsigned long" @0x0+4 = "0"

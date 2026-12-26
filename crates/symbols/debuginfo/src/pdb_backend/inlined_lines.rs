@@ -69,7 +69,11 @@ impl<'data> PdbInfo<'data> {
             }));
         }
         spans.sort_by_key(|s| (s.addr, s.size));
-        Ok(crate::SourceLines { files, spans })
+        Ok(crate::SourceLines {
+            files,
+            spans,
+            shared: Vec::new(),
+        })
     }
 
     /// The pieces of a module's code that its line tables, and its inlined

@@ -163,9 +163,9 @@ leave this list when they ship.
     by the function each is for, OMAP, the section headers), but the
     exception, fixup, token/RID, xdata, and pdata streams, and
     `/LinkInfo`, only as bytes.
-  - DWARF: macros aren't compared (the output says so), nor source files'
-    MD5 sums, nor the indexes (`.debug_names`, `.debug_aranges`,
-    `.debug_pubnames`, Apple's tables). Where only
+  - DWARF: an index only one image has isn't compared with the units
+    (the output says so), nor are GDB's (`.gdb_index`), nor a debug map's
+    objects' indexes. Where only
     one image names what is at an address, how many weren't compared is
     said, not which.
   - link.exe's own PDBs differ from one `/Brepro` link of the same inputs
@@ -616,11 +616,16 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     `types` (its list is the PDB's); without the PDB, the functions that the
     `.pdata` and exports of the native code have.
   - **What trimming would remove** (`recommend`, by what an assembly's IL,
-    signatures, and attributes name). Not yet: the metadata rows and
-    names in the saving, nor a composite image's native code; several assemblies followed together (each is by what the others
-    name, used or not); names in XAML and descriptor files; and what of a
-    program's types another assembly's interface has (every public virtual
-    method of a type with one is taken to be used).
+    signatures, and attributes name). Microsoft's ILLink takes away all of
+    that of three programs, and more (`turbonop_references::trimming` says
+    what). Not yet: where a `Type` goes, and what is asked of it, so that
+    less is kept of a type that code takes the `Type` of; constants, and
+    the branches they rule out; the saving's metadata rows and names; a
+    composite image's native code; several assemblies followed together
+    (each is by what the others name, used or not); names in XAML and
+    descriptor files; and what of a program's types another assembly's
+    interface has (every public virtual method of a type with one is taken
+    to be used).
   - **What an assembly loads** (`deps` has its assemblies, framework, and
     P/Invokes' libraries). Not yet: satellite assemblies and netmodules;
     .NET's environment variables (`DOTNET_ROLL_FORWARD`,

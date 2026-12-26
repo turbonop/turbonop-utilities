@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::consts::{DW_LNCT_DIRECTORY_INDEX, DW_LNCT_PATH};
+use crate::consts::{DW_LNCT_DIRECTORY_INDEX, DW_LNCT_MD5, DW_LNCT_PATH};
 use crate::*;
 use crate::{Reader, Sections};
 
@@ -13,6 +13,8 @@ use crate::{Reader, Sections};
 pub struct FileEntry<'d> {
     pub name: &'d [u8],
     pub directory: u64,
+    /// The MD5 sum of its contents, if the table has them (DWARF 5).
+    pub md5: Option<[u8; 16]>,
 }
 
 /// One row of the line table.
@@ -145,10 +147,7 @@ fn header_value<'d>(
         DW_FORM_DATA2 => HeaderValue::Uint(r.uint(2)?),
         DW_FORM_DATA4 => HeaderValue::Uint(r.uint(4)?),
         DW_FORM_DATA8 => HeaderValue::Uint(r.uint(8)?),
-        DW_FORM_DATA16 => {
-            r.bytes(16)?;
-            HeaderValue::Other
-        }
+        DW_FORM_DATA16 => HeaderValue::Sum(r.bytes(16)?.try_into().ok()?),
         DW_FORM_BLOCK => {
             let n = r.uleb()?;
             r.bytes(n)?;
@@ -161,6 +160,7 @@ fn header_value<'d>(
 enum HeaderValue<'d> {
     Str(&'d [u8]),
     Uint(u64),
+    Sum([u8; 16]),
     Other,
 }
 
@@ -183,6 +183,7 @@ fn entry_table<'d>(
         let mut e = FileEntry {
             name: b"",
             directory: 0,
+            md5: None,
         };
         // (An entry that reads nothing, with no formats or only forms
         // without data, is malformed: a count alone can't make entries.)
@@ -191,6 +192,7 @@ fn entry_table<'d>(
             match (kind, header_value(r, s, form, dwarf64)?) {
                 (DW_LNCT_PATH, HeaderValue::Str(p)) => e.name = p,
                 (DW_LNCT_DIRECTORY_INDEX, HeaderValue::Uint(d)) => e.directory = d,
+                (DW_LNCT_MD5, HeaderValue::Sum(sum)) => e.md5 = Some(sum),
                 _ => {}
             }
         }
@@ -238,19 +240,7 @@ fn read_program<'d>(
     }
     let header_length = r.offset(dwarf64)?;
     let program = r.pos.checked_add(usize::try_from(header_length).ok()?)?;
-    let min_inst = u64::from(r.u8()?);
-    let max_ops = if version >= 4 { u64::from(r.u8()?) } else { 1 };
-    let default_is_stmt = r.u8()? != 0;
-    let line_base = i64::from(r.u8()? as i8);
-    let line_range = u64::from(r.u8()?);
-    let opcode_base = r.u8()?;
-    if line_range == 0 || max_ops == 0 {
-        return None;
-    }
-    let mut opcode_lengths = Vec::new();
-    for _ in 1..opcode_base {
-        opcode_lengths.push(r.u8()?);
-    }
+    let encoding = Encoding::read(&mut r, version, address_size)?;
     let (directories, files) = if version >= 5 {
         let dirs = entry_table(&mut r, s, dwarf64)?
             .into_iter()
@@ -258,30 +248,7 @@ fn read_program<'d>(
             .collect();
         (dirs, entry_table(&mut r, s, dwarf64)?)
     } else {
-        // Directory 0 is the compilation directory, unnamed here.
-        let mut dirs: Vec<&[u8]> = alloc::vec![b""];
-        loop {
-            let d = r.cstr()?;
-            if d.is_empty() {
-                break;
-            }
-            dirs.push(d);
-        }
-        let mut files = alloc::vec![FileEntry {
-            name: b"",
-            directory: 0
-        }];
-        loop {
-            let name = r.cstr()?;
-            if name.is_empty() {
-                break;
-            }
-            let directory = r.uleb()?;
-            r.uleb()?;
-            r.uleb()?;
-            files.push(FileEntry { name, directory });
-        }
-        (dirs, files)
+        old_tables(&mut r)?
     };
     let mut p = LineProgram {
         version,
@@ -289,159 +256,254 @@ fn read_program<'d>(
         files,
         rows: Vec::new(),
     };
-    if !with_rows {
-        return Some(p);
+    if with_rows {
+        r.pos = program;
+        run(&mut r, &encoding, &mut p);
+    }
+    Some(p)
+}
+
+/// The directories and files of a program before version 5.
+fn old_tables<'d>(r: &mut Reader<'d>) -> Option<(Vec<&'d [u8]>, Vec<FileEntry<'d>>)> {
+    // Directory 0 is the compilation directory, unnamed here.
+    let mut dirs: Vec<&[u8]> = alloc::vec![b""];
+    loop {
+        let d = r.cstr()?;
+        if d.is_empty() {
+            break;
+        }
+        dirs.push(d);
+    }
+    let mut files = alloc::vec![FileEntry {
+        name: b"",
+        directory: 0,
+        md5: None,
+    }];
+    loop {
+        let name = r.cstr()?;
+        if name.is_empty() {
+            break;
+        }
+        let directory = r.uleb()?;
+        r.uleb()?;
+        r.uleb()?;
+        files.push(FileEntry {
+            name,
+            directory,
+            md5: None,
+        });
+    }
+    Some((dirs, files))
+}
+
+/// How a program's opcodes are encoded, by its header.
+struct Encoding {
+    address_size: u8,
+    min_inst: u64,
+    max_ops: u64,
+    default_is_stmt: bool,
+    line_base: i64,
+    line_range: u64,
+    opcode_base: u8,
+    /// How many operands each standard opcode has, from opcode 1.
+    opcode_lengths: Vec<u8>,
+}
+
+impl Encoding {
+    fn read(r: &mut Reader<'_>, version: u16, address_size: u8) -> Option<Self> {
+        let min_inst = u64::from(r.u8()?);
+        let max_ops = if version >= 4 { u64::from(r.u8()?) } else { 1 };
+        let default_is_stmt = r.u8()? != 0;
+        let line_base = i64::from(r.u8()? as i8);
+        let line_range = u64::from(r.u8()?);
+        let opcode_base = r.u8()?;
+        if line_range == 0 || max_ops == 0 {
+            return None;
+        }
+        let mut opcode_lengths = Vec::new();
+        for _ in 1..opcode_base {
+            opcode_lengths.push(r.u8()?);
+        }
+        Some(Self {
+            address_size,
+            min_inst,
+            max_ops,
+            default_is_stmt,
+            line_base,
+            line_range,
+            opcode_base,
+            opcode_lengths,
+        })
     }
 
-    r.pos = program;
-    let fresh = |address: u64| Row {
-        address,
-        line: 1,
-        column: 0,
-        file: 1,
-        is_stmt: default_is_stmt,
-        end_sequence: false,
-        discarded: false,
-        discriminator: 0,
-        prologue_end: false,
-        epilogue_begin: false,
-    };
-    // The registers a row's appending resets.
-    let appended = |row: &mut Row| {
-        row.discriminator = 0;
-        row.prologue_end = false;
-        row.epilogue_begin = false;
-    };
-    let mut row = fresh(0);
-    let mut op_index = 0u64;
-    let advance = |row: &mut Row, op_index: &mut u64, n: u64| {
-        let total = op_index.wrapping_add(n);
-        row.address = row
-            .address
-            .wrapping_add(min_inst.wrapping_mul(total / max_ops));
-        *op_index = total % max_ops;
+    /// The first row of a sequence.
+    fn fresh(&self) -> Row {
+        Row {
+            address: 0,
+            line: 1,
+            column: 0,
+            file: 1,
+            is_stmt: self.default_is_stmt,
+            end_sequence: false,
+            discarded: false,
+            discriminator: 0,
+            prologue_end: false,
+            epilogue_begin: false,
+        }
+    }
+}
+
+/// The state machine a line program runs on.
+struct Machine<'e> {
+    encoding: &'e Encoding,
+    row: Row,
+    op_index: u64,
+}
+
+/// Runs a program, adding its rows (and the files it defines) to `p`, to
+/// its end or the first opcode that doesn't fit.
+fn run<'d>(r: &mut Reader<'d>, encoding: &Encoding, p: &mut LineProgram<'d>) {
+    let mut m = Machine {
+        encoding,
+        row: encoding.fresh(),
+        op_index: 0,
     };
     while !r.is_empty() {
         let Some(op) = r.u8() else { break };
-        if op >= opcode_base {
-            let adjusted = u64::from(op - opcode_base);
-            advance(&mut row, &mut op_index, adjusted / line_range);
-            row.line = row
-                .line
-                .wrapping_add((line_base + (adjusted % line_range) as i64) as u64);
-            p.rows.push(row);
-            appended(&mut row);
+        if op >= encoding.opcode_base {
+            m.special(op, p);
             continue;
         }
-        let ok = match op {
-            0 => {
-                let Some(len) = r.uleb() else { break };
-                let start = r.pos;
-                let Some(ext) = r.u8() else { break };
-                match ext {
-                    1 => {
-                        row.end_sequence = true;
-                        p.rows.push(row);
-                        let discarded = row.discarded;
-                        row = fresh(0);
-                        row.discarded = discarded;
-                        op_index = 0;
-                    }
-                    2 => {
-                        let n = usize::try_from(len)
-                            .ok()
-                            .and_then(|l| l.checked_sub(1))
-                            .unwrap_or(0);
-                        let n = if n == 0 || n > 8 {
-                            usize::from(address_size)
-                        } else {
-                            n
-                        };
-                        let Some(a) = r.uint(n) else { break };
-                        row.address = a;
-                        op_index = 0;
-                        row.discarded = a == 0;
-                    }
-                    3 => {
-                        let (Some(name), Some(directory)) = (r.cstr(), r.uleb()) else {
-                            break;
-                        };
-                        if r.uleb().is_none() || r.uleb().is_none() {
-                            break;
-                        }
-                        p.files.push(FileEntry { name, directory });
-                    }
-                    4 => {
-                        let Some(d) = r.uleb() else { break };
-                        row.discriminator = d;
-                    }
-                    _ => {}
-                }
-                // Whatever the extended opcode read, it is `len` bytes long.
-                match start.checked_add(usize::try_from(len).unwrap_or(usize::MAX)) {
-                    Some(e) if e <= r.data.len() => {
-                        r.pos = e;
-                        true
-                    }
-                    _ => false,
-                }
-            }
-            1 => {
-                p.rows.push(row);
-                appended(&mut row);
-                true
-            }
-            2 => r
-                .uleb()
-                .map(|n| advance(&mut row, &mut op_index, n))
-                .is_some(),
-            3 => r
-                .sleb()
-                .map(|n| row.line = row.line.wrapping_add(n as u64))
-                .is_some(),
-            4 => r.uleb().map(|f| row.file = f).is_some(),
-            5 => r.uleb().map(|c| row.column = c).is_some(),
-            6 => {
-                row.is_stmt = !row.is_stmt;
-                true
-            }
-            10 => {
-                row.prologue_end = true;
-                true
-            }
-            11 => {
-                row.epilogue_begin = true;
-                true
-            }
-            7 => true,
-            8 => {
-                advance(
-                    &mut row,
-                    &mut op_index,
-                    (255 - u64::from(opcode_base)) / line_range,
-                );
-                true
-            }
-            9 => r
-                .uint(2)
-                .map(|n| {
-                    row.address = row.address.wrapping_add(n);
-                    op_index = 0;
-                })
-                .is_some(),
-            12 => r.uleb().is_some(),
-            _ => {
-                // An opcode this version doesn't define: skip its operands.
-                let n = opcode_lengths
-                    .get(usize::from(op) - 1)
-                    .copied()
-                    .unwrap_or(0);
-                (0..n).all(|_| r.uleb().is_some())
-            }
+        let done = if op == 0 {
+            m.extended(r, p)
+        } else {
+            m.standard(op, r, p)
         };
-        if !ok {
+        if done.is_none() {
             break;
         }
     }
-    Some(p)
+}
+
+impl Machine<'_> {
+    fn advance(&mut self, n: u64) {
+        let total = self.op_index.wrapping_add(n);
+        self.row.address = self.row.address.wrapping_add(
+            self.encoding
+                .min_inst
+                .wrapping_mul(total / self.encoding.max_ops),
+        );
+        self.op_index = total % self.encoding.max_ops;
+    }
+
+    /// Appends the row, and resets the registers that does.
+    fn append(&mut self, p: &mut LineProgram<'_>) {
+        p.rows.push(self.row);
+        self.row.discriminator = 0;
+        self.row.prologue_end = false;
+        self.row.epilogue_begin = false;
+    }
+
+    /// A special opcode: advances the address and the line at once.
+    fn special(&mut self, op: u8, p: &mut LineProgram<'_>) {
+        let e = self.encoding;
+        let adjusted = u64::from(op - e.opcode_base);
+        self.advance(adjusted / e.line_range);
+        self.row.line = self
+            .row
+            .line
+            .wrapping_add((e.line_base + (adjusted % e.line_range) as i64) as u64);
+        self.append(p);
+    }
+
+    /// A standard opcode, or one this version doesn't define. `None` if its
+    /// operands run out.
+    fn standard(&mut self, op: u8, r: &mut Reader<'_>, p: &mut LineProgram<'_>) -> Option<()> {
+        match op {
+            1 => self.append(p),
+            2 => {
+                let n = r.uleb()?;
+                self.advance(n);
+            }
+            3 => self.row.line = self.row.line.wrapping_add(r.sleb()? as u64),
+            4 => self.row.file = r.uleb()?,
+            5 => self.row.column = r.uleb()?,
+            6 => self.row.is_stmt = !self.row.is_stmt,
+            7 => {}
+            8 => self
+                .advance((255 - u64::from(self.encoding.opcode_base)) / self.encoding.line_range),
+            9 => {
+                self.row.address = self.row.address.wrapping_add(r.uint(2)?);
+                self.op_index = 0;
+            }
+            10 => self.row.prologue_end = true,
+            11 => self.row.epilogue_begin = true,
+            12 => {
+                r.uleb()?;
+            }
+            _ => {
+                // An opcode this version doesn't define: skip its operands.
+                let n = self
+                    .encoding
+                    .opcode_lengths
+                    .get(usize::from(op) - 1)
+                    .copied()
+                    .unwrap_or(0);
+                for _ in 0..n {
+                    r.uleb()?;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// An extended opcode. `None` if it, or what it says its length is,
+    /// runs past the program.
+    fn extended<'d>(&mut self, r: &mut Reader<'d>, p: &mut LineProgram<'d>) -> Option<()> {
+        let len = r.uleb()?;
+        let start = r.pos;
+        match r.u8()? {
+            1 => {
+                self.row.end_sequence = true;
+                p.rows.push(self.row);
+                self.row = Row {
+                    discarded: self.row.discarded,
+                    ..self.encoding.fresh()
+                };
+                self.op_index = 0;
+            }
+            2 => {
+                let n = usize::try_from(len)
+                    .ok()
+                    .and_then(|l| l.checked_sub(1))
+                    .unwrap_or(0);
+                let n = if n == 0 || n > 8 {
+                    usize::from(self.encoding.address_size)
+                } else {
+                    n
+                };
+                let address = r.uint(n)?;
+                self.row.address = address;
+                self.op_index = 0;
+                self.row.discarded = address == 0;
+            }
+            3 => {
+                let (name, directory) = (r.cstr()?, r.uleb()?);
+                r.uleb()?;
+                r.uleb()?;
+                p.files.push(FileEntry {
+                    name,
+                    directory,
+                    md5: None,
+                });
+            }
+            4 => self.row.discriminator = r.uleb()?,
+            _ => {}
+        }
+        // Whatever the extended opcode read, it is `len` bytes long.
+        r.pos = start
+            .checked_add(usize::try_from(len).unwrap_or(usize::MAX))
+            .filter(|&end| end <= r.data.len())?;
+        Some(())
+    }
 }

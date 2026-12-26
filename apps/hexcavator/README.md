@@ -354,7 +354,9 @@ checksums, and inlinee lines, the globals, the publics, the string table.
 DWARF is compared so too, from ELF, Mach-O, WebAssembly, and MinGW's PE
 images, whether it is in the image, a file apart from it, `.dwo`s or a
 `.dwp`, or a debug map's objects: units, types by what they are made of,
-functions and variables with what is in them and where each is, and lines.
+functions and variables with what is in them and where each is, lines,
+macros, source files by their MD5 sums, and the indexes (`.debug_names`,
+`.debug_aranges`, `.debug_pubnames`, Apple's tables) by what they lead to.
 DWARF 4 and 5, compressed or not, with units in any order, are the same if
 they say the same.
 Exits 0 if they are the same, 1 if not; `--json` for scripts.

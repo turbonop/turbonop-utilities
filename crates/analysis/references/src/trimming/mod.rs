@@ -8,13 +8,16 @@
 //! fields, type initializer, and attributes; and of its methods that something
 //! outside may call through a base type or interface that isn't in the
 //! assembly. A virtual method is used if its type is, and one it overrides or
-//! implements is.
+//! implements is; but not one that overrides another when nothing makes an
+//! object of its type. An event is used whole: what adds to it, and what
+//! removes from it.
 //!
 //! What finds members by their names, as a program runs (reflection), can use
 //! others than those. What shows it does is followed: a type that code takes
 //! the `Type` of (`typeof`), or gives another assembly's generic method (a
 //! serializer's, a container's), or names in an attribute, is used with all of
-//! its members; so are those of the names in strings of a method that calls
+//! its members, through the assembly's own generic types and methods too
+//! (`parameters`); so are those of the names in strings of a method that calls
 //! reflection. The rest can't be known: so what is left is what nothing is
 //! seen to use, not what nothing uses.
 //!
@@ -25,15 +28,25 @@
 //!   `tests/trimming.rs` (CI): none of what tools/clr/Trim.cs ran is said to
 //!   be unused, and what is, is what its names say. (By hand: of the C#
 //!   compiler, as it compiled that program, none of the 8,492 methods that ran
-//!   of its three assemblies.)
+//!   of its three assemblies; and none of 8,581 as .NET 11's did.)
+//! - Microsoft's trimmer, ILLink 11.0.0, on three programs of ours
+//!   (testdata/clr/illink; CI): it keeps nothing of what is said to be unused.
+//!   It takes away more, which the test lists with the reasons: it follows
+//!   where a `Type` goes, and what is asked of it, and removes what it can't
+//!   follow (with a warning; the program may fail then); it puts constants
+//!   where what gives them is called, and removes branches they rule out; and
+//!   it knows which types there are no objects of when code calls their
+//!   methods. Of Trim.dll it takes 34 methods of 83, of which 29 are said;
+//!   of TrimKinds.dll, 66 of 168 (49); of TrimReflection.dll, 39 of 107 (19).
 //! - .NET's ahead-of-time compiler, crossgen2: the native code of what is
 //!   unused is as long as the map it wrote says (CI).
 //! - .NET's own libraries, which its build has trimmed by ILLink: little of
-//!   them is said to be unused (by hand: 940 of the 144,980 methods of .NET
-//!   11's; 709 of them in System.Private.CoreLib, parts of which only the
+//!   them is said to be unused (by hand: 812 of the 144,980 methods of .NET
+//!   11's; 601 of them in System.Private.CoreLib, parts of which only the
 //!   runtime itself calls).
 
 mod index;
+mod parameters;
 mod reach;
 
 use turbonop_clr::r2r::signature::Module;

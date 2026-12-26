@@ -13,11 +13,16 @@ use turbonop_clr::{CliImage, EntryPoint, Metadata, Token};
 use turbonop_msil::{Operand, instructions};
 
 use super::index::{self, Index, STATIC, Use};
+use super::parameters::Parameters;
 use super::{Roots, Users};
 
 /// `TypeAttributes`: of a COM type, declared elsewhere; and `[Serializable]`.
 const IMPORT: u32 = 0x1000;
 const SERIALIZABLE: u32 = 0x2000;
+/// `MethodAttributes`.
+const ABSTRACT: u16 = 0x400;
+/// `MethodSemanticsAttributes`: what sets a property.
+const SETTER: u16 = 1;
 /// `ldtoken`.
 const LDTOKEN: u16 = 0xD0;
 
@@ -74,6 +79,10 @@ pub(super) struct Reach<'a, 'd> {
     used: Used,
     /// The types used with all of their members.
     whole: Vec<bool>,
+    /// The types that there may be objects of.
+    made: Vec<bool>,
+    /// The generic parameters whose arguments reflection is given.
+    parameters: Parameters,
     /// The TypeSpecs followed, for each purpose.
     specs: [Vec<bool>; 3],
     /// The methods a serializer calls, of a type that is used.
@@ -95,6 +104,7 @@ impl<'a, 'd> Reach<'a, 'd> {
         let md = image.metadata();
         // (As many as the tables have, which the file has.)
         let none = |t: TableId| vec![false; md.tables().rows(t) as usize + 1];
+        let parameters = Parameters::of(image, index.overridden(), |a| attribute_type(md, a));
         Self {
             image,
             md,
@@ -106,6 +116,8 @@ impl<'a, 'd> Reach<'a, 'd> {
                 fields: none(TableId::Field),
             },
             whole: none(TableId::TypeDef),
+            made: none(TableId::TypeDef),
+            parameters,
             specs: [(); 3].map(|()| none(TableId::TypeSpec)),
             callbacks: turbonop_hash::Set::default(),
             followed: turbonop_hash::Set::default(),
@@ -322,15 +334,46 @@ impl<'a, 'd> Reach<'a, 'd> {
             return;
         }
         self.waiting.push(rid);
+        let index = self.index;
         if let Some(owner) = self.md.method_owner(rid) {
             self.ty(owner);
+            let row = self.md.row::<MethodDefRow>(rid);
+            if row.is_some_and(|r| self.md.string(r.name) == ".ctor") {
+                self.made(owner);
+            }
         }
-        let index = self.index;
+        for &m in index.bases(rid) {
+            self.method(m);
+        }
         for &m in index.overriders(rid) {
-            if self.md.method_owner(m).is_some_and(|t| self.used.ty(t)) {
+            let owner = self.md.method_owner(m);
+            if owner.is_some_and(|t| self.used.ty(t) && self.needs(t, m)) {
                 self.method(m);
             }
         }
+    }
+
+    /// There may be objects of the type `rid`, and so of its base types.
+    fn made(&mut self, rid: u32) {
+        let mut at = Some(rid);
+        while let Some(ty) = at {
+            if !mark(&mut self.made, ty) {
+                break;
+            }
+            // (What it overrides may be called now.)
+            if self.used.ty(ty) {
+                self.waiting_types.push(ty);
+            }
+            let row = self.md.row::<TypeDefRow>(ty);
+            at = row.and_then(|t| index::definition(self.md, t.extends.token_or_null()));
+        }
+    }
+
+    /// Whether the type `ty`, which is used, needs its virtual method `rid`
+    /// when that may be called: not if there is no object of it to call it on,
+    /// and it is a type without it too.
+    fn needs(&self, ty: u32, rid: u32) -> bool {
+        has(&self.made, ty) || !self.index.is_optional(rid)
     }
 
     /// Marks what a type that is used uses.
@@ -372,12 +415,13 @@ impl<'a, 'd> Reach<'a, 'd> {
             // (What a formatter calls.)
             let is_serializers =
                 self.callbacks.contains(&m) || (is_serializable && name == ".ctor");
-            let is_used = match self.index.virtual_use(m) {
+            let by = self.index.virtual_method(m).map(|v| &v.by);
+            let is_called = match by {
                 Some(Use::Always) => true,
                 Some(Use::Of(all)) => all.iter().any(|m| self.used.method(*m)),
                 None => false,
             };
-            let is_used = is_used || is_serializers || name == ".cctor";
+            let is_used = (is_called && self.needs(rid, m)) || is_serializers || name == ".cctor";
             if is_used {
                 self.method(m);
             }
@@ -401,16 +445,50 @@ impl<'a, 'd> Reach<'a, 'd> {
                 let of = s.association.token_or_null();
                 if self.associations.insert(of) {
                     self.attributes(of);
+                    // (An event is what adds to it and what removes from it.)
+                    if of.table() == Some(TableId::Event) {
+                        self.member(of);
+                    }
                 }
             }
         }
         self.method_signature_at(row.signature);
+        if row.rva == 0 && row.flags & ABSTRACT == 0 {
+            self.made_outside(row.signature);
+        }
         if let Ok(Some(body)) = self.image.method_body(rid) {
-            self.body(&body);
+            // (A record compares by its type, which finds no member of it.)
+            let is_record_type = md.string(row.name) == "get_EqualityContract";
+            self.body(&body, is_record_type);
         }
     }
 
-    fn body(&mut self, body: &MethodBody<'_>) {
+    /// Native code (or the runtime's), whose signature is at `at`, may make
+    /// the objects it gives.
+    fn made_outside(&mut self, at: BlobIndex) {
+        let sig = self.md.blob(at).and_then(signature::parse_method_sig);
+        for ty in sig.iter().flat_map(|s| s.params.iter().chain([&s.ret])) {
+            let mut ty = ty;
+            while let TypeSig::ByRef(of)
+            | TypeSig::Ptr(of)
+            | TypeSig::SzArray(of)
+            | TypeSig::Array(of, _)
+            | TypeSig::Modified { ty: of, .. } = ty
+            {
+                ty = of;
+            }
+            if let TypeSig::Class(token) = ty
+                && let Some(own) = index::definition(self.md, *token)
+            {
+                self.purpose(own, Purpose::Made);
+                self.made(own);
+            }
+        }
+    }
+
+    /// Marks what code uses; `compares_types`: what it takes the `Type` of is
+    /// only to compare.
+    fn body(&mut self, body: &MethodBody<'_>, compares_types: bool) {
         let md = self.md;
         if body.local_var_sig.table() == Some(TableId::StandAloneSig) {
             self.token(body.local_var_sig, Purpose::Named);
@@ -427,7 +505,7 @@ impl<'a, 'd> Reach<'a, 'd> {
             };
             uses_reflection |= self.index.is_reflection(Token(token));
             let purpose = match i.opcode().value() {
-                LDTOKEN => Purpose::Reflected,
+                LDTOKEN if !compares_types => Purpose::Reflected,
                 _ => Purpose::Named,
             };
             self.token(Token(token), purpose);
@@ -484,12 +562,16 @@ impl<'a, 'd> Reach<'a, 'd> {
                 self.token(method, Purpose::Named);
                 // (Another assembly's may do anything with the types it is
                 // given: a serializer's, say.)
-                let purpose = match index::method(md, method) {
-                    Some(_) => Purpose::Made,
-                    None => Purpose::Reflected,
-                };
+                let own = index::method(md, method).map(|m| Token::new(TableId::MethodDef, m));
+                let is_new = index::is_new(md, method);
                 let args = md.blob(s.instantiation);
-                for arg in args.and_then(signature::parse_method_spec).iter().flatten() {
+                let args = args.and_then(signature::parse_method_spec);
+                for (n, arg) in args.iter().flatten().enumerate() {
+                    let purpose = match own {
+                        Some(own) if !self.parameters.is_reflected(own, n) => Purpose::Made,
+                        None if is_new => Purpose::Made,
+                        _ => Purpose::Reflected,
+                    };
                     self.signature(arg, purpose);
                 }
             }
@@ -580,11 +662,13 @@ impl<'a, 'd> Reach<'a, 'd> {
             TypeSig::ValueType(token) | TypeSig::Class(token) => self.token(*token, purpose),
             TypeSig::GenericInst { ty, args, .. } => {
                 self.token(*ty, purpose);
-                let purpose = match purpose {
-                    Purpose::Reflected => Purpose::Reflected,
-                    Purpose::Named | Purpose::Made => Purpose::Made,
-                };
-                for arg in args {
+                for (n, arg) in args.iter().enumerate() {
+                    let purpose = match purpose {
+                        Purpose::Named | Purpose::Made if !self.parameters.is_reflected(*ty, n) => {
+                            Purpose::Made
+                        }
+                        _ => Purpose::Reflected,
+                    };
                     self.signature(arg, purpose);
                 }
             }
@@ -609,16 +693,8 @@ impl<'a, 'd> Reach<'a, 'd> {
         }
     }
 
-    /// The name of an attribute's type.
     fn attribute_type(&self, a: &CustomAttributeRow) -> Option<String> {
-        let md = self.md;
-        let made_by = a.ty.token_or_null();
-        let of = match made_by.table()? {
-            TableId::MethodDef => Token::new(TableId::TypeDef, md.method_owner(made_by.rid())?),
-            TableId::MemberRef => md.row::<MemberRefRow>(made_by.rid())?.class.token_or_null(),
-            _ => return None,
-        };
-        index::type_name(md, of)
+        attribute_type(self.md, a)
     }
 
     /// Marks what the attributes of `of` use.
@@ -631,22 +707,88 @@ impl<'a, 'd> Reach<'a, 'd> {
             // (Its properties are set by their names.)
             let made_by = a.ty.token_or_null();
             self.token(made_by, Purpose::Named);
-            if made_by.table() == Some(TableId::MethodDef)
-                && let Some(ty) = md.method_owner(made_by.rid())
-            {
-                self.whole(ty);
-            }
+            let own = match made_by.table() {
+                Some(TableId::MethodDef) => md.method_owner(made_by.rid()),
+                _ => None,
+            };
             let Ok(value) = md.custom_attribute_value(rid, &self.enums) else {
+                if let Some(own) = own {
+                    self.whole(own);
+                }
                 continue;
             };
+            for n in value.named.iter().filter(|_| own.is_some()) {
+                self.set_by_name(own, &n.name);
+            }
             let ty = self.attribute_type(&a).unwrap_or_default();
             let names_members = ty.ends_with(".DynamicDependencyAttribute");
             if ty.ends_with(".DebuggerDisplayAttribute") && of.table() == Some(TableId::TypeDef) {
                 self.displayed(of.rid(), &value);
             }
+            if ty.ends_with(".UnsafeAccessorAttribute") && of.table() == Some(TableId::MethodDef) {
+                self.accessed(of.rid(), &value);
+            }
             let named = value.named.iter().map(|n| &n.arg);
             for arg in value.fixed.iter().chain(named) {
                 self.argument(arg, names_members);
+            }
+        }
+    }
+
+    /// Marks what sets the field or property called `name` of the type `ty`,
+    /// or of its base types.
+    fn set_by_name(&mut self, ty: Option<u32>, name: &str) {
+        let mut at = ty;
+        // (A damaged file's may go round.)
+        for _ in 0..256 {
+            let Some(ty) = at else { break };
+            for token in index::members_of(self.md, ty, name) {
+                if token.table() != Some(TableId::Property) {
+                    self.member(token);
+                    continue;
+                }
+                for s in self.md.method_semantics(token) {
+                    let s = self.md.row::<MethodSemanticsRow>(s);
+                    if let Some(s) = s.filter(|s| s.semantics & SETTER != 0) {
+                        self.method(s.method);
+                    }
+                }
+            }
+            let row = self.md.row::<TypeDefRow>(ty);
+            at = row.and_then(|t| index::definition(self.md, t.extends.token_or_null()));
+        }
+    }
+
+    /// Marks what the method `rid` stands for (`[UnsafeAccessor]`): the
+    /// member of its first parameter's type that has its name, or the one
+    /// given; or what makes the type it returns.
+    fn accessed(&mut self, rid: u32, value: &CustomAttributeValue) {
+        let md = self.md;
+        let Some(row) = md.row::<MethodDefRow>(rid) else {
+            return;
+        };
+        let sig = md.blob(row.signature);
+        let Ok(sig) = sig.and_then(signature::parse_method_sig) else {
+            return;
+        };
+        let given = value.named.iter().find(|n| n.name == "Name");
+        let name = match given.map(|n| &n.arg.value) {
+            Some(CaValue::String(Some(name))) => name.clone(),
+            _ => md.string(row.name).into_owned(),
+        };
+        for (ty, name) in [
+            (sig.params.first(), name.as_str()),
+            (Some(&sig.ret), ".ctor"),
+        ] {
+            let ty = match ty {
+                Some(TypeSig::ByRef(ty)) => ty,
+                Some(ty) => ty,
+                None => continue,
+            };
+            if let TypeSig::Class(token) | TypeSig::ValueType(token) = ty
+                && let Some(own) = index::definition(md, *token)
+            {
+                self.member_of(own, name);
             }
         }
     }
@@ -691,6 +833,17 @@ impl<'a, 'd> Reach<'a, 'd> {
             _ => {}
         }
     }
+}
+
+/// The name of an attribute's type.
+fn attribute_type(md: &Metadata<'_>, a: &CustomAttributeRow) -> Option<String> {
+    let made_by = a.ty.token_or_null();
+    let of = match made_by.table()? {
+        TableId::MethodDef => Token::new(TableId::TypeDef, md.method_owner(made_by.rid())?),
+        TableId::MemberRef => md.row::<MemberRefRow>(made_by.rid())?.class.token_or_null(),
+        _ => return None,
+    };
+    index::type_name(md, of)
 }
 
 /// Whether another assembly can see the type `rid`; `internals`: one that sees

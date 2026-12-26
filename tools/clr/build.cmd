@@ -17,6 +17,9 @@ rem   Windows\Debugging.dll, .pdb   the same, with a Windows PDB;
 rem   Legacy.dll            (Legacy.vb) Visual Basic's, its PDB embedded;
 rem   Trim.dll              (Trim.cs) a program of which some isn't used;
 rem   Trim.ran.txt          which of its methods ran, as Ran.cs lists them;
+rem   TrimKinds.dll, TrimReflection.dll, and their .ran.txt   (TrimKinds.cs,
+rem                         TrimReflection.cs) two more, of more of C#, and of
+rem                         reflection;
 rem   Case.dll              (Case.cs) names that differ only in case;
 rem   oracle\ClrDump.dll    (ClrDump.cs) the oracle, System.Reflection.Metadata's
 rem                         view of a file, which the tests run on the machine's
@@ -82,12 +85,17 @@ dotnet "%VBC%" /nologo /noconfig /nostdlib /nosdkpath /vbruntime- /deterministic
 echo %RUNTIMECONFIG%> ClrDump.runtimeconfig.json
 
 %CS% /target:exe /debug- /out:Trim.dll "%~dp0Trim.cs" || exit /b 1
+for %%p in (TrimKinds TrimReflection) do (
+    %CS% /target:exe /unsafe+ /debug- /out:%%p.dll "%~dp0%%p.cs" || exit /b 1
+)
 rem (Not beside it: it would load it as its own.)
 mkdir ran || exit /b 1
 %CS% /target:exe /debug- /out:ran\Ran.dll "%~dp0Ran.cs" || exit /b 1
 echo %RUNTIMECONFIG%> ran\Ran.runtimeconfig.json
-dotnet ran\Ran.dll Trim.ran.txt Trim.dll || exit /b 1
-copy /y Trim.* "%OUT%" >nul || exit /b 1
+for %%p in (Trim TrimKinds TrimReflection) do (
+    dotnet ran\Ran.dll %%p.ran.txt %%p.dll || exit /b 1
+)
+copy /y Trim*.* "%OUT%" >nul || exit /b 1
 %CS% /target:library /debug- /out:Case.dll "%~dp0Case.cs" || exit /b 1
 copy /y Case.dll "%OUT%" >nul || exit /b 1
 

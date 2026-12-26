@@ -689,6 +689,18 @@
     }
   }
 
+  /** What a chart of no change says: where there is some, if it's of the other size. */
+  function noChange() {
+    const kids = current().children || [];
+    const elsewhere = [["file", "File", "in the file"], ["vm", "Virtual", "in memory"]].find(([domain]) => domain !== state.domain && kids.some((c) => c[domain]));
+    if (!elsewhere || state.domain === "both") {
+      return "No change here.";
+    }
+    const [domain, name, where] = elsewhere;
+    const show = (e) => { e.preventDefault(); state.domain = domain; save(); render(); };
+    return ["No change here of this size. ", el("a", { href: "#", onclick: show }, `Show ${name}`), `: what changed ${where}.`];
+  }
+
   function renderTreemap() {
     const map = $("map");
     map.replaceChildren();
@@ -698,7 +710,7 @@
     const boxes = layoutNested(current(), rect, state.domain, { levels, limit: 2000 });
     state.left = boxes.left;
     if (!boxes.length) {
-      map.append(el("div", { class: "empty" }, isDiff() ? "No change here." : "Nothing more to show here."));
+      map.append(el("div", { class: "empty" }, isDiff() ? noChange() : "Nothing more to show here."));
       return;
     }
     const maxAbs = Math.max(1, ...boxes.map((b) => Math.abs(signed(b.row))));

@@ -282,10 +282,17 @@ pub fn charge(
             .collect()
     };
     let mut wanted = labels_of(map, refs);
+    let mut round = 0;
     while !wanted.is_empty() {
         charge_wanted(map, base, wanted, &starts, loaded_at, pieces);
-        // (Each time, less is left.)
+        let before = pointers.len();
         pointers.retain(|r| map.vm.get(r.to).is_none());
+        // (Each time, less is left; or, where a damaged file loads what is
+        // in none of its segments, nothing can be charged.)
+        if round > 0 && pointers.len() == before {
+            break;
+        }
+        round += 1;
         wanted = labels_of(map, &pointers);
     }
 }
@@ -513,6 +520,28 @@ pub fn vtables(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pointers into a section that no segment loads: nothing there can be
+    /// charged to who has them, and looking for more to charge ends.
+    #[test]
+    fn a_section_in_no_segment() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../testdata/alike/ppc64-v2.elf"
+        );
+        let mut data = std::fs::read(path).unwrap();
+        // (The address of the segment of `.data`, the program header 5's:
+        // its second byte, big-endian.)
+        let address = 64 + 5 * 56 + 16 + 1;
+        assert_eq!(data[address], 0);
+        data[address] = 0x32;
+        let maps = crate::elf::maps(&data, "program", &[crate::sources::Source::Symbols]).unwrap();
+        assert!(
+            maps.labels
+                .name(maps.sources[0].1.vm.get(0x10484).unwrap().label)
+                == "leaf"
+        );
+    }
 
     #[test]
     fn members_of_a_class() {

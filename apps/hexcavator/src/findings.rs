@@ -73,7 +73,7 @@ fn shown(found: &Findings, request: &Request<'_>) -> String {
     }
     duplicates(&mut out, &found.duplicate_data, found.rust);
     out.push('\n');
-    families(&mut out, &found.template_families, found.rust, whole);
+    families(&mut out, found, whole);
     out.push('\n');
     virtuals(&mut out, &found.wasteful_virtuals, request.com, whole);
     out
@@ -139,8 +139,9 @@ fn duplicates(out: &mut String, found: &Duplicates, rust: bool) {
     crate::out::more(out, found.items.len(), found.count);
 }
 
-fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
-    let (families, one, many, template) = if rust {
+fn families(out: &mut String, all: &Findings, whole: bool) {
+    let (found, rust): (&Families, _) = (&all.template_families, all.rust);
+    let (families, one, many, template) = if rust || all.dotnet {
         ("Generic families", "generic", "generics", "Generic")
     } else {
         ("Template families", "template", "templates", "Template")
@@ -163,6 +164,8 @@ fn families(out: &mut String, found: &Families, rust: bool, whole: bool) {
         "{}",
         if rust {
             "Instances whose code is nearly identical (similarity near 100%) can share a non-generic inner function; many instances of a small generic often come from a type parameter that could be a `&dyn` or a slice. (`hexcavator generics` says which crates they are for.)"
+        } else if all.dotnet {
+            "Those over classes share one instance's code (over `System.__Canon`): each value type has its own. Instances whose code is nearly identical (similarity near 100%) can share a method that isn't generic."
         } else {
             "Instances whose code is nearly identical (similarity near 100%) can share a type-independent base or helper; many instances of a small template often come from a parameter that needn't be one."
         }

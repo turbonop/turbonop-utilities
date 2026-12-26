@@ -157,6 +157,7 @@ impl MethodTable {
         let is_net8 = program.header().runtime() == Some(Runtime::Net8);
         let kind = flags & flags::KIND;
         let counts = fixed(8 + pointer)?;
+        // (As `slot` has it.)
         let after = address.saturating_add(8 + pointer + 8);
         let slots = u64::from(counts & 0xFFFF);
         let interfaces = u64::from(counts >> 16);
@@ -233,6 +234,15 @@ impl MethodTable {
             hash: fixed(8 + pointer + 4)?,
             generic,
         })
+    }
+
+    /// Where the virtual method `index`'s code is said to be, in an image
+    /// with pointers of `pointer` bytes.
+    pub fn slot(&self, index: usize, pointer: u32) -> u64 {
+        let pointer = u64::from(pointer);
+        let before = (index as u64).saturating_mul(pointer);
+        let first = self.address.saturating_add(8 + pointer + 8);
+        first.saturating_add(before)
     }
 
     /// Whether it is of a generic type itself, not an instance of one.

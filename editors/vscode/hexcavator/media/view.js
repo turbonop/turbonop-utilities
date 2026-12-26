@@ -1572,7 +1572,8 @@
     // (The first `numeric` columns are numbers: all but the last, unless said.)
     // (Without debug information, a kind may not be recorded: not found
     // isn't none.)
-    const unknown = new Set([["Duplicate data", f.duplicateData], ["Template families", f.templateFamilies], ["Wasteful virtuals", f.wastefulVirtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
+    const families = f.dotnet ? "Generic families" : "Template families";
+    const unknown = new Set([["Duplicate data", f.duplicateData], [families, f.templateFamilies], ["Wasteful virtuals", f.wastefulVirtuals]].filter((k) => k[1].known === false).map((k) => k[0]));
     for (const note of f.notes || []) {
       details.append(el("p", { class: "none" }, note));
     }
@@ -1696,9 +1697,15 @@
       );
     }
     const t = f.templateFamilies;
+    // (Of .NET's, the table of templates has the methods, their overloads
+    // together: not the types' data, `[method table] ...`.)
+    const instances = (family) => (f.dotnet ? family.split("(")[0] : family);
+    const familyLink = (family) => (f.dotnet && family.startsWith("[") ? family : asks({ template: instances(family) }, family, "Its instances"));
     section(
-      "Template families",
-      `${plural(t.count, "template")} instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
+      families,
+      f.dotnet
+        ? `${plural(t.count, "generic")} with several instances. Those over classes share one instance's code: each value type has its own. Nearly identical instances can share a method that isn't generic.`
+        : `${plural(t.count, "template")} instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
       `${formatSize(t.size)} in all`,
       ["Size", "Instances", "Similar", "Template"],
       t.items.map((i) => [
@@ -1712,12 +1719,12 @@
               node: el(
                 "span",
                 {},
-                asks({ template: i.family }, i.family, "Its instances"),
+                familyLink(i.family),
                 " ",
                 el("a", { href: "#", title: "Compare two instances' code, side by side", onclick: (e) => { e.preventDefault(); post({ command: "compareInstances", names: i.functions }); } }, "compare…")
               ),
             }
-          : { text: i.family, node: () => asks({ template: i.family }, i.family, "Its instances") },
+          : { text: i.family, node: () => familyLink(i.family) },
       ])
     );
   }

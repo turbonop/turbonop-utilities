@@ -3,7 +3,7 @@
 use turbonop_core::Result;
 use turbonop_hash::Map;
 use turbonop_native_aot::metadata::ScopeDefinition;
-use turbonop_native_aot::{NativeAot, TypeIdentity, mangled_type, section_name};
+use turbonop_native_aot::{Element, NativeAot, TypeIdentity, mangled_type, section_name};
 
 use super::names::{Named, Names, is_unwind};
 use super::{Extents, Parts, TABLES};
@@ -473,7 +473,24 @@ pub(super) fn parts(
         namespaces: compilands.namespaces,
         contributions,
         symbols: out,
+        names,
+        references: references(program),
     })
+}
+
+/// The classes and interfaces; and how large an object of each class is,
+/// without the header before where a reference to it points.
+fn references(program: &NativeAot<'_>) -> Map<String, Option<u64>> {
+    let header = u64::from(program.pointer_size());
+    let all = program.types().iter().filter_map(|t| {
+        let size = match t.table.element {
+            Element::Class => u64::from(t.table.base_size).checked_sub(header),
+            Element::Interface => None,
+            _ => return None,
+        };
+        Some((t.name.clone()?, size.filter(|&n| n > 0)))
+    });
+    all.collect()
 }
 
 /// Where each public symbol of `symbols` ends: at the next, or with its

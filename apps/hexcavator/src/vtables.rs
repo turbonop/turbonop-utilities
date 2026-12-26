@@ -22,6 +22,10 @@ of the traits above it among them. Full debug information (debuginfo=2)
 names it; without, it is found by what is in it, which doesn't say the
 trait (`<T as _>::{vtable}').
 
+What .NET compiled ahead of time (Native AOT) has a method table for each
+type, with its base types' virtual methods first. A method that nothing can
+call has no code: its slot is empty.
+
 With no symbol to name it (in a stripped image), a table is found and
 named by its class's type information, if it was compiled with any
 (-frtti; MSVC's /GR), and its length is inferred.

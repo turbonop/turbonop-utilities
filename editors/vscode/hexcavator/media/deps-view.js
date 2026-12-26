@@ -198,7 +198,7 @@
         "div",
         { class: "chips" },
         el("span", { class: "chip" }, el("b", {}, `${formatOf(root)} ${root.arch || ""}`)),
-        el("span", { class: "chip" }, `${g.modules.length - 1} libraries`),
+        el("span", { class: "chip" }, plural(g.modules.length - 1, "library", "libraries")),
         el("span", { class: "chip" + (errors ? " grows" : "") }, plural(errors, "error")),
         el("span", { class: "chip" + (warnings ? " grows" : "") }, plural(warnings, "warning")),
         g.system && g.system.name ? el("span", { class: "chip", title: "the system whose libraries were looked for" }, "System: " + g.system.name) : "",
@@ -790,7 +790,7 @@
       { class: "detailhead" },
       el("b", {}, m.name),
       `  ${formatOf(m)} ${m.arch || ""}`,
-      m.exportCount ? `  ·  ${m.exportCount.toLocaleString()} exports` : "",
+      m.exportCount ? `  ·  ${plural(m.exportCount, "export")}` : "",
       `  ·  ${NEED[m.need].title}`,
       m.path && m.status !== "assembly" && m.status !== "framework" && !g.saved
         ? el("a", { href: "#", title: "add it to the Hexcavator view, to look inside it", onclick: (e) => { e.preventDefault(); post({ command: "openBinary", path: m.path }); } }, "  Explore it")

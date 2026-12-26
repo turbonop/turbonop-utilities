@@ -283,9 +283,12 @@ pub fn charge(
     };
     let mut wanted = labels_of(map, refs);
     while !wanted.is_empty() {
+        let mut tried: Vec<u64> = wanted.iter().map(|w| w.0).collect();
+        tried.sort_unstable();
         charge_wanted(map, base, wanted, &starts, loaded_at, pieces);
-        // (Each time, less is left.)
-        pointers.retain(|r| map.vm.get(r.to).is_none());
+        // (Each time, less is left: what `base` doesn't cover, a section in
+        // no segment, stays unlabeled, and isn't tried again.)
+        pointers.retain(|r| map.vm.get(r.to).is_none() && tried.binary_search(&r.to).is_err());
         wanted = labels_of(map, &pointers);
     }
 }
@@ -568,6 +571,22 @@ mod tests {
 
     fn at(map: &DualMap, address: u64) -> Option<Label> {
         map.vm.get(address).map(|e| e.label)
+    }
+
+    /// A pointer to what the map's base doesn't cover (a section no segment
+    /// holds) charges nothing, once.
+    #[test]
+    fn a_pointer_to_what_is_not_mapped() {
+        let mut labels = crate::rangemap::Labels::default();
+        let (whole, one) = (labels.intern("whole"), labels.intern("one"));
+        let (mut map, base) = mapped(&[(0x100, 0x110, one)], whole);
+        let pointers = [Reference {
+            from: 0x100,
+            to: 0x2000,
+        }];
+        let loaded = [(0, 0x1000), (0x2000, 0x2100)];
+        charge(&mut map, &base, &[], &pointers, &loaded, &[]);
+        assert_eq!((at(&map, 0x2000), at(&map, 0x100)), (None, Some(one)));
     }
 
     /// A table's strings are whose the table is, and what those point to;

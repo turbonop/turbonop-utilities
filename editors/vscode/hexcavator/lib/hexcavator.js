@@ -3,7 +3,7 @@
 // like. No `vscode` dependency, so it is tested under Node.
 "use strict";
 
-const { baseName } = require("../media/format.js");
+const { baseName, formatSize, plural } = require("../media/format.js");
 const { GIVEN } = require("./report.js");
 
 /**
@@ -970,19 +970,6 @@ function functionsByLine(rows, here, maps, isElsewhere) {
   return [...by.entries()].sort((a, b) => a[0] - b[0]);
 }
 
-// (Sizes as the report prints them; the same as media/treemap.js's.)
-function formatSize(n) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let v = Math.abs(n);
-  let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024;
-    u++;
-  }
-  const digits = u === 0 || v >= 100 ? 0 : v >= 10 ? 1 : 2;
-  return (n < 0 ? "-" : "") + v.toFixed(digits) + " " + units[u];
-}
-
 function formatBytes(n) {
   return (n < 0 ? "-" : "") + Math.abs(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 }
@@ -1106,5 +1093,6 @@ module.exports = {
   shapeOf,
   functionsByLine,
   formatSize,
+  plural,
   formatBytes,
 };

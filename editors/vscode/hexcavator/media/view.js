@@ -1335,7 +1335,7 @@
       swatch.style.background = colorFor(c.name, path.length - 1, path[0]);
     }
     const act = openButton(c, path);
-    const items = c.children ? `${c.children.length}` : c.otherCount ? `${c.otherCount} rows` : "";
+    const items = c.children ? `${c.children.length}` : c.otherCount ? plural(c.otherCount, "row") : "";
     const mangled = state.mangled.get(c.name);
     const tr = el(
       "tr",
@@ -1613,7 +1613,7 @@
     const d = f.duplicateData;
     section(
       "Duplicate data",
-      `${d.count} variables copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
+      `${plural(d.count, "variable")} copied into several compilands. A file-scope static or non-extern const in a header gets a copy in every compiland that includes it: make it inline constexpr, or extern with one definition.`,
       `${formatSize(d.wastedFile)} wasted`,
       ["Wasted", "Size", "Copies", "Variable"],
       d.items.map((i) => [
@@ -1641,7 +1641,7 @@
       : null;
     section(
       "Wasteful virtuals",
-      [`${virtuals.count} classes with virtual functions that needn't be virtual: each costs a vtable slot in every class that derives from it. `, comToggle],
+      [`${plural(virtuals.count, "class", "classes")} with virtual functions that needn't be virtual: each costs a vtable slot in every class that derives from it. `, comToggle],
       `${formatSize(virtuals.wasted)} of vtable slots`,
       ["Wasted", "Per slot", "Class and functions"],
       virtuals.items.map((i) => {
@@ -1686,7 +1686,7 @@
     const t = f.templateFamilies;
     section(
       "Template families",
-      `${t.count} templates instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
+      `${plural(t.count, "template")} instantiated several times. Nearly identical instances can share a type-independent base or helper.`,
       `${formatSize(t.size)} in all`,
       ["Size", "Instances", "Similar", "Template"],
       t.items.map((i) => [

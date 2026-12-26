@@ -25,6 +25,13 @@ pub enum Where {
         /// The offset from it.
         offset: i32,
     },
+    /// Where the pointer in memory at an offset from a register points.
+    Pointed {
+        /// The register.
+        base: String,
+        /// The pointer's offset from it.
+        offset: i32,
+    },
     /// In a slot of a .NET method's frame, which the runtime's compiler
     /// places.
     Slot {
@@ -122,6 +129,10 @@ impl Program<'_> {
                             },
                             Place::Frame { offset, .. } => Where::Memory {
                                 base: registers::frame_pointer(arch, frame)?.to_string(),
+                                offset,
+                            },
+                            Place::Pointed { register, offset } => Where::Pointed {
+                                base: reg(register),
                                 offset,
                             },
                             Place::Field { register, field } => Where::Field {

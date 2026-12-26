@@ -20,6 +20,7 @@ pub mod inlining;
 pub mod names;
 pub mod native;
 pub mod signature;
+pub mod variables;
 
 pub use image::{
     Cell, Component, ImportSection, NativeKind, NativeMethod, ReadyToRun, RuntimeFunction,

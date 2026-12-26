@@ -250,6 +250,13 @@ impl<'d> Nibbles<'d> {
         }
         Err(damaged(self.at / 2, "ReadyToRun nibble integer"))
     }
+
+    /// The next integer that has a sign, in its lowest bit.
+    pub(crate) fn signed(&mut self) -> Result<i32> {
+        let written = self.unsigned()?;
+        let value = (written >> 1).cast_signed();
+        Ok(if written & 1 == 0 { value } else { -value })
+    }
 }
 
 #[cfg(test)]

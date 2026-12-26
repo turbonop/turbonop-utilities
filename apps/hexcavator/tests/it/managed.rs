@@ -857,3 +857,18 @@ fn inlined_without_places() {
         assert!(text.contains(made) && !text.contains(" 0 bytes"), "{text}");
     }
 }
+
+/// Native code's listing says where its variables are, by their names in the
+/// IL; and its debug information is its method's.
+#[test]
+fn native_variables_and_debug_information() {
+    let find = "[native] Program::Count(int32)";
+    let v = json("disasm", &[INLINING, find]);
+    let variables = v["variables"].as_array().unwrap_or_else(|| panic!("{v}"));
+    let count = variables.iter().find(|v| v["param"] == true).unwrap();
+    assert_eq!(count["type"], "int32");
+    assert_eq!(count["ranges"][0]["register"], "rcx");
+    let named = format!("[debug information] {find}");
+    let v = json("about", &[INLINING, &named]);
+    assert_eq!((&v["name"], &v["found"]), (&named.into(), &true.into()));
+}

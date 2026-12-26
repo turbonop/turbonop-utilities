@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use turbonop_clr::CliImage;
+use turbonop_clr::r2r::section;
 use turbonop_image::{AnyImage, BytecodeKind};
 use turbonop_metadata::{Bytecode, DebugKind, Facts, Format, Kind};
 use turbonop_native_aot::NativeAot;
@@ -223,6 +225,13 @@ fn commands(session: &Session, path: &Path, data: &[u8], facts: &Facts) -> Vec<&
                 "batch",
                 "relocations",
             ]);
+            // (Compiled ahead of time, it lists what was inlined.)
+            let header = CliImage::parse_bytes(data).ok().flatten();
+            let header = header.and_then(|cli| cli.ready_to_run().ok()?);
+            let lists = [section::INLINING_INFO2, section::CROSS_MODULE_INLINE_INFO];
+            if header.is_some_and(|h| lists.iter().any(|&l| h.section(l).is_some())) {
+                all.push("inlines");
+            }
             // (Its native start, if it has one of its own: C++/CLI's.)
             all.push("init");
             if facts

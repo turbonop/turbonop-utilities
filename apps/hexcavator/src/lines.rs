@@ -16,7 +16,9 @@ The functions inlined into an image's code (from its PDB or DWARF), by the
 bytes their inlined copies take: each with how many copies there are and how
 many functions they are in. A copy's bytes are its own code, not that of
 functions inlined into it, and a function folded with others (identical
-code folding) counts once.";
+code folding) counts once. A .NET image compiled ahead of time (ReadyToRun)
+says which methods were inlined into which, not where or how often: those
+in the most methods come first.";
 
 pub(crate) const INLINES_OPTIONS: &[OptionSpec] = &[
     options::DEBUG,
@@ -76,7 +78,32 @@ pub(crate) fn run_inlines(args: &Arguments, session: &Session) -> Outcome {
     }
 }
 
+/// What an inlined function is in, of a list that doesn't say where.
+fn unplaced_copies(found: &inlines::Copies) -> String {
+    let mut out = String::new();
+    let count = counted(found.function_count, "function", "functions");
+    let _ = writeln!(
+        out,
+        "{}: inlined into {count} (how often, and how many bytes, isn't recorded):",
+        found.inlinee
+    );
+    for f in &found.functions {
+        let _ = writeln!(out, "  {}{}", f.function, of_instances(f.instance_count));
+    }
+    more(&mut out, found.functions.len(), found.function_count);
+    out
+}
+
+/// What to say after the first of `count` instances of a generic function.
+pub(crate) fn of_instances(count: Option<u32>) -> String {
+    let count = count.map(|count| format!("  (or others of its {} instances)", num(count)));
+    count.unwrap_or_default()
+}
+
 fn copies_text(found: &inlines::Copies) -> String {
+    if found.unplaced {
+        return unplaced_copies(found);
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -124,7 +151,26 @@ fn copies_text(found: &inlines::Copies) -> String {
     out
 }
 
+/// The functions inlined, of a list that doesn't say where.
+fn unplaced_text(found: &inlines::Response) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} inlined into others, those in the most functions first:",
+        counted(found.inlinee_count, "function", "functions")
+    );
+    let _ = writeln!(out, "  {:>9}  inlined function", "functions");
+    for i in &found.inlinees {
+        let _ = writeln!(out, "  {:>9}  {}", num(i.function_count), i.name);
+    }
+    more(&mut out, found.inlinees.len(), found.inlinee_count);
+    out
+}
+
 fn inlines_text(found: &inlines::Response) -> String {
+    if found.unplaced && found.inlinee_count > 0 {
+        return unplaced_text(found);
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,

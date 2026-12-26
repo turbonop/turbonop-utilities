@@ -402,6 +402,12 @@ function leads(what, name) {
 /** A function's copies in others, each function's together, then each. */
 function copyTables(copies) {
   const into = textColumn("function", "Function", { link: (r) => (isOfSymbol(r.function) ? { name: r.function } : null) });
+  // (Which functions alone, not where or how often: a .NET image's list.)
+  if (copies.unplaced) {
+    const functions = copies.functions || [];
+    const instances = numberColumn("instanceCount", "Of instances", { title: "If given: it is one of so many instances of a generic method, and it may be others of them that it is inlined into" });
+    return [{ title: "Functions it is inlined into", empty: "It is inlined into none.", columns: functions.some((f) => f.instanceCount) ? [into, instances] : [into], rows: functions }];
+  }
   return [
     {
       title: "Functions it is inlined into",
@@ -426,6 +432,20 @@ function copyTables(copies) {
 
 /** The functions inlined into an image's code (hexcavator inlines). */
 function inlines(json) {
+  if (json.unplaced) {
+    return {
+      summary: [{ label: "Functions", value: json.inlineeCount }],
+      notes: json.notes || [],
+      tables: [
+        {
+          title: "Inlined functions",
+          empty: "Nothing is recorded as inlined.",
+          columns: [numberColumn("functionCount", "Functions", { title: "How many functions it is inlined into" }), textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) })],
+          rows: json.inlinees || [],
+        },
+      ],
+    };
+  }
   return {
     summary: [
       { label: "Functions", value: json.inlineeCount },
@@ -446,6 +466,9 @@ function inlines(json) {
 
 /** One inlined function's copies (hexcavator inlines --of). */
 function copies(json) {
+  if (json.unplaced) {
+    return { summary: [{ label: "In functions", value: json.functionCount }], notes: ["How often it is inlined into each, and how many bytes that takes, isn't recorded."], tables: copyTables(json) };
+  }
   return {
     summary: [
       { label: "Copies", value: json.copyCount },
@@ -517,14 +540,18 @@ function about(json) {
     });
   }
   if ((json.inlinedFunctions || []).length) {
+    const name = textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) });
+    const count = json.inlinedInstanceCount;
     tables.push({
-      title: "Inlined into it",
-      columns: [
-        sizeColumn("size", "Size"),
-        numberColumn("copyCount", "Copies"),
-        numberColumn("depth", "Depth", { title: "How many inlined functions the outermost copy is in (0: directly in this one)" }),
-        textColumn("name", "Function", { link: (r) => ({ inlinee: r.name }) }),
-      ],
+      title: count ? `Inlined into one or more of its ${count.toLocaleString()} instances` : "Inlined into it",
+      columns: json.inlinedUnplaced
+        ? [name]
+        : [
+            sizeColumn("size", "Size"),
+            numberColumn("copyCount", "Copies"),
+            numberColumn("depth", "Depth", { title: "How many inlined functions the outermost copy is in (0: directly in this one)" }),
+            name,
+          ],
       rows: json.inlinedFunctions,
     });
   }

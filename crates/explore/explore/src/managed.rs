@@ -162,15 +162,26 @@ pub(crate) fn templates(program: &Program<'_>) -> Why {
     }
 }
 
-/// [`INLINES`], as it is of `program`.
-pub(crate) fn inlines(program: &Program<'_>) -> Why {
-    match is_compiled(program) {
-        true => Why {
-            dotnet: "nothing is inlined in IL, and the list a .NET image compiled ahead of time has of what was inlined in its native code isn't read",
+/// [`INLINES`], as it is of `program`, which lists some, or none.
+pub(crate) fn inlines(program: &Program<'_>, some: bool) -> Why {
+    match (is_compiled(program), some) {
+        (true, true) => Why {
+            dotnet: "what is inlined is in its native code, whose list says which methods into which: not where in them, how often, or how many bytes; and, of a generic method with several instances, not into which of them",
             ..INLINES
         },
-        false => INLINES,
+        (true, false) => Why {
+            dotnet: "nothing is inlined in IL, and the image lists nothing that was inlined in its native code",
+            ..INLINES
+        },
+        (false, _) => INLINES,
     }
+}
+
+/// The name of the method that the symbol `name` is the IL of, or, compiled
+/// ahead of time, the native code.
+pub(crate) fn of_il(name: &str) -> &str {
+    let native = name.strip_prefix(turbonop_debuginfo::clr_native::NATIVE);
+    native.map_or(name, str::trim_start)
 }
 
 /// `notes`, and `why` if `program` is such code.

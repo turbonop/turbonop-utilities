@@ -2,17 +2,19 @@
 //! functions is of, by its tables; and with the assembly's PDB, the source
 //! lines of its code, by the IL each piece of it is of.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::OnceLock;
 
 use turbonop_clr::r2r::names::Namer;
 use turbonop_clr::r2r::signature::{Method, Module, ModuleToken, Type};
-use turbonop_clr::r2r::{Cell, NativeMethod, ReadyToRun, RuntimeFunction, debug};
+use turbonop_clr::r2r::{Cell, NativeMethod, ReadyToRun, RuntimeFunction, debug, inlining};
 use turbonop_clr::signature::{self, TypeSig};
 use turbonop_clr::tables::{MemberRefRow, TableId, TypeDefRow, TypeRefRow, TypeSpecRow};
 use turbonop_clr::{CliImage, Metadata, Token};
 
 use crate::clr_backend::GLOBAL_NAMESPACE;
+use crate::{InlineSite, InlineSites, Unplaced};
 
 /// What the names of native code start with, which tells it from the IL it
 /// is compiled from.
@@ -178,6 +180,59 @@ impl<'data> NativeCode<'data> {
                 None => format!("[import] not known, at {:#x}", c.rva),
             });
             cells.into_iter().zip(names).collect()
+        })
+    }
+
+    /// What was inlined into its methods, as the image lists it: which
+    /// methods into which. (The list names no instance of a generic method:
+    /// see [`Unplaced::instances`].)
+    pub(crate) fn inline_sites(
+        &self,
+        metadata: &Metadata<'data>,
+    ) -> turbonop_core::Result<InlineSites> {
+        let listed = inlining::inlined(&self.image)?;
+        if listed.is_empty() {
+            return Ok(InlineSites::default());
+        }
+        let mut of_method: HashMap<ModuleToken, Vec<u64>> = HashMap::new();
+        for m in self.image.methods() {
+            let start = self.range(m.functions.start as usize).start;
+            of_method.entry(m.method.token).or_default().push(start);
+        }
+        let mut unplaced = Unplaced::default();
+        for all in of_method.values_mut().filter(|all| all.len() > 1) {
+            all.sort_unstable();
+            all.dedup();
+            let count = u32::try_from(all.len()).unwrap_or(u32::MAX);
+            let first = all[0];
+            if count > 1 {
+                let each = all.iter().map(|&at| (at, (first, count)));
+                unplaced.instances.extend(each);
+            }
+        }
+        let namer = Namer::new(&self.image, Some(metadata));
+        let inlinees = turbonop_par::map(&listed, 256, |i| namer.method(&i.inlinee));
+        let mut sites = Vec::new();
+        for (inlinee, i) in (0u32..).zip(&listed) {
+            // (An inliner is of this image: its code is.)
+            let starts = i.inliners.iter().filter_map(|m| of_method.get(&m.token));
+            sites.extend(
+                starts
+                    .filter_map(|s| s.first())
+                    .map(|&function| InlineSite {
+                        inlinee,
+                        function,
+                        ranges: Vec::new(),
+                        compiland: 0,
+                        depth: 0,
+                    }),
+            );
+        }
+        Ok(InlineSites {
+            params: vec![None; inlinees.len()],
+            inlinees,
+            sites,
+            unplaced: Some(unplaced),
         })
     }
 

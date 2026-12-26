@@ -324,16 +324,21 @@ impl<W: Write + Seek> Export<W> {
         ];
         self.table("inline_sites", &columns, sites.len(), |i, cells| {
             let (site, own) = sites[i];
+            // (Where a copy is, and its bytes, may not be recorded.)
+            let known = |n: u64| match found.found().unplaced {
+                Some(_) => Cell::Empty,
+                None => n.into(),
+            };
             cells.extend([
                 inlinee(site.inlinee).into(),
                 names.get(&site.function).copied().into(),
                 at.text(site.function),
                 around.inlinee(site).and_then(inlinee).into(),
-                u64::from(site.depth).into(),
+                known(u64::from(site.depth)),
                 site.ranges.first().map_or(Cell::Empty, |r| at.text(r.0)),
-                own.into(),
-                site.size().into(),
-                (site.ranges.len() as u64).into(),
+                known(own),
+                known(site.size()),
+                known(site.ranges.len() as u64),
             ]);
         })
     }

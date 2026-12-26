@@ -638,8 +638,8 @@ machine, not only native images (PE, ELF, Mach-O) and WebAssembly:
     has the application's own answer. The sizes stop at each file:
     `hexcavator size app.exe!/app.dll` has what is in one.
   - **ReadyToRun, the rest** (its methods' native code, instantiations,
-    import cells, and fixups are read): what was inlined where
-    (InliningInfo2, CrossModuleInlineInfo) for `inlines`; the variables'
+    import cells, fixups, and lists of what was inlined into which method
+    are read): the variables'
     places, from its debug information; its garbage collection information,
     in a listing; its debug information charged to
     the methods it is of. A composite image's methods are named by their

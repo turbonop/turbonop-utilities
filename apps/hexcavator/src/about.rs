@@ -137,6 +137,15 @@ fn absent(out: &mut String, a: &Absent, found: &Response) {
 
 /// A function's copies inlined into others.
 fn inlined_copies(out: &mut String, copies: &Copies) {
+    if copies.unplaced {
+        let _ = writeln!(out, "\nInlined into others, how often isn't recorded:");
+        for f in &copies.functions {
+            let instances = crate::lines::of_instances(f.instance_count);
+            let _ = writeln!(out, "  {}{instances}", f.function);
+        }
+        crate::out::more(out, copies.functions.len(), copies.function_count);
+        return;
+    }
     let _ = writeln!(
         out,
         "\nInlined into others, {} bytes of their code:",
@@ -223,7 +232,31 @@ fn present(out: &mut String, s: &Present, found: &Response) {
             );
         }
     }
-    if !s.inlined_functions.is_empty() {
+    inlined_into(out, s);
+    if let Some(copies) = &s.inlined_copies {
+        inlined_copies(out, copies);
+    }
+}
+
+/// The functions inlined into one.
+fn inlined_into(out: &mut String, s: &Present) {
+    if s.inlined_functions.is_empty() {
+        return;
+    }
+    if s.inlined_unplaced {
+        let into = match s.inlined_instance_count {
+            Some(count) => format!("one or more of its {} instances", num(count)),
+            None => "it".to_string(),
+        };
+        let _ = writeln!(
+            out,
+            "\nInlined into {into}, {} functions (where, how often, and how many bytes isn't recorded):",
+            num(s.inlined_functions.len())
+        );
+        for i in &s.inlined_functions {
+            let _ = writeln!(out, "  {}", i.name);
+        }
+    } else {
         let total: u64 = s.inlined_functions.iter().map(|i| i.size).sum();
         let _ = writeln!(
             out,
@@ -246,9 +279,6 @@ fn present(out: &mut String, s: &Present, found: &Response) {
                 i.name
             );
         }
-    }
-    if let Some(copies) = &s.inlined_copies {
-        inlined_copies(out, copies);
     }
 }
 

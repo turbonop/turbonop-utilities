@@ -292,6 +292,9 @@ impl<'data> NativeCode<'data> {
 /// [`crate::Place`]'s: general ones' are their own.
 pub(crate) const FLOAT: u16 = 0x100;
 
+/// What is added to the number of a register that isn't known to be which.
+pub(crate) const UNKNOWN: u16 = 0x400;
+
 /// The number of the stack pointer as a method's prolog leaves it.
 pub(crate) const STACK: u16 = 0x200;
 
@@ -299,6 +302,9 @@ pub(crate) const STACK: u16 = 0x200;
 pub(crate) fn register_name(arch: Arch, n: u16) -> Option<String> {
     const X86: [&str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"];
     const X64: [&str; 8] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"];
+    if let Some(n) = n.checked_sub(UNKNOWN) {
+        return Some(format!("reg{n}"));
+    }
     if let Some(n) = n.checked_sub(FLOAT).filter(|_| n < STACK) {
         let prefix = match arch {
             Arch::X64 | Arch::X86 => "xmm",
@@ -429,4 +435,19 @@ fn namespace_of(md: &Metadata<'_>, token: Token, name: &str) -> String {
         .then(|| name.find(']').and_then(|end| name.get(..=end)))
         .flatten();
     format!("{}{namespace}", assembly.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_are_named_only_if_known() {
+        let named = |arch, n| register_name(arch, n);
+        assert_eq!(named(Arch::X64, 4).as_deref(), Some("rsp"));
+        assert_eq!(named(Arch::X64, STACK).as_deref(), Some("rsp"));
+        assert_eq!(named(Arch::X64, FLOAT + 1).as_deref(), Some("xmm1"));
+        assert_eq!(named(Arch::Arm64, FLOAT + 9).as_deref(), Some("v9"));
+        assert_eq!(named(Arch::Arm64, UNKNOWN + 33).as_deref(), Some("reg33"));
+    }
 }

@@ -498,7 +498,8 @@ fn native_arguments_of_another_image() {
                 let at = arguments.iter().position(|a| *a == v.name).unwrap();
                 // (Past the return address, and four's room.)
                 if let Place::Relative { offset, .. } = r.place {
-                    assert_eq!(offset, 8 * (at as i32 + 1), "{}: {}", f.name, v.name);
+                    let its = i32::try_from(8 * (at + 1)).unwrap();
+                    assert_eq!(offset, its, "{}: {}", f.name, v.name);
                     pushed += 1;
                 }
                 if let Place::Register(register) = r.place {

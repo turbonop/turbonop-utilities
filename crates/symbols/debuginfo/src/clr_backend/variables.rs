@@ -8,7 +8,7 @@ use turbonop_clr::signature;
 use turbonop_clr::tables::{MethodDefRow, ParamRow, StandAloneSigRow, TableId};
 
 use super::ClrInfo;
-use crate::clr_native::{FLOAT, STACK, definition};
+use crate::clr_native::{FLOAT, STACK, UNKNOWN, definition};
 use crate::{FunctionVariables, Place, VarRange, Variable};
 
 impl ClrInfo<'_> {
@@ -237,8 +237,7 @@ fn places(place: variables::Place, half: u32) -> Vec<Place> {
         Register::General(n) => u16::try_from(n).ok(),
         Register::Float(n) => u16::try_from(n).ok()?.checked_add(FLOAT),
         Register::Stack => Some(STACK),
-        // (As no name's.)
-        Register::Unknown(n) => u16::try_from(n).ok()?.checked_add(2 * STACK),
+        Register::Unknown(n) => u16::try_from(n).ok()?.checked_add(UNKNOWN),
     };
     let field = |register, field| {
         Some(Place::Field {

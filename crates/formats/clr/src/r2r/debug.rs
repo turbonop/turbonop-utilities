@@ -1,5 +1,5 @@
-//! ReadyToRun's debug information: which IL each piece of a method's native
-//! code is of.
+//! ReadyToRun's debug information: where a method's is, and which IL each
+//! piece of its native code is of.
 
 use turbonop_core::{Error, ErrorKind, Result, Rva};
 
@@ -44,6 +44,86 @@ fn source(written: u32) -> Source {
     }
 }
 
+/// The version that packs bounds in bits, not nibbles.
+const PACKED: u16 = 16;
+/// The one with more kinds of debug information than bounds and variables,
+/// and a bit more of each bound.
+const MORE: u16 = 17;
+
+/// A method's debug information.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry<'d> {
+    /// Where it is: its first byte's RVA, and its size. (Methods whose is
+    /// the same have one.)
+    pub at: (u32, u32),
+    /// What says where that is, if it isn't just before it: its RVA, and its
+    /// size.
+    pub reference: Option<(u32, u32)>,
+    pub(super) bounds: &'d [u8],
+    pub(super) variables: &'d [u8],
+}
+
+/// The debug information of the method whose first runtime function is
+/// `function`: none, if the image has none of it.
+///
+/// # Errors
+///
+/// If it is damaged.
+pub fn entry<'d>(image: &ReadyToRun<'d>, function: u32) -> Result<Option<Entry<'d>>> {
+    let Some(s) = image.header().section(section::DEBUG_INFO) else {
+        return Ok(None);
+    };
+    let data = image.pe().bytes_at_rva(Rva(s.rva), s.size)?;
+    let Some(at) = SparseArray::at(data, 0)?.get(function)? else {
+        return Ok(None);
+    };
+    let damaged = |what| Error::new(ErrorKind::Malformed, u64::from(s.rva) + at as u64, what);
+    let place = |start: usize, end: usize| {
+        let (start, end) = (u32::try_from(start).ok()?, u32::try_from(end).ok()?);
+        Some((s.rva.checked_add(start)?, end.checked_sub(start)?))
+    };
+    let whole = |place: Option<(u32, u32)>| {
+        place.ok_or_else(|| damaged("place of ReadyToRun debug information"))
+    };
+    // (Many methods' are the same: it is here, or some way back.)
+    let (back, next) = unsigned(data, at)?;
+    let (first, start) = match back {
+        0 => (at, next),
+        back => {
+            let start = at.checked_sub(back as usize);
+            let start = start.ok_or_else(|| damaged("ReadyToRun debug information"))?;
+            (start, start)
+        }
+    };
+    let mut header = Nibbles::at(data, start);
+    let mut sizes = [header.unsigned()?, 0, 0, 0, 0, 0];
+    if image.header().major_version >= MORE && sizes[0] == 0 {
+        // (With more: the sizes of six kinds, of which bounds' is first.)
+        for size in &mut sizes {
+            *size = header.unsigned()?;
+        }
+    } else {
+        sizes[1] = header.unsigned()?;
+    }
+    let mut end = header.next_byte();
+    let mut part = |size: u32, what| {
+        let bytes = data.get(end..end.saturating_add(size as usize));
+        end = end.saturating_add(size as usize);
+        bytes.ok_or_else(|| damaged(what))
+    };
+    let bounds = part(sizes[0], "ReadyToRun bounds")?;
+    let variables = part(sizes[1], "ReadyToRun variables")?;
+    for size in &sizes[2..] {
+        part(*size, "ReadyToRun debug information")?;
+    }
+    Ok(Some(Entry {
+        at: whole(place(first, end))?,
+        reference: (back != 0).then(|| whole(place(at, next))).transpose()?,
+        bounds,
+        variables,
+    }))
+}
+
 /// Each bound of the native code of the method whose first runtime function
 /// is `function`: none, if the image doesn't say.
 ///
@@ -51,47 +131,11 @@ fn source(written: u32) -> Source {
 ///
 /// If what it says is damaged.
 pub fn bounds(image: &ReadyToRun<'_>, function: u32) -> Result<Vec<Bound>> {
-    let Some(s) = image.header().section(section::DEBUG_INFO) else {
-        return Ok(Vec::new());
-    };
-    let data = image.pe().bytes_at_rva(Rva(s.rva), s.size)?;
-    let Some(at) = SparseArray::at(data, 0)?.get(function)? else {
-        return Ok(Vec::new());
-    };
-    let damaged = |what| Error::new(ErrorKind::Malformed, u64::from(s.rva) + at as u64, what);
-    // (Many methods' are the same: it is here, or some way back.)
-    let (back, next) = unsigned(data, at)?;
-    let start = match back {
-        0 => next,
-        back => at
-            .checked_sub(back as usize)
-            .ok_or_else(|| damaged("ReadyToRun debug information"))?,
+    let data = match entry(image, function)? {
+        Some(entry) if !entry.bounds.is_empty() => entry.bounds,
+        _ => return Ok(Vec::new()),
     };
     let version = image.header().major_version;
-    /// The version that packs bounds in bits, not nibbles; and the one with
-    /// more kinds of debug information than bounds and variables, and a bit
-    /// more of each bound.
-    const PACKED: u16 = 16;
-    const MORE: u16 = 17;
-    let mut header = Nibbles::at(data, start);
-    let mut size = header.unsigned()?;
-    if version >= MORE && size == 0 {
-        // (With more: the sizes of six kinds, of which bounds' is first.)
-        size = header.unsigned()?;
-        for _ in 0..5 {
-            header.unsigned()?;
-        }
-    } else {
-        // (The variables'.)
-        header.unsigned()?;
-    }
-    if size == 0 {
-        return Ok(Vec::new());
-    }
-    let start = header.next_byte();
-    let data = data
-        .get(start..start.saturating_add(size as usize))
-        .ok_or_else(|| damaged("ReadyToRun bounds"))?;
     if version >= PACKED {
         packed(data, version >= MORE)
     } else {

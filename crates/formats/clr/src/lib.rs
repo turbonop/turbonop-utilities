@@ -6,7 +6,8 @@
 //!   strong-name signature, v-table fixups, and ReadyToRun header.
 //! - [`r2r`]: a ReadyToRun image's native code: its methods and the
 //!   instantiations of generic ones, their functions, what each needs the
-//!   runtime to resolve, and the IL each piece of it is of.
+//!   runtime to resolve, the IL each piece of it is of, where its variables
+//!   are, and which methods were inlined into which.
 //! - [`Metadata`]: the metadata root and its streams: the tables (`#~`, or
 //!   `#-` with its `Ptr` tables), `#Strings`, `#US`, `#GUID`, `#Blob`, and a
 //!   portable PDB's `#Pdb`. Every table of II.22 and of the portable PDB
@@ -72,6 +73,14 @@
 //!   filter, begins where the function table says that a function of the
 //!   method does; and each type caught is one that a clause of the IL
 //!   catches.)
+//! - Where ReadyToRun's methods have their variables: turbonop-debuginfo's
+//!   `tests/it/clr.rs` (CI): of each machine, the fixtures' arguments are
+//!   where its calling convention has them. (By hand: in
+//!   System.Private.CoreLib of .NET 8, 10, and 11, for x64 Windows, all
+//!   204,132 arguments that are in a register as their method starts, of
+//!   methods the compiler passes nothing else, are in the one that the
+//!   convention gives them, and the 10,188 on the stack where a call leaves
+//!   them.)
 //! - What ReadyToRun's methods have inlined in them: `tests/it/inlining.rs`
 //!   (CI): each method said to be inlined into another, in
 //!   testdata/clr/crossgen's images, is one that the other's IL calls, or

@@ -317,12 +317,16 @@
     if (!state.vars || !Array.isArray(vars) || !vars.length) {
       return;
     }
+    const at = (r) => `[${r.base}${r.offset < 0 ? "-" : "+"}${Math.abs(r.offset).toString(16)}h]`;
+    // (In memory, or where a pointer there points.)
     const place = (r) =>
       r.register !== undefined
         ? r.field !== undefined
           ? `${r.register} (at +${r.field})`
           : r.register
-        : `[${r.base}${r.offset < 0 ? "-" : "+"}${Math.abs(r.offset).toString(16)}h]`;
+        : r.pointer
+          ? `[${at(r.pointer)}]`
+          : at(r);
     const rows = vars.map((v) =>
       el(
         "tr",

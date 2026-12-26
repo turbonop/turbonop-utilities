@@ -2,7 +2,7 @@
 
 use turbonop_clr::Metadata;
 use turbonop_clr::r2r::names::Namer;
-use turbonop_clr::r2r::{self, exceptions};
+use turbonop_clr::r2r::{self, debug, exceptions};
 use turbonop_debuginfo::clr_backend::Names;
 use turbonop_debuginfo::clr_native::{NativeCode, owner_of};
 use turbonop_hash::Map as HashMap;
@@ -94,6 +94,7 @@ impl<'a, 'd> Native<'a, 'd> {
                 b.add(u64::from(at), u64::from(size), what);
             }
         }
+        self.debug_pieces(b);
         if let Some(s) = header.section(r2r::section::RUNTIME_FUNCTIONS)
             && let Some(size) = u64::from(s.size).checked_div(functions.len() as u64)
         {
@@ -140,6 +141,39 @@ impl<'a, 'd> Native<'a, 'd> {
                 |n| format!("[ReadyToRun {n}]"),
             );
             b.fill(u64::from(s.rva), u64::from(s.size), &name, directory);
+        }
+    }
+
+    /// Each method's debug information: of several with the same, it is all
+    /// of theirs, and what refers each to it is its own.
+    fn debug_pieces(&self, b: &mut Builder) {
+        let image = self.code.image();
+        let firsts: Vec<u32> = image.methods().iter().map(|m| m.functions.start).collect();
+        let entries = turbonop_par::map(&firsts, 256, |&first| {
+            // (A damaged one's is no method's.)
+            Some((debug::entry(image, first).ok()??, first))
+        });
+        let mut of: Vec<((u32, u32), u32)> = Vec::new();
+        for (entry, first) in entries.into_iter().flatten() {
+            of.push((entry.at, first));
+            if let Some((at, size)) = entry.reference {
+                b.add(u64::from(at), u64::from(size), What::Debug(first));
+            }
+        }
+        of.sort_unstable();
+        for its in of.chunk_by(|x, y| x.0 == y.0) {
+            let ((at, size), first) = its[0];
+            let (at, size) = (u64::from(at), u64::from(size));
+            if its.len() == 1 {
+                b.add(at, size, What::Debug(first));
+            } else {
+                b.add_structure(
+                    at,
+                    size,
+                    "[ReadyToRun debug information of several methods]",
+                    SymbolKind::PeDirectory,
+                );
+            }
         }
     }
 
@@ -206,6 +240,10 @@ impl<'a, 'd> Native<'a, 'd> {
             What::Clauses(i) => {
                 let (owner, kind, name) = of(i, SymbolKind::Unwind)?;
                 Some((owner, kind, format!("{name} [exception clauses]")))
+            }
+            What::Debug(i) => {
+                let (owner, kind, name) = of(i, SymbolKind::PeDirectory)?;
+                Some((owner, kind, format!("[debug information] {name}")))
             }
             What::Entry(i) => of(i, SymbolKind::Pdata),
             What::Cell(i) => {

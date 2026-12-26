@@ -197,6 +197,14 @@ enum PlaceForm<'a> {
     Field { register: &'a str, field: u32 },
     Register { register: Cow<'a, str> },
     Memory { base: &'a str, offset: i32 },
+    Pointed { pointer: PointerForm<'a> },
+}
+
+/// Where the pointer to a variable is.
+#[derive(Serialize)]
+struct PointerForm<'a> {
+    base: &'a str,
+    offset: i32,
 }
 
 fn variable(v: &Variable) -> VariableForm<'_> {
@@ -238,6 +246,12 @@ fn range(l: &Location) -> Option<RangeForm<'_>> {
             Where::Memory { base, offset } => PlaceForm::Memory {
                 base,
                 offset: *offset,
+            },
+            Where::Pointed { base, offset } => PlaceForm::Pointed {
+                pointer: PointerForm {
+                    base,
+                    offset: *offset,
+                },
             },
             Where::Field { register, field } => PlaceForm::Field {
                 register,

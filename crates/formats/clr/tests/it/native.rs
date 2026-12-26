@@ -207,6 +207,9 @@ fn read_all(data: &[u8]) {
     };
     let namer = Namer::new(&image, Some(cli.metadata()));
     let _ = disagreements(&image, &namer);
+    for m in image.methods() {
+        let _ = turbonop_clr::r2r::variables::locations(&image, m.functions.start);
+    }
     for c in image.cells() {
         let _ = c.fixup.map(|f| namer.fixup(&f));
     }
@@ -253,6 +256,16 @@ fn damaged_ones_never_panic() {
         d[at] ^= rng.next() as u8;
         read_all(&d);
         read_all(&composite[..at]);
+    });
+    // One whose methods have variables.
+    let trim = root.join("../../../testdata/clr/crossgen/Trim.dll");
+    let trim = std::fs::read(trim).unwrap();
+    turbonop_par::map(&seeds, 64, |&seed| {
+        let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut d = trim.clone();
+        let at = 0x200 + rng.below(d.len() - 0x200);
+        d[at] ^= rng.next() as u8;
+        read_all(&d);
     });
     // A version whose bounds are packed otherwise, and one that is composite.
     let header = cli.native_image().unwrap().unwrap().header().clone();

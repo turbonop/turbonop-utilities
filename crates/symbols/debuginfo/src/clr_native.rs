@@ -12,6 +12,7 @@ use turbonop_clr::r2r::{Cell, NativeMethod, ReadyToRun, RuntimeFunction, debug, 
 use turbonop_clr::signature::{self, TypeSig};
 use turbonop_clr::tables::{MemberRefRow, TableId, TypeDefRow, TypeRefRow, TypeSpecRow};
 use turbonop_clr::{CliImage, Metadata, Token};
+use turbonop_core::Arch;
 
 use crate::clr_backend::GLOBAL_NAMESPACE;
 use crate::{InlineSite, InlineSites, Unplaced};
@@ -236,6 +237,22 @@ impl<'data> NativeCode<'data> {
         })
     }
 
+    /// How much of method `m`'s code is before that of function `index`:
+    /// debug information is of its code as a whole, its functions one after
+    /// the other.
+    pub(crate) fn before(&self, m: &NativeMethod, index: usize) -> u64 {
+        m.functions
+            .clone()
+            .chain(m.cold.clone())
+            .map(|f| f as usize)
+            .take_while(|&f| f != index)
+            .map(|f| {
+                let r = self.range(f);
+                r.end - r.start
+            })
+            .sum()
+    }
+
     /// The IL the code of function `index` is of: (from the start of the
     /// function, size, IL offset), by address. Code of no IL (a prolog, an
     /// epilog) isn't there.
@@ -246,19 +263,7 @@ impl<'data> NativeCode<'data> {
         let Ok(bounds) = debug::bounds(&self.image, m.functions.start) else {
             return Vec::new();
         };
-        // (They are of the method's code as a whole: its functions, one
-        // after the other.)
-        let before = m
-            .functions
-            .clone()
-            .chain(m.cold.clone())
-            .map(|f| f as usize)
-            .take_while(|&f| f != index)
-            .map(|f| {
-                let r = self.range(f);
-                r.end - r.start
-            })
-            .sum::<u64>();
+        let before = self.before(m, index);
         let its = self.range(index);
         let size = its.end - its.start;
         // (A call's own bounds are among its statement's.)
@@ -281,6 +286,52 @@ impl<'data> NativeCode<'data> {
         }
         out
     }
+}
+
+/// What is added to a floating-point register's number, for a
+/// [`crate::Place`]'s: general ones' are their own.
+pub(crate) const FLOAT: u16 = 0x100;
+
+/// What is added to the number of a register that isn't known to be which.
+pub(crate) const UNKNOWN: u16 = 0x400;
+
+/// The number of the stack pointer as a method's prolog leaves it.
+pub(crate) const STACK: u16 = 0x200;
+
+/// The name of register `n`, as a [`crate::Place`] of native code has it.
+pub(crate) fn register_name(arch: Arch, n: u16) -> Option<String> {
+    const X86: [&str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"];
+    const X64: [&str; 8] = ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi"];
+    if let Some(n) = n.checked_sub(UNKNOWN) {
+        return Some(format!("reg{n}"));
+    }
+    if let Some(n) = n.checked_sub(FLOAT).filter(|_| n < STACK) {
+        let prefix = match arch {
+            Arch::X64 | Arch::X86 => "xmm",
+            Arch::Arm64 => "v",
+            Arch::Arm => "s",
+            _ => return None,
+        };
+        return Some(format!("{prefix}{n}"));
+    }
+    Some(match (arch, n) {
+        // (Nothing after the prolog moves the others'.)
+        (Arch::X86, STACK) => "esp after the prolog".into(),
+        (Arch::X64, STACK) => "rsp".into(),
+        (Arch::Arm64 | Arch::Arm, STACK) => "sp".into(),
+        (Arch::X86, 0..8) => X86[usize::from(n)].into(),
+        (Arch::X64, 0..8) => X64[usize::from(n)].into(),
+        (Arch::X64, 8..16) => format!("r{n}"),
+        (Arch::Arm64, 0..29) => format!("x{n}"),
+        (Arch::Arm64, 29) => "fp".into(),
+        (Arch::Arm64, 30) => "lr".into(),
+        (Arch::Arm64, 31) => "sp".into(),
+        (Arch::Arm, 0..13) => format!("r{n}"),
+        (Arch::Arm, 13) => "sp".into(),
+        (Arch::Arm, 14) => "lr".into(),
+        (Arch::Arm, 15) => "pc".into(),
+        _ => return None,
+    })
 }
 
 /// The method of this assembly `method` is, or is an instantiation of.
@@ -384,4 +435,19 @@ fn namespace_of(md: &Metadata<'_>, token: Token, name: &str) -> String {
         .then(|| name.find(']').and_then(|end| name.get(..=end)))
         .flatten();
     format!("{}{namespace}", assembly.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registers_are_named_only_if_known() {
+        let named = |arch, n| register_name(arch, n);
+        assert_eq!(named(Arch::X64, 4).as_deref(), Some("rsp"));
+        assert_eq!(named(Arch::X64, STACK).as_deref(), Some("rsp"));
+        assert_eq!(named(Arch::X64, FLOAT + 1).as_deref(), Some("xmm1"));
+        assert_eq!(named(Arch::Arm64, FLOAT + 9).as_deref(), Some("v9"));
+        assert_eq!(named(Arch::Arm64, UNKNOWN + 33).as_deref(), Some("reg33"));
+    }
 }

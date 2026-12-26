@@ -428,7 +428,19 @@ impl<'a, 'd> Search<'a, 'd> {
     /// cover.
     fn recorded(&self, named: &[(u64, &str)]) -> BTreeMap<u64, Start> {
         let mut out: BTreeMap<u64, Start> = BTreeMap::new();
-        for (at, end) in tables(self.image) {
+        let mut tables = tables(self.image);
+        if self.arch == Arch::Arm64 && self.image.pe().is_some() {
+            tables.sort_unstable();
+            for i in 0..tables.len() {
+                let after = i.checked_sub(1).and_then(|i| tables[i].1).unwrap_or(0);
+                let before = tables.get(i + 1).map_or(u64::MAX, |t| t.0);
+                if let (at, Some(end)) = tables[i] {
+                    let (start, end) = self.unwrapped(at, end, after, before);
+                    tables[i] = (start, Some(end));
+                }
+            }
+        }
+        for (at, end) in tables {
             if let Some(at) = self.uncovered(at) {
                 let s = out.entry(at).or_default();
                 s.end = s.end.max(end.filter(|&e| e > at));
@@ -485,6 +497,47 @@ impl<'a, 'd> Search<'a, 'd> {
             }
         }
         out
+    }
+
+    /// The function whose code from `at` to `end` unwind data covers, on
+    /// ARM64: that is only a part of one that has what needs no frame before
+    /// it, whose branch goes past the frame's code, to what both end with
+    /// (`tbz w1, #0, done`, the frame's code, `done: ret`). It is after
+    /// `after`, and before `before`.
+    fn unwrapped(&self, at: u64, end: u64, after: u64, before: u64) -> (u64, u64) {
+        /// The most instructions before the frame's code, and after it.
+        const MOST: u64 = 64;
+        let decoded = |at: u64| {
+            let code = self.image.bytes_at(at, 4)?;
+            // (A `nop` is padding.)
+            (code != [0x1F, 0x20, 0x03, 0xD5])
+                .then(|| turbonop_isa_code::decode_in(self.arch, self.mode, code, at))?
+        };
+        let (mut start, mut farthest) = (at, 0);
+        while at - start < 4 * MOST
+            && let Some(back) = start.checked_sub(4).filter(|&b| b >= after)
+            && let Some(i) = decoded(back)
+            && i.flow.falls_through()
+        {
+            if i.flow == turbonop_isa_code::Flow::Branch {
+                farthest = farthest.max(i.target.unwrap_or(0));
+            }
+            start = back;
+        }
+        if farthest <= at || farthest >= end.saturating_add(4 * MOST).min(before) {
+            return (at, end);
+        }
+        // (To the end of what the branch goes to.)
+        let mut whole = end;
+        while whole <= farthest
+            || decoded(whole.saturating_sub(4)).is_some_and(|i| i.flow.falls_through())
+        {
+            if whole >= before || whole - end >= 8 * MOST {
+                return (start, end);
+            }
+            whole += 4;
+        }
+        (start, whole)
     }
 
     /// Where the function at `start` ends: as recorded, but not past the

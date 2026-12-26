@@ -26,7 +26,9 @@ use crate::symbols::SymbolKind;
 
 mod bytes;
 
-use bytes::{arm_branch_to, arm_padding, before_zeros, ends_before_padding, x86_padding};
+use bytes::{
+    arm_branch_to, arm_padding, before_zeros, ends_before_padding, goes_no_further, x86_padding,
+};
 
 /// A function no symbol gives the extent of.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -520,7 +522,16 @@ impl<'a, 'd> Search<'a, 'd> {
             if at < end {
                 let recorded = self.starts.get(&start).is_some_and(|s| s.end.is_some());
                 let own = r.how == How::Jump && (start..end).contains(&r.from);
-                if recorded || own {
+                // (Nor does code go on into another function: data among the
+                // code, read as code, seems to jump anywhere.)
+                let into = r.how == How::Jump
+                    && matches!(self.arch, Arch::X64 | Arch::X86)
+                    && !self.recorded.contains_key(&at)
+                    && self
+                        .image
+                        .bytes_at(start, at - start)
+                        .is_some_and(|before| !goes_no_further(before));
+                if recorded || own || into {
                     return None;
                 }
             }
@@ -542,10 +553,38 @@ impl<'a, 'd> Search<'a, 'd> {
         {
             return None;
         }
+        if !self.recorded.contains_key(&at) && self.is_no_code(at) {
+            return None;
+        }
         let start = self.recorded.remove(&at).unwrap_or_default();
         self.starts.insert(at, start);
         self.settle(at, r.t32);
         (!self.unsure.contains(&at)).then_some(at)
+    }
+
+    /// Whether x86's code at `at` is none: padding, or a jump table of a PE
+    /// image's x64 code, whose entries are the RVAs of places in the function
+    /// before it.
+    fn is_no_code(&self, at: u64) -> bool {
+        if !matches!(self.arch, Arch::X64 | Arch::X86) {
+            return false;
+        }
+        let Some(first) = self.image.bytes_at(at, 4).and_then(<[u8]>::first_chunk) else {
+            return self.image.bytes_at(at, 1) == Some(&[0xCC]);
+        };
+        if first[0] == 0xCC {
+            return true;
+        }
+        let entry = u64::from(u32::from_le_bytes(*first));
+        self.arch == Arch::X64
+            && self.image.pe().is_some()
+            && entry < at
+            && [&self.starts, &self.recorded]
+                .iter()
+                .filter_map(|m| m.range(..at).next_back())
+                .map(|(&start, _)| start)
+                .max()
+                .is_some_and(|start| entry > start)
     }
 
     /// Whether the code at `at` may be a function's start, by what is before
@@ -561,13 +600,24 @@ impl<'a, 'd> Search<'a, 'd> {
         if i.checked_sub(1).is_some_and(|i| self.covered[i].1 == at) {
             return true;
         }
+        // (Or after one whose end is recorded.)
+        let ends = |m: &BTreeMap<u64, Start>| {
+            let before = m.range(..at).next_back();
+            before.is_some_and(|(_, s)| s.end == Some(at))
+        };
+        let aligned = at.is_multiple_of(16) || how == How::Pointer;
+        if aligned && (ends(&self.starts) || ends(&self.recorded)) {
+            return true;
+        }
         match self.arch {
             Arch::X64 | Arch::X86 => {
-                (at.is_multiple_of(16) || how == How::Pointer)
-                    && at
-                        .checked_sub(1)
-                        .and_then(|b| self.image.bytes_at(b, 1))
-                        .is_some_and(|b| matches!(b, [0xCC | 0x90 | 0xC3 | 0]))
+                let before = at.checked_sub(6).and_then(|b| self.image.bytes_at(b, 6));
+                aligned
+                    && before.is_some_and(|b| match b {
+                        [.., 0xCC | 0x90 | 0xC3 | 0] => true,
+                        // (A delay-loaded import's thunk, after another's jump.)
+                        _ => how == How::Pointer && goes_no_further(b),
+                    })
             }
             _ => true,
         }
@@ -611,6 +661,17 @@ impl<'a, 'd> Search<'a, 'd> {
             let Some(code) = self.image.bytes_at(start, end.saturating_sub(start)) else {
                 continue;
             };
+            // (A linker's import thunks, one right after another: `jmp [slot]`,
+            // and nothing goes on past one.)
+            if let [0xFF, 0x25, _, _, _, _, 0xFF, 0x25, _, _, _, _, ..] = code {
+                out.push(Reference {
+                    to: start + 6,
+                    how: How::Call,
+                    from: u64::MAX,
+                    t32: None,
+                });
+                continue;
+            }
             let first = self.jumps.partition_point(|j| j.0 < start);
             let mut jumps = self.jumps[first..].iter().take_while(|j| j.0 < end);
             let mut next = jumps.next();

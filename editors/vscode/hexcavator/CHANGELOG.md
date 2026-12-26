@@ -202,6 +202,9 @@ the command line; 3, it couldn't be done).
 - `hexcavator vtables` lists the destructors that GCC leaves null in an abstract
   class's table, which starts at the first of them; and, in a stripped image, a
   table no longer runs on into an array of functions after it.
+- The functions found in a stripped x86 or x64 image are nearer the ones there
+  are: import thunks and those of delay-loaded functions each, and neither
+  jump tables, padding, nor parts of functions.
 - The thread-local variables an ELF or COFF object defines are among its
   symbols, with what refers to them.
 - `hexcavator recommend --importers`, of a WebAssembly module: the exports the

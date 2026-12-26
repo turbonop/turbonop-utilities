@@ -103,15 +103,27 @@ pub(super) fn ends_before_padding(mut code: &[u8]) -> bool {
         padded = true;
         code = &code[..code.len() - n];
     }
-    padded
-        && matches!(
-            code,
-            [.., 0xC3]
-                | [.., 0xC2, _, _]
-                | [.., 0xEB, _]
-                | [.., 0xE9, _, _, _, _]
-                | [.., 0x0F, 0x0B]
-        )
+    padded && leaves(code)
+}
+
+/// Whether x86 code `code` may end with an instruction that doesn't go on to
+/// what follows, or padding: what is after it may be another function.
+pub(super) fn goes_no_further(code: &[u8]) -> bool {
+    x86_padding(code).is_some() || code.last() == Some(&0) || leaves(code)
+}
+
+/// Whether x86 code `code` may end with a return, a jump, or a trap.
+fn leaves(code: &[u8]) -> bool {
+    matches!(
+        code,
+        [.., 0xC3]
+            | [.., 0xC2, _, _]
+            | [.., 0xEB, _]
+            | [.., 0xE9, _, _, _, _]
+            | [.., 0xFF, 0x25, _, _, _, _]
+            | [.., 0x0F, 0x0B]
+            | [.., 0xCD, 0x29]
+    )
 }
 
 /// How many bytes the padding instruction `code` ends with takes: `int3`,

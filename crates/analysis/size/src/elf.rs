@@ -387,6 +387,7 @@ impl<'d> builder::Image<'d> for ElfFile<'d> {
                 first_section: first_section(elf),
                 thread_storage: self.thread_storage().map(|s| s.0),
                 data_at: Vec::new(),
+                elf: Some(elf).filter(|e| e.header().kind != FileType::Relocatable),
             })
             .collect()
     }
@@ -802,6 +803,45 @@ pub fn maps_with_debug(
     };
     let len = data.len() as u64;
     Ok(builder::maps(&input, len, file_name, sources, crates))
+}
+
+#[cfg(test)]
+mod rust_statics_tests {
+    use super::*;
+
+    /// The statics of units built with line tables only are their units',
+    /// where the symbol table proves it.
+    #[test]
+    fn statics_of_units_with_line_tables_only() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../testdata/rust/statics-x86_64-linux"
+        );
+        let data = std::fs::read(path).unwrap();
+        let maps = maps(&data, "statics", &[Source::CompileUnits]).unwrap();
+        let elf = Elf::parse(&data).unwrap();
+        for (name, unit) in [
+            ("6PRICES", Some("prices.rs")),
+            ("5RATES", Some("prices.rs")),
+            ("6HIDDEN", Some("prices.rs")),
+            ("4MAIN", Some("statics.rs")),
+            ("3OWN", Some("stock.rs")),
+            // (Of a crate of several units.)
+            ("6COUNTS", None),
+            ("7SHELVES", None),
+        ] {
+            let symbols = elf.symbols();
+            let s = (symbols.iter())
+                .find(|s| s.name.ends_with(name.as_bytes()))
+                .unwrap();
+            let of = maps.sources[0].1.vm.get(s.value).unwrap();
+            let label = maps.labels.name(of.label);
+            match unit {
+                Some(unit) => assert!(label.contains(unit), "{name}: {label}"),
+                None => assert!(!label.contains(".rs"), "{name}: {label}"),
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -216,9 +216,9 @@ impl<'x, 'data> Functions<'x, 'data> {
 
     /// The function `n`, alone.
     fn one(&mut self, n: u32, edge: Option<Edge>) -> Function {
-        let start = self.x.graph.nodes().get(n as usize).map_or(0, |n| n.start);
-        let frames = self.locator.frames(start);
-        let place = frames.last().and_then(|f| Some((f.file.clone()?, f.line)));
+        let node = self.x.graph.nodes().get(n as usize);
+        let (start, end) = node.map_or((0, 0), |n| (n.start, n.end));
+        let place = self.locator.function_line(start, end);
         let name = self.x.names.get(n as usize);
         Function {
             node: Some(n),

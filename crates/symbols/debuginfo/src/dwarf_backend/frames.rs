@@ -79,17 +79,51 @@ impl<'a, 'data> DwarfLocator<'a, 'data> {
         Vec::new()
     }
 
-    /// The units whose code holds `addr`, nearest start first.
+    /// The file and line the line tables have for `addr`, if they have one.
+    pub(crate) fn line(&mut self, addr: u64) -> Option<(String, u32)> {
+        self.units_at(addr).into_iter().find_map(|unit| {
+            self.table(unit, unit);
+            let table = self.tables.get(&unit)?;
+            let (file, line) = row_at(&table.rows, addr).filter(|r| r.1 > 0)?;
+            Some((table.path(Some(file))?, line))
+        })
+    }
+
+    /// The first of the code at `[start, end)` that has a line: its address,
+    /// file, and line; or, if none has, what is said of `start`, and line 0.
+    pub(crate) fn first_line(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) -> Option<(u64, Option<String>, u32)> {
+        let mut unlined = None;
+        for unit in self.units_at(start) {
+            self.table(unit, unit);
+            let Some(table) = self.tables.get(&unit) else {
+                continue;
+            };
+            let from = table.rows.partition_point(|r| r.0 < start);
+            let mut rows = table.rows[from..].iter().take_while(|r| r.0 < end);
+            if let Some(&(at, _, file, line)) = rows.find(|r| r.3 > 0) {
+                return Some((at.max(start), table.path(Some(file)), line));
+            }
+            if let (None, Some((file, _))) = (&unlined, row_at(&table.rows, start)) {
+                unlined = Some((start, table.path(Some(file)), 0));
+            }
+        }
+        unlined
+    }
+
+    /// The units whose code holds `addr`, nearest start first; of those that
+    /// start together, the first linked. (It is whose copy of an inline
+    /// function the linker kept; GNU ld has the others' say it is theirs.)
     fn units_at(&mut self, addr: u64) -> Vec<usize> {
         let info = self.info;
         let code = self.code.get_or_insert_with(|| unit_code(info));
         let i = code.partition_point(|c| c.0 <= addr);
-        let mut out: Vec<usize> = code[..i]
-            .iter()
-            .rev()
-            .filter(|c| addr < c.1)
-            .map(|c| c.2)
-            .collect();
+        let mut holding: Vec<_> = code[..i].iter().filter(|c| addr < c.1).collect();
+        holding.sort_by_key(|c| (std::cmp::Reverse(c.0), c.2));
+        let mut out: Vec<usize> = holding.into_iter().map(|c| c.2).collect();
         out.dedup();
         out
     }

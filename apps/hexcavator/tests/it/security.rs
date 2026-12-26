@@ -338,8 +338,8 @@ fn audit_of_split_dwarf() {
     assert_eq!(
         split,
         [
-            ("program.c".to_string(), "C11".to_string()),
-            ("second.c".to_string(), "C11".to_string())
+            ("program.c".to_string(), "C11 or later".to_string()),
+            ("second.c".to_string(), "C11 or later".to_string())
         ]
     );
 }

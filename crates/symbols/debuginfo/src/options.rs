@@ -215,6 +215,36 @@ pub(crate) fn command_line_for<'a>(lines: &'a [Vec<String>], source: &str) -> Op
     }
 }
 
+/// The version of C or C++ that a unit was compiled as, where its
+/// `language` is DWARF 5's last of either: a compiler gives that for later
+/// ones too. GCC's name says it (`GNU C++17 15.2.0`), or a `-std` option
+/// does; if neither, it is that version or a later one.
+pub(crate) fn dialect(options: &CompileOptions) -> Option<String> {
+    let (of, last) = match options.language.as_str() {
+        "C++14" => ("C++", "C++14"),
+        "C11" => ("C", "C11"),
+        _ => return None,
+    };
+    let version = |said: &str| {
+        let v = said.strip_prefix(of)?;
+        let versioned = v.starts_with(|c: char| c.is_ascii_digit());
+        versioned.then(|| format!("{of}{v}"))
+    };
+    let named = options.compiler.strip_prefix("GNU ").and_then(|rest| {
+        let first = rest.split(' ').next()?;
+        version(first)
+    });
+    let asked = || {
+        let args = options.args.as_deref()?.iter().rev();
+        let std = args.filter_map(|a| a.strip_prefix("-std=")).next()?;
+        let std = std.to_ascii_uppercase().replace("GNU", "C");
+        version(&std)
+    };
+    named
+        .or_else(asked)
+        .or_else(|| Some(format!("{last} or later")))
+}
+
 /// A language of DWARF's as people write it: `DW_LANG_C_plus_plus_17` is
 /// C++17, `DW_LANG_ObjC` ObjC.
 pub(crate) fn language_name(constant: &str) -> String {
@@ -347,6 +377,30 @@ mod tests {
         assert_eq!(o.last_of(&["-Gy", "-Gy-"]), Some("/Gy"));
         assert_eq!(o.last_of(&["-O", "-O1", "-O2"]), Some("/O1"));
         assert!(CompileOptions::default().last_of(&["-O2"]).is_none());
+    }
+
+    #[test]
+    fn versions_past_dwarfs_last() {
+        for (language, producer, is) in [
+            ("C++14", "GNU C++17 15.2.0 -O2 -std=c++17", Some("C++17")),
+            ("C++14", "GNU C++14 15.2.0 -O2", Some("C++14")),
+            ("C11", "GNU C17 13.2.0 -g", Some("C17")),
+            ("C++14", "GNU GIMPLE 15.2.0 -O2", Some("C++14 or later")),
+            (
+                "C++14",
+                "clang version 21.1.0 /usr/bin/clang -std=c++14 -std=gnu++20 -c a.cpp",
+                Some("C++20"),
+            ),
+            ("C++14", "clang version 21.1.0", Some("C++14 or later")),
+            ("C++17", "GNU C++17 15.2.0", None),
+            ("Rust", "clang LLVM (rustc version 1.90.0)", None),
+        ] {
+            let options = CompileOptions {
+                language: language.into(),
+                ..parse_producer(producer)
+            };
+            assert_eq!(dialect(&options).as_deref(), is, "{producer}");
+        }
     }
 
     #[test]

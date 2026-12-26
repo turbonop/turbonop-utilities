@@ -78,6 +78,46 @@ impl<'a, 'data> Locator<'a, 'data> {
             Inner::NativeAot(n, own) => n.named(addr, own.frames(addr)),
         }
     }
+
+    /// The file and line of the code at `addr`, if it has one: also where
+    /// no function is known to be. (Clang's line tables only, and an
+    /// assembler's, say where code is from but not what function it is.)
+    pub fn line(&mut self, addr: u64) -> Option<(String, u32)> {
+        match &mut self.inner {
+            Inner::Dwarf(d) => d.line(addr),
+            Inner::NativeAot(_, own) => own.line(addr),
+            _ => {
+                let frame = self.frames(addr).into_iter().next()?;
+                Some((frame.file?, frame.line)).filter(|l| l.1 > 0)
+            }
+        }
+    }
+
+    /// Where the function whose code is at `[start, end)` starts in the
+    /// source: the file and line its first code with a line has in it (not
+    /// in what is inlined there), or, if none has one, the file its unit
+    /// says, and line 0.
+    pub fn function_line(&mut self, start: u64, end: u64) -> Option<(String, u32)> {
+        let own = |frames: Vec<Frame>| {
+            let outer = frames.into_iter().next_back()?;
+            Some((outer.file?, outer.line))
+        };
+        let first = own(self.frames(start));
+        if first.as_ref().is_some_and(|f| f.1 > 0) {
+            return first;
+        }
+        let at = match &mut self.inner {
+            Inner::Dwarf(d) => d.first_line(start, end),
+            _ => None,
+        };
+        let Some((addr, file, line)) = at else {
+            return first;
+        };
+        own(self.frames(addr))
+            .filter(|f| f.1 > 0)
+            .or(file.map(|f| (f, line)))
+            .or(first)
+    }
 }
 
 /// How many inline frames an address has at most: deeper chains (a

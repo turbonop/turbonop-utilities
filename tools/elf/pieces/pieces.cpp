@@ -35,7 +35,20 @@ template <class T> T &Table<T>::grow(unsigned long to) {
   return slots[to % 5];
 }
 
+// A variable of a header's: each unit has a copy of it, and of the code that
+// makes it, of which the linker keeps one.
+struct Counter {
+  int count;
+  SEPARATE explicit Counter(int from) : count(from * 5) { report_count(this); }
+  static void report_count(Counter *);
+};
+SEPARATE int first_count();
+inline Counter counter(first_count());
+
 #ifndef OTHER
+
+int first_count() { return printf("first\n"); }
+SEPARATE void Counter::report_count(Counter *c) { printf("%d\n", c->count); }
 
 // A template function, whose symbol's name starts with what it returns.
 template <class T> SEPARATE long scaled(T by) { return long(by * 3) + 1; }

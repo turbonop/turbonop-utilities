@@ -24,6 +24,18 @@ fn programs() -> Vec<PathBuf> {
     names.iter().map(|n| all.join(n)).collect()
 }
 
+/// Copies a file. On Unix, by another process: what another test starts
+/// meanwhile would have this one's open file, and Linux runs no program that
+/// is open to write.
+fn copy(from: &Path, to: &Path) {
+    if cfg!(unix) {
+        let mut cp = std::process::Command::new("cp");
+        assert!(cp.arg(from).arg(to).status().unwrap().success());
+    } else {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
 /// A copy of a program's directory, removed with this.
 struct Copy(PathBuf);
 
@@ -36,7 +48,7 @@ impl Copy {
         std::fs::create_dir_all(&to).unwrap();
         for f in std::fs::read_dir(program).unwrap() {
             let f = f.unwrap();
-            std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+            copy(&f.path(), &to.join(f.file_name()));
         }
         #[cfg(unix)]
         {

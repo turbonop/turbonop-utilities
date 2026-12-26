@@ -67,6 +67,13 @@ impl DwarfInfo<'_> {
                 size: 0,
             };
         }
+        // (A variable argument list's `...`: see its function's arguments.)
+        if ty == TypeRef(0) {
+            return TypeShape::Basic {
+                kind: BasicType::None,
+                size: 0,
+            };
+        }
         let mut qualifiers = Qualifiers::default();
         let at = self.through(ty, Some(&mut qualifiers));
         if qualifiers != Qualifiers::default() {
@@ -144,7 +151,10 @@ impl DwarfInfo<'_> {
                         DW_TAG_FORMAL_PARAMETER if c.flag(DW_AT_ARTIFICIAL) && class.is_none() => {
                             // `this`: a pointer to the (qualified) class.
                             let mut q = Qualifiers::default();
-                            let pointee = match self.type_shape(self.type_of(&u, &c)) {
+                            // (GCC's `C* const`, sometimes.)
+                            let mut own = Qualifiers::default();
+                            let this = self.through(self.type_of(&u, &c), Some(&mut own));
+                            let pointee = match self.type_shape(this) {
                                 TypeShape::Pointer { target, .. } => {
                                     self.through(target, Some(&mut q))
                                 }

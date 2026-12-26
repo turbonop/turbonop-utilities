@@ -486,6 +486,7 @@ mod tests {
             params: vec![None; 3],
             sites,
             unplaced: None,
+            only_named: Vec::new(),
         }));
         assert_eq!(inlined.within(0x100).count(), 1);
         assert_eq!(inlined.within(0x200).count(), 2);
@@ -515,6 +516,7 @@ mod tests {
             inlinees: ["a", "b"].map(String::from).to_vec(),
             params: vec![None; 2],
             sites: vec![site(0, 0x100), site(1, 0x100), site(1, 0x200)],
+            only_named: Vec::new(),
             unplaced: Some(turbonop_debuginfo::Unplaced {
                 instances: instances.into_iter().collect(),
             }),

@@ -79,16 +79,71 @@ impl<'data> DwarfInfo<'data> {
             });
             sites.push(site);
         }
-        let (inlinees, params) = turbonop_par::map(&origins, 256, |&origin| {
-            (self.qualified_name(origin), self.parameter_count(origin))
-        })
-        .into_iter()
-        .unzip();
+        // A function inlined in several units is described in each: it is the
+        // one its symbol is of.
+        let described = turbonop_par::map(&origins, 256, |&origin| {
+            (
+                self.qualified_name(origin),
+                self.parameter_count(origin),
+                self.program_wide_symbol(origin),
+                self.has_only_a_name(origin),
+            )
+        });
+        let mut inlinees = Vec::new();
+        let mut params = Vec::new();
+        let mut only_named = Vec::new();
+        let mut by_symbol: HashMap<String, u32> = HashMap::default();
+        let mut numbers = Vec::with_capacity(described.len());
+        for (name, count, symbol, only) in described {
+            let next = u32::try_from(inlinees.len()).unwrap_or(u32::MAX);
+            let number = match symbol {
+                Some(symbol) => *by_symbol.entry(symbol).or_insert(next),
+                None => next,
+            };
+            if number == next {
+                inlinees.push(name);
+                params.push(count);
+                only_named.push(only);
+            }
+            numbers.push(number);
+        }
+        for site in &mut sites {
+            site.inlinee = numbers[site.inlinee as usize];
+        }
         Ok(InlineSites {
             inlinees,
             params,
+            only_named,
             sites,
             unplaced: None,
         })
+    }
+
+    /// Whether all that a function's DIE says is its name, as Clang's (and
+    /// rustc's) are with line tables only.
+    fn has_only_a_name(&self, r: TypeRef) -> bool {
+        self.die(r).is_some_and(|(_, _, d)| {
+            d.attr(DW_AT_NAME).is_some()
+                && [
+                    DW_AT_DECL_FILE,
+                    DW_AT_DECL_LINE,
+                    DW_AT_TYPE,
+                    DW_AT_EXTERNAL,
+                    DW_AT_LINKAGE_NAME,
+                ]
+                .iter()
+                .all(|&a| d.attr(a).is_none())
+        })
+    }
+
+    /// The symbol of a function that is one in the whole program, by its
+    /// name: one other units see, or any of Rust's (whose names are never
+    /// two functions'). `None` if it isn't recorded.
+    fn program_wide_symbol(&self, r: TypeRef) -> Option<String> {
+        let symbol = self.linkage_attribute(r)?;
+        // (`_GLOBAL__N_`: in a namespace with no name, each unit's own.)
+        let one = turbonop_demangle::rust::is_rust(&symbol)
+            || self.is_external(r) && !symbol.contains("_GLOBAL__N_");
+        one.then_some(symbol)
     }
 }

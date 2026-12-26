@@ -295,7 +295,17 @@ the command line; 3, it couldn't be done).
   `debug = "line-tables-only"`: its functions have their whole names
   (`core::ptr::drop_glue<shop::Order>`, not `drop_glue<shop::Order>`), an
   incremental build's code is its crates', and its trait objects' vtables are
-  found. What is inlined, which has no symbol, is told apart by its file.
+  found. What is inlined, which has no symbol, is told apart by its file. So are
+  C++'s functions, built with Clang's `-gline-tables-only`.
+- C++ programs built with GCC: a function whose seldom run part is apart has its
+  own name (only that part is a `Block of code in` it), a lambda is named by the
+  function it is in, and a variadic function's `...` is that. Code by namespace
+  no longer counts templates, vtables, and those parts as `[global]`.
+- `hexcavator recommend` no longer takes a program that GNU ld linked to have had
+  its identical functions folded, for a function of the same name being called;
+  and a function inlined in many units is one, with the saving that makes.
+- What only the loader or the unwinder uses (`_DYNAMIC`, the global offset table,
+  what `catch` names, code reached by exceptions alone) isn't unreachable.
 - A Rust `static` of a Linux program built with line tables only
   (`debug = "line-tables-only"`, the standard library's too) is its compile
   unit's, where the symbol table proves it: its crate has only one unit, or

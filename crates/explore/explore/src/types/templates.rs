@@ -7,7 +7,7 @@ use serde::Serialize;
 use turbonop_advice::findings::similarity;
 use turbonop_image::{AnyImage, ImageView, SymbolKind as ImageSymbolKind};
 use turbonop_program::Program;
-use turbonop_program_model::symbols::SymbolKind;
+use turbonop_program_model::symbols::{BLOCK_OF, SymbolKind};
 use turbonop_program_model::templates::{strip_parameters, template_family};
 use turbonop_references::fingerprint::Mode;
 
@@ -119,7 +119,7 @@ pub(super) fn templates(
 ) -> Result<Templates, Error> {
     let mut found: HashMap<String, Found> = HashMap::new();
     for s in program.symbols()? {
-        let name = s.name.strip_prefix("Block of code in ").unwrap_or(&s.name);
+        let name = s.name.strip_prefix(BLOCK_OF).unwrap_or(&s.name);
         let whole = match s.kind {
             SymbolKind::Function => true,
             SymbolKind::PrimaryBlock | SymbolKind::SeparatedBlock => false,

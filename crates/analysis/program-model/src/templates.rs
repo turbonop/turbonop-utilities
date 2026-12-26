@@ -147,7 +147,7 @@ pub fn without_return_type(name: &str) -> &str {
 /// The operator that `text` begins with, one with a `<` first: what
 /// follows can be its template arguments (`<<<char>` is `<<` of `char`,
 /// and `<<char>` is `<`).
-fn less_than_operator(text: &str) -> &'static str {
+pub(crate) fn less_than_operator(text: &str) -> &'static str {
     let is = |operator: &&&str| text.starts_with(**operator);
     if let Some(operator) = ["<=>", "<=", "<<="].iter().find(is) {
         return operator;
@@ -161,7 +161,14 @@ fn less_than_operator(text: &str) -> &'static str {
 /// A function name without its parameter list (and the qualifiers after
 /// it): `C::f(int) const` becomes `C::f`.
 pub fn strip_parameters(name: &str) -> &str {
-    let trimmed = name.trim_end();
+    let mut trimmed = name.trim_end();
+    // (A copy the compiler made: `f(int) (.isra.0)`.)
+    if let Some((of, copy)) = trimmed.rsplit_once(" (.")
+        && copy.ends_with(')')
+        && !copy.contains(['(', ' '])
+    {
+        trimmed = of;
+    }
     let mut end = trimmed.len();
     // Qualifiers after the parameters.
     for q in [" const", " volatile", " &&", " &", " override", " final"] {
@@ -236,6 +243,8 @@ mod tests {
         assert_eq!(strip_parameters("data"), "data");
         assert_eq!(strip_parameters("x (in f())"), "x ");
         assert_eq!(strip_parameters("f() &&"), "f");
+        assert_eq!(strip_parameters("C::f(int) const (.isra.0.cold)"), "C::f");
+        assert_eq!(strip_parameters("f (.llvm.1)"), "f (.llvm.1)");
     }
 
     #[test]

@@ -372,3 +372,35 @@ fn msvc_wrapped_types_are_their_crates() {
         Some("core")
     );
 }
+
+/// A C++ name's top-level namespace, whatever comes before its path: a
+/// template's return type, or what a compiler made for it.
+#[test]
+fn cpp_namespaces() {
+    for (name, of) in [
+        ("long a::f<int>(int)", "a"),
+        ("b::T const& a::f<b::T>(b::T const&)", "a"),
+        (
+            "void (anonymous namespace)::f<int>(int)",
+            "(anonymous namespace)",
+        ),
+        ("std::vector<int> f<a::T>(a::T)", "[global]"),
+        ("bool operator==<a::T>(a::T, a::T)", "[global]"),
+        ("vtable for a::C", "a"),
+        ("vtable for C", "[global]"),
+        ("guard variable for a::f()::x", "a"),
+        ("non-virtual thunk to a::C::f()", "a"),
+        ("table (in void a::f<int>(int))", "a"),
+        ("table (in void f<a::T>(a::T))", "[global]"),
+        ("a::f(int)::{lambda(bool)#1}::operator()(bool) const", "a"),
+        ("Block of code in a::f(int)", "a"),
+        ("a::C::`RTTI Complete Object Locator'", "a"),
+        ("const a::C::`vftable'", "a"),
+        ("`anonymous namespace'::C::f(int)", "(anonymous namespace)"),
+        ("L\"std::string of a::f\"", "[global]"),
+        ("\"a::f\"", "[global]"),
+        ("f(std::string)", "[global]"),
+    ] {
+        assert_eq!(crate_of(name).as_deref(), Some(of), "{name}");
+    }
+}

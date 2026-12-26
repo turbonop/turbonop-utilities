@@ -133,6 +133,16 @@ impl ExceptionTables {
             .map(|n| n as u64);
         said.map_or(most, |size| size.next_multiple_of(LSDA_ALIGNMENT).min(most))
     }
+
+    /// What the LSDA at `address` refers to for the types it catches: their
+    /// type information, or pointers to it (`DW.ref._ZTI1T`).
+    pub fn types(&self, image: &AnyImage<'_>, address: u64) -> Vec<u64> {
+        let pointer = image.arch().pointer_size().unwrap_or(8);
+        image
+            .bytes_at(address, self.size(image, address))
+            .and_then(|data| exception_table::types(data, address, image.endian(), pointer))
+            .unwrap_or_default()
+    }
 }
 
 /// What compilers align LSDAs to.

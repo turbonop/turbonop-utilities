@@ -207,7 +207,7 @@ impl<'data> DwarfInfo<'data> {
         #[derive(Default)]
         struct Found {
             kept: Vec<(u64, Option<u32>, String)>,
-            dropped: Vec<(String, Option<String>)>,
+            dropped: Vec<(String, TypeRef, bool)>,
             called: turbonop_hash::Set<TypeRef>,
         }
         let units = self.walk(Threads::Pool, |found: &mut Found, w| {
@@ -238,7 +238,12 @@ impl<'data> DwarfInfo<'data> {
             let name = self.qualified_name(w.at);
             match self.ranges(w.unit, d).first() {
                 Some(&(at, _)) => found.kept.push((at, w.meta.compiland, name)),
-                None => found.dropped.push((name, self.linkage_name(w.at))),
+                None => {
+                    // (Without `external`, a name that isn't its symbol's
+                    // is no other unit's.)
+                    let external = self.linkage_attribute(w.at).is_some() || self.is_external(w.at);
+                    found.dropped.push((name, w.at, external));
+                }
             }
             Walk::Into
         });
@@ -251,23 +256,32 @@ impl<'data> DwarfInfo<'data> {
             called.extend(unit.called);
         }
         let kept_names: turbonop_hash::Set<&str> = kept.iter().map(|k| k.2.as_str()).collect();
-        dropped.retain(|(n, _)| !n.is_empty() && !kept_names.contains(n.as_str()));
+        dropped.retain(|(n, ..)| !n.is_empty() && !kept_names.contains(n.as_str()));
         // A dropped function kept code calls wasn't collected (nothing
         // refers to what is): it was folded into another, whose code its
-        // calls reach (mold, which keeps no symbol of it).
+        // calls reach (mold, which keeps no symbol of it). It is the one
+        // called if it is the same DIE, or another unit's of its symbol: a
+        // name alone can be an overload's, or (with line tables only, which
+        // have no scopes) any class's.
         let called: Vec<TypeRef> = called.into_iter().collect();
-        let called: turbonop_hash::Set<String> =
-            turbonop_par::map(&called, 1024, |&r| self.qualified_name(r))
-                .into_iter()
-                .collect();
-        out.called = dropped
-            .iter()
-            .filter(|(n, _)| called.contains(n))
-            .filter_map(|(_, l)| l.clone())
-            .collect();
+        let called =
+            turbonop_par::map(&called, 1024, |&r| (self.origin(r).0, self.linkage_name(r)));
+        let called_here: turbonop_hash::Set<TypeRef> = called.iter().map(|c| c.0).collect();
+        let called_symbols: turbonop_hash::Set<&str> =
+            called.iter().filter_map(|c| c.1.as_deref()).collect();
+        for (_, at, external) in dropped {
+            let Some(symbol) = self.linkage_name(at) else {
+                continue;
+            };
+            if called_here.contains(&self.origin(at).0)
+                || external && called_symbols.contains(symbol.as_str())
+            {
+                out.called.push(symbol.clone());
+            }
+            out.dropped.push(symbol);
+        }
         out.called.sort_unstable();
         out.called.dedup();
-        out.dropped = dropped.into_iter().filter_map(|(_, l)| l).collect();
         out.dropped.sort_unstable();
         out.dropped.dedup();
         kept.sort_unstable();

@@ -46,8 +46,9 @@ impl Link {
         if let Ok(Some(d)) = debug.discarded_functions() {
             // (A dropped function kept code calls was folded: mold keeps no
             // symbol of it, as it keeps none of what it collects.)
-            link.opt_icf = d.shared || !d.called.is_empty();
-            if let Some(defined) = defined_functions(image, debug) {
+            let defined = defined_functions(image, debug);
+            link.opt_icf = d.shared || calls_folded(&d, defined.as_ref());
+            if let Some(defined) = defined {
                 link.judge_dropped(&d, &defined);
             }
         }
@@ -116,6 +117,29 @@ impl Link {
             opt_icf: opt_icf.unwrap_or(!debug),
         }
     }
+}
+
+/// Whether kept code calls a function that was dropped, by the names the
+/// symbol table has (`defined`, if there is one), other than by a copy the
+/// compiler made of it (`f.part.0`, `f.isra.0`), which the DWARF doesn't
+/// describe.
+pub(super) fn calls_folded(
+    d: &turbonop_debuginfo::DiscardedFunctions,
+    defined: Option<&rustc_hash::FxHashSet<Vec<u8>>>,
+) -> bool {
+    if d.called.is_empty() {
+        return false;
+    }
+    let copied: rustc_hash::FxHashSet<&[u8]> = defined
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            n.split(|&c| c == b'.')
+                .next()
+                .filter(|of| of.len() < n.len())
+        })
+        .collect();
+    d.called.iter().any(|n| !copied.contains(n.as_bytes()))
 }
 
 /// Whether a Mach-O image's symbol table has functions of different names

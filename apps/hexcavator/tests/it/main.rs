@@ -44,6 +44,7 @@ mod native_aot;
 mod objects;
 mod part;
 mod pdb;
+mod pieces;
 mod readobj;
 mod refs;
 mod relocations;

@@ -21,7 +21,7 @@ use turbonop_image::{AnyImage, ImageView};
 
 use crate::packaging;
 use turbonop_program_model::Size;
-use turbonop_program_model::symbols::{Symbol, SymbolKind};
+use turbonop_program_model::symbols::{BLOCK_OF, Symbol, SymbolKind};
 use turbonop_program_model::templates::{template_family, without_return_type};
 
 /// One duplicated variable.
@@ -500,7 +500,7 @@ fn of_templates<'a>(
     symbols: impl Iterator<Item = &'a Symbol>,
 ) -> Vec<TemplateFamily> {
     let mut families: HashMap<String, TemplateFamily> = HashMap::default();
-    // Each family's functions in one piece: (address, size).
+    // Each family's functions, or their first pieces: (address, size).
     let mut code: HashMap<String, Vec<(u64, u64)>> = HashMap::default();
     let executable = image.map(Code::of);
     for s in symbols.filter(|s| {
@@ -520,7 +520,7 @@ fn of_templates<'a>(
             SymbolKind::Public => executable.as_ref().is_some_and(|c| c.holds(s.addr)),
             _ => false,
         };
-        let name = s.name.strip_prefix("Block of code in ").unwrap_or(&s.name);
+        let name = s.name.strip_prefix(BLOCK_OF).unwrap_or(&s.name);
         // (Mangled as Itanium's: the debug information's have none.)
         let name = if function && s.kind == SymbolKind::Public && !name.contains(" thunk to ") {
             without_return_type(name)
@@ -531,7 +531,8 @@ fn of_templates<'a>(
             continue;
         };
         let one_piece = function && s.size.file > 0;
-        if one_piece {
+        // (Of a function in several pieces, its first, by itself.)
+        if one_piece || s.kind == SymbolKind::PrimaryBlock && s.size.file > 0 {
             code.entry(family.clone())
                 .or_default()
                 .push((s.addr, s.size.file));
@@ -872,7 +873,7 @@ mod tests {
             sym("v<int>::f()", SymbolKind::Function, 10, 0x1000, 0, false),
             sym("v<char>::f()", SymbolKind::Function, 30, 0x1010, 0, false),
             sym(
-                "Block of code in v<long>::f()",
+                "v<long>::f()",
                 SymbolKind::PrimaryBlock,
                 5,
                 0x1040,

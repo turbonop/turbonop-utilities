@@ -16,7 +16,8 @@ pub use crate::pe::maps;
 use crate::rangemap::{DualMap, Labels, RangeMap};
 use turbonop_program_model::Model;
 use turbonop_program_model::linkage::LinkageNames;
-use turbonop_program_model::symbols::Symbol;
+use turbonop_program_model::symbols::{BLOCK_OF, Symbol};
+use turbonop_program_model::templates::without_return_type;
 
 /// A data source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -206,10 +207,15 @@ pub fn crate_of(name: &str) -> Option<String> {
     if name.starts_with('[') || name.is_empty() {
         return None;
     }
+    // (A string literal, whatever it says.)
+    let unprefixed = name.trim_start_matches(['L', 'u', 'U', '8']);
+    if unprefixed.starts_with('"') {
+        return Some("[global]".to_string());
+    }
     // MSVC's names of Rust's types (`enum2$<T>`, `ref$<T>`, `tuple$<T, U>`,
     // `slice2$<T>`): what's inside is whose (its first type's).
     if let Some(inner) = msvc_wrapped(name) {
-        return crate_of(inner);
+        return crate_of(qualified(inner).0.trim_end());
     }
     let first = |path: &str| -> Option<String> {
         let path = path
@@ -233,10 +239,49 @@ pub fn crate_of(name: &str) -> Option<String> {
             (None, None) => "[global]".to_string(),
         });
     }
+    // What the Itanium ABI's compilers make for something is its:
+    // `vtable for a::C`, `guard variable for a::f()::x`. And a function's
+    // variable, the function's: `x (in int a::f())`.
+    let mut name = name.strip_prefix(BLOCK_OF).unwrap_or(name);
+    while let Some((_, of)) = name.split_once(" for ").filter(|(made, _)| {
+        matches!(
+            *made,
+            "vtable"
+                | "VTT"
+                | "typeinfo"
+                | "typeinfo name"
+                | "construction vtable"
+                | "guard variable"
+                | "reference temporary"
+                | "TLS init function"
+                | "TLS wrapper function"
+        )
+    }) {
+        name = of;
+    }
+    for thunk in [
+        "non-virtual thunk to ",
+        "virtual thunk to ",
+        "covariant return thunk to ",
+    ] {
+        name = name.strip_prefix(thunk).unwrap_or(name);
+    }
+    if let Some((_, function)) = name.split_once(" (in ")
+        && let Some(function) = function.strip_suffix(')')
+    {
+        name = function;
+    }
+    // (A template's has its return type first, and `f(std::string)` is
+    // global.)
+    // (Visual C++'s have none here, and spaces in what it quotes:
+    // `` a::C::`RTTI Complete Object Locator' ``.)
+    let name = match name.contains('`') {
+        true => name,
+        false => without_return_type(name),
+    };
     if name.starts_with("(anonymous namespace)::") || name.starts_with("`anonymous namespace'::") {
         return Some("(anonymous namespace)".to_string());
     }
-    // (Before the parameters: `f(std::string)` is global.)
     let head = name.split('(').next().unwrap_or(name);
     Some(first(head).unwrap_or_else(|| "[global]".to_string()))
 }

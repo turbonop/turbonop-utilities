@@ -232,6 +232,7 @@ mod tests {
             params: vec![Some(1), Some(2), Some(3)],
             sites,
             unplaced: None,
+            only_named: Vec::new(),
         };
         let w = weigh(&s, Arch::X64, &|n| n == "once");
         let get = |n: &str| w.iter().find(|i| i.name == n).unwrap();
@@ -258,6 +259,7 @@ mod tests {
                 site(0, 0x200, 0x210, 8),
             ],
             unplaced: None,
+            only_named: Vec::new(),
         };
         let mut counts: Vec<_> = weigh(&sites, Arch::X64, &|_| false)
             .into_iter()

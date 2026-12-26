@@ -99,6 +99,21 @@ pub fn elf(
             roots.push((n, Root::LoaderData("thread-local data")));
         }
     }
+    // What the linker makes, or keeps, for the loader and the unwinder,
+    // which nothing in the image need refer to: `_DYNAMIC`, a note
+    // (`__abi_tag`), the global offset table, `__FRAME_END__`.
+    for s in file.sections().iter().filter(|s| s.is_alloc()) {
+        let what = match (s.kind, s.name) {
+            (SectionType::DYNAMIC, _) => "the dynamic table",
+            (SectionType::NOTE, _) => "a note",
+            (SectionType::PROGBITS, b".got" | b".got.plt") => "the global offset table",
+            (_, b".eh_frame" | b".eh_frame_hdr") => "unwind data",
+            _ => continue,
+        };
+        for n in within(&b, s.addr, s.addr.saturating_add(s.size)) {
+            roots.push((n, Root::LoaderData(what)));
+        }
+    }
     // What --gc-sections keeps whatever reaches it: sections named as C
     // identifiers that `__start_` and `__stop_` symbols enumerate (lld's
     // and GNU ld's default; -z start-stop-gc collects them instead). (Not

@@ -108,6 +108,7 @@ impl<'data> PdbInfo<'data> {
             params,
             sites,
             unplaced: None,
+            only_named: Vec::new(),
         })
     }
 }

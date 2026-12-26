@@ -94,6 +94,9 @@ pub struct InlineSites {
     /// How many parameters each inlined function takes (`this` among
     /// them), by index as `inlinees`, where the debug information says.
     pub params: Vec<Option<u32>>,
+    /// Which of them have nothing recorded but the last part of their names
+    /// (`push`), by index as `inlinees`: `false`, for those after its end.
+    pub only_named: Vec<bool>,
     /// The sites.
     pub sites: Vec<InlineSite>,
     /// If all that is recorded is which functions were inlined into which:

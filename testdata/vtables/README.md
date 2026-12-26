@@ -12,8 +12,10 @@ clang and lld for the C++ ABI every other platform has, with type
 information (`-frtti`), its symbols, and no debug information:
 `itanium.elf` (position-independent), `itanium-fixed.elf` (linked at its
 address, with no relocations), `itanium.macho`, and `itanium.wasm`.
-`apps/hexcavator/tests/it/stripped.rs` strips them, and finds the same
-tables.
+And without type information (`-fno-rtti`): `itanium-nortti-x64.elf`,
+`itanium-nortti-arm64.elf`, `itanium-nortti-arm.elf` (32-bit, Thumb), and
+`itanium-nortti.macho`. `apps/hexcavator/tests/it/stripped.rs` strips them,
+and finds the same tables.
 
 What the MSVC one holds, for `hexcavator vtables` (`apps/hexcavator/tests/it/vtables.rs`):
 

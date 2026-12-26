@@ -23,6 +23,7 @@ turbonop-archive.workspace = true
 turbonop-debuginfo.workspace = true
 turbonop-references.workspace = true
 turbonop-xref.workspace = true
+turbonop-listing.workspace = true
 turbonop-isa-code.workspace = true
 turbonop-size.workspace = true
 turbonop-symbol-server.workspace = true

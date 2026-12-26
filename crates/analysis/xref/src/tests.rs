@@ -893,3 +893,43 @@ fn an_index_added_to_an_upper_part() {
     let refs = refs(Arch::RiscV64, &code, 0x1000);
     assert_eq!(refs, [(0x100c, 0x2_5010, Via::Address)]);
 }
+
+/// What a constructor does: its class's table's address into the object.
+#[test]
+fn addresses_stored() {
+    let stored = |arch, code: &[u8], bias| {
+        let mut out = Vec::new();
+        let mut stored = Vec::new();
+        let mode = Mode::default();
+        let none = Memory::NONE;
+        crate::scan_stores(
+            arch,
+            mode,
+            code,
+            0x1000,
+            None,
+            bias,
+            &none,
+            &mut out,
+            &mut stored,
+        );
+        stored
+    };
+    let x64 = [
+        0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00, // 1000: lea rax, [2000h]
+        0x48, 0x8D, 0x15, 0xF2, 0x1F, 0x00, 0x00, // 1007: lea rdx, [3000h]
+        0x48, 0x89, 0x01, // 100e: mov [rcx], rax
+        0x48, 0x89, 0x51, 0x08, // 1011: mov [rcx+8], rdx: stored
+        0x48, 0x8B, 0xC1, // 1015: mov rax, rcx
+        0x48, 0x89, 0x02, // 1018: mov [rdx], rax: not an address
+    ];
+    assert_eq!(stored(Arch::X64, &x64, 0), [0x2000, 0x3000]);
+    assert_eq!(stored(Arch::X64, &x64[..17], 0), [0x2000]);
+    // A constant, in 32-bit code: mov dword ptr [ecx], 402000h.
+    let x86 = [0xC7, 0x01, 0x00, 0x20, 0x40, 0x00];
+    assert_eq!(stored(Arch::X86, &x86, 0x40_0000), [0x2000]);
+    // adrp x8, 2000h; add x8, x8, #10h; stp x8, xzr, [x0]
+    let arm64 = [0x9000_0008_u32 | 1 << 29, 0x9100_4108, 0xA900_7C08];
+    let arm64: Vec<u8> = arm64.iter().flat_map(|w| w.to_le_bytes()).collect();
+    assert_eq!(stored(Arch::Arm64, &arm64, 0), [0x2010]);
+}

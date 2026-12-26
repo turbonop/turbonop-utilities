@@ -115,10 +115,11 @@ fn functions(out: &mut String, found: &Response, all: bool) {
 fn table(out: &mut String, t: &Table, all: bool) {
     let length = match (t.sized, t.instance) {
         (true, _) => "",
+        (false, None) if t.by_use => ", at most: likely a table, by what holds its address",
         (false, None) => ", length inferred: at most",
         (false, Some(_)) => ", found by what is in it: at least",
     };
-    let rtti = if t.by_rtti { ", named by its RTTI" } else { "" };
+    let how = if t.by_rtti { ", named by its RTTI" } else { "" };
     let object = t.instance.map_or_else(String::new, |o| {
         let drops = if o.drops { "" } else { ", nothing to drop" };
         format!(", of {} bytes aligned to {}{drops}", o.size, o.align)
@@ -131,7 +132,7 @@ fn table(out: &mut String, t: &Table, all: bool) {
     };
     let _ = writeln!(
         out,
-        "{}{base}  ({}, {}, {}{length}{rtti}{object})",
+        "{}{base}  ({}, {}, {}{length}{how}{object})",
         t.name,
         t.address,
         t.section,

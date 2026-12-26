@@ -653,7 +653,10 @@ its function section), in every format. `symbols`, `about`, `disasm`,
 `refs`, `why`, `init`, `vtables`, and `size -d symbols` work on them, and say once
 that there was no debug information. A function no export names is called
 by where it is (`sub_1400012a0`, `func[3]`), its kind `inferred`.
-`vtables` finds and names tables by their classes' type information.
+`vtables` finds and names tables by their classes' type information; and,
+where there is none (`/GR-`, `-fno-rtti`), finds those whose address code
+stores, as a constructor does, or data holds, as an object initialized in the
+image does: likely tables, called by where they are.
 
 ## License
 

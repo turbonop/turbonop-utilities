@@ -38,6 +38,7 @@ pub(super) fn tables(
                     .map_or_else(String::new, |(n, _)| n.clone()),
                 sized: true,
                 by_rtti: false,
+                by_use: false,
                 object: None,
                 slots: slots.collect(),
             }

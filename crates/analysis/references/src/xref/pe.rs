@@ -85,6 +85,7 @@ pub fn pe(
 
     relocation_edges(&mut b, &infos, image, &relocs);
     word_edges(&mut b, &infos, &words);
+    native_aot::edges(&mut b, debug);
 
     // Without debug information: what a function runs on into, and what
     // data no name tells the use of holds by image-relative address.

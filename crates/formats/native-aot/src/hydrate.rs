@@ -210,6 +210,25 @@ impl<'d> Hydrated<'d> {
         }
     }
 
+    /// Each address that it writes: where, and which.
+    pub(crate) fn targets(&self, memory: &Memory<'_>) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        for p in &self.pieces {
+            let Some(decoded) = self.decode(p.at as usize) else {
+                continue;
+            };
+            let width = match decoded.command {
+                Command::Pointers(_) => usize::from(self.pointer_size),
+                Command::Relatives(_) => 4,
+                _ => continue,
+            };
+            let first = self.start + u64::from(p.offset);
+            let places = (first..first + decoded.len).step_by(width);
+            out.extend(places.filter_map(|at| Some((at, self.target(memory, at)?))));
+        }
+        out
+    }
+
     /// The part of the stream, in the image, that writes `start` to `end`:
     /// from the first command that writes there, to the first that writes
     /// past it. Parts of what follows each other follow each other.

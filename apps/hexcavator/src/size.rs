@@ -692,6 +692,7 @@ fn tables(found: &Overview, files: &Files<'_>, top: usize) -> String {
         DebugSource::Pdb(path) => ("PDB", path),
         DebugSource::Dwarf(path) => ("Debug", path),
         DebugSource::Map(path) => ("Map", path),
+        DebugSource::NativeAot(path) => (".NET runtime's tables (no debug information)", path),
         DebugSource::Archives(path) => ("Symbols (compared with the archives given)", path),
         DebugSource::DebugMap(path) => ("Debug map (its objects aren't found)", path),
     };

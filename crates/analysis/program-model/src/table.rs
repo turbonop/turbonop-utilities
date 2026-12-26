@@ -184,14 +184,16 @@ impl Table for SymbolTable<'_> {
     fn cell(&self, row: usize, column: usize) -> Value<'_> {
         let s = &self.symbols[row];
         let compiland = s.compiland.and_then(|c| self.modules.get(c as usize));
-        // (Without debug information, a Mach-O image's debug map may say.)
+        // (A PDB's global variables are in no module's symbols, and without
+        // debug information a Mach-O image's debug map may say: whose
+        // contribution it is in.)
         let mapped = || {
             let i = self
                 .model
                 .pieces
                 .partition_point(|p| p.range.addr <= s.addr);
             let p = self.model.pieces.get(i.checked_sub(1)?)?;
-            (self.modules.is_empty() && s.addr < p.range.end()).then_some(p.compiland)
+            (s.addr < p.range.end()).then_some(p.compiland)
         };
         match column {
             0 => Value::Str(Cow::Borrowed(&s.name)),

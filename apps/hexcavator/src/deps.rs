@@ -600,17 +600,11 @@ fn files_text(found: &Response, a: &Shown) -> String {
     }
     if !a.problems {
         for cycle in g.cycles() {
-            const SHOWN: usize = 8;
-            let names = cycle.iter().take(SHOWN);
-            let names: Vec<&str> = names.map(|&m| g.modules[m].name.as_str()).collect();
-            let more = match cycle.len().saturating_sub(SHOWN) {
-                0 => String::new(),
-                n => format!(", and {n} more (--json lists all)"),
-            };
+            let names: Vec<&str> = cycle.iter().map(|&m| g.modules[m].name.as_str()).collect();
             let _ = writeln!(
                 out,
-                "note: these load each other, which is no error: {}{more}",
-                names.join(", ")
+                "note: these load each other, which is no error: {}",
+                first_few(&names, 8)
             );
         }
     }
@@ -632,7 +626,11 @@ fn problems(g: &Graph, out: &mut String) {
             Severity::Error => "error",
             Severity::Warning => "warning",
         };
-        let _ = writeln!(out, "  {level}: {}", p.message);
+        let _ = write!(out, "  {level}: {}", p.message);
+        if !p.symbols.is_empty() {
+            let _ = write!(out, ": {}", first_few(&p.symbols, 8));
+        }
+        out.push('\n');
         if let Status::Missing { tried } | Status::ApiSetHostMissing { tried, .. } =
             &g.modules[p.module].status
             && !tried.is_empty()
@@ -756,7 +754,6 @@ fn exports(found: &deps::Exports) -> String {
 /// The directories of paths tried, in order, once each: the first few,
 /// and how many more.
 fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
-    const SHOWN: usize = 6;
     let mut dirs: Vec<String> = Vec::new();
     for t in tried {
         let d = t.parent().map(|d| shown(d, pe)).unwrap_or_default();
@@ -764,10 +761,14 @@ fn list_dirs(tried: &[PathBuf], pe: bool) -> String {
             dirs.push(d);
         }
     }
-    let more = dirs.len().saturating_sub(SHOWN);
-    dirs.truncate(SHOWN);
-    let mut s = dirs.join(", ");
-    if more > 0 {
+    first_few(&dirs, 6)
+}
+
+/// A list's first items, `shown` of them, and how many more there are.
+fn first_few<S: AsRef<str>>(items: &[S], shown: usize) -> String {
+    let first: Vec<&str> = items.iter().take(shown).map(AsRef::as_ref).collect();
+    let mut s = first.join(", ");
+    if let more @ 1.. = items.len().saturating_sub(shown) {
         s.push_str(&format!(", and {more} more (--json lists all)"));
     }
     s

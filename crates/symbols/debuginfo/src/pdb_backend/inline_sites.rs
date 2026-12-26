@@ -125,13 +125,23 @@ pub(super) fn numbered(sites: &mut [crate::InlineSite]) -> Vec<u32> {
     distinct
 }
 
-/// One module's inline sites, each with its inlinee's id record (for the
-/// caller to name).
-pub(super) fn module_inline_sites(
+/// An inline site's record, and where it is.
+pub(super) struct SiteRecord<'r> {
+    /// The inlined function's id record.
+    pub inlinee: u32,
+    /// The start of the outermost procedure around it.
+    pub function: u64,
+    /// How many sites enclose it.
+    pub depth: u32,
+    /// Its code and lines (see [`turbonop_codeview::annotations`]).
+    pub annotations: &'r [u8],
+}
+
+/// Gives `f` each of one module's inline sites.
+pub(super) fn each_site<'r>(
     sections: &[(u32, u32)],
-    compiland: u32,
-    records: SymbolIter<'_>,
-    out: &mut Vec<crate::InlineSite>,
+    records: SymbolIter<'r>,
+    mut f: impl FnMut(SiteRecord<'r>),
 ) {
     // The open scopes: each one's procedure start, and how many inline
     // sites it is within.
@@ -157,23 +167,43 @@ pub(super) fn module_inline_sites(
                 ..
             }) => {
                 scopes.push((enclosing, depth + 1));
-                let Some(base) = enclosing else { continue };
-                let site = turbonop_codeview::annotations::decode(annotations);
-                out.push(crate::InlineSite {
-                    inlinee: inlinee.0,
-                    function: base,
-                    ranges: site
-                        .ranges
-                        .iter()
-                        .map(|&(o, l)| (base + u64::from(o), u64::from(l)))
-                        .collect(),
-                    compiland,
-                    depth,
-                });
+                if let Some(function) = enclosing {
+                    f(SiteRecord {
+                        inlinee: inlinee.0,
+                        function,
+                        depth,
+                        annotations,
+                    });
+                }
             }
             _ => scopes.push((enclosing, depth)),
         }
     }
+}
+
+/// One module's inline sites, each with its inlinee's id record (for the
+/// caller to name).
+pub(super) fn module_inline_sites(
+    sections: &[(u32, u32)],
+    compiland: u32,
+    records: SymbolIter<'_>,
+    out: &mut Vec<crate::InlineSite>,
+) {
+    each_site(sections, records, |site| {
+        let decoded = turbonop_codeview::annotations::decode(site.annotations);
+        let base = site.function;
+        out.push(crate::InlineSite {
+            inlinee: site.inlinee,
+            function: base,
+            ranges: decoded
+                .ranges
+                .iter()
+                .map(|&(o, l)| (base + u64::from(o), u64::from(l)))
+                .collect(),
+            compiland,
+            depth: site.depth,
+        });
+    });
 }
 
 /// Set in a data symbol's flags while its enclosing function is an

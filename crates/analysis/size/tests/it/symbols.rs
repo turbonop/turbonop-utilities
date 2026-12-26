@@ -3,7 +3,10 @@
 //!
 //! Compared: kind, address, file and memory size, and whether folded; and,
 //! for code, thunks, strings, exception data, imports, directories, and
-//! resources, the name.
+//! resources, the name (a function's without its parameters: SizeBench
+//! spells types its own way, `int64` and `R (*function)(args)*`, and we as
+//! C++ does; what ours are checked against is the functions' decorated names,
+//! in `parameters_are_the_decorated_names`).
 //!
 //! Every remaining difference must be one of the classified divergences
 //! below, which are cases where DIA (and so SizeBench) is arbitrary or
@@ -304,6 +307,20 @@ fn in_rust(name: &str) -> String {
     kind + &spelled.unwrap_or_else(|| function.to_string())
 }
 
+/// A symbol's name, its function's without its parameters.
+fn without_parameters(name: &str) -> String {
+    let (kind, function) = match name.split_once("] ") {
+        Some((kind, function)) => (format!("{kind}] "), function),
+        None => (String::new(), name),
+    };
+    if function.starts_with('`') {
+        return name.to_string();
+    }
+    let function = turbonop_program_model::templates::strip_parameters(function);
+    let function = function.strip_prefix("enum ").unwrap_or(function);
+    kind + function
+}
+
 /// Compares the symbols of an image (with its PDB) with SizeBench's; with
 /// `names`, names too.
 fn compare_files(
@@ -341,10 +358,12 @@ fn compare_files(
 
     // (Rust's names, which we give in Rust's spelling: without their
     // parameters, whose types both spell in their own ways.)
-    if rust {
-        for l in theirs.iter_mut().chain(&mut ours) {
-            l.name = in_rust(&l.name);
-        }
+    for l in theirs.iter_mut().chain(&mut ours) {
+        l.name = if rust {
+            in_rust(&l.name)
+        } else {
+            without_parameters(&l.name)
+        };
     }
 
     // Multisets by key.
@@ -378,6 +397,113 @@ fn compare_files(
         ));
     }
     failures
+}
+
+/// The words and marks of a parameter list, in order of their text: `const`
+/// is on either side of what it qualifies, and is the same.
+fn words(parameters: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let mut in_word = false;
+    for c in parameters.chars() {
+        let is_word = c.is_alphanumeric() || c == '_';
+        match words.last_mut() {
+            Some(w) if is_word && in_word => w.push(c),
+            _ if c.is_whitespace() => {}
+            _ => words.push(c.to_string()),
+        }
+        in_word = is_word;
+    }
+    words.sort();
+    words
+}
+
+/// Functions' parameters, whose types the debug information gives and we
+/// spell, are those the compiler decorated their names with.
+#[test]
+fn parameters_are_the_decorated_names() {
+    use turbonop_demangle::msvc::{self, flags};
+    let shown = flags::NO_MS_KEYWORDS
+        | flags::NO_FUNCTION_RETURNS
+        | flags::NO_ACCESS_SPECIFIERS
+        | flags::NO_MEMBER_TYPE
+        | flags::NO_ECSU
+        | flags::NO_PTR64;
+    let (mut checked, mut pointers, mut failures) = (0, 0, Vec::new());
+    for entry in std::fs::read_dir(format!("{}/bin", root())).unwrap() {
+        let pdb_path = entry.unwrap().path();
+        if pdb_path.extension().is_none_or(|e| e != "pdb") {
+            continue;
+        }
+        let Some(image_path) = ["dll", "exe"]
+            .iter()
+            .map(|e| pdb_path.with_extension(e))
+            .find(|p| p.exists())
+        else {
+            continue;
+        };
+        let (image_data, pdb_data) = (
+            read(image_path.to_str().unwrap()),
+            read(pdb_path.to_str().unwrap()),
+        );
+        let image = AnyImage::parse(&image_data).unwrap();
+        let debug = DebugInfo::parse(&pdb_data).unwrap();
+        let Ok(model) = model::model(&image, &debug) else {
+            continue;
+        };
+        if debug.has_rust() {
+            continue;
+        }
+        let ours = symbols::build(&image, &debug, &model).unwrap();
+        // (Folded functions share an address: which is whose isn't known.)
+        let mut publics: BTreeMap<u64, Vec<String>> = BTreeMap::new();
+        for (address, name) in debug.publics_matching(|n| n.starts_with(b"?")) {
+            let name = String::from_utf8_lossy(name);
+            publics.entry(address).or_default().push(name.into_owned());
+        }
+        // (Nor is one of a public's own: it is shown undecorated whole.)
+        let functions = |s: &&symbols::Symbol| !s.folded && s.kind != symbols::SymbolKind::Public;
+        for s in ours.iter().filter(functions) {
+            let Some([decorated]) = publics.get(&s.addr).map(Vec::as_slice) else {
+                continue;
+            };
+            let Some(theirs) = msvc::demangle(decorated, shown) else {
+                continue;
+            };
+            let stripped = turbonop_program_model::templates::strip_parameters;
+            // (Visual C++ decorates a name with its pointers' own `const`.)
+            let list = |name: &str| {
+                name[stripped(name).len()..]
+                    .replace("(void)", "()")
+                    .replace("* const,", "*,")
+                    .replace("* const)", "*)")
+            };
+            let (a, b) = (list(&s.name), list(&theirs));
+            if a.is_empty() || b.is_empty() {
+                continue;
+            }
+            // (Clang's own types, functions the compiler made, and the scopes
+            // of lambdas are named in more ways than one.)
+            if ["__clang::", "`", "<lambda_"]
+                .iter()
+                .any(|n| theirs.contains(n))
+                || theirs.starts_with("void (")
+            {
+                continue;
+            }
+            checked += 1;
+            pointers += usize::from(a.contains("(*") || a.contains("&&") || a.contains("::*"));
+            if words(&a) != words(&b) {
+                failures.push(format!("{}: {theirs}", s.name));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {checked}:\n{}",
+        failures.len(),
+        failures[..failures.len().min(40)].join("\n")
+    );
+    assert!(checked > 200 && pointers > 5, "{checked}, {pointers}");
 }
 
 /// Where our size of a symbol is not SizeBench's, a third party decides: the

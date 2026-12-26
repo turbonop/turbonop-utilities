@@ -815,6 +815,7 @@ impl Ctx<'_> {
                                 "{} imports API set {}, which has no host here",
                                 m.name, d.name
                             ),
+                            symbols: Vec::new(),
                         });
                         continue;
                     }
@@ -830,12 +831,12 @@ impl Ctx<'_> {
                                 severity,
                                 module: i,
                                 message: format!(
-                                    "{} imports {} from {} that it doesn't export: {}",
+                                    "{} imports {} from {} that it doesn't export",
                                     m.name,
                                     plural(missing.len(), "symbol"),
-                                    d.name,
-                                    list(&missing)
+                                    d.name
                                 ),
+                                symbols: missing,
                             });
                         }
                         continue;
@@ -887,6 +888,7 @@ impl Ctx<'_> {
                         },
                         m.name
                     ),
+                    symbols: Vec::new(),
                 });
             }
             let missing: Vec<String> = m
@@ -906,11 +908,11 @@ impl Ctx<'_> {
                     severity,
                     module: i,
                     message: format!(
-                        "{} uses {} that nothing loaded defines: {}",
+                        "{} uses {} that nothing loaded defines",
                         m.name,
-                        plural(missing.len(), "symbol"),
-                        list(&missing)
+                        plural(missing.len(), "symbol")
                     ),
+                    symbols: missing,
                 });
             }
         }
@@ -938,19 +940,6 @@ fn plural(n: usize, what: &str) -> String {
     } else {
         format!("{n} {what}s")
     }
-}
-
-/// A list's first items, and how many more.
-fn list(items: &[String]) -> String {
-    const SHOWN: usize = 8;
-    let mut s = items[..items.len().min(SHOWN)].join(", ");
-    if items.len() > SHOWN {
-        s.push_str(&format!(
-            ", and {} more (--json lists all)",
-            items.len() - SHOWN
-        ));
-    }
-    s
 }
 
 /// Whether `name` is a variable of [`Options::environment`].

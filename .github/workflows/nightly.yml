@@ -45,7 +45,8 @@ jobs:
       # Every platform's dependencies, not only s390x's: the licenses test
       # lists them all (cargo metadata --offline).
       - run: cargo fetch
-      - run: cargo test --target s390x-unknown-linux-gnu
+      # (Every failure, not the first crate's alone: a night is long to wait.)
+      - run: cargo test --target s390x-unknown-linux-gnu --no-fail-fast
 
   # Dependencies with known vulnerabilities, unmaintained, or yanked, and
   # any that don't come from crates.io (deny.toml).

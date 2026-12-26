@@ -46,21 +46,7 @@ pub(super) fn macho_items<'d>(
     }
     let mut pairs = Vec::new();
     for b in m.build_versions() {
-        let platform = match b.platform.0 {
-            1 => "macOS",
-            2 => "iOS",
-            3 => "tvOS",
-            4 => "watchOS",
-            5 => "bridgeOS",
-            6 => "Mac Catalyst",
-            7 => "iOS Simulator",
-            8 => "tvOS Simulator",
-            9 => "watchOS Simulator",
-            10 => "DriverKit",
-            11 => "visionOS",
-            12 => "visionOS Simulator",
-            _ => "an unknown platform",
-        };
+        let platform = b.platform.title().unwrap_or("an unknown platform");
         let v = turbonop_macho::version_string;
         pairs.push(("Platform".into(), platform.into()));
         pairs.push(("Minimum OS".into(), v(b.minos)));

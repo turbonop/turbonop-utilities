@@ -281,6 +281,14 @@ the command line; 3, it couldn't be done).
   WebAssembly as in PE.
 - Sizes agree with Bloaty's on the real programs compared, but where the
   README says why not.
+- C++ types are spelled as C++ spells them (`void (*)(int)`, `T&&`,
+  `char* const`, `wchar_t`), in functions' names, layouts, and data.
+- `hexcavator sourcefiles`, and sizes by source file and line: a PDB's inlined
+  code is the file's it was written in, as DWARF's is, not its caller's.
+- A PDB's global variables have their object and library, on the Symbols page.
+- `hexcavator info`, of a Mach-O file: its kind, what it needs, and the system it
+  is for.
+- **Dependencies** names every symbol a library lacks, not the first eight.
 - `hexcavator diff` says which parts it couldn't compare, in place of calling
   them the same.
 - `hexcavator diff` compares more of two images' DWARF: macros, source files'

@@ -756,12 +756,12 @@ pub fn function<'d>(
     let mut found = None;
     let mut alone = turbonop_program_model::lookup::Lookup::new(name);
     let asked = crate::stripped::address(name);
-    let mut short = String::new();
+    let mut full = String::new();
     for (s, end) in extents(&image) {
         let raw = String::from_utf8_lossy(s.name);
-        short.clear();
-        let shown = if demangler.demangle_short_into(&raw, &mut short) {
-            short.clone()
+        full.clear();
+        let shown = if demangler.demangle_symbol_into(&raw, &mut full) {
+            full.clone()
         } else {
             raw.clone().into_owned()
         };

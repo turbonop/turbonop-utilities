@@ -271,7 +271,11 @@ fn list<'e>(file: &str, items: impl Iterator<Item = &'e Entry> + Clone, truncate
         return out;
     }
     let total: usize = items.clone().map(|i| i.size).sum();
-    let _ = writeln!(out, "{file}: {count} items, {total} bytes");
+    let _ = writeln!(
+        out,
+        "{file}: {}, {total} bytes",
+        crate::out::counted(count, "item", "items")
+    );
     let mut group = "";
     for i in items.clone() {
         if i.group != group {

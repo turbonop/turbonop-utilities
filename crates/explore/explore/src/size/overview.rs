@@ -52,6 +52,9 @@ pub enum DebugSource {
     /// A Mach-O image's own debug map: what each object has of it. (The
     /// objects themselves, which have its debug information, aren't found.)
     DebugMap(PathBuf),
+    /// What a .NET program compiled ahead of time keeps for its runtime, with
+    /// no other debug information found.
+    NativeAot(PathBuf),
     /// None: the image's own symbols, compared with the archives given.
     Archives(PathBuf),
 }
@@ -214,7 +217,9 @@ fn with_model<T>(
     session.check()?;
     let debug = opened.debug_path().to_path_buf();
     let has_map = !image.macho_image().is_none_or(|m| m.debug_map().is_empty());
-    let debug = if opened.missing_debug().is_some() && !has_map {
+    let debug = if opened.missing_debug().is_some() && program.debug.native_aot().is_some() {
+        DebugSource::NativeAot(debug)
+    } else if opened.missing_debug().is_some() && !has_map {
         DebugSource::Archives(debug)
     } else if opened.missing_debug().is_some() {
         DebugSource::DebugMap(debug)

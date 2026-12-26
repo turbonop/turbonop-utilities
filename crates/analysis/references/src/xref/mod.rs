@@ -31,6 +31,7 @@ mod clr;
 mod elf;
 mod error;
 mod macho;
+mod native_aot;
 mod nodes;
 mod object;
 mod pe;
@@ -131,6 +132,9 @@ pub enum Unknown {
     NoRoots,
     /// A .NET assembly: it can be used by name as it runs.
     Managed,
+    /// A program that .NET compiled ahead of time: the runtime finds some of
+    /// it by tables.
+    NativeAot,
     /// Bytecode: a virtual machine finds it by name as it runs.
     Bytecode,
 }
@@ -145,6 +149,9 @@ impl std::fmt::Display for Unknown {
             Unknown::NoRoots => "it has no entry point, exports, or initializers to start from",
             Unknown::Managed => {
                 "it is a .NET assembly: reflection, the runtime, and overrides use methods no instruction names"
+            }
+            Unknown::NativeAot => {
+                "it is a .NET program compiled ahead of time: its runtime finds methods and types by tables too, and the compiler kept only what it found used"
             }
             Unknown::Bytecode => {
                 "it is bytecode: reflection, the virtual machine, and other files' classes whose methods it overrides use methods no instruction names"
@@ -532,7 +539,10 @@ pub fn build(
     };
     x.thumb = turbonop_image::ThumbCode::of(image);
     let is_mixed = x.kinds.contains(&Some(SymbolKind::IlCode));
-    x.unknown = unknown(image, &x).or(is_mixed.then_some(Unknown::Managed));
+    let is_aot = debug.native_aot().is_some();
+    x.unknown = unknown(image, &x)
+        .or(is_mixed.then_some(Unknown::Managed))
+        .or(is_aot.then_some(Unknown::NativeAot));
     Ok(x)
 }
 

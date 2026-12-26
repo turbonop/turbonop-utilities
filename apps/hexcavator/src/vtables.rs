@@ -142,7 +142,7 @@ fn table(out: &mut String, t: &Table, all: bool) {
             "(imported)"
         };
         let target = s.target.map_or_else(|| none.to_string(), |t| t.to_string());
-        let head = format!("  {i:>3}  +{:<5x} {target}", s.offset);
+        let head = format!("  {i:>3}  +{:<#6x} {target}", s.offset);
         let width = head.len() + 4;
         // (With several, the functions' own list has them.)
         let others = s.name_count - s.own_names.len();

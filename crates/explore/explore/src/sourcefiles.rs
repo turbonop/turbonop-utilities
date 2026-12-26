@@ -97,7 +97,7 @@ pub struct Line {
 pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Error> {
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
-    let lines = program.source_lines()?;
+    let lines = program.innermost_source_lines()?;
     session.check()?;
     let mut per: HashMap<u32, (u64, HashSet<u32>)> = HashMap::new();
     for (_, size, file, line) in distinct_spans(&lines) {
@@ -150,7 +150,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
 pub fn lines(session: &Session, request: &Request<'_>, name: &str) -> Result<Lines, Error> {
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
-    let lines = program.source_lines()?;
+    let lines = program.innermost_source_lines()?;
     session.check()?;
     let path = pick(lines.files.iter().map(String::as_str), name, "source file")?;
     let index = lines.files.iter().position(|f| f == path);
@@ -185,7 +185,7 @@ pub fn lines(session: &Session, request: &Request<'_>, name: &str) -> Result<Lin
 pub fn text(session: &Session, request: &Request<'_>, name: &str) -> Result<Text, Error> {
     let opened = session.open(request.image, request.debug)?;
     let program = opened.program()?;
-    let lines = program.source_lines()?;
+    let lines = program.innermost_source_lines()?;
     // (One with no code may be embedded.)
     let embedded = program.debug.embedded_sources();
     let mut paths: Vec<&str> = lines.files.iter().map(String::as_str).collect();

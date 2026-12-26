@@ -29,7 +29,10 @@
 //!
 //! `testdata/clr/aot` (built by `tools/clr/ahead.cmd` with .NET 9's
 //! compiler) is compared with what the compiler and the linker said as they
-//! built it: see `tests/it`. .NET 10's and 11's formats are read by their
+//! built it: see `tests/it`. By the compiler's map (its `--map`, not kept
+//! here), its methods' code is of the size that the image's unwind data and
+//! this crate's functions give them, all 2,401 to the byte; so are its
+//! exception clauses. .NET 10's and 11's formats are read by their
 //! sources alone: no image of theirs has been.
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ pub(crate) mod rust_names;
 
 mod build;
 mod inline_sites;
+mod inlined_lines;
 mod lines;
 mod managed;
 mod symbols;

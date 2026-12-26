@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use turbonop_debuginfo::{InlineSite, InlineSites, exclusive_order};
 use turbonop_image::ImageView as _;
-use turbonop_program::{Program, cache};
+use turbonop_program::{Opened, Program, cache};
 use turbonop_program_model::lookup::Lookup;
 use turbonop_program_model::symbols::{Symbol, SymbolKind};
 
@@ -110,6 +110,12 @@ pub struct Host {
     pub copy_count: usize,
 }
 
+/// Whether the debug information says what was inlined. (Names alone, a .NET
+/// program's compiled ahead of time, don't.)
+fn records(opened: &Opened, program: &Program<'_>) -> bool {
+    opened.missing_debug().is_none() && program.debug.recorded().functions
+}
+
 /// The functions inlined into an image's code.
 ///
 /// # Errors
@@ -124,7 +130,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let notes = if let Some(note) = managed::note(&program, managed::inlines(&program)) {
         vec![note]
     } else if all.is_empty() {
-        let recorded = program.debug.recorded().functions;
+        let recorded = records(&opened, &program);
         unrecorded(&opened, recorded, "inlined functions")
     } else {
         Vec::new()
@@ -153,7 +159,7 @@ pub fn copies(session: &Session, request: &Request<'_>, name: &str) -> Result<Co
     let name = match inlined.answering(name).as_slice() {
         [one] => *one,
         _ => pick(inlined.names(), name, "inlined function").map_err(|e| {
-            let recorded = program.debug.recorded().functions;
+            let recorded = records(&opened, &program);
             let why = unrecorded(&opened, recorded, "inlined functions");
             managed::note(&program, managed::inlines(&program))
                 .or_else(|| why.into_iter().next())

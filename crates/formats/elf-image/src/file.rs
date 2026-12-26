@@ -276,6 +276,21 @@ impl<'data> ImageFile<'data> {
         out
     }
 
+    /// Whether it is a position-independent program: a shared object by its
+    /// type, it names its loader, or, linked statically, says so in
+    /// `DT_FLAGS_1`.
+    pub fn is_position_independent_program(&self) -> bool {
+        self.header().kind == turbonop_elf::FileType::SharedObject
+            && (self
+                .segments()
+                .iter()
+                .any(|s| s.kind == SegmentType::INTERP)
+                || self.dynamic().iter().any(|d| {
+                    d.tag == DynamicTag::FLAGS_1
+                        && d.value & turbonop_elf::dynamic_flags_1::PIE != 0
+                }))
+    }
+
     /// The dynamic section's entries (`SHT_DYNAMIC`, else `PT_DYNAMIC`),
     /// through the first `DT_NULL`.
     pub fn dynamic(&self) -> Vec<Dynamic> {

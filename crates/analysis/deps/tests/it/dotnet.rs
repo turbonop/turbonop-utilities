@@ -486,7 +486,7 @@ fn functions() {
     let told = g
         .problems
         .iter()
-        .find(|p| p.message.contains("nothing"))
+        .find(|p| p.symbols.iter().any(|s| s.contains("nothing")))
         .unwrap();
     assert_eq!(told.severity, Severity::Warning, "{told:?}");
 }
@@ -534,7 +534,7 @@ fn types() {
     let g = user(&t);
     assert_eq!(import(&g, "Lib ", "Newer"), ImportStatus::Missing);
     assert!(
-        g.problems.iter().any(|p| p.message.contains("Newer")),
+        g.problems.iter().any(|p| p.symbols == ["Newer"]),
         "{:?}",
         g.problems
     );

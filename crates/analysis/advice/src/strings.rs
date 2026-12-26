@@ -84,6 +84,11 @@ pub fn source_paths(bytes: &[u8]) -> Vec<&[u8]> {
     };
     re.find_iter(bytes)
         .filter(|m| {
+            // (A `/` before `crates\a.rs`: another string's end. What is
+            // both, as `/rustc/<commit>\library\...`, was mapped already.)
+            if m.as_bytes()[0] == b'/' && m.as_bytes().contains(&b'\\') {
+                return false;
+            }
             // (Rust's run into what follows; others' don't.)
             let more = bytes
                 .get(m.end())
@@ -258,6 +263,8 @@ mod tests {
             [r"C:\build\proj\src\main.cpp"]
         );
         assert_eq!(found(b"D:/w/x/y.h\0"), ["D:/w/x/y.h"]);
+        // (Another string's end, and a relative path.)
+        assert!(found(br"</head/crates\a\src\b.rs").is_empty());
         // Not: relative ones, of one directory, other extensions, longer
         // names.
         assert!(

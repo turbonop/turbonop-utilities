@@ -264,7 +264,13 @@ pub fn strings(
             saving,
             examples: roots
                 .iter()
-                .map(|r| (format!("{} ({} paths)", r.root, num(r.paths.len())), r.saving))
+                .map(|r| {
+                    let paths = match r.paths.len() {
+                        1 => "1 path".to_string(),
+                        n => format!("{} paths", num(n)),
+                    };
+                    (format!("{} ({paths})", r.root), r.saving)
+                })
                 .collect(),
         });
     }

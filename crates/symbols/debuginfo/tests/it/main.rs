@@ -14,6 +14,7 @@ mod locate;
 mod options;
 mod pdb;
 mod rust_enums;
+mod rust_statics;
 mod split_dwarf;
 mod units_at_once;
 mod values;

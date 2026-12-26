@@ -79,6 +79,7 @@ fn dwarf_input<'d>(m: &Module<'d>) -> Option<DwarfInput<'d>> {
             first_section: 0,
             thread_storage: None,
             data_at: data_segments(m.data()),
+            elf: None,
         })
 }
 

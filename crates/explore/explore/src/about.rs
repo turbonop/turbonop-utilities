@@ -3,14 +3,14 @@
 
 mod absence;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use serde::Serialize;
-use turbonop_debuginfo::{DebugInfo, MethodKind};
+use turbonop_debuginfo::{DebugInfo, MethodKind, SourceLines};
 use turbonop_image::ImageView as _;
-use turbonop_macho::SliceChoice;
 use turbonop_program::Program;
 use turbonop_program::classes::Classes;
 use turbonop_program::data::address_of;
@@ -91,6 +91,10 @@ pub struct Present {
     pub folded_names: Vec<String>,
     /// Its code's blocks, of a function PGO split.
     pub blocks: Vec<Block>,
+    /// The others of its name: functions or data of other objects (`static`,
+    /// or in a namespace with no name), or copies of it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub namesakes: Vec<Namesake>,
     /// The functions inlined into it.
     pub inlined_functions: Vec<InlinedFunction>,
     /// That all there is of them is their names: how many copies, their
@@ -107,6 +111,25 @@ pub struct Present {
     /// What PGO's training counted of it (a PDB's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pgo: Option<Pgo>,
+}
+
+/// Another function or datum of a name.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Namesake {
+    /// Its address, as the image has it.
+    pub address: Address,
+    /// Its address, relative to the image's start.
+    pub rva: Address,
+    /// Its bytes in the file (with its separated blocks').
+    pub file: u64,
+    /// Its bytes in memory.
+    pub vm: u64,
+    /// The compiland (the object file) it is from.
+    pub compiland: Option<String>,
+    /// The source line it is defined at.
+    #[serde(flatten)]
+    pub source: Option<SourceLine>,
 }
 
 /// A block of a function's code.
@@ -169,15 +192,20 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let symbols = program.symbols()?;
     let model = program.model()?;
     session.check()?;
-    let mut files = vec![opened.path(), opened.debug_path()];
-    files.extend(opened.split_paths());
     // (By an address in it, or its mangled name, too.)
     let found = match address_of(request.name) {
         Some(at) => {
             let place = program.place(at)?;
             let around = place.map(|at| program.symbol_around(at)).transpose()?;
             let nothing = || Error::NotFound(format!("nothing that has a name is at {at:#x}"));
-            Some(vec![around.flatten().ok_or_else(nothing)?])
+            let one = around.flatten().ok_or_else(nothing)?;
+            // (With what else has its name.)
+            let mut found = vec![one];
+            if one.kind != SymbolKind::SeparatedBlock {
+                let same = |s: &&Symbol| s.name == one.name && !std::ptr::eq(*s, one);
+                found.extend(symbols.iter().filter(same));
+            }
+            Some(found)
         }
         None => find(symbols, request.name)
             .ok()
@@ -187,14 +215,16 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     let found = found.unwrap_or_default();
     let mut response = match found.first() {
         Some(&main) => {
-            let source = source_line(&program.debug, &files, main, session.slice());
+            let sources = Sources::new(&program);
             let inlined = match is_code(main.kind) {
                 true => Inlined::read(&program).unwrap_or_default(),
                 false => Arc::default(),
             };
-            let mut r = present(&found, main, &program, symbols, model, &inlined);
+            let blocks = blocks_of(&found, main);
+            let mut r = present(&blocks, main, &program, symbols, model, &inlined);
             if let Some(s) = &mut r.symbol {
-                s.source = source.map(|(file, line)| SourceLine { source: file, line });
+                s.source = sources.line(main);
+                s.namesakes = namesakes(&found, main, &program, model, &sources);
                 if let [name] = inlined
                     .answering(crate::managed::of_il(&main.name))
                     .as_slice()
@@ -270,10 +300,58 @@ fn listed<'s>(program: &Program<'_>, symbols: &'s [Symbol], name: &str) -> Optio
     find(symbols, &shown.name).ok()
 }
 
-/// What is known of a symbol the image has (but its source line, and the
-/// copies of it inlined into others).
-fn present(
+/// `main`, one of `found` (all of its name), with its separated blocks.
+pub(crate) fn blocks_of<'s>(found: &[&'s Symbol], main: &'s Symbol) -> Vec<&'s Symbol> {
+    let mut blocks = vec![main];
+    if main.kind == SymbolKind::PrimaryBlock {
+        let mine =
+            |s: &&&Symbol| s.kind == SymbolKind::SeparatedBlock && s.compiland == main.compiland;
+        blocks.extend(found.iter().filter(mine).copied());
+    }
+    blocks
+}
+
+/// Those of `found`, all of one name, that are not `main`, nor part of it.
+fn namesakes(
     found: &[&Symbol],
+    main: &Symbol,
+    program: &Program<'_>,
+    model: &Model,
+    sources: &Sources<'_, '_>,
+) -> Vec<Namesake> {
+    let mut others: Vec<&Symbol> = found
+        .iter()
+        .copied()
+        .filter(|s| s.kind != SymbolKind::SeparatedBlock && s.addr != main.addr)
+        .collect();
+    others.sort_by_key(|s| s.addr);
+    others.dedup_by_key(|s| s.addr);
+    let one = |s: &Symbol| {
+        let size = size_of(&blocks_of(found, s));
+        Namesake {
+            address: Address(program.image.shown_address(s.addr)),
+            rva: Address(s.addr),
+            file: size.file,
+            vm: size.vm,
+            compiland: placement(model, s.addr).compiland,
+            source: sources.line(s),
+        }
+    };
+    others.into_iter().map(one).collect()
+}
+
+/// The bytes of a function's blocks. (A folded name has none of its own: its
+/// canonical's.)
+fn size_of(blocks: &[&Symbol]) -> turbonop_program_model::Size {
+    let own = blocks.iter().filter(|s| !s.folded);
+    own.fold(turbonop_program_model::Size::default(), |a, s| a + s.size)
+}
+
+/// What is known of a symbol the image has (but its source line, those of
+/// its name, and the copies of it inlined into others), whose code is
+/// `parts`.
+fn present(
+    parts: &[&Symbol],
     main: &Symbol,
     program: &Program<'_>,
     symbols: &[Symbol],
@@ -298,12 +376,8 @@ fn present(
         let folded = at.iter().filter(|s| s.folded).map(|s| s.name.clone());
         (None, folded.collect())
     };
-    // Its bytes (a folded name has none of its own: its canonical's).
-    let size = found
-        .iter()
-        .filter(|s| !s.folded)
-        .fold(turbonop_program_model::Size::default(), |a, s| a + s.size);
-    let blocks = found
+    let size = size_of(parts);
+    let blocks = parts
         .iter()
         .filter_map(|s| {
             let block = match s.kind {
@@ -354,6 +428,7 @@ fn present(
             folded_into,
             folded_names: folded,
             blocks,
+            namesakes: Vec::new(),
             inlined_functions: inlined_into(inlined, main.addr),
             inlined_unplaced: inlined.found().unplaced.is_some(),
             inlined_instance_count: inlined.instances(main.addr).map(|(_, count)| count),
@@ -525,17 +600,54 @@ pub fn placement(model: &Model, addr: u64) -> Placement {
     }
 }
 
-/// The source line that the code or data `of` starts at, by the line tables
-/// (of `files`: the image, and its debug information's).
-pub fn source_line(
-    debug: &DebugInfo<'_>,
-    files: &[&Path],
-    of: &Symbol,
-    slice: SliceChoice,
-) -> Option<(String, u32)> {
-    let lines = turbonop_program::source_lines(debug, files, slice).ok()?;
-    let span = turbonop_program_model::source_lines::first_span(&lines, of)?;
-    Some((lines.files.get(span.file as usize)?.clone(), span.line))
+/// Where a program's functions and data are defined, by its line tables.
+pub(crate) struct Sources<'p, 'data> {
+    program: &'p Program<'data>,
+    lines: OnceCell<Option<Arc<SourceLines>>>,
+}
+
+impl<'p, 'data> Sources<'p, 'data> {
+    pub(crate) fn new(program: &'p Program<'data>) -> Self {
+        Self {
+            program,
+            lines: OnceCell::new(),
+        }
+    }
+
+    /// The source line that the code or data `of` starts at.
+    pub(crate) fn of(&self, of: &Symbol) -> Option<(String, u32)> {
+        if let Some(at) = self.of_whole(of) {
+            return Some(at);
+        }
+        let lines = self
+            .lines
+            .get_or_init(|| self.program.source_lines().ok())
+            .as_deref()?;
+        let span = turbonop_program_model::source_lines::first_span(lines, of)?;
+        Some((lines.files.get(span.file as usize)?.clone(), span.line))
+    }
+
+    /// The same, of a function DWARF describes, that no other is folded with:
+    /// its own, where what it starts with was inlined into it, too. (That is
+    /// all its line table says of such code, which is another function's.)
+    fn of_whole(&self, of: &Symbol) -> Option<(String, u32)> {
+        self.program.debug.dwarf().filter(|_| is_code(of.kind))?;
+        let symbols = self.program.symbols().ok()?;
+        let from = symbols.partition_point(|s| s.addr < of.addr);
+        let mut here = symbols[from..].iter().take_while(|s| s.addr == of.addr);
+        if here.any(|s| s.name != of.name) {
+            return None;
+        }
+        let mut locator = self.program.debug.locator();
+        let end = of.addr.saturating_add(of.size.vm);
+        locator.function_line(of.addr, end).filter(|at| at.1 > 0)
+    }
+
+    /// [`Sources::of`], as answers have it.
+    fn line(&self, of: &Symbol) -> Option<SourceLine> {
+        let (source, line) = self.of(of)?;
+        Some(SourceLine { source, line })
+    }
 }
 
 /// What the class of `name` (a member function) says of it: the class,

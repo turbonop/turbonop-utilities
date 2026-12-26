@@ -2,7 +2,8 @@
 //! every command.
 //!
 //! A name is looked for as it is, then as people shorten names: without
-//! its parameters (`f` for `f(int)`), without its scope (`total` for
+//! its parameters (`f` for `f(int)`; `x` for a function's static, `x (in
+//! f(int))`), without its scope (`total` for
 //! `shop::total(Order const&)`), and without its template arguments
 //! (`largest` for `shop::largest<int>(int const*, int)`). The first of
 //! these that anything answers to decides; if several do, none is
@@ -262,7 +263,7 @@ fn rank(name: &str, shown: &str) -> Option<Rank> {
                 _ => return None,
             };
             let rest = &shown[at + name.len()..];
-            if rest.is_empty() || is_parameters(rest) {
+            if rest.is_empty() || is_parameters(rest) || rest.starts_with(" (in ") {
                 return Some(if scoped {
                     Rank::WithoutScope
                 } else {
@@ -352,6 +353,20 @@ mod tests {
             a.offer(addr, shown, || addr);
         }
         a.take().map_err(|e| e.candidates)
+    }
+
+    #[test]
+    fn a_static_of_a_function() {
+        let offers = [
+            (1, "table (in int a::f(int))"),
+            (2, "a::table2 (in int a::f(int))"),
+            (3, "table (in int a::g(int))"),
+        ];
+        assert_eq!(find("table2", &offers), Ok(2));
+        assert_eq!(find("a::table2", &offers), Ok(2));
+        let several = find("table", &offers).unwrap_err();
+        assert_eq!(several, [offers[0].1, offers[2].1]);
+        assert_eq!(find("f", &offers), Err(vec![]));
     }
 
     /// A Rust name, as a PDB records it.

@@ -528,7 +528,8 @@ fn coff_object_codeview() {
     };
     for (name, line) in [
         ("exported(int)", 26),
-        ("use_statics(int)", 22),
+        // (Where it opens: no code is of that line.)
+        ("use_statics(int)", 20),
         ("Square::area() const", 17),
         ("twice<int>(int)", 8),
     ] {

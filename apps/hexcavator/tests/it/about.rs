@@ -422,3 +422,45 @@ fn disasm_by_the_debug_information_s_name() {
         assert!(text.lines().count() > 10, "{format}");
     }
 }
+
+/// Several functions of one name, each its object's own: one is not said to
+/// have the bytes of all, and the others are listed, in every format.
+#[test]
+fn namesakes() {
+    for (format, name) in [
+        ("elf", "waste::(anonymous namespace)::Quiet::finish"),
+        ("macho", "waste::(anonymous namespace)::Quiet::finish"),
+        ("wasm", "waste::(anonymous namespace)::Quiet::finish"),
+        ("exe", "waste::`anonymous namespace'::Quiet::finish"),
+    ] {
+        let image = testdata(&format!("four-formats/waste.{format}"));
+        let one = about(&image, name);
+        let others = one["namesakes"].as_array().unwrap();
+        assert_eq!(others.len(), 1, "{format}");
+        let other = &others[0];
+        // (The other, asked for by its address, has the first as its other.)
+        let there = about(&image, other["address"].as_str().unwrap());
+        assert_eq!(there["name"], one["name"], "{format}");
+        for of in ["vm", "source", "line"] {
+            assert_eq!(there[of], other[of], "{format}: {of}");
+            assert_eq!(there["namesakes"][0][of], one[of], "{format}: {of}");
+        }
+        assert_ne!(one["placement"]["compiland"], other["compiland"]);
+        assert!(text(&image, name).contains("Others of its name, 1 "));
+    }
+}
+
+/// A function that starts with what was inlined into it is defined where it
+/// is, not where that is: its line table says only the latter.
+#[test]
+fn defined_at_its_own_line() {
+    let opens = include_str!("../../../../tools/elf/pieces/pieces.cpp")
+        .lines()
+        .position(|l| l.contains("int opens("))
+        .unwrap();
+    for image in ["elf/pieces-gcc.so", "elf/pieces-lines.so"] {
+        let it = about(&testdata(image), "pieces::opens");
+        assert_eq!(it["line"], opens + 1, "{image}");
+        assert_eq!(it["inlinedFunctions"].as_array().unwrap().len(), 1);
+    }
+}

@@ -528,6 +528,7 @@ impl<'data> ClrInfo<'data> {
             files,
             spans,
             shared: Vec::new(),
+            openings: Vec::new(),
         }
     }
 

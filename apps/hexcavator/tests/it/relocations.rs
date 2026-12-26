@@ -162,3 +162,15 @@ fn pointer_tables_recommended() {
     let (_, out, _) = hexcavator(&["recommend", "-json"], &testdata("xref/xref-x64.exe"));
     assert!(!out.contains("relative-vtables"), "{out}");
 }
+
+/// What no symbol names is said to be of its object, as `size` says it.
+#[test]
+fn unnamed_data_is_its_objects() {
+    let (ok, out, err) = hexcavator(
+        &["relocations", "--limit", "0"],
+        &testdata("four-formats/waste.exe"),
+    );
+    assert!(ok, "{err}");
+    assert!(out.contains("[.rdata of waste-count.obj]"), "{out}");
+    assert!(!out.contains("(in no symbol)"), "{out}");
+}

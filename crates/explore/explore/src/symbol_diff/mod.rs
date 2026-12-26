@@ -227,15 +227,10 @@ struct Found<'s> {
 
 /// `main`, one of `found` (all of its name), with its separated blocks.
 fn blocks_of<'s>(found: &[&'s Symbol], main: &'s Symbol) -> Found<'s> {
-    let separated = |s: &&&Symbol| s.kind == SymbolKind::SeparatedBlock;
-    let mut blocks = vec![main];
-    if main.kind == SymbolKind::PrimaryBlock {
-        let mine = |s: &&&Symbol| separated(s) && s.compiland == main.compiland;
-        blocks.extend(found.iter().filter(mine).copied());
-    }
+    let whole = |s: &&&Symbol| s.kind != SymbolKind::SeparatedBlock;
     Found {
-        blocks,
-        copies: found.iter().filter(|s| !separated(s)).count().max(1),
+        blocks: about::blocks_of(found, main),
+        copies: found.iter().filter(whole).count().max(1),
     }
 }
 
@@ -286,7 +281,7 @@ fn side(program: &Program<'_>, it: &Found<'_>) -> Result<Side, Error> {
         None
     };
     let sum = |of: fn(&Symbol) -> u64| it.blocks.iter().fold(0u64, |n, s| n.saturating_add(of(s)));
-    let source = about::source_line(&program.debug, &program.files(), main, program.slice);
+    let source = about::Sources::new(program).of(main);
     Ok(Side {
         name: main.name.clone(),
         kind: main.kind.label(),

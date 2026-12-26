@@ -181,12 +181,27 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
     }
     session.check()?;
     let mut found = response(
-        &Summary::new(&image, names, from_debug),
+        &Summary::new(&image, names, from_debug, objects(program.model()?)),
         request.limit,
         request.list,
     );
     found.notes = managed::with(found.notes, &program, managed::RELOCATIONS);
     Ok(found)
+}
+
+/// The objects' parts of an image, as `size` names what no symbol of them
+/// does: `[.rdata of shop.obj]`.
+fn objects(model: &turbonop_program_model::Model) -> Vec<Named> {
+    let part = |p: &turbonop_program_model::Piece| -> Option<Named> {
+        let section = &model.sections.get(p.section as usize)?.name;
+        let object = &model.compilands.get(p.compiland as usize)?.name;
+        let object = turbonop_size::sources::object_name(object);
+        let name = format!("[{section} of {object}]");
+        (!object.is_empty() && p.range.len > 0).then(|| (p.range.addr, p.range.end(), name))
+    };
+    let mut parts: Vec<Named> = model.pieces.iter().filter_map(part).collect();
+    parts.sort_by_key(|p| p.0);
+    parts
 }
 
 /// An image's relocations, and the names of what they patch and point to.
@@ -195,13 +210,20 @@ struct Summary {
     symbols: Vec<Named>,
     /// Whether those are the debug information's.
     from_debug: bool,
+    /// Its objects' parts, for what no symbol names.
+    objects: Vec<Named>,
     sections: Vec<Named>,
 }
 
 impl Summary {
+    /// What names the data or code at `address`.
+    fn name_at(&self, address: u64) -> Option<&str> {
+        within(&self.symbols, address).or_else(|| within(&self.objects, address))
+    }
+
     /// Of `image`, named by `names` (the debug information's, if
     /// `from_debug`), and by the image's own symbols where they have none.
-    fn new(image: &AnyImage<'_>, names: Vec<Named>, from_debug: bool) -> Self {
+    fn new(image: &AnyImage<'_>, names: Vec<Named>, from_debug: bool, objects: Vec<Named>) -> Self {
         let symbols = merge_symbols(names, demangled(image_symbols(image), image));
         let mut sections: Vec<Named> = image
             .sections()
@@ -220,6 +242,7 @@ impl Summary {
             relocs: relocations(image),
             symbols,
             from_debug,
+            objects,
             sections,
         }
     }
@@ -228,9 +251,10 @@ impl Summary {
 fn response(s: &Summary, limit: usize, listed: bool) -> Response {
     let list = &s.relocs.list;
     let patched = |ranges: &[Named], i: usize| within(ranges, list[i].addr).map(str::to_string);
+    let holder = |i: usize| s.name_at(list[i].addr).map(str::to_string);
     let types = breakdown(s, |i| Some(list[i].kind.clone()), "");
     let sections = breakdown(s, |i| patched(&s.sections, i), "(in no section)");
-    let symbols = breakdown(s, |i| patched(&s.symbols, i), "(in no symbol)");
+    let symbols = breakdown(s, holder, "(in no symbol)");
     let targets = breakdown(s, |i| target_name(s, i), "(nothing with a name)");
     let pointers = pointer_tables(&s.relocs, &s.symbols, 2);
     let rows = |rows: Rows| -> Vec<Row> {
@@ -288,7 +312,7 @@ fn response(s: &Summary, limit: usize, listed: bool) -> Response {
                 target: r.target.map(Address),
                 symbol: r.symbol.clone(),
                 relative: r.relative,
-                patched: patched(&s.symbols, i),
+                patched: holder(i),
                 to: target_name(s, i),
             };
             list.iter().enumerate().map(one).collect()
@@ -373,7 +397,7 @@ fn target_name(s: &Summary, i: usize) -> Option<String> {
         return Some(demangle(sym));
     }
     let t = r.target?;
-    within(&s.symbols, t)
+    s.name_at(t)
         .or_else(|| within(&s.sections, t))
         .map(str::to_string)
 }

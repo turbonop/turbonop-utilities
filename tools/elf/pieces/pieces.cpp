@@ -81,6 +81,10 @@ SEPARATE int run(Table<int> &table, int count, bool twice) {
   }
 }
 
+// All its code is of a function inlined into it, but the last of it.
+inline int squared(int a) { return a * a; }
+SEPARATE int opens(int a) { return squared(a) - 7; }
+
 #endif
 
 } // namespace pieces
@@ -91,6 +95,7 @@ extern "C" int other(pieces::Table<int> *table) { return table->sum(); }
 extern "C" int other(pieces::Table<int> *table);
 extern "C" __attribute__((visibility("default"))) int
 entry(pieces::Table<int> *table, int count) {
-  return pieces::run(*table, count, count > 2) + other(table);
+  return pieces::run(*table, count, count > 2) + other(table) +
+         pieces::opens(count);
 }
 #endif

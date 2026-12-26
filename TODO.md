@@ -21,6 +21,10 @@ leave this list when they ship.
   - Virtual function tables without type information (`-fno-rtti`, `/GR-`)
     aren't told from other pointers.
   - Findings, types, and source lines still need debug information.
+- **Hexcavator, `symbols`' source column, of DWARF's functions**: the file of
+  their first code, which may be of a function inlined there. (`about` and `init`
+  read the function's own record; for every function of a program that costs too
+  much, unless the symbols' own reading of it keeps the place.)
 - **Raising images without FIXUP** (docs/raising-images.md, *As built,
   8.6.5*): tiers B and C infer, raise, lower byte-identical, and move
   code around what they pin (*Moving in tiers B and C*); left:

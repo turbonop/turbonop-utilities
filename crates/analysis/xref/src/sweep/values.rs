@@ -303,7 +303,9 @@ impl<I: Assignments> Reader<'_, I> {
             },
             Value::Binary(op, a, b) => self.binary(state, by, op, [a, b]),
             Value::AddressOf(m) => {
-                let to = self.address_of(state, &m);
+                let to = self
+                    .address_of(state, &m)
+                    .or_else(|| self.offset_from_base(state, &m));
                 if let (Base::Register(r), Some(_)) = (m.base, to) {
                     by.used.insert(r);
                 }

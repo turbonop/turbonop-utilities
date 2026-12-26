@@ -73,6 +73,7 @@ impl<'data> PdbInfo<'data> {
             files,
             spans,
             shared: Vec::new(),
+            openings: Vec::new(),
         })
     }
 

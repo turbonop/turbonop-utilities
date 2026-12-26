@@ -85,6 +85,7 @@ impl<'data> PdbInfo<'data> {
         let mut file_index: HashMap<String, u32> = HashMap::default();
         let mut spans = Vec::new();
         let mut shared = Vec::new();
+        let mut openings = Vec::new();
         for module in dbi.modules() {
             let Some(stream) = self.pdb.module_stream(module)? else {
                 continue;
@@ -130,14 +131,28 @@ impl<'data> PdbInfo<'data> {
                         });
                     },
                 );
+                // (Sorted by offset, by then.)
+                if let [(0, file, line), (0, ..), ..] = entries[..]
+                    && line > 0
+                {
+                    openings.push(crate::LineSpan {
+                        addr: start,
+                        size: 0,
+                        file,
+                        line,
+                        compiland,
+                    });
+                }
             }
         }
+        openings.sort_by_key(|s| (s.addr, s.compiland));
         spans.sort_by_key(|s| (s.addr, s.size));
         shared.sort_unstable();
         Ok(crate::SourceLines {
             files,
             spans,
             shared,
+            openings,
         })
     }
 }

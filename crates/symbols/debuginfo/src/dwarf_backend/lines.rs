@@ -60,6 +60,7 @@ impl<'data> DwarfInfo<'data> {
             files,
             spans,
             shared: Vec::new(),
+            openings: Vec::new(),
         })
     }
 

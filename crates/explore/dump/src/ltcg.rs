@@ -167,6 +167,7 @@ fn stream_role(name: &[u8]) -> &'static str {
     }
 }
 
+/// Dumps one object: each part that is asked for.
 fn dump_object(
     out: &mut dyn Write,
     o: &Options,
@@ -179,47 +180,10 @@ fn dump_object(
     };
     writeln!(out, "LTCG object {name}\n")?;
     if o.headers {
-        let machine = turbonop_coff::Machine::name(obj.machine).unwrap_or("unknown");
-        writeln!(out, "  machine          {:X} ({machine})", obj.machine)?;
-        writeln!(out, "  time date stamp  {:08X}", obj.time_date_stamp)?;
-        writeln!(out, "  class ID         {}", guid(&obj.class_id))?;
-        writeln!(out, "  size             {:X}", obj.size_of_data)?;
-        writeln!(out, "  IL version       {:04X}", obj.il_version)?;
-        if let Some(id) = obj.comp_id() {
-            writeln!(
-                out,
-                "  compiler         {:08X} (@comp.id: product {:#x}, build {})",
-                id,
-                id >> 16,
-                id & 0xFFFF
-            )?;
-        }
-        if let Some(f) = obj.feat_00() {
-            writeln!(out, "  @feat.00         {f:08X}")?;
-        }
-        if let Some(c) = obj.compiler() {
-            writeln!(out, "  back end         {}", s(c))?;
-        }
-        writeln!(out, "\n  IL sections")?;
-        for st in obj.streams() {
-            writeln!(
-                out,
-                "    {:<10} {:>8X} bytes at {:<8X} {}",
-                s(st.name),
-                st.data.len(),
-                st.offset,
-                stream_role(st.name)
-            )?;
-        }
-        writeln!(out)?;
+        headers(out, &obj)?;
     }
     if o.options {
-        let args = obj.backend_args();
-        writeln!(out, "  Back end's command line ({} arguments)", args.len())?;
-        for a in args {
-            writeln!(out, "    {}", s(a))?;
-        }
-        writeln!(out)?;
+        backend_options(out, &obj)?;
     }
     let need_globals = o.headers
         || o.sources
@@ -243,74 +207,18 @@ fn dump_object(
     if o.headers
         && let Some(g) = &globals
     {
-        match g.walked {
-            Ok(()) => writeln!(
-                out,
-                "  Records          {} (every one walked)",
-                g.spans.len()
-            )?,
-            Err(at) => writeln!(
-                out,
-                "  Records          {} walked; one not understood at {at:#x} (the rest found by their heads)",
-                g.spans.len()
-            )?,
-        }
-        let with_record = g.symbols.iter().filter(|x| x.il.is_some()).count();
-        writeln!(
-            out,
-            "  IL units         {} ({with_record} with a record; the rest functions nothing refers to)\n",
-            units.len()
-        )?;
+        record_counts(out, g, &units)?;
     }
     if let Some(g) = &globals {
         if o.sources {
-            writeln!(out, "  Source files ({})", g.source_files.len())?;
-            for f in &g.source_files {
-                let kind = match f.checksum_kind {
-                    checksum_kind::MD5 => "MD5",
-                    checksum_kind::SHA1 => "SHA-1",
-                    checksum_kind::SHA256 => "SHA-256",
-                    _ => "checksum",
-                };
-                let hex: String = f.checksum.iter().map(|b| format!("{b:02x}")).collect();
-                writeln!(out, "    {}", s(f.path))?;
-                writeln!(out, "      {kind} {hex}")?;
-            }
-            writeln!(out)?;
+            sources(out, g)?;
         }
         if o.directives {
-            writeln!(out, "  Linker directives ({})", g.directives.len())?;
-            for d in &g.directives {
-                match d.kind {
-                    DirectiveKind::Library => writeln!(out, "    /DEFAULTLIB:{}", s(d.text))?,
-                    DirectiveKind::Linker => writeln!(out, "    {}", s(d.text))?,
-                    DirectiveKind::Other(k) => writeln!(out, "    ({k:#x}) {}", s(d.text))?,
-                }
-            }
-            writeln!(out)?;
+            directives(out, g)?;
         }
         if o.symbols || o.publics {
-            let listed = g.lib_listed();
-            let shown = |i: usize| !o.publics || o.symbols || listed[i];
-            let count = (0..g.symbols.len()).filter(|&i| shown(i)).count();
-            let what = if o.publics && !o.symbols {
-                "Public definitions (as lib.exe lists them)"
-            } else {
-                "Symbols"
-            };
-            writeln!(out, "  {what} ({count})")?;
-            writeln!(
-                out,
-                "    {:>6}  {:<8}  {:<9}  {:>6}  flags  {:<20}  name",
-                "id", "kind", "storage", "size", "attributes"
-            )?;
             let sizes = il_sizes(&obj, g, &units, locals.as_ref());
-            for (i, x) in g.symbols.iter().enumerate() {
-                if shown(i) {
-                    symbol_line(out, x, sizes[i])?;
-                }
-            }
-            writeln!(out)?;
+            symbols(out, o, g, &sizes)?;
         }
         if o.refs {
             refs(out, g)?;
@@ -338,6 +246,138 @@ fn dump_object(
         }
     }
     Ok(Ok(()))
+}
+
+/// The object's header, back end, and IL sections.
+fn headers(out: &mut dyn Write, obj: &LtcgObject<'_>) -> io::Result<()> {
+    let machine = turbonop_coff::Machine::name(obj.machine).unwrap_or("unknown");
+    writeln!(out, "  machine          {:X} ({machine})", obj.machine)?;
+    writeln!(out, "  time date stamp  {:08X}", obj.time_date_stamp)?;
+    writeln!(out, "  class ID         {}", guid(&obj.class_id))?;
+    writeln!(out, "  size             {:X}", obj.size_of_data)?;
+    writeln!(out, "  IL version       {:04X}", obj.il_version)?;
+    if let Some(id) = obj.comp_id() {
+        writeln!(
+            out,
+            "  compiler         {:08X} (@comp.id: product {:#x}, build {})",
+            id,
+            id >> 16,
+            id & 0xFFFF
+        )?;
+    }
+    if let Some(f) = obj.feat_00() {
+        writeln!(out, "  @feat.00         {f:08X}")?;
+    }
+    if let Some(c) = obj.compiler() {
+        writeln!(out, "  back end         {}", s(c))?;
+    }
+    writeln!(out, "\n  IL sections")?;
+    for st in obj.streams() {
+        writeln!(
+            out,
+            "    {:<10} {:>8X} bytes at {:<8X} {}",
+            s(st.name),
+            st.data.len(),
+            st.offset,
+            stream_role(st.name)
+        )?;
+    }
+    writeln!(out)
+}
+
+/// The back end's command line.
+fn backend_options(out: &mut dyn Write, obj: &LtcgObject<'_>) -> io::Result<()> {
+    let args = obj.backend_args();
+    writeln!(out, "  Back end's command line ({} arguments)", args.len())?;
+    for a in args {
+        writeln!(out, "    {}", s(a))?;
+    }
+    writeln!(out)
+}
+
+/// How many records and units of intermediate language there are.
+fn record_counts(
+    out: &mut dyn Write,
+    g: &ltcg::Globals<'_>,
+    units: &ltcg::IlUnits,
+) -> io::Result<()> {
+    match g.walked {
+        Ok(()) => writeln!(
+            out,
+            "  Records          {} (every one walked)",
+            g.spans.len()
+        )?,
+        Err(at) => writeln!(
+            out,
+            "  Records          {} walked; one not understood at {at:#x} (the rest found by their heads)",
+            g.spans.len()
+        )?,
+    }
+    let with_record = g.symbols.iter().filter(|x| x.il.is_some()).count();
+    writeln!(
+        out,
+        "  IL units         {} ({with_record} with a record; the rest functions nothing refers to)\n",
+        units.len()
+    )
+}
+
+/// The source files, with their checksums.
+fn sources(out: &mut dyn Write, g: &ltcg::Globals<'_>) -> io::Result<()> {
+    writeln!(out, "  Source files ({})", g.source_files.len())?;
+    for f in &g.source_files {
+        let kind = match f.checksum_kind {
+            checksum_kind::MD5 => "MD5",
+            checksum_kind::SHA1 => "SHA-1",
+            checksum_kind::SHA256 => "SHA-256",
+            _ => "checksum",
+        };
+        let hex: String = f.checksum.iter().map(|b| format!("{b:02x}")).collect();
+        writeln!(out, "    {}", s(f.path))?;
+        writeln!(out, "      {kind} {hex}")?;
+    }
+    writeln!(out)
+}
+
+/// The linker directives.
+fn directives(out: &mut dyn Write, g: &ltcg::Globals<'_>) -> io::Result<()> {
+    writeln!(out, "  Linker directives ({})", g.directives.len())?;
+    for d in &g.directives {
+        match d.kind {
+            DirectiveKind::Library => writeln!(out, "    /DEFAULTLIB:{}", s(d.text))?,
+            DirectiveKind::Linker => writeln!(out, "    {}", s(d.text))?,
+            DirectiveKind::Other(k) => writeln!(out, "    ({k:#x}) {}", s(d.text))?,
+        }
+    }
+    writeln!(out)
+}
+
+/// The functions and variables, or the public definitions alone.
+fn symbols(
+    out: &mut dyn Write,
+    o: &Options,
+    g: &ltcg::Globals<'_>,
+    sizes: &[Option<u32>],
+) -> io::Result<()> {
+    let listed = g.lib_listed();
+    let shown = |i: usize| !o.publics || o.symbols || listed[i];
+    let count = (0..g.symbols.len()).filter(|&i| shown(i)).count();
+    let what = if o.publics && !o.symbols {
+        "Public definitions (as lib.exe lists them)"
+    } else {
+        "Symbols"
+    };
+    writeln!(out, "  {what} ({count})")?;
+    writeln!(
+        out,
+        "    {:>6}  {:<8}  {:<9}  {:>6}  flags  {:<20}  name",
+        "id", "kind", "storage", "size", "attributes"
+    )?;
+    for (i, x) in g.symbols.iter().enumerate() {
+        if shown(i) {
+            symbol_line(out, x, sizes[i])?;
+        }
+    }
+    writeln!(out)
 }
 
 /// Each function's IL size: its unit's, if the units agree with

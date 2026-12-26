@@ -857,6 +857,10 @@ fn clr(data: &[u8], s: &Scratch) {
         let f = s.file("input-aot.bin", data);
         hexcavator(&["info", &f]);
         hexcavator(&["dump", "dotnet", "--all", &f]);
+        hexcavator(&["symbols", "--limit", "0", &f]);
+        hexcavator(&["size", "--by", "libraries,namespaces", &f]);
+        hexcavator(&["refs", &f, "Main"]);
+        hexcavator(&["vtables", &f]);
     }
     if let Ok(Some(cli)) = CliImage::parse_bytes(data) {
         metadata(cli.metadata());

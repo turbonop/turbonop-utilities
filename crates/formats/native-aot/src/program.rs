@@ -117,6 +117,11 @@ impl<'d> NativeAot<'d> {
         self.metadata.as_ref()
     }
 
+    /// How many bytes a pointer takes.
+    pub fn pointer_size(&self) -> u32 {
+        u32::from(self.memory.pointer_size())
+    }
+
     /// What of it can't be read, in words.
     pub fn problems(&self) -> &[String] {
         &self.problems
@@ -181,6 +186,31 @@ impl<'d> NativeAot<'d> {
         Ok((word != [0; 4]).then(|| crate::memory::relative(address, word)))
     }
 
+    /// Where the program's data has an address that the image's relocations
+    /// don't say, and which: what the runtime writes as it starts, and the
+    /// tables by which its other tables name types and code.
+    pub fn references(&self) -> Vec<(u64, u64)> {
+        let hydrated = self.hydrated.as_ref();
+        let mut out = hydrated.map_or_else(Vec::new, |h| h.targets(&self.memory));
+        for id in [section::COMMON_FIXUPS_TABLE, section::NATIVE_REFERENCES] {
+            let Some(address) = self.header.section(id).map(|s| s.address) else {
+                continue;
+            };
+            let words = self
+                .section_bytes(id)
+                .unwrap_or_default()
+                .as_chunks::<4>()
+                .0;
+            for (i, &word) in words.iter().enumerate() {
+                let at = address + 4 * i as u64;
+                if word != [0; 4] {
+                    out.push((at, crate::memory::relative(at, word)));
+                }
+            }
+        }
+        out
+    }
+
     /// Section `id`'s bytes in the file: none if the image has none.
     fn section_bytes(&self, id: u32) -> Result<&'d [u8]> {
         match self.header.section(id) {
@@ -193,7 +223,7 @@ impl<'d> NativeAot<'d> {
         }
     }
 
-    fn references(&self, id: u32) -> Option<tables::References<'d>> {
+    fn table_of(&self, id: u32) -> Option<tables::References<'d>> {
         let section = self.header.section(id)?;
         tables::references(&self.memory, section).ok()
     }
@@ -322,7 +352,7 @@ impl<'d> NativeAot<'d> {
         let implied = self.runtime() >= Some(Runtime::Net10);
         let data = self.section_bytes(section::INVOKE_MAP).unwrap_or_default();
         let methods = tables::invokable(data, implied).unwrap_or_default();
-        let Some(references) = self.references(section::COMMON_FIXUPS_TABLE) else {
+        let Some(references) = self.table_of(section::COMMON_FIXUPS_TABLE) else {
             return Vec::new();
         };
         let found = methods.iter().filter_map(|m| {
@@ -370,8 +400,8 @@ impl<'d> NativeAot<'d> {
         if self.runtime().is_none() {
             return Vec::new();
         }
-        let common = self.references(section::COMMON_FIXUPS_TABLE);
-        let native = self.references(section::NATIVE_REFERENCES);
+        let common = self.table_of(section::COMMON_FIXUPS_TABLE);
+        let native = self.table_of(section::NATIVE_REFERENCES);
         let target = |table: Option<&tables::References<'_>>, i| table.and_then(|t| t.get(i));
         // The declared types'.
         let mut declared: Map<u64, Handle> = Map::default();
@@ -507,7 +537,7 @@ impl<'d> NativeAot<'d> {
 
     /// How many places the table of references `id` has.
     pub fn reference_count(&self, id: u32) -> usize {
-        self.references(id).map_or(0, |r| r.len())
+        self.table_of(id).map_or(0, |r| r.len())
     }
 }
 

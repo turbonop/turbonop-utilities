@@ -29,6 +29,7 @@ pub mod decompress;
 pub mod dwarf_backend;
 pub mod layout;
 mod locate;
+pub mod native_aot_backend;
 pub mod options;
 pub use options::CompileOptions;
 mod pdb_backend;
@@ -1307,6 +1308,9 @@ pub enum DebugInfo<'data> {
     Bytecode(Box<bytecode_backend::BytecodeInfo<'data>>),
     /// A file of LLVM bitcode, with its debug metadata if it has any.
     Bitcode(Box<bitcode_backend::BitcodeInfo<'data>>),
+    /// A program that .NET compiled ahead of time, with its image's own
+    /// debug information.
+    NativeAot(Box<native_aot_backend::NativeAotInfo<'data>>),
     /// A static library's objects', each its own.
     StaticLibrary(Box<static_library_backend::StaticLibraryInfo<'data>>),
 }
@@ -1362,6 +1366,7 @@ impl<'data> DebugInfo<'data> {
     /// Whether there is no debug information ([`DebugInfo::none`]).
     pub fn is_none(&self) -> bool {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().is_none(),
             DebugInfo::Dwarf(d) => d.is_none(),
             DebugInfo::StaticLibrary(l) => l.is_none(),
             _ => false,
@@ -1372,6 +1377,7 @@ impl<'data> DebugInfo<'data> {
     /// [`Place::Register`]) of `arch`.
     pub fn register_name(&self, arch: turbonop_core::Arch, n: u16) -> Option<String> {
         match self {
+            DebugInfo::NativeAot(a) => a.debug().register_name(arch, n),
             DebugInfo::Pdb(_) => turbonop_codeview::registers::name(arch, n),
             DebugInfo::StaticLibrary(l) => l.register_name(arch, n),
             DebugInfo::Dwarf(_) => turbonop_dwarf::registers::name(arch, n),
@@ -1382,6 +1388,7 @@ impl<'data> DebugInfo<'data> {
     /// The underlying DWARF reader, if this is DWARF.
     pub fn dwarf(&self) -> Option<&dwarf_backend::DwarfInfo<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().dwarf(),
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
             DebugInfo::Clr(_)
@@ -1394,6 +1401,7 @@ impl<'data> DebugInfo<'data> {
     /// The underlying DWARF reader, to add split files to.
     pub fn dwarf_mut(&mut self) -> Option<&mut dwarf_backend::DwarfInfo<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug_mut().dwarf_mut(),
             DebugInfo::Dwarf(d) => Some(d),
             DebugInfo::Pdb(_) => None,
             DebugInfo::Clr(_)
@@ -1406,6 +1414,7 @@ impl<'data> DebugInfo<'data> {
     /// Whether this debug information is the one an image's `id` refers to.
     pub fn matches(&self, id: &DebugId<'_>) -> bool {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().matches(id),
             DebugInfo::Pdb(p) => p.matches(id),
             DebugInfo::StaticLibrary(_) => false,
             DebugInfo::Dwarf(d) => d.matches(id),
@@ -1419,6 +1428,10 @@ impl<'data> DebugInfo<'data> {
     /// tables alone.
     pub fn recorded(&self) -> Recorded {
         match self {
+            DebugInfo::NativeAot(n) => Recorded {
+                functions: true,
+                ..n.debug().recorded()
+            },
             DebugInfo::Pdb(p) => p.recorded(),
             DebugInfo::StaticLibrary(l) => l.recorded(),
             DebugInfo::Dwarf(d) => d.recorded(),
@@ -1431,6 +1444,7 @@ impl<'data> DebugInfo<'data> {
     /// The compilands, in the order the debug information lists them.
     pub fn compilands(&self) -> Result<Vec<Compiland>> {
         match self {
+            DebugInfo::NativeAot(n) => n.compilands(),
             DebugInfo::Pdb(p) => p.compilands(),
             DebugInfo::StaticLibrary(l) => Ok(l.compilands()),
             DebugInfo::Dwarf(d) => d.compilands(),
@@ -1445,6 +1459,7 @@ impl<'data> DebugInfo<'data> {
     /// functions' own).
     pub fn publics_matching(&self, keep: impl Fn(&[u8]) -> bool + Sync) -> Vec<(u64, &[u8])> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().publics_matching(keep),
             DebugInfo::Pdb(p) => p.publics_matching(keep),
             DebugInfo::StaticLibrary(l) => l.publics_matching(&keep),
             DebugInfo::Dwarf(_) => Vec::new(),
@@ -1456,6 +1471,7 @@ impl<'data> DebugInfo<'data> {
     /// cannot be determined (an unknown section) are left out.
     pub fn contributions(&self) -> Result<Vec<Contribution>> {
         match self {
+            DebugInfo::NativeAot(n) => n.contributions(),
             DebugInfo::Pdb(p) => p.contributions(),
             DebugInfo::StaticLibrary(l) => Ok(l.contributions()),
             DebugInfo::Dwarf(d) => d.contributions(),
@@ -1470,6 +1486,7 @@ impl<'data> DebugInfo<'data> {
     /// for itself.
     pub fn prepare(&self) {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().prepare(),
             DebugInfo::Pdb(p) => p.prepare(),
             DebugInfo::StaticLibrary(l) => l.prepare(),
             DebugInfo::Dwarf(d) => d.prepare(),
@@ -1488,6 +1505,7 @@ impl<'data> DebugInfo<'data> {
     /// Every inline site, with its code.
     pub fn inline_sites(&self) -> Result<InlineSites> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().inline_sites(),
             DebugInfo::Pdb(p) => p.inline_sites_in(None),
             DebugInfo::StaticLibrary(l) => l.inline_sites(),
             DebugInfo::Dwarf(d) => d.inline_sites_in(None, None),
@@ -1501,6 +1519,7 @@ impl<'data> DebugInfo<'data> {
     /// is read, if it is given.
     pub fn inline_sites_of(&self, compiland: Option<u32>, function: u64) -> Result<InlineSites> {
         let mut found = match self {
+            DebugInfo::NativeAot(n) => n.debug().inline_sites_of(n.own(compiland), function),
             DebugInfo::Pdb(p) => p.inline_sites_in(compiland),
             DebugInfo::StaticLibrary(l) => l.inline_sites_of(function),
             DebugInfo::Dwarf(d) => d.inline_sites_in(compiland, Some(function)),
@@ -1521,6 +1540,7 @@ impl<'data> DebugInfo<'data> {
     /// function's code has its own in DWARF, and in a PDB the call's.
     pub fn source_lines(&self) -> Result<SourceLines> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().source_lines(),
             DebugInfo::Pdb(p) => p.source_lines(),
             DebugInfo::StaticLibrary(l) => l.source_lines(false),
             DebugInfo::Dwarf(d) => d.source_lines(),
@@ -1549,6 +1569,7 @@ impl<'data> DebugInfo<'data> {
         addr: u64,
     ) -> Result<Option<FunctionVariables>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().variables(n.own(compiland), addr),
             DebugInfo::Pdb(p) => p.variables(compiland, addr),
             DebugInfo::StaticLibrary(l) => l.variables(addr),
             DebugInfo::Dwarf(d) => d.variables(compiland, addr),
@@ -1562,6 +1583,7 @@ impl<'data> DebugInfo<'data> {
     /// (`DW_AT_frame_base`; a PDB has none).
     pub fn frame_base(&self, function: u64) -> Option<Vec<u8>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().frame_base(function),
             DebugInfo::Pdb(_) => None,
             DebugInfo::StaticLibrary(l) => l.frame_base(function),
             DebugInfo::Dwarf(d) => d.frame_base_expr(function),
@@ -1576,6 +1598,7 @@ impl<'data> DebugInfo<'data> {
     /// `DW_OP_entry_value` in the callee.
     pub fn call_site_values(&self, function: u64, return_address: u64) -> Vec<CallSiteValue> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().call_site_values(function, return_address),
             DebugInfo::Pdb(_) => Vec::new(),
             DebugInfo::StaticLibrary(l) => l.call_site_values(function, return_address),
             DebugInfo::Dwarf(d) => d.call_site_values(function, return_address),
@@ -1587,6 +1610,7 @@ impl<'data> DebugInfo<'data> {
     /// them.
     pub fn annotations(&self) -> Result<Option<Vec<Annotation>>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().annotations(),
             DebugInfo::Pdb(p) => p.annotations().map(Some),
             DebugInfo::StaticLibrary(l) => l.annotations(),
             DebugInfo::Dwarf(_) => Ok(None),
@@ -1598,6 +1622,7 @@ impl<'data> DebugInfo<'data> {
     /// record them.
     pub fn groups(&self) -> Result<Option<Vec<Group>>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().groups(),
             DebugInfo::Pdb(p) => p.groups().map(Some),
             DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
@@ -1613,6 +1638,7 @@ impl<'data> DebugInfo<'data> {
     /// symbols whose section is unknown are left out.
     pub fn symbols(&self) -> Result<Vec<Symbol>> {
         match self {
+            DebugInfo::NativeAot(n) => n.symbols(),
             DebugInfo::Pdb(p) => p.symbols(),
             DebugInfo::StaticLibrary(l) => l.symbols(),
             DebugInfo::Dwarf(d) => d.symbols(),
@@ -1630,6 +1656,7 @@ impl<'data> DebugInfo<'data> {
     /// read so.
     pub fn data_symbols(&self) -> Option<Vec<DataSymbol>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().data_symbols(),
             DebugInfo::Pdb(_) => None,
             DebugInfo::StaticLibrary(l) => l.data_symbols(),
             DebugInfo::Dwarf(d) => Some(d.data_symbols()),
@@ -1642,6 +1669,9 @@ impl<'data> DebugInfo<'data> {
     /// (see [`options`]).
     pub fn compile_options(&self) -> Result<Vec<CompileOptions>> {
         match self {
+            DebugInfo::NativeAot(n) => {
+                n.extended(n.debug().compile_options()?, CompileOptions::default())
+            }
             DebugInfo::Pdb(p) => p.compile_options(),
             DebugInfo::StaticLibrary(l) => l.compile_options(),
             DebugInfo::Dwarf(d) => d.compile_options(),
@@ -1658,6 +1688,7 @@ impl<'data> DebugInfo<'data> {
     /// can say more.
     pub fn has_rust(&self) -> bool {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().has_rust(),
             DebugInfo::Pdb(p) => p.has_rust(),
             DebugInfo::StaticLibrary(l) => l.has_rust(),
             DebugInfo::Dwarf(d) => d.has_rust(),
@@ -1670,6 +1701,10 @@ impl<'data> DebugInfo<'data> {
     /// isn't).
     pub fn rust_compilands(&self) -> Vec<bool> {
         match self {
+            DebugInfo::NativeAot(n) => {
+                let own = n.debug().rust_compilands();
+                n.extended(own, false).unwrap_or_default()
+            }
             DebugInfo::Pdb(p) => p.rust_compilands(),
             DebugInfo::StaticLibrary(l) => l.rust_compilands(),
             DebugInfo::Dwarf(d) => d.rust_compilands(),
@@ -1683,6 +1718,7 @@ impl<'data> DebugInfo<'data> {
     /// shows it (`None` for a PDB, which describes only what was kept).
     pub fn discarded_functions(&self) -> Result<Option<DiscardedFunctions>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().discarded_functions(),
             DebugInfo::Pdb(_) => Ok(None),
             // (No linker has read it.)
             DebugInfo::StaticLibrary(_) => Ok(None),
@@ -1700,6 +1736,7 @@ impl<'data> DebugInfo<'data> {
         wanted: &turbonop_hash::Set<(u64, u32)>,
     ) -> Result<turbonop_hash::Map<(u64, u32), VariableDefinition>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().variable_definitions(wanted),
             DebugInfo::Pdb(_) => {
                 let mut out = turbonop_hash::Map::default();
                 for s in self.symbols()? {
@@ -1757,6 +1794,7 @@ impl<'data> DebugInfo<'data> {
     /// [`DebugInfo::program_classes`] for each just once).
     pub fn classes(&self) -> Result<Vec<Class>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().classes(),
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::StaticLibrary(l) => l.classes(),
             DebugInfo::Dwarf(d) => d.classes(),
@@ -1769,6 +1807,7 @@ impl<'data> DebugInfo<'data> {
     /// named only in one type's own [`DebugInfo::layout`]).
     pub fn layouts_name_types(&self) -> bool {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().layouts_name_types(),
             DebugInfo::Dwarf(_) | DebugInfo::Bitcode(_) => true,
             DebugInfo::StaticLibrary(l) => l.layouts_name_types(),
             _ => false,
@@ -1781,6 +1820,7 @@ impl<'data> DebugInfo<'data> {
     /// defines.)
     pub fn program_classes(&self) -> Result<Vec<Class>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().program_classes(),
             DebugInfo::Pdb(p) => p.classes(),
             DebugInfo::StaticLibrary(l) => l.program_classes(),
             DebugInfo::Dwarf(d) => d.program_classes(),
@@ -1792,6 +1832,7 @@ impl<'data> DebugInfo<'data> {
     /// The structure of type `ty`.
     pub fn type_shape(&self, ty: TypeRef) -> TypeShape {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_shape(ty),
             DebugInfo::Pdb(p) => p.type_shape(ty),
             DebugInfo::StaticLibrary(l) => l.type_shape(ty),
             DebugInfo::Dwarf(d) => d.type_shape(ty),
@@ -1804,6 +1845,7 @@ impl<'data> DebugInfo<'data> {
     /// The size in bytes of type `ty`, if known.
     pub fn type_size(&self, ty: TypeRef) -> Option<u64> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_size(ty),
             DebugInfo::Pdb(p) => p.type_size(ty),
             DebugInfo::StaticLibrary(l) => l.type_size(ty),
             DebugInfo::Dwarf(d) => d.type_size(ty),
@@ -1816,6 +1858,7 @@ impl<'data> DebugInfo<'data> {
     /// The enumerators of the enumeration `ty`, if it is one.
     pub fn enumerators(&self, ty: TypeRef) -> Option<Enumerators> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().enumerators(ty),
             DebugInfo::Pdb(p) => p.enumerators(ty),
             DebugInfo::StaticLibrary(l) => l.enumerators(ty),
             DebugInfo::Dwarf(d) => d.enumerators(ty),
@@ -1828,6 +1871,7 @@ impl<'data> DebugInfo<'data> {
     /// (See [`DebugInfo::type_spelling`] for which it is.)
     pub fn type_name(&self, ty: TypeRef) -> String {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_name(ty),
             DebugInfo::Pdb(p) => p.type_name_as(ty, p.type_spelling(ty)),
             DebugInfo::StaticLibrary(l) => l.type_name(ty),
             DebugInfo::Dwarf(d) => d.type_name(ty),
@@ -1842,6 +1886,7 @@ impl<'data> DebugInfo<'data> {
     /// structure and of a C++ one alike. (DWARF names each language's own.)
     pub fn type_name_as(&self, ty: TypeRef, spelling: TypeSpelling) -> String {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_name_as(ty, spelling),
             DebugInfo::Pdb(p) => p.type_name_as(ty, spelling),
             DebugInfo::StaticLibrary(l) => l.type_name_as(ty, spelling),
             DebugInfo::Dwarf(d) => d.type_name(ty),
@@ -1855,6 +1900,9 @@ impl<'data> DebugInfo<'data> {
     /// language's.
     pub fn compiland_spelling(&self, compiland: u32) -> TypeSpelling {
         match self {
+            DebugInfo::NativeAot(n) => n
+                .debug()
+                .compiland_spelling(n.own(Some(compiland)).unwrap_or(0)),
             DebugInfo::Pdb(p) => p.compiland_spelling(compiland),
             DebugInfo::StaticLibrary(l) => l.compiland_spelling(compiland),
             DebugInfo::Dwarf(d) => d.compiland_spelling(compiland),
@@ -1867,6 +1915,7 @@ impl<'data> DebugInfo<'data> {
     /// is made of a structure or enumeration that is Rust's.
     pub fn type_spelling(&self, ty: TypeRef) -> TypeSpelling {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_spelling(ty),
             DebugInfo::Pdb(p) => p.type_spelling(ty),
             DebugInfo::StaticLibrary(l) => l.type_spelling(ty),
             DebugInfo::Dwarf(d) => d.type_spelling(ty),
@@ -1879,6 +1928,7 @@ impl<'data> DebugInfo<'data> {
     /// a definition here.
     pub fn layout(&self, ty: TypeRef) -> Option<layout::Layout> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().layout(ty),
             DebugInfo::Pdb(p) => p.layout(ty),
             DebugInfo::StaticLibrary(l) => l.layout(ty),
             DebugInfo::Dwarf(d) => d.layout(ty),
@@ -1893,6 +1943,7 @@ impl<'data> DebugInfo<'data> {
     /// names them.)
     pub fn layouts(&self) -> Result<Vec<layout::Layout>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().layouts(),
             DebugInfo::Pdb(p) => p.layouts(),
             DebugInfo::StaticLibrary(l) => l.layouts(),
             DebugInfo::Dwarf(d) => d.layouts(),
@@ -1907,6 +1958,7 @@ impl<'data> DebugInfo<'data> {
     /// `DW_AT_decl_file` and `DW_AT_decl_line`).
     pub fn type_definition(&self, ty: TypeRef) -> Option<(String, u32)> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().type_definition(ty),
             DebugInfo::Pdb(p) => p.type_definition(ty),
             DebugInfo::StaticLibrary(l) => l.type_definition(ty),
             DebugInfo::Dwarf(d) => d.type_definition(ty),
@@ -1919,6 +1971,7 @@ impl<'data> DebugInfo<'data> {
     /// DWARF, which records nothing of it.
     pub fn linker_info(&self) -> Result<Option<LinkerInfo>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().linker_info(),
             DebugInfo::Pdb(p) => p.linker_info().map(Some),
             DebugInfo::StaticLibrary(_) => Ok(None),
             DebugInfo::Dwarf(_) => Ok(None),
@@ -1929,6 +1982,7 @@ impl<'data> DebugInfo<'data> {
     /// The bitcode file, if this is one's.
     pub fn bitcode(&self) -> Option<&bitcode_backend::BitcodeInfo<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().bitcode(),
             DebugInfo::Bitcode(b) => Some(b),
             _ => None,
         }
@@ -1937,6 +1991,7 @@ impl<'data> DebugInfo<'data> {
     /// The file of Java's or Android's bytecode it is of, if it is one's.
     pub fn bytecode(&self) -> Option<&bytecode_backend::BytecodeInfo<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().bytecode(),
             DebugInfo::Bytecode(b) => Some(b),
             _ => None,
         }
@@ -1960,6 +2015,7 @@ impl<'data> DebugInfo<'data> {
     /// it.
     pub fn source_links(&self) -> Vec<Vec<u8>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().source_links(),
             DebugInfo::Pdb(p) => p.source_links(),
             DebugInfo::Clr(c) => c.source_links(),
             _ => Vec::new(),
@@ -1969,7 +2025,16 @@ impl<'data> DebugInfo<'data> {
     /// The .NET metadata, if this is that.
     pub fn clr(&self) -> Option<&clr_backend::ClrInfo<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().clr(),
             DebugInfo::Clr(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The program that .NET compiled ahead of time, if this is one's.
+    pub fn native_aot(&self) -> Option<&native_aot_backend::NativeAotInfo<'data>> {
+        match self {
+            DebugInfo::NativeAot(n) => Some(n),
             _ => None,
         }
     }
@@ -1977,6 +2042,7 @@ impl<'data> DebugInfo<'data> {
     /// The underlying PDB reader, if this is a PDB.
     pub fn pdb(&self) -> Option<&turbonop_pdb::Pdb<'data>> {
         match self {
+            DebugInfo::NativeAot(n) => n.debug().pdb(),
             DebugInfo::Pdb(p) => Some(p.pdb()),
             DebugInfo::StaticLibrary(_) => None,
             DebugInfo::Dwarf(_) => None,

@@ -41,6 +41,7 @@ pub mod map;
 pub mod members;
 pub mod model;
 pub mod names;
+pub mod native_aot;
 pub mod pe;
 pub mod pe_symbols;
 pub mod range;

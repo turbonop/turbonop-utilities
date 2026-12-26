@@ -341,6 +341,10 @@ pub struct Crates {
     lines: Vec<(u64, u64, u32)>,
     /// The stable IDs of the crates of the symbols at each address.
     ids: Vec<(u64, u64)>,
+    /// The namespaces of .NET's types, by address (start, end, namespace):
+    /// of a program compiled ahead of time, whose names look like C++'s.
+    namespaces: Vec<(u64, u64, u32)>,
+    namespace_names: Vec<String>,
 }
 
 /// A symbol of a Rust crate, for finding what is known of the crate.
@@ -373,6 +377,9 @@ impl Crates {
         let compilands = debug.and_then(|d| d.compilands().ok()).unwrap_or_default();
         let mut symbols = rust_symbols(image, debug);
         out.rust = !symbols.is_empty() || options.iter().any(|o| o.language == "Rust");
+        if let Some(program) = debug.and_then(DebugInfo::native_aot) {
+            out.name_spaces(&program.namespaces().unwrap_or_default());
+        }
         if !out.rust {
             return out;
         }
@@ -747,6 +754,9 @@ impl Crates {
     /// is known; `raw`: its name as mangled, if that is known. `None` for
     /// what isn't a symbol's name (`[section .rodata]`).
     pub fn owner(&self, name: &str, raw: Option<&str>, address: Option<u64>) -> Option<Owner<'_>> {
+        if let Some(namespace) = address.and_then(|a| self.namespace_at(a)) {
+            return Some(Owner::Namespace(namespace.clone()));
+        }
         let head = crate_of(name)?;
         let mangled = raw.filter(|r| turbonop_demangle::rust::is_rust(r));
         if !self.rust && mangled.is_none() {
@@ -860,9 +870,30 @@ impl Crates {
         }
     }
 
+    /// Takes .NET's namespaces: each (start, end, namespace), by address.
+    fn name_spaces(&mut self, all: &[(u64, u64, &str)]) {
+        let mut known: HashMap<&str, u32> = HashMap::default();
+        for &(start, end, name) in all {
+            let i = *known.entry(name).or_insert_with(|| {
+                self.namespace_names.push(name.to_string());
+                self.namespace_names.len() as u32 - 1
+            });
+            self.namespaces.push((start, end, i));
+        }
+    }
+
+    /// The .NET namespace of what is at `address`, if it is .NET's.
+    fn namespace_at(&self, address: u64) -> Option<&String> {
+        self.namespace_names
+            .get(at(&self.namespaces, address)? as usize)
+    }
+
     /// The label `source` gives what the unit at `address` has that no
     /// symbol names, if the unit's crate is known.
     pub fn unit_label(&self, source: Source, address: u64) -> Option<String> {
+        if let Some(namespace) = self.namespace_at(address) {
+            return Some(self.label_of(source, &Owner::Namespace(namespace.clone())));
+        }
         let c = self.compiled_by(address)?;
         Some(self.label_of(source, &Owner::Crate(c)))
     }

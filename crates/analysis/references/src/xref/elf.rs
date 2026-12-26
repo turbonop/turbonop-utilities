@@ -53,6 +53,7 @@ pub fn elf(
         ..Given::default()
     };
     let (mut b, infos) = common(image, model, symbols, arch, given, unnamed);
+    native_aot::edges(&mut b, debug);
 
     attach_exception_data(&mut b, image);
 

@@ -50,6 +50,7 @@ use turbonop_debuginfo::{DebugInfo, InlineSites, SourceLines};
 use turbonop_image::{AnyImage, ImageView};
 use turbonop_macho::SliceChoice;
 use turbonop_mmap::Mmap;
+use turbonop_program_model::native_aot;
 use turbonop_program_model::symbols::{self, Symbol, SymbolKind};
 use turbonop_program_model::{Model, model};
 use turbonop_references::fingerprint::{self, Fingerprints};
@@ -212,6 +213,19 @@ impl Opened {
         self.missing.as_ref()
     }
 
+    /// What names the methods and types of a .NET program compiled ahead of
+    /// time that has no debug information.
+    pub fn named_by_runtime(&self) -> Option<String> {
+        self.missing.as_ref()?;
+        let image = AnyImage::parse_with(&self.data, self.slice).ok()?;
+        native_aot::is_program(&image).then(|| {
+            format!(
+                "{}: compiled ahead of time by .NET (Native AOT): its methods, types, and their data are named by what it keeps for its runtime",
+                self.path.display()
+            )
+        })
+    }
+
     /// What of a managed (.NET) image isn't known, if anything isn't: the
     /// native code of a mixed one (C++/CLI's) whose PDB isn't found.
     pub fn unread(&self) -> Option<String> {
@@ -316,7 +330,10 @@ impl Opened {
             // debug map names, if any are found.
             Err(e @ Error::NoDebug { .. }) if !given => {
                 let objects = open_debug_map(path, &image);
-                if objects.is_empty() {
+                // (.NET's programs compiled ahead of time name their own
+                // methods and types.)
+                let is_named = objects.is_empty() && native_aot::is_program(&image);
+                if objects.is_empty() && !is_named {
                     return Err(e);
                 }
                 // (An image fetched into memory has no file to map again.)
@@ -331,7 +348,7 @@ impl Opened {
                     objects,
                     member_pdbs: Vec::new(),
                     slice,
-                    missing: None,
+                    missing: is_named.then_some(e),
                     placed: OnceLock::new(),
                     archives: Vec::new(),
                 });
@@ -509,7 +526,7 @@ impl Opened {
             ));
         }
         if self.missing.is_some() {
-            return Ok(DebugInfo::none(image));
+            return Ok(native_aot::joined(image, DebugInfo::none(image)));
         }
         let mut debug = if self.objects.is_empty() {
             self.debug
@@ -520,7 +537,7 @@ impl Opened {
         };
         add_splits(&mut debug, &self.splits);
         let Some(pe) = managed_pe(image) else {
-            return Ok(debug);
+            return Ok(native_aot::joined(image, debug));
         };
         let ids = image.debug_ids();
         let is_its = ids.is_empty() || ids.iter().any(|id| debug.matches(id));

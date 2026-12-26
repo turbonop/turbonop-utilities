@@ -178,7 +178,14 @@ fn tables_found_and_bounded_by_their_rtti() {
             );
             // _Copy, _Move, _Do_call, _Target_type, _Delete_this, and the
             // destructor's.
-            assert_eq!(t["slots"].as_array().unwrap().len(), 6, "{arch}");
+            let slots = t["slots"].as_array().unwrap();
+            assert_eq!(slots.len(), 6, "{arch}");
+            // Each named as its own class's, though identical functions of
+            // the others are folded with it: only _Copy and _Move, alike,
+            // are one of two.
+            let own = |s: &Value| s["ownNames"].as_array().unwrap().len();
+            let named: Vec<usize> = slots.iter().map(own).collect();
+            assert_eq!(named, [2, 2, 1, 1, 1, 1], "{arch}: {t}");
         }
         // A second base's table: named for that base.
         assert!(

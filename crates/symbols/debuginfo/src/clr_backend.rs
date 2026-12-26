@@ -361,7 +361,7 @@ impl<'data> ClrInfo<'data> {
         let (Some(native), Some(image)) = (self.native(), &self.image) else {
             return Ok(crate::InlineSites::default());
         };
-        Ok(native.inline_sites(image.metadata())?)
+        native.inline_sites(image.metadata())
     }
 
     pub(crate) fn matches(&self, id: &DebugId<'_>) -> bool {

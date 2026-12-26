@@ -22,6 +22,7 @@ turbonop-llvm-module.workspace = true
 turbonop-msil = { workspace = true, features = ["metadata"] }
 turbonop-pe-image.workspace = true
 turbonop-elf.workspace = true
+turbonop-elf-image.workspace = true
 turbonop-macho.workspace = true
 turbonop-macho-image.workspace = true
 turbonop-wasm.workspace = true

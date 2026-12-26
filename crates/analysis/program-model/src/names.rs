@@ -1,11 +1,13 @@
-//! Naming types and functions as SizeBench does.
+//! Naming types and functions.
 //!
-//! SizeBench names a function `Parent::name(argument types) const`, and
-//! spells types its own way: `int64` rather than `__int64`, `WCHAR` for
-//! `wchar_t`, `enum E`, and a function type as `R (*function)(args)` (so a
-//! pointer to one is `R (*function)(args)*`). Its qualified-name prefix is
-//! the debug information's, so the name is the recorded name plus the
-//! signature.
+//! A function is named `Parent::name(argument types) const`, its types in
+//! C++'s spelling: `void (*)(int)`, `int Shape::*`, `T&&`. Its qualified-name
+//! prefix is the debug information's, so the name is the recorded name plus
+//! the signature. An integer's name is its platform's: a PDB's `unsigned
+//! __int64` is Visual C++'s, `unsigned long` GCC's and Clang's.
+//!
+//! (SizeBench's own spelling is another: `int64`, `WCHAR`, `enum E`, `T*` for
+//! `T&&`, and `R (*function)(args)*`.)
 //!
 //! What rustc compiled is named as Rust spells it, in every format:
 //! `shop::find(&str, u32)` ([`Namer::function_of`]). Its recorded name has
@@ -40,6 +42,8 @@ pub struct Namer<'d, 'data> {
     rust: HashMap<TypeRef, String>,
     /// Which compilands are rustc's, by number.
     rust_compilands: Arc<Vec<bool>>,
+    /// Whether integers have Visual C++'s names.
+    microsoft: bool,
 }
 
 impl<'d, 'data> Namer<'d, 'data> {
@@ -50,6 +54,7 @@ impl<'d, 'data> Namer<'d, 'data> {
             signatures: HashMap::default(),
             rust: HashMap::default(),
             rust_compilands: Arc::default(),
+            microsoft: matches!(debug, DebugInfo::Pdb(_) | DebugInfo::StaticLibrary(_)),
         }
     }
 
@@ -107,7 +112,7 @@ impl<'d, 'data> Namer<'d, 'data> {
     /// `ty`: `name(int, const char*) const`. If `ty` is not a function
     /// type, `name()`.
     pub fn function(&mut self, name: &str, ty: TypeRef) -> String {
-        // DIA leaves `__ptr64` out of names, and so SizeBench's.
+        // (`__ptr64` says nothing of a 64-bit program's pointers.)
         let name = strip_ptr64(name);
         if !self.signatures.contains_key(&ty) {
             let signature = self.signature(ty);
@@ -115,8 +120,8 @@ impl<'d, 'data> Namer<'d, 'data> {
         }
         let signature = &self.signatures[&ty];
         let mut out = String::with_capacity(name.len() + signature.suffix.len() + 8);
-        // A member function is named `Class::name`: the class's name (an
-        // enum's, for a Rust method, is `enum E`), then the name without
+        // A member function is named `Class::name`: the class's name, then
+        // the name without
         // the class's prefix. When the recorded name doesn't start with
         // the class's name (local classes, lambdas), it is kept whole.
         match &signature.class {
@@ -135,11 +140,10 @@ impl<'d, 'data> Namer<'d, 'data> {
         out
     }
 
-    /// The function `name` of type `ty` as SizeBench writes it in full:
+    /// The function `name` of type `ty` in full:
     /// `[static ]Ret Class::name(Type arg, ...) const`, where an argument
     /// is named if the parameter at its position (of `params`) has its
-    /// type. (SizeBench also writes `virtual`, `override`, and `final`;
-    /// these are not, yet.) One of rustc's: as [`Self::function_of`].
+    /// type. (`virtual`, `override`, and `final` are left out.) One of rustc's: as [`Self::function_of`].
     pub fn qualified_function(
         &mut self,
         compiland: Option<u32>,
@@ -160,38 +164,35 @@ impl<'d, 'data> Namer<'d, 'data> {
             return self.function(name, ty);
         };
         let short = self.function(name, ty);
-        let mut out = String::new();
-        if class.is_some() && this_qualifiers.is_none() {
-            out.push_str("static ");
-        }
-        out.push_str(&self.type_name(ret));
-        out.push(' ');
-        if params.is_empty() {
-            out.push_str(&short);
-            return out;
-        }
-        // `short` is `prefix(args)suffix`: rebuild the argument list with
-        // names.
-        let open = short.len() - self.signatures[&ty].suffix.len();
-        out.push_str(&short[..open]);
-        out.push('(');
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                out.push_str(", ");
+        let is_static = class.is_some() && this_qualifiers.is_none();
+        let mut function = short;
+        if !params.is_empty() {
+            // `short` is `prefix(args)suffix`: rebuild the argument list with
+            // names.
+            let suffix = self.signatures[&ty].suffix.clone();
+            function.truncate(function.len() - suffix.len());
+            function.push('(');
+            for (i, a) in args.iter().enumerate() {
+                if i > 0 {
+                    function.push_str(", ");
+                }
+                match params.get(i) {
+                    Some((name, t)) if t == a && !self.is_ellipsis(*a) => {
+                        function.push_str(&self.declare(*a, name.clone(), 0));
+                    }
+                    _ => function.push_str(&self.argument_name(*a, 0)),
+                }
             }
-            out.push_str(&self.argument_name(*a, 0));
-            if let Some((n, t)) = params.get(i)
-                && t == a
-            {
-                out.push(' ');
-                out.push_str(n);
-            }
+            function.push(')');
+            let close = suffix.rfind(')').map_or(suffix.len(), |c| c + 1);
+            function.push_str(&suffix[close..]);
         }
-        out.push(')');
-        let suffix = &self.signatures[&ty].suffix;
-        let close = suffix.rfind(')').map_or(suffix.len(), |c| c + 1);
-        out.push_str(&suffix[close..]);
-        out
+        let declared = self.declare(ret, function, 0);
+        if is_static {
+            format!("static {declared}")
+        } else {
+            declared
+        }
     }
 
     /// Whether `method`, a virtual function of `class`, overrides one of a
@@ -254,14 +255,7 @@ impl<'d, 'data> Namer<'d, 'data> {
                 suffix: "()".into(),
             };
         };
-        let mut suffix = String::from("(");
-        for (i, a) in args.iter().enumerate() {
-            if i > 0 {
-                suffix.push_str(", ");
-            }
-            suffix.push_str(&self.argument_name(*a, 0));
-        }
-        suffix.push(')');
+        let mut suffix = self.arguments(&args, 0);
         if let Some(q) = this_qualifiers {
             if q.is_const {
                 suffix.push_str(" const");
@@ -281,126 +275,213 @@ impl<'d, 'data> Namer<'d, 'data> {
         self.name_at(ty, 0)
     }
 
-    /// The name of an argument's type: CodeView's type that is none is the
-    /// end of a variable argument list, or a C function declared without
-    /// its arguments (SizeBench writes `NoType` for both).
+    /// Whether an argument's type is `...`: CodeView's type that is none is
+    /// the end of a variable argument list, or a C function declared without
+    /// its arguments.
+    fn is_ellipsis(&self, ty: TypeRef) -> bool {
+        matches!(
+            self.debug.type_shape(ty),
+            TypeShape::Basic {
+                kind: BasicType::None,
+                ..
+            }
+        )
+    }
+
+    /// The name of an argument's type, without its own qualifiers: `f(const
+    /// int)` and `f(char* const)` are `f(int)` and `f(char*)`, to C++ and to
+    /// who calls them.
     fn argument_name(&mut self, ty: TypeRef, depth: u32) -> String {
         match self.debug.type_shape(ty) {
             TypeShape::Basic {
                 kind: BasicType::None,
                 ..
             } => "...".into(),
+            TypeShape::Modified { base, .. } if depth < MAX_DEPTH => {
+                self.argument_name(base, depth + 1)
+            }
+            TypeShape::Pointer {
+                target,
+                kind,
+                class,
+                qualifiers,
+                size,
+            } if qualifiers != Qualifiers::default() => {
+                let bare = TypeShape::Pointer {
+                    target,
+                    kind,
+                    class,
+                    qualifiers: Qualifiers::default(),
+                    size,
+                };
+                self.declare_shape(bare, Qualifiers::default(), String::new(), depth)
+            }
             _ => self.name_at(ty, depth),
         }
+    }
+
+    /// `(argument types)`.
+    fn arguments(&mut self, args: &[TypeRef], depth: u32) -> String {
+        let mut out = String::from("(");
+        for (i, a) in args.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            if out.len() > MAX_NAME {
+                out.push_str("...");
+                break;
+            }
+            out.push_str(&self.argument_name(*a, depth));
+        }
+        out.push(')');
+        out
     }
 
     fn name_at(&mut self, ty: TypeRef, depth: u32) -> String {
         if let Some(n) = self.cache.get(&ty) {
             return n.clone();
         }
-        if depth > MAX_DEPTH {
-            return "...".into();
+        let name = self.declare(ty, String::new(), depth);
+        if depth <= MAX_DEPTH {
+            self.cache.insert(ty, name.clone());
         }
-        let shape = self.debug.type_shape(ty);
-        let mut name = self.shape_name(&shape, depth);
-        // (A function type whose parameters are a function type whose ...
-        // would double in length at each level: names stop.)
-        if name.len() > MAX_NAME {
-            let mut end = MAX_NAME;
-            while !name.is_char_boundary(end) {
-                end -= 1;
-            }
-            name.truncate(end);
-            name.push_str("...");
-        }
-        self.cache.insert(ty, name.clone());
         name
     }
 
-    fn shape_name(&mut self, shape: &TypeShape, depth: u32) -> String {
-        match shape {
-            TypeShape::Basic { kind, size } => basic_name(*kind, *size),
+    /// The declaration of `declarator` (a name, or what is around where one
+    /// would be: `(*)(int)`; none, for the type's own name) with type `ty`.
+    fn declare(&mut self, ty: TypeRef, declarator: String, depth: u32) -> String {
+        if depth > MAX_DEPTH {
+            return joined("...", &declarator);
+        }
+        let shape = self.debug.type_shape(ty);
+        self.declare_shape(shape, Qualifiers::default(), declarator, depth)
+    }
+
+    fn declare_shape(
+        &mut self,
+        shape: TypeShape,
+        outer: Qualifiers,
+        declarator: String,
+        depth: u32,
+    ) -> String {
+        // (A function type whose parameters are a function type whose ...
+        // would double in length at each level: names stop.)
+        let mut declarator = declarator;
+        truncate(&mut declarator, MAX_NAME);
+        let mut out = match shape {
+            TypeShape::Basic { kind, size } => {
+                let name = basic_name(kind, size, self.microsoft);
+                joined(&prefixed(outer, &name), &declarator)
+            }
+            TypeShape::Udt { name } | TypeShape::Enum { name } => {
+                joined(&prefixed(outer, &name), &declarator)
+            }
             TypeShape::Pointer {
                 target,
                 kind,
+                class,
                 qualifiers,
                 ..
             } => {
-                let mut out = self.name_at(*target, depth + 1);
-                // SizeBench spells rvalue references (and pointers to
-                // members) as pointers.
-                out.push(if *kind == PointerKind::LValueReference {
-                    '&'
+                let mut pointer = match kind {
+                    PointerKind::LValueReference => "&".to_string(),
+                    PointerKind::RValueReference => "&&".to_string(),
+                    PointerKind::Member => match class {
+                        Some(class) => format!("{}::*", self.name_at(class, depth + 1)),
+                        None => "::*".to_string(),
+                    },
+                    // (Pointer, and kinds other debug formats will add.)
+                    _ => "*".to_string(),
+                };
+                suffix_qualifiers(&mut pointer, qualifiers.or(outer));
+                let mut inner = joined(&pointer, &declarator);
+                let mut target = self.debug.type_shape(target);
+                let mut outer = Qualifiers::default();
+                for _ in 0..MAX_DEPTH {
+                    let TypeShape::Modified { base, qualifiers } = target else {
+                        break;
+                    };
+                    outer = outer.or(qualifiers);
+                    target = self.debug.type_shape(base);
+                }
+                if matches!(target, TypeShape::Function { .. } | TypeShape::Array { .. }) {
+                    inner = format!("({inner})");
+                }
+                if depth >= MAX_DEPTH {
+                    joined("...", &inner)
                 } else {
-                    '*'
-                });
-                suffix_qualifiers(&mut out, *qualifiers);
-                out
+                    self.declare_shape(target, outer, inner, depth + 1)
+                }
             }
+            // (An array of constants is one of constant elements, and a
+            // constant pointer's `const` follows its `*`.)
             TypeShape::Modified { base, qualifiers } => {
-                let mut out = String::new();
-                prefix_qualifiers(&mut out, *qualifiers);
-                out.push_str(&self.name_at(*base, depth + 1));
-                out
+                if depth >= MAX_DEPTH {
+                    joined("...", &declarator)
+                } else {
+                    let base = self.debug.type_shape(base);
+                    self.declare_shape(base, qualifiers.or(outer), declarator, depth + 1)
+                }
             }
-            TypeShape::Udt { name } => name.clone(),
-            TypeShape::Enum { name } => format!("enum {name}"),
-            TypeShape::Array { .. } => self.array_name(shape, depth),
+            TypeShape::Array { element, size } => {
+                let element_size = self.debug.type_size(element).unwrap_or(0);
+                let count = size.checked_div(element_size).unwrap_or(size);
+                if depth >= MAX_DEPTH {
+                    joined("...", &declarator)
+                } else {
+                    let element = self.debug.type_shape(element);
+                    self.declare_shape(element, outer, format!("{declarator}[{count}]"), depth + 1)
+                }
+            }
             TypeShape::Function {
                 ret,
                 args,
                 this_qualifiers,
                 ..
             } => {
-                let mut out = self.name_at(*ret, depth + 1);
-                out.push_str(" (*function)(");
-                for (i, a) in args.iter().enumerate() {
-                    if i > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&self.argument_name(*a, depth + 1));
-                }
-                out.push(')');
+                let mut inner = declarator;
+                inner.push_str(&self.arguments(&args, depth + 1));
                 if let Some(q) = this_qualifiers {
-                    if q.is_const {
-                        out.push_str(" const");
-                    }
-                    if q.is_volatile {
-                        out.push_str(" volatile");
-                    }
-                    if q.is_unaligned {
-                        out.push_str(" __unaligned");
-                    }
+                    suffix_qualifiers(&mut inner, q);
                 }
-                out
+                self.declare(ret, inner, depth + 1)
             }
             // (Shapes other debug formats will add: unknown here.)
-            _ => "<unknown type>".into(),
-        }
-    }
-
-    /// `element[n][m]...`: the innermost element's name, then each
-    /// dimension, outermost first.
-    fn array_name(&mut self, shape: &TypeShape, depth: u32) -> String {
-        let mut dims = Vec::new();
-        let mut current = shape.clone();
-        let mut element_name = String::new();
-        for _ in 0..MAX_DEPTH {
-            let TypeShape::Array { element, size } = current else {
-                break;
-            };
-            let element_size = self.debug.type_size(element).unwrap_or(0);
-            dims.push(size.checked_div(element_size).unwrap_or(size));
-            current = self.debug.type_shape(element);
-            if !matches!(current, TypeShape::Array { .. }) {
-                element_name = self.name_at(element, depth + 1);
-            }
-        }
-        let mut out = element_name;
-        for d in dims {
-            out.push_str(&format!("[{d}]"));
-        }
+            _ => joined("<unknown type>", &declarator),
+        };
+        truncate(&mut out, MAX_NAME);
         out
+    }
+}
+
+/// A type's name before a declarator: `int` and `*` are `int*`, `int` and
+/// `(*)(int)` are `int (*)(int)`.
+fn joined(name: &str, declarator: &str) -> String {
+    match declarator.as_bytes().first() {
+        None => name.to_string(),
+        Some(b'*' | b'&' | b'[') => format!("{name}{declarator}"),
+        Some(_) => format!("{name} {declarator}"),
+    }
+}
+
+/// `name`, qualified: `const T`.
+fn prefixed(q: Qualifiers, name: &str) -> String {
+    let mut out = String::new();
+    prefix_qualifiers(&mut out, q);
+    out.push_str(name);
+    out
+}
+
+/// `name`, cut at `max` bytes (and marked as cut), if it is longer.
+fn truncate(name: &mut String, max: usize) {
+    if name.len() > max {
+        let mut end = max;
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        name.truncate(end);
+        name.push_str("...");
     }
 }
 
@@ -443,26 +524,28 @@ fn suffix_qualifiers(out: &mut String, q: Qualifiers) {
     }
 }
 
-/// SizeBench's name for a basic type.
-pub fn basic_name(kind: BasicType, size: u64) -> String {
-    let int = |size: u64| match size {
-        1 => "char",
+/// The name of a basic type; `microsoft`: Visual C++'s, where it has its own.
+pub fn basic_name(kind: BasicType, size: u64, microsoft: bool) -> String {
+    let int = match size {
         2 => "short",
         4 => "int",
-        8 => "int64",
-        16 => "int128",
+        8 if microsoft => "__int64",
+        8 => "long long",
+        16 => "__int128",
         _ => "int?",
     };
     match kind {
-        BasicType::None => "NoType".into(),
+        BasicType::None => "<no type>".into(),
         BasicType::Void => "void".into(),
         BasicType::Char => "char".into(),
-        BasicType::WideChar => "WCHAR".into(),
+        BasicType::WideChar => "wchar_t".into(),
         BasicType::Char8 => "char8_t".into(),
         BasicType::Char16 => "char16_t".into(),
         BasicType::Char32 => "char32_t".into(),
-        BasicType::Int => int(size).into(),
-        BasicType::UInt => format!("unsigned {}", int(size)),
+        BasicType::Int if size == 1 => "signed char".into(),
+        BasicType::UInt if size == 1 => "unsigned char".into(),
+        BasicType::Int => int.into(),
+        BasicType::UInt => format!("unsigned {int}"),
         BasicType::Long => "long".into(),
         BasicType::ULong => "unsigned long".into(),
         BasicType::Bool => "bool".into(),
@@ -487,16 +570,28 @@ mod tests {
 
     #[test]
     fn basic_names() {
-        assert_eq!(basic_name(BasicType::Int, 4), "int");
-        assert_eq!(basic_name(BasicType::UInt, 8), "unsigned int64");
-        assert_eq!(basic_name(BasicType::Int, 1), "char");
-        assert_eq!(basic_name(BasicType::UInt, 1), "unsigned char");
-        assert_eq!(basic_name(BasicType::WideChar, 2), "WCHAR");
-        assert_eq!(basic_name(BasicType::ULong, 4), "unsigned long");
-        assert_eq!(basic_name(BasicType::Float, 8), "double");
-        assert_eq!(basic_name(BasicType::Float, 10), "__float80");
-        assert_eq!(basic_name(BasicType::None, 0), "NoType");
-        assert_eq!(basic_name(BasicType::Int, 3), "int?");
+        let name = |kind, size| basic_name(kind, size, true);
+        assert_eq!(name(BasicType::Int, 4), "int");
+        assert_eq!(name(BasicType::UInt, 8), "unsigned __int64");
+        assert_eq!(basic_name(BasicType::UInt, 8, false), "unsigned long long");
+        assert_eq!(name(BasicType::Int, 1), "signed char");
+        assert_eq!(name(BasicType::Char, 1), "char");
+        assert_eq!(name(BasicType::UInt, 1), "unsigned char");
+        assert_eq!(name(BasicType::WideChar, 2), "wchar_t");
+        assert_eq!(name(BasicType::ULong, 4), "unsigned long");
+        assert_eq!(name(BasicType::Float, 8), "double");
+        assert_eq!(name(BasicType::Float, 10), "__float80");
+        assert_eq!(name(BasicType::Int, 3), "int?");
+    }
+
+    #[test]
+    fn declarators() {
+        assert_eq!(joined("int", ""), "int");
+        assert_eq!(joined("int", "*"), "int*");
+        assert_eq!(joined("int", "(*)(int)"), "int (*)(int)");
+        assert_eq!(joined("int", "Shape::*"), "int Shape::*");
+        assert_eq!(joined("int", "[4]"), "int[4]");
+        assert_eq!(joined("int", "f()"), "int f()");
     }
 
     #[test]

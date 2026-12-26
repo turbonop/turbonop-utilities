@@ -112,6 +112,11 @@ fn details_are_read_once() {
 
 #[test]
 fn cpu_usage() {
+    // (QEMU, which the nightly big-endian tests run under, says that a
+    // program has used no time: its /proc/self/stat is its own, mostly zeros.)
+    if std::env::var_os("TURBONOP_TEST_SLOWDOWN").is_some() {
+        return;
+    }
     let mut m = Monitor::new().unwrap();
     m.sample().unwrap();
     // A quarter-second on a CPU, at least.

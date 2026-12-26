@@ -116,7 +116,7 @@ fn text(d: &Response) -> String {
                 (None, Some(text)) => format!("{text:?}"),
                 (None, None) => String::new(),
             };
-            let line = format!("  +{:<6x} {}  {what}", p.offset, p.target);
+            let line = format!("  +{:<#8x} {}  {what}", p.offset, p.target);
             let _ = writeln!(out, "{}", line.trim_end());
         }
     }
@@ -128,7 +128,7 @@ fn text(d: &Response) -> String {
             } else {
                 "  (UTF-16)"
             };
-            let _ = writeln!(out, "  +{:<6x} {:?}{wide}", t.offset, t.text);
+            let _ = writeln!(out, "  +{:<#8x} {:?}{wide}", t.offset, t.text);
         }
     }
     if d.read < d.vm {

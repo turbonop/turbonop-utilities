@@ -346,7 +346,7 @@ fn macho() {
         "{}",
         g["problems"]
     );
-    assert_eq!(of(&g, "system-version")["needs"], "macos 14.0");
+    assert_eq!(of(&g, "system-version")["needs"], "macOS 14.0");
     // The same program, with the entitlement that turns it off.
     let g = graph_in(&directory, "open", "../../macho/sysroot", &[]);
     assert_eq!(verdict(&g, "library-validation"), "no");

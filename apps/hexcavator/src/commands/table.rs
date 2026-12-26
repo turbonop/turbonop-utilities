@@ -283,7 +283,10 @@ pub(super) static COMMANDS: &[Command] = &[
     Command {
         name: "types",
         group: Group::Contents,
-        operands: &[IMAGE],
+        operands: &[
+            IMAGE,
+            operand("name", "a type's name: its layout, as with --layout").optional(),
+        ],
         summary: "the layouts of its types, and their padding",
         about: crate::types::ABOUT,
         options: crate::types::OPTIONS,

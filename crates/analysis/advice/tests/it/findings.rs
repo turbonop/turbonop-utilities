@@ -118,6 +118,11 @@ fn duplicate_data_matches_sizebench() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// `f(int) const` as `f`.
+fn without_arguments(function: &str) -> String {
+    turbonop_program_model::templates::strip_parameters(function).to_string()
+}
+
 #[test]
 fn wasteful_virtuals_match_sizebench() {
     let mut checked = 0;
@@ -149,6 +154,10 @@ fn wasteful_virtuals_match_sizebench() {
                     .map(|f| format!("pure:{f}"))
                     .chain(w.unoverridden.iter().map(|f| format!("unoverridden:{f}")))
                     .collect();
+                // (Without their arguments, whose types SizeBench spells in
+                // its own way.)
+                let functions = functions.iter().map(|f| without_arguments(f));
+                let functions: Vec<String> = functions.collect();
                 format!(
                     "WASTEFUL {} wasted={} perslot={} | {}",
                     w.class,
@@ -163,7 +172,10 @@ fn wasteful_virtuals_match_sizebench() {
             .unwrap()
             .lines()
             .filter(|l| l.starts_with("WASTEFUL "))
-            .map(str::to_string)
+            .map(|l| {
+                let fields: Vec<String> = l.split(" | ").map(without_arguments).collect();
+                fields.join(" | ")
+            })
             .collect();
         checked += theirs.len();
         for l in theirs.iter().filter(|l| !ours.contains(l)) {

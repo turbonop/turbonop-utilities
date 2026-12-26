@@ -574,6 +574,8 @@ pub struct Problem {
     /// The module it's of.
     pub module: usize,
     pub message: String,
+    /// The symbols the message speaks of, all of them, if it speaks of any.
+    pub symbols: Vec<String>,
 }
 
 /// What a root image loads.

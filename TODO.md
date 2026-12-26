@@ -816,6 +816,7 @@ Every command should be as fast as the hardware allows (on clang.exe,
 - **`hexcavator types` and `about`, slower than a week before**: the nightly
   benchmark of 2026-12-25 on hexcavator.exe has `types` at 734 ms from 248,
   and `about` at 989 ms from 653. (On the WebAssembly build both are faster.)
+  To be profiled.
 - **A program's symbols** (1.1 s under most commands on clang.exe): the
   PDB's symbols read (0.43 s, on every core), then named (0.15 s, on
   every core) and resolved (0.45 s); what is left is a few sequential

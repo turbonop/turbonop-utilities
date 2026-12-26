@@ -101,6 +101,7 @@ pub(crate) fn refused(ctx: &mut Ctx<'_>) {
             severity,
             module: m,
             message: format!("{} won't load: {why}", ctx.graph.modules[m].name),
+            symbols: Vec::new(),
         }));
     }
     ctx.graph.problems.extend(problems);

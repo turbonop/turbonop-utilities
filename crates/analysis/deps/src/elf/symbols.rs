@@ -312,6 +312,7 @@ pub(super) fn versions(ctx: &mut Ctx<'_>) -> Vec<(usize, String)> {
                         name(m),
                         name(provider)
                     ),
+                    symbols: Vec::new(),
                 });
                 continue;
             }
@@ -333,6 +334,7 @@ pub(super) fn versions(ctx: &mut Ctx<'_>) -> Vec<(usize, String)> {
                         name(m),
                         name(provider)
                     ),
+                    symbols: Vec::new(),
                 });
                 missing.push((m, version));
             }
@@ -353,6 +355,7 @@ pub(super) fn versions(ctx: &mut Ctx<'_>) -> Vec<(usize, String)> {
                     ctx.graph.modules[m].name,
                     String::from_utf8_lossy(RELR_VERSION)
                 ),
+                symbols: Vec::new(),
             });
         }
     }

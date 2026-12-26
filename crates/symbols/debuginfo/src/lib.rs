@@ -775,9 +775,10 @@ pub enum BasicType {
     Int,
     /// An unsigned integer of the type's size.
     UInt,
-    /// `long`, which Windows keeps distinct from `int`.
+    /// `long`, of the type's size: Windows's 4 bytes, others' 8 on 64-bit
+    /// machines.
     Long,
-    /// `unsigned long`.
+    /// `unsigned long`, as [`BasicType::Long`].
     ULong,
     /// `bool`.
     Bool,
@@ -814,6 +815,19 @@ pub struct Qualifiers {
     pub is_restrict: bool,
 }
 
+impl Qualifiers {
+    /// These, and `other`'s.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            is_const: self.is_const || other.is_const,
+            is_volatile: self.is_volatile || other.is_volatile,
+            is_unaligned: self.is_unaligned || other.is_unaligned,
+            is_restrict: self.is_restrict || other.is_restrict,
+        }
+    }
+}
+
 /// The structure of a type: enough to name it in any style.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -831,6 +845,8 @@ pub enum TypeShape {
         target: TypeRef,
         /// Which kind.
         kind: PointerKind,
+        /// For a pointer to a member: the class whose member it is.
+        class: Option<TypeRef>,
         /// Qualifiers of the pointer itself (`T* const`).
         qualifiers: Qualifiers,
         /// Its size in bytes.
@@ -1520,16 +1536,27 @@ impl<'data> DebugInfo<'data> {
         Locator::new(self)
     }
 
-    /// The line tables: each piece of code's source file and line.
+    /// The line tables: each piece of code's source file and line. An inlined
+    /// function's code has its own in DWARF, and in a PDB the call's.
     pub fn source_lines(&self) -> Result<SourceLines> {
         match self {
             DebugInfo::NativeAot(n) => n.debug().source_lines(),
             DebugInfo::Pdb(p) => p.source_lines(),
-            DebugInfo::StaticLibrary(l) => l.source_lines(),
+            DebugInfo::StaticLibrary(l) => l.source_lines(false),
             DebugInfo::Dwarf(d) => d.source_lines(),
             DebugInfo::Clr(c) => Ok(c.source_lines()),
             DebugInfo::Bytecode(c) => Ok(c.source_lines()),
             DebugInfo::Bitcode(c) => Ok(c.source_lines()),
+        }
+    }
+
+    /// [`Self::source_lines`], with inlined code's own lines in every format:
+    /// where each piece of code was written.
+    pub fn innermost_source_lines(&self) -> Result<SourceLines> {
+        match self {
+            DebugInfo::Pdb(p) => p.innermost_source_lines(),
+            DebugInfo::StaticLibrary(l) => l.source_lines(true),
+            _ => self.source_lines(),
         }
     }
 

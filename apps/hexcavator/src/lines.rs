@@ -30,11 +30,11 @@ pub(crate) const INLINES_OPTIONS: &[OptionSpec] = &[
 ];
 
 pub(crate) const SOURCEFILES_ABOUT: &str = "\
-An image's code by the source files it came from (from its debug
-information's line tables: a PDB's, or DWARF's): headers too, for the
-functions defined in them that weren't inlined (inlined code counts where
-it was inlined). A portable PDB may have the files' own text, and any PDB may
-say where they are on the Web (nothing is fetched).";
+An image's code by the source files it was written in (from its debug
+information's line tables: a PDB's, or DWARF's): headers too, whose
+functions' inlined copies count as theirs, not their callers'. A portable
+PDB may have the files' own text, and any PDB may say where they are on the
+Web (nothing is fetched).";
 
 pub(crate) const SOURCEFILES_OPTIONS: &[OptionSpec] = &[
     options::DEBUG,

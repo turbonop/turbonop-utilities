@@ -216,6 +216,7 @@ mod tests {
         let sites = InlineSites {
             inlinees: vec!["new".into(); 3],
             params: vec![None; 3],
+            unplaced: None,
             sites: vec![
                 site(0, 0, 0, &[(0x100, 0x30), (0x200, 4)]),
                 site(1, 1, 0, &[(0x104, 0x20)]),
@@ -240,6 +241,7 @@ mod tests {
         let sites = InlineSites {
             inlinees: vec!["eq".into()],
             params: vec![None],
+            unplaced: None,
             sites: vec![site(0, 0, 0, &[(0x100, 4)])],
         };
         assert_eq!(files_of(&sites, &spans, &[true]), [None]);

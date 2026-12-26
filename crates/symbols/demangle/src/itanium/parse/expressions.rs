@@ -3,7 +3,7 @@
 
 //! Expressions.
 
-use super::operators::OpKind;
+use super::operators::{Op, OpKind};
 use super::*;
 
 impl<'a> Parser<'a> {
@@ -348,159 +348,7 @@ impl<'a> Parser<'a> {
         let global = self.consume_if(b"gs");
         let save = self.pos;
         if let Some(op) = self.parse_operator_encoding() {
-            let sym = op.symbol();
-            let prec = op.prec;
-            match op.kind {
-                OpKind::Binary => return self.parse_binary_expr(sym, prec),
-                OpKind::Prefix => return self.parse_prefix_expr(sym, prec),
-                OpKind::Postfix => {
-                    if self.consume_char(b'_') {
-                        return self.parse_prefix_expr(sym, prec);
-                    }
-                    let e = self.parse_expr()?;
-                    return self.make_prec(Node::PostfixExpr { child: e, op: sym }, prec);
-                }
-                OpKind::Array => {
-                    let base = self.parse_expr()?;
-                    let index = self.parse_expr()?;
-                    return self.make_prec(
-                        Node::ArraySubscriptExpr {
-                            op1: base,
-                            op2: index,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::Member => {
-                    let lhs = self.parse_expr()?;
-                    let rhs = self.parse_expr()?;
-                    return self.make_prec(
-                        Node::MemberExpr {
-                            lhs,
-                            kind: sym,
-                            rhs,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::New => {
-                    let begin = self.names.len();
-                    while !self.consume_char(b'_') {
-                        let e = self.parse_expr()?;
-                        self.names.push(e);
-                    }
-                    let exprs = self.pop_trailing(begin);
-                    let ty = self.parse_type()?;
-                    let have_inits = self.consume_if(b"pi");
-                    let begin = self.names.len();
-                    while !self.consume_char(b'E') {
-                        if !have_inits {
-                            return None;
-                        }
-                        let e = self.parse_expr()?;
-                        self.names.push(e);
-                    }
-                    let inits = self.pop_trailing(begin);
-                    return self.make_prec(
-                        Node::NewExpr {
-                            exprs,
-                            ty,
-                            inits,
-                            global,
-                            array: op.flag,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::Del => {
-                    let e = self.parse_expr()?;
-                    return self.make_prec(
-                        Node::DeleteExpr {
-                            op: e,
-                            global,
-                            array: op.flag,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::Call => {
-                    let callee = self.parse_expr()?;
-                    let begin = self.names.len();
-                    while !self.consume_char(b'E') {
-                        let e = self.parse_expr()?;
-                        self.names.push(e);
-                    }
-                    let args = self.pop_trailing(begin);
-                    return self.make_prec(
-                        Node::CallExpr {
-                            callee,
-                            args,
-                            paren: op.flag,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::CCast => {
-                    let saved = mem::replace(&mut self.try_template_args, false);
-                    let ty = self.parse_type();
-                    self.try_template_args = saved;
-                    let ty = ty?;
-                    let begin = self.names.len();
-                    let many = self.consume_char(b'_');
-                    while !self.consume_char(b'E') {
-                        let e = self.parse_expr()?;
-                        self.names.push(e);
-                        if !many {
-                            break;
-                        }
-                    }
-                    let exprs = self.pop_trailing(begin);
-                    if !many && exprs.len != 1 {
-                        return None;
-                    }
-                    return self.make_prec(Node::ConversionExpr { ty, exprs }, prec);
-                }
-                OpKind::Conditional => {
-                    let cond = self.parse_expr()?;
-                    let then = self.parse_expr()?;
-                    let otherwise = self.parse_expr()?;
-                    return self.make_prec(
-                        Node::ConditionalExpr {
-                            cond,
-                            then,
-                            otherwise,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::NamedCast => {
-                    let to = self.parse_type()?;
-                    let from = self.parse_expr()?;
-                    return self.make_prec(
-                        Node::CastExpr {
-                            kind: sym,
-                            to,
-                            from,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::OfIdOp => {
-                    let arg = if op.flag {
-                        self.parse_type()?
-                    } else {
-                        self.parse_expr()?
-                    };
-                    return self.make_prec(
-                        Node::EnclosingExpr {
-                            prefix: sym,
-                            infix: arg,
-                        },
-                        prec,
-                    );
-                }
-                OpKind::NameOnly => return None,
-            }
+            return self.parse_operator_expr(op, global);
         }
         self.pos = save;
         if self.num_left() < 2 {
@@ -632,5 +480,162 @@ impl<'a> Parser<'a> {
             );
         }
         self.parse_unresolved_name(global)
+    }
+
+    /// What follows an operator's encoding, by the operator's kind.
+    fn parse_operator_expr(&mut self, op: &Op, global: bool) -> Option<NodeId> {
+        let sym = op.symbol();
+        let prec = op.prec;
+        match op.kind {
+            OpKind::Binary => self.parse_binary_expr(sym, prec),
+            OpKind::Prefix => self.parse_prefix_expr(sym, prec),
+            OpKind::Postfix => {
+                if self.consume_char(b'_') {
+                    return self.parse_prefix_expr(sym, prec);
+                }
+                let e = self.parse_expr()?;
+                self.make_prec(Node::PostfixExpr { child: e, op: sym }, prec)
+            }
+            OpKind::Array => {
+                let base = self.parse_expr()?;
+                let index = self.parse_expr()?;
+                self.make_prec(
+                    Node::ArraySubscriptExpr {
+                        op1: base,
+                        op2: index,
+                    },
+                    prec,
+                )
+            }
+            OpKind::Member => {
+                let lhs = self.parse_expr()?;
+                let rhs = self.parse_expr()?;
+                self.make_prec(
+                    Node::MemberExpr {
+                        lhs,
+                        kind: sym,
+                        rhs,
+                    },
+                    prec,
+                )
+            }
+            OpKind::New => {
+                let begin = self.names.len();
+                while !self.consume_char(b'_') {
+                    let e = self.parse_expr()?;
+                    self.names.push(e);
+                }
+                let exprs = self.pop_trailing(begin);
+                let ty = self.parse_type()?;
+                let have_inits = self.consume_if(b"pi");
+                let begin = self.names.len();
+                while !self.consume_char(b'E') {
+                    if !have_inits {
+                        return None;
+                    }
+                    let e = self.parse_expr()?;
+                    self.names.push(e);
+                }
+                let inits = self.pop_trailing(begin);
+                self.make_prec(
+                    Node::NewExpr {
+                        exprs,
+                        ty,
+                        inits,
+                        global,
+                        array: op.flag,
+                    },
+                    prec,
+                )
+            }
+            OpKind::Del => {
+                let e = self.parse_expr()?;
+                self.make_prec(
+                    Node::DeleteExpr {
+                        op: e,
+                        global,
+                        array: op.flag,
+                    },
+                    prec,
+                )
+            }
+            OpKind::Call => {
+                let callee = self.parse_expr()?;
+                let begin = self.names.len();
+                while !self.consume_char(b'E') {
+                    let e = self.parse_expr()?;
+                    self.names.push(e);
+                }
+                let args = self.pop_trailing(begin);
+                self.make_prec(
+                    Node::CallExpr {
+                        callee,
+                        args,
+                        paren: op.flag,
+                    },
+                    prec,
+                )
+            }
+            OpKind::CCast => {
+                let saved = mem::replace(&mut self.try_template_args, false);
+                let ty = self.parse_type();
+                self.try_template_args = saved;
+                let ty = ty?;
+                let begin = self.names.len();
+                let many = self.consume_char(b'_');
+                while !self.consume_char(b'E') {
+                    let e = self.parse_expr()?;
+                    self.names.push(e);
+                    if !many {
+                        break;
+                    }
+                }
+                let exprs = self.pop_trailing(begin);
+                if !many && exprs.len != 1 {
+                    return None;
+                }
+                self.make_prec(Node::ConversionExpr { ty, exprs }, prec)
+            }
+            OpKind::Conditional => {
+                let cond = self.parse_expr()?;
+                let then = self.parse_expr()?;
+                let otherwise = self.parse_expr()?;
+                self.make_prec(
+                    Node::ConditionalExpr {
+                        cond,
+                        then,
+                        otherwise,
+                    },
+                    prec,
+                )
+            }
+            OpKind::NamedCast => {
+                let to = self.parse_type()?;
+                let from = self.parse_expr()?;
+                self.make_prec(
+                    Node::CastExpr {
+                        kind: sym,
+                        to,
+                        from,
+                    },
+                    prec,
+                )
+            }
+            OpKind::OfIdOp => {
+                let arg = if op.flag {
+                    self.parse_type()?
+                } else {
+                    self.parse_expr()?
+                };
+                self.make_prec(
+                    Node::EnclosingExpr {
+                        prefix: sym,
+                        infix: arg,
+                    },
+                    prec,
+                )
+            }
+            OpKind::NameOnly => None,
+        }
     }
 }

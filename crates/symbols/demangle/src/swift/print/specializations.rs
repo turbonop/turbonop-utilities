@@ -365,4 +365,35 @@ impl Printer<'_> {
         };
         self.s(t);
     }
+
+    /// What a specialization did to a parameter, or a part of that.
+    pub(super) fn print_specialization_param(&mut self, n: NodeId, kind: Kind, depth: u32) {
+        use Kind as K;
+        match kind {
+            K::GenericSpecializationParam => {
+                self.pc(n, 0, depth);
+                for i in 1..self.nc(n) {
+                    self.s(if i == 1 { " with " } else { " and " });
+                    self.pc(n, i, depth);
+                }
+            }
+            K::DroppedArgument => {
+                self.s("param");
+                let i = self.index(n);
+                self.num(i);
+                self.s("-removed");
+            }
+            K::FunctionSignatureSpecializationParamPayload => {
+                if self.has_text(n) {
+                    let t = self.text(n);
+                    self.nested_symbol(t);
+                } else if self.has_index(n) {
+                    let i = self.index(n);
+                    self.num(i);
+                }
+            }
+            K::FunctionSignatureSpecializationParamKind => self.print_fssp_kind(n),
+            _ => self.valid = false,
+        }
+    }
 }

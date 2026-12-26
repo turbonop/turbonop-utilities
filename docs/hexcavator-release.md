@@ -136,8 +136,8 @@ are.
   ELF, Mach-O, and WebAssembly where the file itself says (done: a debug map's
   archives, a Rust unit's crate; else said not to be known, and what would
   say); sources described in every format's terms (done: `--list-sources`);
-  `data` and `disasm` by address (done). Left: libraries told from archives
-  given beside an image, by their members' names and symbols.
+  `data` and `disasm` by address (done); libraries told from archives given
+  beside an image (`--archive`), by their members' names and symbols (done).
 - **Rust**: one spelling of a type and of a symbol in every format (Rust's),
   and either accepted for a name; enums by variant, tag, and niche; trait
   objects' vtables; `cargo hexcavator` (all done; it is in the release

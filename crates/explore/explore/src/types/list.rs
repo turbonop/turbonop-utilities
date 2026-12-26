@@ -73,6 +73,32 @@ fn unrecorded(debug: &DebugInfo<'_>, all: &Catalog) -> Option<String> {
     (all.is_empty() && !debug.recorded().types)
         .then(|| "The debug information records no types: the program's aren't known.".to_string())
         .or_else(|| layouts.filter(|_| all.iter().any(|l| !(l.placed && l.sized))))
+        .or_else(|| {
+            let without =
+                !all.is_empty() && !all.iter().any(|l| may_be_rust(&l.name)) && debug.has_rust();
+            without.then(|| {
+                "These are other languages' types: the debug information records none of the \
+                 program's Rust code's (as with debug = \"line-tables-only\" in Cargo.toml)."
+                    .to_string()
+            })
+        })
+}
+
+/// Whether a type of this name may be a Rust one: one in a crate, or made of
+/// others (`&a::T`, `(u8, u8)`). Not what every program with the C and C++
+/// runtimes has: `_iobuf`, `std::_Num_base`, `a_s::<unnamed-type-u>`.
+fn may_be_rust(name: &str) -> bool {
+    if name.starts_with(['&', '(', '*', '[']) {
+        return true;
+    }
+    name.split_once("::").is_some_and(|(first, rest)| {
+        first.starts_with(|c: char| c.is_ascii_lowercase())
+            && first
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            && first != "std"
+            && !rest.starts_with('<')
+    })
 }
 
 /// Which types a list has.
@@ -287,5 +313,32 @@ pub(super) fn by_code(all: &Catalog, owned: &AllOwned, templates: bool, limit: u
         code_size: code,
         data_size: data,
         types: rows,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_be_rust;
+
+    #[test]
+    fn names_that_may_be_rust() {
+        for name in [
+            "core::fmt::Arguments",
+            "&dyn a::T",
+            "(u8, u32)",
+            "a_b2::T<u8>",
+        ] {
+            assert!(may_be_rust(name), "{name}");
+        }
+        for name in [
+            "_iobuf",
+            "std::_Num_base",
+            "mi_page_flags_s::<unnamed-type-x>",
+            "EHExceptionRecord::EHParameters",
+            "__crt_stdio::state",
+            "",
+        ] {
+            assert!(!may_be_rust(name), "{name}");
+        }
     }
 }

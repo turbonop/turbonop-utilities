@@ -19,299 +19,20 @@ use turbonop_image::{AnyImage, ImageView};
 
 use crate::{Model, Size};
 
+mod image_symbols;
+mod kind;
+mod literals;
 mod resolve;
 mod thread_local;
+mod vtables;
 
+use image_symbols::{Sizes, undescribed, with_image_symbols};
+pub use kind::SymbolKind;
+use literals::literal;
+pub(crate) use literals::literal_name;
+pub use literals::{string_literal_length, string_name};
 pub use resolve::from_debug_symbols;
-
-/// What a [`Symbol`] is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[non_exhaustive]
-pub enum SymbolKind {
-    /// A function in one piece.
-    Function,
-    /// The main block of a function whose code is split (by PGO, say).
-    PrimaryBlock,
-    /// A separated block of such a function.
-    SeparatedBlock,
-    Thunk,
-    Data,
-    /// A public symbol with no other debug information.
-    Public,
-    /// A string literal (a `??_C@` public).
-    String,
-    /// A `.pdata` entry (`RUNTIME_FUNCTION`) pointing to unwind data.
-    Pdata,
-    /// An ARM `.pdata` entry holding packed unwind data itself.
-    PackedPdata,
-    /// An ARM `.pdata` entry forwarding to another entry.
-    ForwarderPdata,
-    /// Unwind data (`UNWIND_INFO`, or ARM `.xdata`), with its handler's
-    /// language-specific data.
-    Unwind,
-    /// x64 unwind data chained to another function's.
-    ChainUnwind,
-    /// C++ EH: a `FuncInfo` (or FH4 `FuncInfo4`).
-    CppXdata,
-    /// C++ EH: the state unwind map.
-    StateUnwindMap,
-    /// C++ EH: the try block map.
-    TryMap,
-    /// C++ EH: a try block's catch handlers.
-    HandlerMap,
-    /// C++ EH: an IP-to-state map.
-    IpToStateMap,
-    /// FH4: a separated function's segment map.
-    SegmentMap,
-    /// An `IMAGE_IMPORT_DESCRIPTOR` or `IMAGE_DELAYLOAD_DESCRIPTOR`.
-    ImportDescriptor,
-    /// An import name (or delay-load address) table entry.
-    ImportThunk,
-    /// An imported function's hint and name (`IMAGE_IMPORT_BY_NAME`).
-    ImportByName,
-    /// An imported DLL's name.
-    ImportString,
-    /// A PE data directory's table, or a debug directory entry's data.
-    PeDirectory,
-    /// A guard table of the load configuration.
-    LoadConfigTable,
-    /// A resource directory table.
-    RsrcDirectory,
-    /// A resource data entry (`IMAGE_RESOURCE_DATA_ENTRY`).
-    RsrcDataEntry,
-    /// A resource directory's name string.
-    RsrcString,
-    /// A resource's data.
-    RsrcData,
-    /// An icon group and its icons.
-    RsrcGroupIcon,
-    /// A cursor group and its cursors.
-    RsrcGroupCursor,
-    /// A run of string tables.
-    RsrcStringTables,
-    /// .NET metadata: a member's or type's rows and heap entries (named
-    /// `[metadata] <member>`, charged to it), or a table's or heap's that
-    /// no one member owns (`[CLR metadata: TypeRef]`).
-    ClrMetadata,
-    /// A .NET method's native code, compiled ahead of time (named
-    /// `[native] <method>`, as its IL is a function of its name).
-    NativeCode,
-    /// A method's IL in an image that has native code too (C++/CLI's), whose
-    /// functions are that code. (A .NET assembly's methods are functions.)
-    IlCode,
-    /// A .NET manifest resource embedded in the image.
-    ClrResource,
-    /// What a file of Java's or Android's bytecode has of a class, method,
-    /// or field besides its code and declaration's own bytes (named
-    /// `[metadata] <member>`, charged to it): a class's definition and
-    /// constant pool, annotations, debug information.
-    BytecodeMetadata,
-    /// What no class of such a file owns: a DEX file's ids and strings.
-    BytecodeTable,
-    /// What an archive spends on an entry besides its data (`[ZIP] <class>`),
-    /// or on itself.
-    ZipEntry,
-    /// A file in a JAR, or a package, that is no class.
-    ArchiveFile,
-    /// A native library in one.
-    NativeLibrary,
-    /// Another name for a function or variable (LLVM bitcode's aliases and
-    /// ifuncs).
-    Alias,
-    /// A function or variable that a bitcode module uses and doesn't define
-    /// (named `[declaration] <its name>` if another module of the file does).
-    Declaration,
-    /// What LLVM bitcode has of a function or variable besides its
-    /// instructions or initial value (named `[metadata] <its name>`,
-    /// charged to it): its record, name, and attachments.
-    BitcodeMetadata,
-    /// What no one function or variable of a bitcode file has: its types,
-    /// debug information, strings.
-    BitcodeTable,
-    /// A function no symbol names, found by what the image keeps when it
-    /// is stripped (see [`crate::inferred`]): called `sub_` and its address.
-    Inferred,
-}
-
-impl SymbolKind {
-    /// A short lowercase name for the kind, for queries and tables
-    /// (`function`, `primary-block`, `pdata`, ...).
-    pub fn label(self) -> &'static str {
-        use SymbolKind as K;
-        match self {
-            K::Function => "function",
-            K::PrimaryBlock => "primary-block",
-            K::SeparatedBlock => "separated-block",
-            K::Thunk => "thunk",
-            K::Data => "data",
-            K::Public => "public",
-            K::String => "string",
-            K::Pdata => "pdata",
-            K::PackedPdata => "packed-pdata",
-            K::ForwarderPdata => "forwarder-pdata",
-            K::Unwind => "unwind",
-            K::ChainUnwind => "chain-unwind",
-            K::CppXdata => "cpp-xdata",
-            K::StateUnwindMap => "state-unwind-map",
-            K::TryMap => "try-map",
-            K::HandlerMap => "handler-map",
-            K::IpToStateMap => "ip-to-state-map",
-            K::SegmentMap => "segment-map",
-            K::ImportDescriptor => "import-descriptor",
-            K::ImportThunk => "import-thunk",
-            K::ImportByName => "import-by-name",
-            K::ImportString => "import-string",
-            K::PeDirectory => "pe-directory",
-            K::LoadConfigTable => "load-config-table",
-            K::RsrcDirectory => "resource-directory",
-            K::RsrcDataEntry => "resource-data-entry",
-            K::RsrcString => "resource-string",
-            K::RsrcData => "resource-data",
-            K::RsrcGroupIcon => "resource-icon-group",
-            K::RsrcGroupCursor => "resource-cursor-group",
-            K::RsrcStringTables => "resource-string-tables",
-            K::ClrMetadata => "clr-metadata",
-            K::NativeCode => "native-code",
-            K::IlCode => "il-code",
-            K::ClrResource => "clr-resource",
-            K::BytecodeMetadata => "bytecode-metadata",
-            K::BytecodeTable => "bytecode-table",
-            K::ZipEntry => "zip-entry",
-            K::ArchiveFile => "archive-file",
-            K::NativeLibrary => "native-library",
-            K::Alias => "alias",
-            K::Declaration => "declaration",
-            K::BitcodeMetadata => "bitcode-metadata",
-            K::BitcodeTable => "bitcode-table",
-            K::Inferred => "inferred",
-        }
-    }
-
-    /// The name of SizeBench's class for this kind of symbol.
-    pub fn sizebench_name(self) -> &'static str {
-        match self {
-            SymbolKind::Function => "SimpleFunctionCodeSymbol",
-            SymbolKind::PrimaryBlock => "PrimaryCodeBlockSymbol",
-            SymbolKind::SeparatedBlock => "SeparatedCodeBlockSymbol",
-            SymbolKind::Thunk => "ThunkSymbol",
-            SymbolKind::Data => "StaticDataSymbol",
-            SymbolKind::Public => "PublicSymbol",
-            SymbolKind::String => "StringSymbol",
-            SymbolKind::Pdata => "PDataSymbol",
-            SymbolKind::PackedPdata => "PackedUnwindDataPDataSymbol",
-            SymbolKind::ForwarderPdata => "ForwarderPDataSymbol",
-            SymbolKind::Unwind => "UnwindInfoSymbol",
-            SymbolKind::ChainUnwind => "ChainUnwindInfoSymbol",
-            SymbolKind::CppXdata => "CppXdataSymbol",
-            SymbolKind::StateUnwindMap => "StateUnwindMapSymbol",
-            SymbolKind::TryMap => "TryMapSymbol",
-            SymbolKind::HandlerMap => "HandlerMapSymbol",
-            SymbolKind::IpToStateMap => "IpToStateMapSymbol",
-            SymbolKind::SegmentMap => "SeparatedIpToStateMapSymbol",
-            SymbolKind::ImportDescriptor => "ImportDescriptorSymbol",
-            SymbolKind::ImportThunk => "ImportThunkSymbol",
-            SymbolKind::ImportByName => "ImportByNameSymbol",
-            SymbolKind::ImportString => "ImportStringSymbol",
-            SymbolKind::PeDirectory => "PEDirectorySymbol",
-            SymbolKind::LoadConfigTable => "LoadConfigTableSymbol",
-            SymbolKind::RsrcDirectory => "RsrcDirectorySymbol",
-            SymbolKind::RsrcDataEntry => "RsrcDataEntrySymbol",
-            SymbolKind::RsrcString => "RsrcStringSymbol",
-            SymbolKind::RsrcData => "RsrcDataSymbol",
-            SymbolKind::RsrcGroupIcon => "RsrcGroupIconDataSymbol",
-            SymbolKind::RsrcGroupCursor => "RsrcGroupCursorDataSymbol",
-            SymbolKind::RsrcStringTables => "RsrcGroupStringTablesDataSymbol",
-            // (SizeBench reads no bytecode: names of their kind.)
-            SymbolKind::ClrMetadata => "ClrMetadataSymbol",
-            SymbolKind::NativeCode => "NativeCodeSymbol",
-            SymbolKind::IlCode => "IlCodeSymbol",
-            SymbolKind::ClrResource => "ClrResourceSymbol",
-            SymbolKind::BytecodeMetadata => "BytecodeMetadataSymbol",
-            SymbolKind::BytecodeTable => "BytecodeTableSymbol",
-            SymbolKind::ZipEntry => "ZipEntrySymbol",
-            SymbolKind::ArchiveFile => "ArchiveFileSymbol",
-            SymbolKind::NativeLibrary => "NativeLibrarySymbol",
-            SymbolKind::Alias => "AliasSymbol",
-            SymbolKind::Declaration => "DeclarationSymbol",
-            SymbolKind::BitcodeMetadata => "BitcodeMetadataSymbol",
-            SymbolKind::BitcodeTable => "BitcodeTableSymbol",
-            SymbolKind::Inferred => "InferredFunctionSymbol",
-        }
-    }
-
-    /// Every kind, in declaration order (`ALL[k as usize] == k`).
-    pub const ALL: [SymbolKind; 45] = [
-        SymbolKind::Function,
-        SymbolKind::PrimaryBlock,
-        SymbolKind::SeparatedBlock,
-        SymbolKind::Thunk,
-        SymbolKind::Data,
-        SymbolKind::Public,
-        SymbolKind::String,
-        SymbolKind::Pdata,
-        SymbolKind::PackedPdata,
-        SymbolKind::ForwarderPdata,
-        SymbolKind::Unwind,
-        SymbolKind::ChainUnwind,
-        SymbolKind::CppXdata,
-        SymbolKind::StateUnwindMap,
-        SymbolKind::TryMap,
-        SymbolKind::HandlerMap,
-        SymbolKind::IpToStateMap,
-        SymbolKind::SegmentMap,
-        SymbolKind::ImportDescriptor,
-        SymbolKind::ImportThunk,
-        SymbolKind::ImportByName,
-        SymbolKind::ImportString,
-        SymbolKind::PeDirectory,
-        SymbolKind::LoadConfigTable,
-        SymbolKind::RsrcDirectory,
-        SymbolKind::RsrcDataEntry,
-        SymbolKind::RsrcString,
-        SymbolKind::RsrcData,
-        SymbolKind::RsrcGroupIcon,
-        SymbolKind::RsrcGroupCursor,
-        SymbolKind::RsrcStringTables,
-        SymbolKind::ClrMetadata,
-        SymbolKind::NativeCode,
-        SymbolKind::IlCode,
-        SymbolKind::ClrResource,
-        SymbolKind::BytecodeMetadata,
-        SymbolKind::BytecodeTable,
-        SymbolKind::ZipEntry,
-        SymbolKind::ArchiveFile,
-        SymbolKind::NativeLibrary,
-        SymbolKind::Alias,
-        SymbolKind::Declaration,
-        SymbolKind::BitcodeMetadata,
-        SymbolKind::BitcodeTable,
-        SymbolKind::Inferred,
-    ];
-
-    /// The prefix of the names of symbols of this kind that describe
-    /// another (`[pdata] f()`), if it is one.
-    pub fn prefix(self) -> Option<&'static str> {
-        Some(match self {
-            SymbolKind::Pdata => "[pdata]",
-            SymbolKind::PackedPdata => "[packedUnwindData-pdata]",
-            SymbolKind::ForwarderPdata => "[forwarder-pdata]",
-            SymbolKind::Unwind => "[unwind]",
-            SymbolKind::ChainUnwind => "[chain-unwind]",
-            SymbolKind::CppXdata => "[cppxdata]",
-            SymbolKind::StateUnwindMap => "[stateUnwindMap]",
-            SymbolKind::TryMap => "[tryMap]",
-            SymbolKind::HandlerMap => "[handlerMap]",
-            SymbolKind::IpToStateMap => "[ip2state]",
-            SymbolKind::SegmentMap => "[seg2ip2state]",
-            SymbolKind::ClrMetadata
-            | SymbolKind::BytecodeMetadata
-            | SymbolKind::BitcodeMetadata => "[metadata]",
-            SymbolKind::Declaration => "[declaration]",
-            SymbolKind::ZipEntry => "[ZIP]",
-            _ => return None,
-        })
-    }
-}
+use vtables::size_vtables;
 
 /// A symbol of the image.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,39 +93,7 @@ fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
         symbols.into_iter().partition(|s| {
             s.kind != DebugKind::Thunk || s.compiland.is_none_or(|m| contributing.contains(&m))
         });
-    // Functions are named with their signatures, which also tells
-    // overloads apart. (On every core, each with its own cache.)
-    let namer = crate::names::Namer::of_every_language(debug);
-    turbonop_par::for_each_chunk_mut(&mut shown, 2048, |part| {
-        let mut namer = namer.fork();
-        let mut demangler = turbonop_demangle::itanium::Demangler::new();
-        for s in part {
-            if s.kind == DebugKind::Function && s.name.starts_with("_Z") {
-                // (One with no name but its symbol's, such as
-                // `non-virtual thunk to C::f()`: whole.)
-                let mut whole = String::new();
-                if demangler.demangle_into(&s.name, &mut whole) {
-                    s.name = whole;
-                }
-            } else if s.kind == DebugKind::Data && s.name == UNNAMED {
-                if let Some(text) = literal(image, debug, s) {
-                    s.name = text;
-                }
-            } else if debug.native_aot().is_some_and(|n| n.is_type(s.compiland)) {
-                // (.NET's names have their signatures.)
-            } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
-                let ty = turbonop_debuginfo::TypeRef(s.type_index);
-                s.name = namer.function_of(s.compiland, &s.name, ty);
-            } else if let (DebugKind::Data, Some(f)) = (s.kind, &s.function) {
-                // A function's static: `x (in static bool C::f())`.
-                s.name = format!(
-                    "{} (in {})",
-                    s.name,
-                    namer.qualified_function(s.compiland, &f.name, f.ty, &f.params)
-                );
-            }
-        }
-    });
+    name_symbols(image, debug, &mut shown);
     // What the image itself describes, found while the rest are named.
     let pe = image
         .pe()
@@ -424,79 +113,13 @@ fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
         pe.map(|(pe, handlers)| crate::structures::Structures::scan(pe, handlers))
     };
     let (structures, from_debug) = turbonop_par::join(scan, || {
-        // Publics undecorated (mangled by whichever scheme: Microsoft's, Rust's
-        // and Swift's on Windows too, and Itanium's in a MinGW image's), each
-        // once, on every core.
-        let public_names: Vec<&str> = {
-            let mut v: Vec<&str> = shown
-                .iter()
-                .filter(|s| s.kind == DebugKind::Public && !s.name.starts_with("??_C@"))
-                .map(|s| s.name.as_str())
-                .collect();
-            v.sort_unstable();
-            v.dedup();
-            v
-        };
-        let undecorated: HashMap<&str, String> = public_names
-            .iter()
-            .copied()
-            .zip(turbonop_par::map_chunks(&public_names, 1024, |part| {
-                let mut any = turbonop_demangle::Demangler::new();
-                part.iter()
-                    .map(|n| {
-                        any.demangle(n, turbonop_demangle::msvc::flags::NO_PTR64)
-                            .unwrap_or_else(|| (*n).to_string())
-                    })
-                    .collect()
-            }))
-            .collect();
-        // The publics at each address, for naming vtables.
-        let mut publics_at: HashMap<u64, Vec<&str>> = HashMap::default();
-        for s in shown.iter().filter(|s| s.kind == DebugKind::Public) {
-            publics_at.entry(s.addr).or_default().push(&s.name);
-        }
+        let publics = Publics::of(&shown);
         // (A namer for each thread: its own demangler.)
-        let (undecorated, publics_at) = (&undecorated, &publics_at);
         let make_display = || {
-            let mut demangler = turbonop_demangle::msvc::Demangler::default();
-            move |s: &DebugSymbol, kind: SymbolKind, size: u64, name: String| match kind {
-                SymbolKind::String if s.kind == DebugKind::Public => {
-                    string_name(image, s.addr, size, &s.name).unwrap_or(name)
-                }
-                SymbolKind::Public => undecorated.get(name.as_str()).cloned().unwrap_or(name),
-                // A thunk is named by its public, if it has one (x86 C names keep
-                // their underscore), undecorated without access, `virtual`, return
-                // type, calling convention, `this` qualifiers, or class-keys:
-                // `[thunk]:C::f`adjustor{8}' (void)` (undname flags 0xA2E6).
-                SymbolKind::Thunk => match publics_at.get(&s.addr).and_then(|p| p.iter().min()) {
-                    Some(public) => {
-                        use turbonop_demangle::msvc::flags::*;
-                        let flags = NO_ACCESS_SPECIFIERS
-                            | NO_MEMBER_TYPE
-                            | NO_FUNCTION_RETURNS
-                            | NO_MS_KEYWORDS
-                            | NO_THISTYPE
-                            | NO_ECSU
-                            | NO_PTR64;
-                        demangler
-                            .demangle(public, flags)
-                            .unwrap_or_else(|| public.to_string())
-                    }
-                    None => name,
-                },
-                // A vtable's data symbol records `X::`vftable'`; its public has the
-                // whole name, `X::`vftable'{for `Base'}`. Of several publics here
-                // (vtables folded together), the least name.
-                SymbolKind::Data if name.ends_with("`vftable'") => publics_at
-                    .get(&s.addr)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| demangler.demangle(p, turbonop_demangle::msvc::flags::NO_PTR64))
-                    .map(|p| p.strip_prefix("const ").map(str::to_string).unwrap_or(p))
-                    .filter(|p| p.starts_with(name.as_str()))
-                    .min()
-                    .unwrap_or(name),
-                _ => name,
+            let (publics, mut demangler) =
+                (&publics, turbonop_demangle::msvc::Demangler::default());
+            move |s: &DebugSymbol, kind: SymbolKind, size: u64, name: String| {
+                publics.display(image, &mut demangler, s, kind, size, name)
             }
         };
         from_debug_symbols(&shown, &hidden, model, &make_display)
@@ -528,334 +151,140 @@ fn native(image: &AnyImage<'_>, debug: &DebugInfo<'_>, model: &Model) -> Result<
     })
 }
 
-/// The symbols of an image without debug information: `structures` (what
-/// the image itself describes), what its symbol tables and exports name,
-/// and the functions they don't ([`crate::inferred`]), as
-/// [`SymbolKind::Inferred`], named by their addresses.
-fn undescribed(image: &AnyImage<'_>, model: &Model, structures: Vec<Symbol>) -> Vec<Symbol> {
-    // (An object's functions are its symbols': it isn't linked, so nothing
-    // in it says where others are, and it is stripped of none.)
-    if image.kind() == turbonop_image::FileType::Object {
-        return with_image_symbols(image, model, structures, Sizes::Measured);
-    }
-    let mut symbols = with_image_symbols(image, model, structures, Sizes::Recorded);
-    let covered: Vec<(u64, u64)> = symbols
-        .iter()
-        .filter(|s| !s.folded)
-        .map(|s| (s.addr, s.addr.saturating_add(s.size.vm.max(s.size.file))))
-        .filter(|r| r.0 < r.1)
-        .collect();
-    let wanted = crate::inferred::Wanted::All;
-    let found = crate::inferred::functions(image, &model.sections, &covered, &[], wanted);
-    symbols.extend(found.into_iter().map(|f| {
-        let size = f.end - f.start;
-        Symbol {
-            addr: f.start,
-            size: Size {
-                file: size,
-                vm: size,
-            },
-            kind: f.kind(),
-            folded: false,
-            name: f.name,
-            compiland: None,
-            file_static: false,
-        }
-    }));
-    symbols.sort_by_key(|s| s.addr);
-    symbols
-}
-
-/// Which sizes of an image's symbols are theirs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Sizes {
-    /// Also those that run to the next symbol, where none is recorded: of
-    /// an image whose symbols are all there.
-    Measured,
-    /// Those recorded: of an image stripped of others, a symbol without
-    /// one is known only to start where it does. A function's is then
-    /// found otherwise ([`crate::inferred`]).
-    Recorded,
-}
-
-/// `symbols` (from the debug information, by address) with the image's
-/// own symbols (its symbol tables', its exports, a WebAssembly module's
-/// names) where none of them is: code and data the debug information
-/// doesn't describe (the C runtime's, assembly, what the linker made, a
-/// library built without it), as publics, as a PDB's publics name them.
-fn with_image_symbols(
-    image: &AnyImage<'_>,
-    model: &Model,
-    mut symbols: Vec<Symbol>,
-    sizes: Sizes,
-) -> Vec<Symbol> {
-    use turbonop_image::{SymbolKind as ImageKind, SymbolSource};
-    // What the debug information's symbols cover, by start.
-    let mut covered: Vec<(u64, u64)> = symbols
-        .iter()
-        .filter(|s| !s.folded)
-        .map(|s| {
-            (
-                s.addr,
-                s.addr.saturating_add(s.size.vm.max(s.size.file).max(1)),
-            )
-        })
-        .collect();
-    covered.sort_unstable();
-    let overlaps = |start: u64, end: u64| {
-        let i = covered.partition_point(|&(s, _)| s < end);
-        // (A few back: symbols inside others.)
-        covered[..i].iter().rev().take(8).any(|&(_, e)| e > start)
-    };
-    let c_prefix = image.symbol_prefix();
-    let mut demangler = turbonop_demangle::Demangler::new();
-    let mut seen: HashSet<u64> = HashSet::default();
-    let mut extra = Vec::new();
-    let named = image.symbols();
-    // (A symbol table with local symbols hasn't been stripped: its data's
-    // sizes are to the next.)
-    let whole = named
-        .iter()
-        .any(|s| s.source == SymbolSource::SymbolTable && !s.global);
-    for s in named {
-        let size = if sizes == Sizes::Measured || s.size_recorded {
-            s.size.filter(|&n| n > 0)
-        } else if s.kind == ImageKind::Data {
-            // (Else 0, as a stripped PDB's public has.)
-            s.size.map(|n| if whole { n } else { 0 })
-        } else {
-            None
-        };
-        let Some(size) = size else {
-            continue;
-        };
-        if !matches!(s.kind, ImageKind::Function | ImageKind::Data)
-            || overlaps(s.address, s.address.saturating_add(size))
-            || !seen.insert(s.address)
-        {
-            continue;
-        }
-        extra.push(Symbol {
-            addr: s.address,
-            // (In no section, an absolute symbol's: not in the file.)
-            size: model.size_of(s.address, size).unwrap_or(Size::new(0, size)),
-            kind: SymbolKind::Public,
-            folded: false,
-            name: demangler.source_name(
-                &String::from_utf8_lossy(s.name),
-                turbonop_demangle::msvc::flags::NO_PTR64,
-                c_prefix,
-            ),
-            compiland: None,
-            file_static: s.source == SymbolSource::SymbolTable && !s.global,
-        });
-    }
-    for (start, text) in c_strings(image) {
-        let size = text.len() as u64;
-        // (Zeros between strings align the next.)
-        if text == [0] || overlaps(start, start.saturating_add(size)) || !seen.insert(start) {
-            continue;
-        }
-        extra.push(Symbol {
-            addr: start,
-            size: Size::new(size, size),
-            kind: SymbolKind::String,
-            folded: false,
-            name: literal_name(text, 1),
-            compiland: None,
-            file_static: false,
-        });
-    }
-    if !extra.is_empty() {
-        symbols.extend(extra);
-        symbols.sort_by_key(|s| s.addr);
-    }
-    symbols
-}
-
-/// A Mach-O image's C strings, each a literal of its own in a section of
-/// nothing else (its debug information leaves them out): where each is, and
-/// its bytes, its terminator too.
-fn c_strings<'d>(image: &AnyImage<'d>) -> impl Iterator<Item = (u64, &'d [u8])> {
-    let strings = u32::from(turbonop_macho::SectionType::CSTRING_LITERALS.0);
-    let sections = image
-        .sections()
-        .iter()
-        .filter(move |s| image.macho().is_some() && s.raw_flags & 0xFF == strings);
-    sections.flat_map(|s| {
-        let bytes = image.bytes_at(s.address, s.vm_size).unwrap_or_default();
-        let mut at = s.address;
-        bytes.split_inclusive(|&b| b == 0).map(move |text| {
-            let start = at;
-            at = at.saturating_add(text.len() as u64);
-            (start, text)
-        })
-    })
-}
-
-/// Gives the vtables that DWARF names (clang's; it doesn't say their
-/// sizes) the sizes of the image's own symbols for them; a WebAssembly
-/// module has none, so there a vtable is as long as its words go on being
-/// a vtable's: the offset to the whole object and the type information,
-/// then places of functions in the module's table, and again for each
-/// other base's.
-fn size_vtables(image: &AnyImage<'_>, symbols: &mut [DebugSymbol]) {
-    let unsized_vtable = |s: &DebugSymbol| {
-        s.kind == DebugKind::Data && s.size.is_none() && s.name.starts_with("vtable for ")
-    };
-    if !symbols.iter().any(unsized_vtable) {
-        return;
-    }
-    if image.wasm().is_none() {
-        let sizes: HashMap<u64, u64> = image
-            .symbols()
-            .iter()
-            .filter_map(|s| Some((s.address, s.size?)))
-            .collect();
-        for s in symbols.iter_mut().filter(|s| unsized_vtable(s)) {
-            s.size = sizes.get(&s.addr).copied();
-        }
-        return;
-    }
-    let functions: HashSet<u64> = image.function_table().iter().map(|f| f.0).collect();
-    let mut starts: Vec<u64> = symbols
-        .iter()
-        .filter(|s| s.kind == DebugKind::Data && !s.thread_local)
-        .map(|s| s.addr)
-        .collect();
-    starts.sort_unstable();
-    starts.dedup();
-    let width = u64::from(image.arch().pointer_size().unwrap_or(4));
-    for s in symbols.iter_mut().filter(|s| unsized_vtable(s)) {
-        let next = starts.partition_point(|&a| a <= s.addr);
-        let end = starts.get(next).copied().unwrap_or(u64::MAX);
-        let word = |i: u64| -> Option<u64> {
-            let at = s.addr.checked_add(i.checked_mul(width)?)?;
-            if at.checked_add(width)? > end {
-                return None;
-            }
-            let bytes = image.bytes_at(at, width)?;
-            Some(bytes.iter().rev().fold(0, |v, &b| (v << 8) | u64::from(b)))
-        };
-        let is_function = |i: u64| word(i).is_some_and(|v| functions.contains(&v));
-        let rtti = word(1);
-        let mut words = 2;
-        while is_function(words) {
-            words += 1;
-        }
-        // (Another base's: its offset to the whole object is negative.)
-        let sign = 1u64 << (8 * width - 1);
-        while word(words).is_some_and(|v| v & sign != 0)
-            && word(words + 1) == rtti
-            && is_function(words + 2)
-        {
-            words += 2;
-            while is_function(words) {
-                words += 1;
-            }
-        }
-        s.size = (words > 2).then_some(words * width);
-    }
-}
-
 /// What a variable with no name is called (a string literal's, in DWARF).
 const UNNAMED: &str = "(anonymous)";
 
-/// How a string literal's name starts.
-const LITERAL: &str = "`string': ";
-
-/// The name of the string literal the unnamed variable `s` is (clang
-/// describes each literal it puts in the image as one), if it is an array
-/// of characters.
-fn literal(image: &AnyImage<'_>, debug: &DebugInfo<'_>, s: &DebugSymbol) -> Option<String> {
-    use turbonop_debuginfo::{BasicType, TypeRef, TypeShape};
-    let TypeShape::Array { element, .. } = debug.type_shape(TypeRef(s.type_index)) else {
-        return None;
-    };
-    let mut shape = debug.type_shape(element);
-    if let TypeShape::Modified { base, .. } = shape {
-        shape = debug.type_shape(base);
-    }
-    let TypeShape::Basic { kind, size } = shape else {
-        return None;
-    };
-    let text = matches!(
-        kind,
-        BasicType::Char
-            | BasicType::Char8
-            | BasicType::Char16
-            | BasicType::Char32
-            | BasicType::WideChar
-    );
-    let bytes = image.bytes_at(s.addr, s.size?)?;
-    text.then(|| literal_name(bytes, size))
-}
-
-/// The name of the string literal of `bytes`, its characters each `width`
-/// bytes: `` `string': "text" ``, up to its terminator.
-pub(crate) fn literal_name(bytes: &[u8], width: u64) -> String {
-    let text = match width {
-        2 => {
-            let units: Vec<u16> = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_le_bytes(*c))
-                .take_while(|&u| u != 0)
-                .collect();
-            String::from_utf16_lossy(&units)
-        }
-        4 => bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|c| u32::from_le_bytes(*c))
-            .take_while(|&u| u != 0)
-            .map(|u| char::from_u32(u).unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect(),
-        _ => {
-            let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-            String::from_utf8_lossy(&bytes[..end]).into_owned()
-        }
-    };
-    let escaped = text
-        .replace('\n', "\\n")
-        .replace('\r', "\\r")
-        .replace('\t', "\\t");
-    let wide = if width > 1 { "L" } else { "" };
-    format!("{LITERAL}{wide}\"{escaped}\"")
-}
-
-/// A string literal's name as SizeBench shows it: `` `string': "text" ``
-/// (`L"text"` for wide strings), with newlines, returns, and tabs escaped.
-/// Its contents are read from the image; `None` if they can't be.
-pub fn string_name(image: &AnyImage<'_>, addr: u64, size: u64, decorated: &str) -> Option<String> {
-    let bytes = image.bytes_at(addr, size)?;
-    let wide = decorated.starts_with("??_C@_1");
-    Some(literal_name(bytes, if wide { 2 } else { 1 }))
-}
-
-/// The length in bytes of a string literal from its decorated name,
-/// `??_C@_<width><length>@...`: the length is a decorated number (a digit
-/// `d` for d + 1, or hex digits written `A`-`P` ending in `@`).
-pub fn string_literal_length(name: &str) -> Option<u64> {
-    let rest = name.strip_prefix("??_C@_")?;
-    let mut chars = rest.bytes();
-    let _width = chars.next().filter(|c| matches!(c, b'0' | b'1'))?;
-    match chars.next()? {
-        d @ b'0'..=b'9' => Some(u64::from(d - b'0') + 1),
-        first @ b'A'..=b'P' => {
-            let mut value = u64::from(first - b'A');
-            for c in chars {
-                match c {
-                    b'A'..=b'P' => value = value.checked_mul(16)? + u64::from(c - b'A'),
-                    b'@' => return Some(value),
-                    _ => return None,
+/// Names functions with their signatures, which also tells overloads
+/// apart, and what has no name of its own by what it is. (On every core,
+/// each with its own cache.)
+fn name_symbols(image: &AnyImage<'_>, debug: &DebugInfo<'_>, shown: &mut [DebugSymbol]) {
+    let namer = crate::names::Namer::of_every_language(debug);
+    turbonop_par::for_each_chunk_mut(shown, 2048, |part| {
+        let mut namer = namer.fork();
+        let mut demangler = turbonop_demangle::itanium::Demangler::new();
+        for s in part {
+            if s.kind == DebugKind::Function && s.name.starts_with("_Z") {
+                // (One with no name but its symbol's, such as
+                // `non-virtual thunk to C::f()`: whole.)
+                let mut whole = String::new();
+                if demangler.demangle_into(&s.name, &mut whole) {
+                    s.name = whole;
                 }
+            } else if s.kind == DebugKind::Data && s.name == UNNAMED {
+                if let Some(text) = literal(image, debug, s) {
+                    s.name = text;
+                }
+            } else if debug.native_aot().is_some_and(|n| n.is_type(s.compiland)) {
+                // (.NET's names have their signatures.)
+            } else if matches!(s.kind, DebugKind::Function | DebugKind::SeparatedBlock) {
+                let ty = turbonop_debuginfo::TypeRef(s.type_index);
+                s.name = namer.function_of(s.compiland, &s.name, ty);
+            } else if let (DebugKind::Data, Some(f)) = (s.kind, &s.function) {
+                // A function's static: `x (in static bool C::f())`.
+                s.name = format!(
+                    "{} (in {})",
+                    s.name,
+                    namer.qualified_function(s.compiland, &f.name, f.ty, &f.params)
+                );
             }
-            None
         }
-        _ => None,
+    });
+}
+
+/// The public symbols, by what naming the others takes.
+struct Publics<'a> {
+    /// Each one's name, undecorated (mangled by whichever scheme:
+    /// Microsoft's, Rust's and Swift's on Windows too, and Itanium's in a
+    /// MinGW image's).
+    undecorated: HashMap<&'a str, String>,
+    /// Those at each address, for naming vtables and thunks.
+    at: HashMap<u64, Vec<&'a str>>,
+}
+
+impl<'a> Publics<'a> {
+    /// Those of `shown`: each undecorated once, on every core.
+    fn of(shown: &'a [DebugSymbol]) -> Self {
+        let public_names: Vec<&str> = {
+            let mut v: Vec<&str> = shown
+                .iter()
+                .filter(|s| s.kind == DebugKind::Public && !s.name.starts_with("??_C@"))
+                .map(|s| s.name.as_str())
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let undecorated: HashMap<&str, String> = public_names
+            .iter()
+            .copied()
+            .zip(turbonop_par::map_chunks(&public_names, 1024, |part| {
+                let mut any = turbonop_demangle::Demangler::new();
+                part.iter()
+                    .map(|n| {
+                        any.demangle(n, turbonop_demangle::msvc::flags::NO_PTR64)
+                            .unwrap_or_else(|| (*n).to_string())
+                    })
+                    .collect()
+            }))
+            .collect();
+        let mut at: HashMap<u64, Vec<&str>> = HashMap::default();
+        for s in shown.iter().filter(|s| s.kind == DebugKind::Public) {
+            at.entry(s.addr).or_default().push(&s.name);
+        }
+        Self { undecorated, at }
+    }
+
+    /// The name to show for a symbol of `kind` that is `name` in the debug
+    /// information.
+    fn display(
+        &self,
+        image: &AnyImage<'_>,
+        demangler: &mut turbonop_demangle::msvc::Demangler,
+        s: &DebugSymbol,
+        kind: SymbolKind,
+        size: u64,
+        name: String,
+    ) -> String {
+        match kind {
+            SymbolKind::String if s.kind == DebugKind::Public => {
+                string_name(image, s.addr, size, &s.name).unwrap_or(name)
+            }
+            SymbolKind::Public => self.undecorated.get(name.as_str()).cloned().unwrap_or(name),
+            // A thunk is named by its public, if it has one (x86 C names keep
+            // their underscore), undecorated without access, `virtual`, return
+            // type, calling convention, `this` qualifiers, or class-keys:
+            // `[thunk]:C::f`adjustor{8}' (void)` (undname flags 0xA2E6).
+            SymbolKind::Thunk => match self.at.get(&s.addr).and_then(|p| p.iter().min()) {
+                Some(public) => {
+                    use turbonop_demangle::msvc::flags::*;
+                    let flags = NO_ACCESS_SPECIFIERS
+                        | NO_MEMBER_TYPE
+                        | NO_FUNCTION_RETURNS
+                        | NO_MS_KEYWORDS
+                        | NO_THISTYPE
+                        | NO_ECSU
+                        | NO_PTR64;
+                    demangler
+                        .demangle(public, flags)
+                        .unwrap_or_else(|| public.to_string())
+                }
+                None => name,
+            },
+            // A vtable's data symbol records `X::`vftable'`; its public has the
+            // whole name, `X::`vftable'{for `Base'}`. Of several publics here
+            // (vtables folded together), the least name.
+            SymbolKind::Data if name.ends_with("`vftable'") => self
+                .at
+                .get(&s.addr)
+                .into_iter()
+                .flatten()
+                .filter_map(|p| demangler.demangle(p, turbonop_demangle::msvc::flags::NO_PTR64))
+                .map(|p| p.strip_prefix("const ").map(str::to_string).unwrap_or(p))
+                .filter(|p| p.starts_with(name.as_str()))
+                .min()
+                .unwrap_or(name),
+            _ => name,
+        }
     }
 }
 

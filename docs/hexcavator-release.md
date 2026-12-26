@@ -357,7 +357,12 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
   stays an executable of its own, with its own commands; Stackrabbit's
   `serve` stays binary, and shares only MCP's part.
-- Files over 1,000 lines and functions over 150 split as they are touched.
+- Files over 1,000 lines and functions over 150 split as they are touched:
+  done for the demanglers, the hardening checks, the dumps, CodeView, DWARF,
+  the PDB's types, the symbol list, and the readers of Java, objects, Apple
+  signatures, and .NET metadata. (What is one flat match or table stays
+  whole.) Next, the largest left: `turbonop-llvm-module`, `turbonop-archive`,
+  `turbonop-zip`, `turbonop-debuginfo`.
 - Negative tests for signatures (done); the extension tested in VS Code
   itself (done: `test/integration`, every page of a program in each format).
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support

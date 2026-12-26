@@ -14,6 +14,7 @@ use turbonop_msil::{Operand, instructions};
 /// `MethodAttributes`.
 const VIRTUAL: u16 = 0x40;
 const NEW_SLOT: u16 = 0x100;
+const ABSTRACT: u16 = 0x400;
 /// (`FieldAttributes`', too.)
 pub(super) const STATIC: u16 = 0x10;
 /// The most base types followed (a damaged file's may go round).
@@ -28,6 +29,19 @@ pub(super) enum Use {
     Of(Vec<u32>),
 }
 
+/// A virtual method, or one that implements an interface's.
+#[derive(Clone, Debug)]
+pub(super) struct Virtual {
+    /// What makes it used.
+    pub(super) by: Use,
+    /// Those of this assembly that it overrides, or is said to implement,
+    /// which are there if it is.
+    bases: Vec<u32>,
+    /// Whether its type can do without it, as long as none is made: what it
+    /// overrides isn't abstract, and it implements nothing.
+    is_optional: bool,
+}
+
 /// An assembly's types and members, as reachability asks for them.
 pub(super) struct Index {
     /// Types by their names, `Ns.Outer/Inner`, and by their own (`Inner`).
@@ -35,7 +49,7 @@ pub(super) struct Index {
     /// Methods, fields, properties, and events by their own names.
     members: Map<String, Vec<Token>>,
     /// Virtual methods, and what makes each used.
-    virtuals: Map<u32, Use>,
+    virtuals: Map<u32, Virtual>,
     /// The virtual methods that override or implement one.
     overriders: Map<u32, Vec<u32>>,
     /// The members of other assemblies, and their instantiations, that find
@@ -60,8 +74,8 @@ impl Index {
         }
         let virtuals = Virtuals::new(md).all();
         let mut overriders: Map<u32, Vec<u32>> = Map::default();
-        for (m, by) in &virtuals {
-            if let Use::Of(all) = by {
+        for (m, v) in &virtuals {
+            if let Use::Of(all) = &v.by {
                 for of in all {
                     overriders.entry(*of).or_default().push(*m);
                 }
@@ -99,9 +113,25 @@ impl Index {
         self.members.get(name).map_or(&[], Vec::as_slice)
     }
 
-    /// What makes the virtual method `rid` of a type that is used, used.
-    pub(super) fn virtual_use(&self, rid: u32) -> Option<&Use> {
+    /// The virtual method `rid`, if it is one.
+    pub(super) fn virtual_method(&self, rid: u32) -> Option<&Virtual> {
         self.virtuals.get(&rid)
+    }
+
+    /// The methods that are there if `rid` is, which it overrides.
+    pub(super) fn bases(&self, rid: u32) -> &[u32] {
+        self.virtuals.get(&rid).map_or(&[], |v| &v.bases)
+    }
+
+    /// Whether only an object's type needs `rid`.
+    pub(super) fn is_optional(&self, rid: u32) -> bool {
+        self.virtuals.get(&rid).is_some_and(|v| v.is_optional)
+    }
+
+    /// Each method that overrides or implements one, and that.
+    pub(super) fn overridden(&self) -> impl Iterator<Item = (u32, u32)> {
+        let all = self.overriders.iter();
+        all.flat_map(|(of, by)| by.iter().map(|by| (*by, *of)))
     }
 
     /// The methods that override or implement `rid`.
@@ -181,8 +211,8 @@ impl<'a, 'd> Virtuals<'a, 'd> {
     }
 
     /// Every virtual method, and what makes it used.
-    fn all(&self) -> Map<u32, Use> {
-        let mut out: Map<u32, Use> = Map::default();
+    fn all(&self) -> Map<u32, Virtual> {
+        let mut out: Map<u32, Virtual> = Map::default();
         // (Explicit implementations and overrides.)
         let mut explicit: Map<u32, Vec<Token>> = Map::default();
         for (_, i) in self.md.tables().iter::<MethodImplRow>() {
@@ -197,23 +227,43 @@ impl<'a, 'd> Virtuals<'a, 'd> {
             for slot in slots {
                 let mut of = Vec::new();
                 let mut always = is_outside && slot.is_public;
+                let mut is_optional = !always && !slot.is_new;
                 for declared in explicit.get(&slot.method).into_iter().flatten() {
                     match self.declared(*declared) {
                         Some(m) => of.push(m),
-                        None => always = true,
+                        None => {
+                            always = true;
+                            // (A finalizer overrides `Object`'s so.)
+                            is_optional &= slot.name == "Finalize" && !slot.is_public;
+                        }
                     }
                 }
+                is_optional &= of.is_empty();
+                let mut bases = of.clone();
                 for i in interfaces.iter().filter(|_| slot.is_public) {
                     of.extend(self.slot(*i, slot));
                 }
+                is_optional &= of.is_empty();
                 if !slot.is_new {
                     match self.overridden(ty, slot) {
-                        Some(m) => of.push(m),
-                        None => always = true,
+                        Some(m) => {
+                            is_optional &= !self.is_abstract(m);
+                            of.push(m);
+                            bases.push(m);
+                        }
+                        None => {
+                            is_optional &= self.is_of_plain_base(ty);
+                            always = true;
+                        }
                     }
                 }
                 let by = if always { Use::Always } else { Use::Of(of) };
-                out.insert(slot.method, by);
+                let found = Virtual {
+                    by,
+                    bases,
+                    is_optional,
+                };
+                out.insert(slot.method, found);
             }
         }
         // (An interface's static methods are implemented by methods that aren't
@@ -221,7 +271,11 @@ impl<'a, 'd> Virtuals<'a, 'd> {
         for (body, declared) in explicit {
             out.entry(body).or_insert_with(|| {
                 let of: Option<Vec<u32>> = declared.iter().map(|t| self.declared(*t)).collect();
-                of.map_or(Use::Always, Use::Of)
+                Virtual {
+                    bases: declared.iter().filter_map(|t| self.declared(*t)).collect(),
+                    by: of.map_or(Use::Always, Use::Of),
+                    is_optional: false,
+                }
             });
         }
         out
@@ -246,6 +300,32 @@ impl<'a, 'd> Virtuals<'a, 'd> {
             }
         }
         None
+    }
+
+    fn is_abstract(&self, method: u32) -> bool {
+        let row = self.md.row::<MethodDefRow>(method);
+        row.is_none_or(|m| m.flags & ABSTRACT != 0)
+    }
+
+    /// Whether the base type of `ty` that is another assembly's is known to
+    /// have no abstract methods.
+    fn is_of_plain_base(&self, ty: u32) -> bool {
+        let mut at = ty;
+        for _ in 0..MAX_BASES {
+            let Some(row) = self.md.row::<TypeDefRow>(at) else {
+                return false;
+            };
+            let base = row.extends.token_or_null();
+            match definition(self.md, base) {
+                Some(own) => at = own,
+                None => {
+                    let name = type_name(self.md, base).unwrap_or_default();
+                    let plain = ["System.Object", "System.Exception", "System.Attribute"];
+                    return plain.contains(&name.as_str());
+                }
+            }
+        }
+        false
     }
 
     /// The interfaces of this assembly whose methods a method of `ty` may
@@ -427,6 +507,19 @@ pub(super) fn outside(md: &Metadata<'_>, token: Token) -> Option<Token> {
         }
         _ => None,
     }
+}
+
+/// Whether `method` is what `new T()` is compiled to, `Activator`'s
+/// `CreateInstance<T>`: it uses only the constructor without parameters.
+pub(super) fn is_new(md: &Metadata<'_>, method: Token) -> bool {
+    let reference = match method.table() {
+        Some(TableId::MemberRef) => md.row::<MemberRefRow>(method.rid()),
+        _ => None,
+    };
+    reference.is_some_and(|r| {
+        md.string(r.name) == "CreateInstance"
+            && type_name(md, r.class.token_or_null()).as_deref() == Some("System.Activator")
+    })
 }
 
 /// The members of other assemblies that find types and members by name, and

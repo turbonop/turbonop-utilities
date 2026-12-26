@@ -341,8 +341,10 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   a WebAssembly module's data (it has no names), code the linker shortened
   (RISC-V's, by its global names only), and constants with no names in an image
   whose sections were taken apart.
-- ELF: a `pub static` table of a unit built with line tables only isn't
-  charged to its unit, whose debug information doesn't name it.
+- ELF: a `pub static` table of a Rust crate built with line tables only isn't
+  charged to its unit where the crate has several units: nothing in the file
+  says which of them it is of (one of statics alone has no debug information).
+  Nor is one in an `impl`, whose mangled name isn't read for its crate.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
 
 ## Code and tests

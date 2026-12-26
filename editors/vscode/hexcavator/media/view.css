@@ -591,6 +591,18 @@ details.card summary::-webkit-details-marker {
   display: none;
 }
 
+/* (Whether it is open; and so that it opens.) */
+details.card > summary::before {
+  content: "▸";
+  width: 0.8em;
+  margin-right: -4px;
+  color: var(--muted);
+}
+
+details.card[open] > summary::before {
+  content: "▾";
+}
+
 details.card h2 {
   margin: 8px 0;
   font-size: 1.1em;

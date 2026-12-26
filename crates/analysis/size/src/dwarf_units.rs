@@ -270,6 +270,9 @@ pub struct DwarfInput<'d> {
     /// linear memory, its size, and where it is in the file (where its
     /// variables' bytes are).
     pub data_at: Vec<(u64, u64, u64)>,
+    /// The linked ELF image (or its debug file) it is of, whose symbol table
+    /// says whose the Rust statics are that no unit locates.
+    pub elf: Option<&'d turbonop_elf::Elf<'d>>,
 }
 
 /// Charges code, data, and the DWARF's own bytes to compile units in
@@ -364,6 +367,7 @@ pub fn compile_units(
     }
 
     let mut stmt_names: HashMap<u64, String> = HashMap::default();
+    let mut rust_units: Vec<String> = Vec::new();
     for units in unit_runs(s, &sections) {
         let roots = turbonop_par::map_balanced(&units, 64, |&u| root(u, &tables));
         let mut named: Vec<Root<'_>> = Vec::new();
@@ -395,8 +399,20 @@ pub fn compile_units(
                 },
             );
             for (root, charges) in run.iter().zip(charges) {
+                if input.elf.is_some() && root.name.contains('@') {
+                    rust_units.push(root.name.clone());
+                }
                 charge_all(&charges, labels.intern(&root.name), map, base);
             }
+        }
+    }
+
+    if let Some(elf) = input.elf.filter(|_| !rust_units.is_empty()) {
+        let units = rust_units.iter().map(String::as_str);
+        for c in turbonop_debuginfo::rust_statics::statics(elf, units) {
+            let l = labels.intern(&rust_units[c.compiland as usize]);
+            let start = c.addr.saturating_add(input.moved);
+            map.add_vm(start, start.saturating_add(c.size), l, base);
         }
     }
 

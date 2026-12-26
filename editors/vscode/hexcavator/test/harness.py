@@ -513,6 +513,11 @@ def main():
     dom = render({"kind": "report", "file": image, "base": other, "report": diff}, to_map, shot=shot("diff"))
     assert ("grows" in dom) or ("shrinks" in dom), "diff colors"
     assert "grew" in dom, "diff legend"
+    # (Nothing of the file's size, but of memory's: said, not only that there
+    # is no change.)
+    kids = diff["total"]["children"]
+    only_in_memory = any(k["vm"] for k in kids) and not any(k["file"] for k in kids)
+    assert ("Show Virtual" in dom) == only_in_memory, "where there is a change"
     findings = hexcavator(exe, "findings", "--json", image)
     dom = render({"kind": "findings", "file": image, "findings": findings}, shot=shot("findings"))
     for heading in ["Duplicate data", "Wasteful virtuals", "Template families"]:

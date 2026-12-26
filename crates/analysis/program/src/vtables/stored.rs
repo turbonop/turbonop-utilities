@@ -13,7 +13,7 @@ use super::itanium::{Word, Words};
 use super::{At, Slot, Span, Vtable, section_of};
 
 /// The addresses the code of `pieces` (where each is, and its bytes)
-/// stores, or takes otherwise: each, and whether it is stored.
+/// stores, or names: each, and whether it is stored.
 pub(super) fn addresses(
     image: &AnyImage<'_>,
     mode: Mode,
@@ -45,27 +45,16 @@ pub(super) fn addresses(
             got: &got,
             literal: &|_| None,
         };
-        let (mut refs, mut stored) = (Vec::new(), Vec::new());
-        turbonop_xref::scan_stores(
-            arch,
-            mode,
-            code,
-            thumb.as_ref().map_or(at, |t| t.entry(at)),
-            start,
-            bias,
-            &memory,
-            &mut refs,
-            &mut stored,
-        );
-        let taken = refs
-            .iter()
-            .filter(|r| r.via == turbonop_xref::Via::AddressOf)
-            .map(|r| (r.to, false));
-        taken
-            .chain(stored.into_iter().map(|to| (to, true)))
-            .collect::<Vec<_>>()
+        let mut held = Vec::new();
+        let at = thumb.as_ref().map_or(at, |t| t.entry(at));
+        turbonop_xref::scan_held(arch, mode, code, at, start, bias, &memory, &mut held);
+        held
     });
-    let mut out: Vec<(u64, bool)> = found.into_iter().flatten().collect();
+    let mut out: Vec<(u64, bool)> = found
+        .into_iter()
+        .flatten()
+        .map(|h| (h.address, h.stored))
+        .collect();
     out.sort_unstable();
     out.dedup();
     out
@@ -80,6 +69,21 @@ struct Candidate {
     headed: bool,
 }
 
+/// The addresses anything names, sorted: code (of `addresses`' answer, not
+/// what it only stores, which may be computed), or data (`pointers`: where
+/// each is, and to what).
+pub(super) fn taken(addresses: &[(u64, bool)], pointers: &[(u64, u64)]) -> Vec<u64> {
+    let mut taken: Vec<u64> = addresses
+        .iter()
+        .filter(|a| !a.1)
+        .map(|a| a.0)
+        .chain(pointers.iter().map(|p| p.1))
+        .collect();
+    taken.sort_unstable();
+    taken.dedup();
+    taken
+}
+
 /// The tables among what code stores (`addresses`' answer) and data points
 /// to, but those of
 /// `known`, and what a symbol names. Each ends before the next address
@@ -87,6 +91,7 @@ struct Candidate {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tables(
     addresses: &[(u64, bool)],
+    taken: &[u64],
     known: &[Vtable],
     pointers: &[(u64, u64)],
     at: &At<'_>,
@@ -98,13 +103,6 @@ pub(super) fn tables(
 ) -> Vec<Vtable> {
     let width = u64::from(words.width);
     let known: Set<u64> = known.iter().map(|t| t.rva).collect();
-    let mut taken: Vec<u64> = addresses
-        .iter()
-        .map(|a| a.0)
-        .chain(pointers.iter().map(|p| p.1))
-        .collect();
-    taken.sort_unstable();
-    taken.dedup();
     let function = |here: u64| match words.word(here, sections)? {
         // (One a stripped image doesn't say is a function, a leaf with no
         // unwind data, is one all the same: named as those found are.)

@@ -109,7 +109,8 @@ pub struct Slot {
     pub offset: u64,
     /// The address it holds, at the image's preferred base; none for an
     /// import, whose address the loader finds, and (with no names) for a
-    /// method that a Rust object can't have.
+    /// place left null: a method that a Rust object can't have, or an
+    /// abstract class's destructor.
     pub target: Option<Address>,
     /// The one name the slot certainly has, if the image says.
     pub name: Option<String>,

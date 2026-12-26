@@ -898,22 +898,12 @@ fn an_index_added_to_an_upper_part() {
 #[test]
 fn addresses_stored() {
     let stored = |arch, code: &[u8], bias| {
-        let mut out = Vec::new();
-        let mut stored = Vec::new();
+        let mut held = Vec::new();
         let mode = Mode::default();
         let none = Memory::NONE;
-        crate::scan_stores(
-            arch,
-            mode,
-            code,
-            0x1000,
-            None,
-            bias,
-            &none,
-            &mut out,
-            &mut stored,
-        );
-        stored
+        crate::scan_held(arch, mode, code, 0x1000, None, bias, &none, &mut held);
+        let stored = held.into_iter().filter(|h| h.stored);
+        stored.map(|h| h.address).collect::<Vec<_>>()
     };
     let x64 = [
         0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00, // 1000: lea rax, [2000h]
@@ -925,6 +915,28 @@ fn addresses_stored() {
     ];
     assert_eq!(stored(Arch::X64, &x64, 0), [0x2000, 0x3000]);
     assert_eq!(stored(Arch::X64, &x64[..17], 0), [0x2000]);
+    // What it names; not an address computed from another's: lea rax,
+    // [2000h]; add rax, 10h; add rcx, 8.
+    let computed = [
+        0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00, 0x48, 0x83, 0xC0, 0x10, 0x48, 0x83, 0xC1, 0x08,
+    ];
+    let mut held = Vec::new();
+    let (mode, none) = (Mode::default(), Memory::NONE);
+    crate::scan_held(
+        Arch::X64,
+        mode,
+        &computed,
+        0x1000,
+        None,
+        0,
+        &none,
+        &mut held,
+    );
+    let named = crate::Held {
+        address: 0x2000,
+        stored: false,
+    };
+    assert_eq!(held, [named]);
     // A constant, in 32-bit code: mov dword ptr [ecx], 402000h.
     let x86 = [0xC7, 0x01, 0x00, 0x20, 0x40, 0x00];
     assert_eq!(stored(Arch::X86, &x86, 0x40_0000), [0x2000]);

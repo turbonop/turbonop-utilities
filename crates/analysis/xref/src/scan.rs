@@ -181,13 +181,25 @@ pub fn scan_with(
     .unwrap_or(address)
 }
 
-/// [`scan_with`], and the addresses the code stores, into `stored`: those a
-/// register holds when it is stored in memory (as a C++ constructor stores
-/// its class's virtual function table's in the object), and constants (x86's
-/// `mov [ecx], table`, and 32-bit ARM's), less `bias`, which may be only
-/// numbers.
+/// An address that code has, and whether it stores it (see [`scan_held`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Held {
+    /// The address.
+    pub address: u64,
+    /// Whether the code stores it in memory: else an instruction names it.
+    pub stored: bool,
+}
+
+/// The addresses that `code` has, into `held` (read as [`scan_with`] does):
+/// those that an instruction names (or completes the upper part of), but not
+/// those computed from another address, which may be of something else (the
+/// code is read in the order of its addresses, not in the order it runs); and
+/// those a register holds when it is stored in memory, as a C++ constructor
+/// stores its class's virtual function table's in the object. Constants too,
+/// less `bias`, that may be only numbers (x86's `mov [ecx], table`, and
+/// 32-bit ARM's).
 #[allow(clippy::too_many_arguments)]
-pub fn scan_stores(
+pub fn scan_held(
     arch: Arch,
     mode: Mode,
     code: &[u8],
@@ -195,15 +207,15 @@ pub fn scan_stores(
     image_base: Option<u64>,
     bias: u64,
     memory: &Memory<'_>,
-    out: &mut Vec<CodeRef>,
-    stored: &mut Vec<u64>,
+    held: &mut Vec<Held>,
 ) {
     let wanted = Wanted {
-        stored: Some(stored),
+        held: Some(held),
         ..Wanted::default()
     };
+    let mut out = Vec::new();
     crate::generic::scan(
-        arch, mode, code, address, image_base, bias, memory, out, wanted,
+        arch, mode, code, address, image_base, bias, memory, &mut out, wanted,
     );
 }
 

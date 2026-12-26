@@ -95,7 +95,8 @@ pub struct Slot {
     /// From the start of the table.
     pub offset: u64,
     /// The address it holds (in the image's convention: an RVA for PE); 0
-    /// for none (an import's, or a method that a Rust object can't have).
+    /// for none (an import's, or with no names a place left null: a method
+    /// that a Rust object can't have, or an abstract class's destructor).
     pub target: u64,
     /// Every name of what is there. (The slots that hold one address share
     /// them: a program can have thousands of functions with nothing in
@@ -315,26 +316,19 @@ fn code_pieces<'a>(
         .collect()
 }
 
-/// The addresses of `slots` that a PE image's code (`pieces`:
-/// [`code_pieces`]) takes, or its data holds: where a table, or whatever
+/// Those of `slots` whose addresses a PE image's code has (`addresses`:
+/// [`stored::addresses`]), or its data holds: where a table, or whatever
 /// else has pointers, starts.
-fn taken(image: &AnyImage<'_>, pieces: &[(u64, &[u8])], slots: &[PointerSlot]) -> Vec<u64> {
+fn taken(addresses: &[(u64, bool)], slots: &[PointerSlot]) -> Vec<u64> {
     let is_slot = |at: &u64| slots.binary_search_by_key(at, |s| s.address).is_ok();
     // (Among them 32-bit x86 code's, whose instructions hold addresses.)
     let mut out: Vec<u64> = slots
         .iter()
         .filter_map(|s| s.target)
+        // (What code only stores may be computed.)
+        .chain(addresses.iter().filter(|a| !a.1).map(|a| a.0))
         .filter(is_slot)
         .collect();
-    let (arch, base) = (image.arch(), image.image_base());
-    let refs = turbonop_par::map(pieces, 256, |&(at, code)| {
-        let mut refs = Vec::new();
-        let mode = turbonop_isa_code::Mode::default();
-        turbonop_xref::scan_absolute(arch, mode, code, at, Some(0), base, &mut refs);
-        refs.retain(|r| r.via == turbonop_xref::Via::AddressOf && is_slot(&r.to));
-        refs
-    });
-    out.extend(refs.iter().flatten().map(|r| r.to));
     out.sort_unstable();
     out.dedup();
     out
@@ -666,11 +660,20 @@ impl Program<'_> {
         let unsized_table = |s: &Symbol| {
             is_table_kind(s.kind) && s.size == Size::default() && class_of(&s.name).is_some()
         };
-        let taken = if self.image.pe().is_some()
-            && (!rtti.is_empty() || symbols.iter().any(unsized_table))
-        {
+        // What code has the address of: where what no symbol names starts, a
+        // stripped image's tables among it.
+        let by_use = self.debug.is_none() && self.debug.native_aot().is_none() && !words.wasm;
+        let bounds =
+            self.image.pe().is_some() && (!rtti.is_empty() || symbols.iter().any(unsized_table));
+        let addresses = if by_use || bounds {
             let pieces = code_pieces(&self.image, symbols, &sections);
-            taken(&self.image, &pieces, &slots)
+            let mode = turbonop_listing::disasm::code_mode(&self.image);
+            stored::addresses(&self.image, mode, &pieces, &slots)
+        } else {
+            Vec::new()
+        };
+        let taken = if bounds {
+            taken(&addresses, &slots)
         } else {
             Vec::new()
         };
@@ -702,7 +705,14 @@ impl Program<'_> {
                 .collect()
         };
         let at = At::new(symbols);
-        let mut unnamed = itanium::unnamed(&pointers, &out, &at, &sections, &words);
+        // (Of a stripped image, those say where a table ends, if nothing names
+        // what is after it.)
+        let held = if by_use {
+            stored::taken(&addresses, &pointers)
+        } else {
+            Vec::new()
+        };
+        let mut unnamed = itanium::unnamed(&pointers, &held, &out, &at, &sections, &words);
         // (A module's function pointers are places in its table, and so
         // are its data's words that hold them.)
         let functions: Vec<(u64, u64)>;
@@ -724,7 +734,7 @@ impl Program<'_> {
         if let Some(info) = self.debug.native_aot() {
             unnamed.extend(native_aot::tables(info, &at, &sections));
         }
-        if self.debug.is_none() && self.debug.native_aot().is_none() && !words.wasm {
+        if by_use {
             out.append(&mut unnamed);
             let pe = self.image.pe().is_some();
             let constant = |a: u64| {
@@ -734,11 +744,9 @@ impl Program<'_> {
                     .find(|s| a >= s.addr && a - s.addr < s.size.vm.max(s.size.file));
                 of.is_some_and(|s| !s.code() && !(pe && s.writable()))
             };
-            let pieces = code_pieces(&self.image, symbols, &sections);
-            let mode = turbonop_listing::disasm::code_mode(&self.image);
-            let addresses = stored::addresses(&self.image, mode, &pieces, &slots);
             out.extend(stored::tables(
                 &addresses,
+                &held,
                 &out,
                 &pointers,
                 &at,
@@ -1001,7 +1009,9 @@ mod tests {
                     },
                 ),
             ];
-            let taken = taken(&image, &code_pieces(&image, &[], &sections), &slots);
+            let pieces = code_pieces(&image, &[], &sections);
+            let mode = turbonop_isa_code::Mode::default();
+            let taken = taken(&stored::addresses(&image, mode, &pieces, &slots), &slots);
             let (first, last) = (tables[0], tables[5] + 48);
             let among: Vec<u64> = taken
                 .into_iter()

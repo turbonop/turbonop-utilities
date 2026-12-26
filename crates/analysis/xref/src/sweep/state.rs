@@ -3,7 +3,7 @@
 
 use turbonop_isa::{Assignments, Destination, Register};
 
-use crate::scan::{CodeRef, Part, Via};
+use crate::scan::{CodeRef, Held, Part, Via};
 
 /// What a register holds, as far as the sweep knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,8 +202,8 @@ pub(super) struct State {
     pub(super) parts: Vec<Parts>,
     /// The parts of the references reported.
     pub(super) found_parts: Vec<Part>,
-    /// The addresses stored in memory (see [`crate::scan_stores`]).
-    pub(super) stored: Vec<u64>,
+    /// The addresses code has (see [`crate::scan_held`]).
+    pub(super) held: Vec<Held>,
 }
 
 impl State {

@@ -5,6 +5,8 @@ use turbonop_isa::{
     Term, Value,
 };
 
+use crate::scan::Held;
+
 use super::state::{Building, Kind, Known, Parts, Pending, State, Use, read};
 use super::{Reader, Step};
 
@@ -121,6 +123,12 @@ impl<I: Assignments> Reader<'_, I> {
         }
         match destination {
             Destination::Register(r) => {
+                if let Some(k) = v.filter(|_| by.report.is_some() && self.names(state, value)) {
+                    state.held.push(Held {
+                        address: address.unwrap_or(self.wrap(k.value)),
+                        stored: false,
+                    });
+                }
                 if v.is_some() {
                     match by.how {
                         Use::Extends => step.extended = step.extended.union(&by.used),
@@ -182,9 +190,33 @@ impl<I: Assignments> Reader<'_, I> {
                         }
                         _ => None,
                     };
-                    state.stored.extend(at.map(|at| self.wrap(at)));
+                    state.held.extend(at.map(|at| Held {
+                        address: self.wrap(at),
+                        stored: true,
+                    }));
                 }
             }
+        }
+    }
+
+    /// Whether an instruction that computes `value` names it (or completes
+    /// the upper part of it), and doesn't compute it from another address.
+    fn names(&self, state: &State, value: Value<I::Register>) -> bool {
+        let part = |t: Term<I::Register>| {
+            term(state, t).is_some_and(|k| matches!(k.kind, Kind::UpperPart | Kind::Base))
+        };
+        match value {
+            Value::Term(t) => !matches!(t, Term::Register(_)) || part(t),
+            Value::Binary(_, a, b) => {
+                part(a)
+                    || part(b)
+                    || matches!((a, b), (Term::Address(_), _) | (_, Term::Address(_)))
+            }
+            Value::AddressOf(m) => match m.base {
+                Base::Register(r) => part(Term::Register(r)),
+                _ => true,
+            },
+            Value::Insert { .. } | Value::Load(_) => true,
         }
     }
 

@@ -429,12 +429,14 @@ pub struct NearFamily {
 pub const NEAR_MIN_SIZE: u64 = 32;
 
 /// The families of near-identical functions of an image's graph `x`
-/// (`folds`: what of it could be folded), largest saving first.
+/// (`folds`: what of it could be folded; `family`: what gives a name's
+/// template), largest saving first.
 pub fn near_identical(
     image: &AnyImage<'_>,
     model: &Model,
     x: &Xref,
     folds: &Foldable,
+    family: fn(&str) -> Option<String>,
 ) -> Vec<NearFamily> {
     let functions: Vec<u32> = x
         .ids()
@@ -459,7 +461,7 @@ pub fn near_identical(
     // Each template's instantiation: its template's name, and its shape.
     let candidates: Vec<Option<(String, u64)>> =
         turbonop_par::map_balanced(&functions, BATCH, |&n| {
-            let family = turbonop_program_model::templates::template_family(&x.names[n as usize])?;
+            let family = family(&x.names[n as usize])?;
             let node = x.graph.nodes()[n as usize];
             let code = bytes(node.start, node.end);
             // (Code not all in the file: no shape.)

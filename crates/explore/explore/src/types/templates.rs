@@ -42,7 +42,8 @@ pub struct Template {
     /// The bytes of code of its instances.
     pub size: u64,
     /// How many instances the image names, those that were folded too. (By
-    /// name: one can have several copies.)
+    /// name: one can have several copies. But .NET's instances are all named
+    /// alike: each copy is one.)
     pub instance_count: usize,
     /// How many of them have code of their own: what was left after the
     /// linker's folding.
@@ -150,12 +151,19 @@ pub(super) fn templates(
         return Err(no_code());
     }
     let aliases = aliases(&program.image);
+    // (.NET's names have a method's parameters, not what they stand for:
+    // `Resize<T>` is every instance's, each with code of its own.)
+    let named_alike = program.debug.native_aot().is_some();
     let mut list: Vec<(Template, Found)> = found
         .into_iter()
         .filter_map(|(name, mut t)| {
             let folded_elsewhere = settle(&name, &mut t, &aliases);
             let names = t.copies.iter().flat_map(|c| &c.3).chain(&folded_elsewhere);
-            let instances = names.collect::<BTreeSet<_>>().len();
+            let instances = if named_alike {
+                names.count()
+            } else {
+                names.collect::<BTreeSet<_>>().len()
+            };
             let template = Template {
                 name,
                 size: t.size,

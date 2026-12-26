@@ -14,6 +14,7 @@ use turbonop_native_aot::{Function, NativeAot};
 
 use crate::{Compiland, Contribution, DebugInfo, Frame, Symbol};
 
+mod layouts;
 mod names;
 mod parts;
 
@@ -70,6 +71,11 @@ struct Parts {
     namespaces: Vec<String>,
     contributions: Vec<Contribution>,
     symbols: Vec<Symbol>,
+    /// What the compiler calls the types.
+    names: names::Names,
+    /// The types that a variable has a reference to, by their names, and how
+    /// large an object of each class is, from where a reference to it points.
+    references: turbonop_hash::Map<String, Option<u64>>,
 }
 
 impl<'data> NativeAotInfo<'data> {

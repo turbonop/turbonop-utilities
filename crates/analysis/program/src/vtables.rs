@@ -1,6 +1,7 @@
 //! The virtual function tables of a program (MSVC's `` `vftable' ``s, and
 //! the Itanium C++ ABI's `vtable for X`: see [`itanium`]; and Rust's trait
-//! objects': see [`rust`]): each one's slots, in order, and the functions
+//! objects': see [`rust`]; and the method tables of what .NET compiled ahead
+//! of time: see [`native_aot`]): each one's slots, in order, and the functions
 //! they point to, by name.
 //!
 //! MSVC's: the slots are the pointer slots the image's base relocations name, so a
@@ -38,6 +39,7 @@ use turbonop_image::{AnyImage, Arch, ImageView, PointerSlot};
 use crate::Program;
 
 mod itanium;
+mod native_aot;
 mod rust;
 
 /// A virtual function table.
@@ -690,6 +692,9 @@ impl Program<'_> {
             &pointers
         };
         unnamed.extend(rust::unnamed(functions, &out, &at, &sections, &words));
+        if let Some(info) = self.debug.native_aot() {
+            unnamed.extend(native_aot::tables(info, &at, &sections));
+        }
         if !unnamed.is_empty() {
             out.extend(unnamed);
             out.sort_by_key(|t| t.rva);

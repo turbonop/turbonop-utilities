@@ -63,6 +63,8 @@ pub enum Response {
 pub struct Findings {
     /// Whether it is a Rust program (its advice is in Rust's terms).
     pub rust: bool,
+    /// Whether it is .NET's: its templates are generic types and methods.
+    pub dotnet: bool,
     /// Variables with a copy in each of several compilands.
     pub duplicate_data: Duplicates,
     /// Templates' instances.
@@ -342,6 +344,7 @@ pub fn compute(session: &Session, request: &Request<'_>) -> Result<Response, Err
         let rust = cargo_profile::is_rust_program(&program.debug, program.symbols()?);
         return Ok(Response::Findings(Findings {
             rust,
+            dotnet: program.debug.clr().is_some() || program.debug.native_aot().is_some(),
             duplicate_data: duplicates(&new, request.limit, &compiland),
             template_families: families(&new, request.limit),
             wasteful_virtuals: virtuals(&new, request),

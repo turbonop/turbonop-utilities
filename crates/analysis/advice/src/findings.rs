@@ -81,7 +81,12 @@ pub fn duplicate_data(
             s.kind == SymbolKind::Data && s.compiland.is_some()
         }
     };
+    // (What .NET compiled is of its types: it has no such variables.)
+    let ahead = debug.native_aot();
     for s in symbols {
+        if ahead.is_some_and(|a| a.is_type(s.compiland)) {
+            continue;
+        }
         if candidate(s) && s.file_static && !s.folded && (s.size.file > 0 || s.size.vm > 0) {
             groups
                 .entry((s.name.as_str(), s.size.file, s.size.vm))
@@ -487,11 +492,18 @@ pub(crate) fn compare_instances(
 /// functions and data the debug information describes, and those the image's
 /// own symbols alone name.
 pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Vec<TemplateFamily> {
+    of_templates(image, symbols.iter())
+}
+
+fn of_templates<'a>(
+    image: Option<&AnyImage<'_>>,
+    symbols: impl Iterator<Item = &'a Symbol>,
+) -> Vec<TemplateFamily> {
     let mut families: HashMap<String, TemplateFamily> = HashMap::default();
     // Each family's functions in one piece: (address, size).
     let mut code: HashMap<String, Vec<(u64, u64)>> = HashMap::default();
     let executable = image.map(Code::of);
-    for s in symbols.iter().filter(|s| {
+    for s in symbols.filter(|s| {
         !s.folded
             && matches!(
                 s.kind,
@@ -562,6 +574,28 @@ pub fn template_families(image: Option<&AnyImage<'_>>, symbols: &[Symbol]) -> Ve
             .then_with(|| a.family.cmp(&b.family))
     });
     out
+}
+
+/// The template families of an image's native code; and, if .NET compiled some
+/// of it ahead of time, those of its generic types and methods.
+fn families(
+    image: &AnyImage<'_>,
+    debug: &turbonop_debuginfo::DebugInfo<'_>,
+    symbols: &[Symbol],
+) -> Vec<TemplateFamily> {
+    let Some(ahead) = debug.native_aot() else {
+        return template_families(Some(image), symbols);
+    };
+    let is_dotnet = |s: &&Symbol| ahead.is_type(s.compiland);
+    let (dotnet, native): (Vec<&Symbol>, Vec<&Symbol>) = symbols.iter().partition(is_dotnet);
+    let mut all = crate::instantiations::of(image, dotnet.into_iter());
+    all.extend(of_templates(Some(image), native.into_iter()));
+    all.sort_by(|a, b| {
+        let size = |f: &TemplateFamily| f.size.file.max(f.size.vm);
+        let larger = size(b).cmp(&size(a));
+        larger.then_with(|| a.family.cmp(&b.family))
+    });
+    all
 }
 
 /// Which findings an image, with its debug information, could show at all:
@@ -657,7 +691,7 @@ pub fn find(
                 || duplicate_data(image, debug, symbols),
                 || match is_managed {
                     true => crate::instantiations::find(image, symbols),
-                    false => template_families(Some(image), symbols),
+                    false => families(image, debug, symbols),
                 },
             )
         },

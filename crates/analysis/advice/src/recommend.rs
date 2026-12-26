@@ -503,12 +503,31 @@ fn count(n: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// Whose terms advice is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Terms {
+    Cpp,
+    Rust,
+    DotNet,
+}
+
+impl Terms {
+    /// Those of a program whose code `debug` describes; `rust`: it is Rust's.
+    pub fn of(debug: &turbonop_debuginfo::DebugInfo<'_>, rust: bool) -> Self {
+        match rust {
+            _ if debug.native_aot().is_some() => Self::DotNet,
+            true => Self::Rust,
+            false => Self::Cpp,
+        }
+    }
+}
+
 /// The recommendation near-identical functions make
 /// ([`turbonop_references::fingerprint::near_identical`]): sharing each family's code,
 /// at most its saving (if at least [`MIN_SAVING`] in all).
 pub fn near_identical(
     families: &[turbonop_references::fingerprint::NearFamily],
-    rust: bool,
+    terms: Terms,
 ) -> Option<Recommendation> {
     let saving: u64 = families.iter().map(|f| f.saving).sum();
     if saving < MIN_SAVING {
@@ -520,11 +539,14 @@ pub fn near_identical(
         advice: format!(
             "share the code of {} {}' instantiations (up to this much), which differ only in constants, the sizes of what they work on, or what they call: {} each forwards to, given those as arguments ({} versions in all)",
             num(families.len()),
-            if rust { "generics" } else { "templates" },
-            if rust {
-                "a non-generic inner function"
-            } else {
-                "a non-template core"
+            match terms {
+                Terms::Cpp => "templates",
+                Terms::Rust | Terms::DotNet => "generics",
+            },
+            match terms {
+                Terms::Cpp => "a non-template core",
+                Terms::Rust => "a non-generic inner function",
+                Terms::DotNet => "a non-generic method",
             },
             num(versions)
         ),
@@ -684,7 +706,7 @@ mod tests {
             versions: 2,
             saving: 400,
         };
-        let r = near_identical(std::slice::from_ref(&fam), true).unwrap();
+        let r = near_identical(std::slice::from_ref(&fam), Terms::Rust).unwrap();
         assert!(
             r.advice.contains("generics' instantiations")
                 && r.advice.contains("non-generic inner function"),
@@ -693,7 +715,7 @@ mod tests {
         );
         let named = "Vec<>::grow (2 versions; the largest: Vec<u8>::grow)";
         assert_eq!(r.examples, [(named.to_string(), 400)]);
-        let c = near_identical(&[fam], false).unwrap();
+        let c = near_identical(&[fam], Terms::Cpp).unwrap();
         assert!(
             c.advice.contains("templates' instantiations")
                 && c.advice.contains("non-template core"),

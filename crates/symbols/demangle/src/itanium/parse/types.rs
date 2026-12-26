@@ -223,8 +223,8 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_type_inner(&mut self) -> Option<NodeId> {
-        let builtin = |p: &mut Self, n: usize, s: &'static [u8]| {
-            p.pos += n;
+        let builtin = |p: &mut Self, s: &'static [u8]| {
+            p.pos += 1;
             p.name(s)
         };
         let result = match self.look(0) {
@@ -249,116 +249,30 @@ impl<'a> Parser<'a> {
                 }
             }
             b'U' => self.parse_qualified_type()?,
-            b'v' => return builtin(self, 1, b"void"),
-            b'w' => return builtin(self, 1, b"wchar_t"),
-            b'b' => return builtin(self, 1, b"bool"),
-            b'c' => return builtin(self, 1, b"char"),
-            b'a' => return builtin(self, 1, b"signed char"),
-            b'h' => return builtin(self, 1, b"unsigned char"),
-            b's' => return builtin(self, 1, b"short"),
-            b't' => return builtin(self, 1, b"unsigned short"),
-            b'i' => return builtin(self, 1, b"int"),
-            b'j' => return builtin(self, 1, b"unsigned int"),
-            b'l' => return builtin(self, 1, b"long"),
-            b'm' => return builtin(self, 1, b"unsigned long"),
-            b'x' => return builtin(self, 1, b"long long"),
-            b'y' => return builtin(self, 1, b"unsigned long long"),
-            b'n' => return builtin(self, 1, b"__int128"),
-            b'o' => return builtin(self, 1, b"unsigned __int128"),
-            b'f' => return builtin(self, 1, b"float"),
-            b'd' => return builtin(self, 1, b"double"),
-            b'e' => return builtin(self, 1, b"long double"),
-            b'g' => return builtin(self, 1, b"__float128"),
-            b'z' => return builtin(self, 1, b"..."),
-            b'u' => {
-                self.pos += 1;
-                let res = self.parse_bare_source_name();
-                if res.is_empty() {
-                    return None;
-                }
-                if self.consume_char(b'I') {
-                    let base = self.parse_type()?;
-                    if !self.consume_char(b'E') {
-                        return None;
-                    }
-                    self.make(Node::TransformedType {
-                        transform: res,
-                        base,
-                    })?
-                } else {
-                    self.name(res)?
-                }
-            }
+            b'v' => return builtin(self, b"void"),
+            b'w' => return builtin(self, b"wchar_t"),
+            b'b' => return builtin(self, b"bool"),
+            b'c' => return builtin(self, b"char"),
+            b'a' => return builtin(self, b"signed char"),
+            b'h' => return builtin(self, b"unsigned char"),
+            b's' => return builtin(self, b"short"),
+            b't' => return builtin(self, b"unsigned short"),
+            b'i' => return builtin(self, b"int"),
+            b'j' => return builtin(self, b"unsigned int"),
+            b'l' => return builtin(self, b"long"),
+            b'm' => return builtin(self, b"unsigned long"),
+            b'x' => return builtin(self, b"long long"),
+            b'y' => return builtin(self, b"unsigned long long"),
+            b'n' => return builtin(self, b"__int128"),
+            b'o' => return builtin(self, b"unsigned __int128"),
+            b'f' => return builtin(self, b"float"),
+            b'd' => return builtin(self, b"double"),
+            b'e' => return builtin(self, b"long double"),
+            b'g' => return builtin(self, b"__float128"),
+            b'z' => return builtin(self, b"..."),
+            b'u' => self.parse_vendor_type()?,
             b'D' => match self.look(1) {
-                b'd' => return builtin(self, 2, b"decimal64"),
-                b'e' => return builtin(self, 2, b"decimal128"),
-                b'f' => return builtin(self, 2, b"decimal32"),
-                b'h' => return builtin(self, 2, b"half"),
-                b'F' => {
-                    self.pos += 2;
-                    if self.consume_if(b"16b") {
-                        return self.name(b"std::bfloat16_t");
-                    }
-                    let n = self.parse_number(false);
-                    let dim = self.name(n)?;
-                    if !self.consume_char(b'_') {
-                        return None;
-                    }
-                    return self.make(Node::BinaryFPType(dim));
-                }
-                b'A' | b'R' => {
-                    let accum = self.look(1) == b'A';
-                    let c = self.look(2);
-                    self.pos += 3;
-                    return self.name(fixed_point(c, accum, false)?);
-                }
-                b'S' => {
-                    self.pos += 2;
-                    if self.look(0) != b'D' {
-                        return None;
-                    }
-                    let accum = match self.look(1) {
-                        b'A' => true,
-                        b'R' => false,
-                        _ => return None,
-                    };
-                    let c = self.look(2);
-                    self.pos += 3;
-                    return self.name(fixed_point(c, accum, true)?);
-                }
-                b'B' | b'U' => {
-                    let signed = self.look(1) == b'B';
-                    self.pos += 2;
-                    let size = if self.look(0).is_ascii_digit() {
-                        let n = self.parse_number(false);
-                        self.name(n)?
-                    } else {
-                        self.parse_expr()?
-                    };
-                    if !self.consume_char(b'_') {
-                        return None;
-                    }
-                    self.make(Node::BitIntType { size, signed })?
-                }
-                b'i' => return builtin(self, 2, b"char32_t"),
-                b's' => return builtin(self, 2, b"char16_t"),
-                b'u' => return builtin(self, 2, b"char8_t"),
-                b'a' => return builtin(self, 2, b"auto"),
-                b'c' => return builtin(self, 2, b"decltype(auto)"),
-                b'k' | b'K' => {
-                    let kind: &'static [u8] = if self.look(1) == b'k' {
-                        b" auto"
-                    } else {
-                        b" decltype(auto)"
-                    };
-                    self.pos += 2;
-                    let constraint = self.parse_name(None)?;
-                    return self.make(Node::PostfixQualifiedType {
-                        ty: constraint,
-                        postfix: kind,
-                    });
-                }
-                b'n' => return builtin(self, 2, b"std::nullptr_t"),
+                b'B' | b'U' => self.parse_bit_int_type()?,
                 b't' | b'T' => self.parse_decltype()?,
                 b'v' => self.parse_vector_type()?,
                 b'p' => {
@@ -373,7 +287,7 @@ impl<'a> Parser<'a> {
                     self.make(Node::PackIndexing { pattern, index })?
                 }
                 b'o' | b'O' | b'w' | b'x' => self.parse_function_type()?,
-                _ => return None,
+                _ => return self.parse_extended_builtin_type(),
             },
             b'F' => self.parse_function_type()?,
             b'A' => self.parse_array_type()?,
@@ -446,6 +360,110 @@ impl<'a> Parser<'a> {
         };
         self.subs.push(result);
         Some(result)
+    }
+
+    /// A vendor's type (`u`), or a transformation of one (`u <name> I <type> E`).
+    fn parse_vendor_type(&mut self) -> Option<NodeId> {
+        self.pos += 1;
+        let res = self.parse_bare_source_name();
+        if res.is_empty() {
+            return None;
+        }
+        if self.consume_char(b'I') {
+            let base = self.parse_type()?;
+            if !self.consume_char(b'E') {
+                return None;
+            }
+            self.make(Node::TransformedType {
+                transform: res,
+                base,
+            })
+        } else {
+            self.name(res)
+        }
+    }
+
+    /// `_BitInt(N)` or `unsigned _BitInt(N)`.
+    fn parse_bit_int_type(&mut self) -> Option<NodeId> {
+        let signed = self.look(1) == b'B';
+        self.pos += 2;
+        let size = if self.look(0).is_ascii_digit() {
+            let n = self.parse_number(false);
+            self.name(n)?
+        } else {
+            self.parse_expr()?
+        };
+        if !self.consume_char(b'_') {
+            return None;
+        }
+        self.make(Node::BitIntType { size, signed })
+    }
+
+    /// The built-in types whose codes are two letters or more (`D` and
+    /// another): never substituted for.
+    fn parse_extended_builtin_type(&mut self) -> Option<NodeId> {
+        let builtin = |p: &mut Self, s: &'static [u8]| {
+            p.pos += 2;
+            p.name(s)
+        };
+        match self.look(1) {
+            b'd' => builtin(self, b"decimal64"),
+            b'e' => builtin(self, b"decimal128"),
+            b'f' => builtin(self, b"decimal32"),
+            b'h' => builtin(self, b"half"),
+            b'F' => {
+                self.pos += 2;
+                if self.consume_if(b"16b") {
+                    return self.name(b"std::bfloat16_t");
+                }
+                let n = self.parse_number(false);
+                let dim = self.name(n)?;
+                if !self.consume_char(b'_') {
+                    return None;
+                }
+                self.make(Node::BinaryFPType(dim))
+            }
+            b'A' | b'R' => {
+                let accum = self.look(1) == b'A';
+                let c = self.look(2);
+                self.pos += 3;
+                self.name(fixed_point(c, accum, false)?)
+            }
+            b'S' => {
+                self.pos += 2;
+                if self.look(0) != b'D' {
+                    return None;
+                }
+                let accum = match self.look(1) {
+                    b'A' => true,
+                    b'R' => false,
+                    _ => return None,
+                };
+                let c = self.look(2);
+                self.pos += 3;
+                self.name(fixed_point(c, accum, true)?)
+            }
+            b'i' => builtin(self, b"char32_t"),
+            b's' => builtin(self, b"char16_t"),
+            b'u' => builtin(self, b"char8_t"),
+            b'a' => builtin(self, b"auto"),
+            b'c' => builtin(self, b"decltype(auto)"),
+            b'k' | b'K' => {
+                let kind: &'static [u8] = if self.look(1) == b'k' {
+                    b" auto"
+                } else {
+                    b" decltype(auto)"
+                };
+                self.pos += 2;
+                let constraint = self.parse_name(None)?;
+                self.make(Node::PostfixQualifiedType {
+                    ty: constraint,
+                    postfix: kind,
+                })
+            }
+            b'n' => builtin(self, b"std::nullptr_t"),
+            _ => None,
+        }
     }
 }
 

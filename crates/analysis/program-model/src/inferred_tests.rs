@@ -136,6 +136,23 @@ fn import_thunks_in_a_row() {
     assert_eq!(found, [(0, 6), (16, 22), (22, 28), (28, 34)]);
 }
 
+/// So do its thunks that jump to functions, padded or not.
+#[test]
+fn thunks_in_a_row() {
+    let to = |at: u8| [0xE9, 0u8.wrapping_sub(at + 5), 0xFF, 0xFF, 0xFF];
+    let mut code = vec![0xE8, 0x0B, 0, 0, 0, 0xC3];
+    code.resize(16, 0xCC);
+    code.extend(to(16));
+    code.extend([0x90; 3]);
+    code.extend(to(24));
+    code.extend(to(29));
+    let found = functions_of(&code);
+    assert_eq!(found, [(0, 6), (16, 21), (24, 29), (29, 34)]);
+    // (A jump that code goes on after is no thunk.)
+    assert_eq!(thunk_after_thunk(&[0xE9, 0, 0, 0, 0, 0x33, 0xC0]), None);
+    assert_eq!(thunk_after_thunk(&[0xE9, 0, 0]), None);
+}
+
 /// Padding is no function, though something seems to refer to it; nor is a
 /// jump table, whose entries are of the function before it.
 #[test]

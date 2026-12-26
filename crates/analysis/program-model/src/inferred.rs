@@ -27,7 +27,8 @@ use crate::symbols::SymbolKind;
 mod bytes;
 
 use bytes::{
-    arm_branch_to, arm_padding, before_zeros, ends_before_padding, goes_no_further, x86_padding,
+    arm_branch_to, arm_padding, before_zeros, ends_before_padding, goes_no_further,
+    thunk_after_thunk, x86_padding,
 };
 
 /// A function no symbol gives the extent of.
@@ -714,11 +715,11 @@ impl<'a, 'd> Search<'a, 'd> {
             let Some(code) = self.image.bytes_at(start, end.saturating_sub(start)) else {
                 continue;
             };
-            // (A linker's import thunks, one right after another: `jmp [slot]`,
-            // and nothing goes on past one.)
-            if let [0xFF, 0x25, _, _, _, _, 0xFF, 0x25, _, _, _, _, ..] = code {
+            // (A linker's thunks, one right after another: nothing goes on
+            // past one.)
+            if let Some(next) = thunk_after_thunk(code) {
                 out.push(Reference {
-                    to: start + 6,
+                    to: start + next as u64,
                     how: How::Call,
                     from: u64::MAX,
                     t32: None,

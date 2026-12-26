@@ -112,6 +112,20 @@ pub(super) fn goes_no_further(code: &[u8]) -> bool {
     x86_padding(code).is_some() || code.last() == Some(&0) || leaves(code)
 }
 
+/// Where the next thunk is in x86 code `code`, if it is one, padded to eight
+/// bytes at most, then another: `jmp [slot]`, an import's; or `jmp function`.
+pub(super) fn thunk_after_thunk(code: &[u8]) -> Option<usize> {
+    let jump = |code: &[u8]| match code {
+        [0xFF, 0x25, _, _, _, _, ..] => Some(6),
+        [0xE9, _, _, _, _, ..] => Some(5),
+        _ => None,
+    };
+    let end = jump(code)?;
+    let padding = code[end..].iter().take_while(|b| matches!(b, 0x90 | 0xCC));
+    let next = end + padding.count();
+    (next <= 8 && jump(&code[next..]).is_some()).then_some(next)
+}
+
 /// Whether x86 code `code` may end with a return, a jump, or a trap.
 fn leaves(code: &[u8]) -> bool {
     matches!(

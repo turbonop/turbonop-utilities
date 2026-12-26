@@ -43,6 +43,7 @@ use crate::Program;
 mod itanium;
 mod native_aot;
 mod rust;
+mod spelling;
 mod stored;
 
 /// A virtual function table.
@@ -179,13 +180,21 @@ fn in_code(sections: &[(String, Span)], addr: u64) -> bool {
 /// Names, by the address of what has them.
 type Names = Map<u64, Arc<[String]>>;
 
+/// A class whose members are asked for: its name and `::`, and the same as a
+/// PDB's functions have it, if that is another.
+#[derive(Default)]
+struct Class {
+    name: String,
+    recorded: Option<String>,
+}
+
 /// Every symbol (folded ones too), by address.
 struct At<'a> {
     symbols: Vec<(u64, &'a Symbol)>,
     /// The names of the code at the addresses asked for so far.
     names: RefCell<Names>,
     /// The last class asked for, and its names among those.
-    own: RefCell<(String, Names)>,
+    own: RefCell<(Class, Names)>,
 }
 
 impl<'a> At<'a> {
@@ -213,13 +222,22 @@ impl<'a> At<'a> {
         let mut known = self.names.borrow_mut();
         let names = known.entry(target).or_insert_with(|| self.code(target));
         let mut own = self.own.borrow_mut();
-        if own.0.strip_suffix("::") != Some(class) {
-            *own = (format!("{class}::"), Map::default());
+        if own.0.name.strip_suffix("::") != Some(class) {
+            let recorded = format!("{}::", spelling::recorded(class));
+            let name = format!("{class}::");
+            let recorded = (recorded != name).then_some(recorded);
+            *own = (Class { name, recorded }, Map::default());
         }
         let (class, known) = &mut *own;
         let own = known.entry(target).or_insert_with(|| {
-            let own = names.iter().filter(|n| is_member(n, class));
-            own.cloned().collect()
+            let of = |class: &str| -> Arc<[String]> {
+                let own = names.iter().filter(|n| is_member(n, class));
+                own.cloned().collect()
+            };
+            match &class.recorded {
+                Some(recorded) if of(&class.name).is_empty() => of(recorded),
+                _ => of(&class.name),
+            }
         });
         (names.clone(), own.clone())
     }

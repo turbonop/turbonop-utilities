@@ -4,7 +4,8 @@
 use turbonop_debuginfo::{Symbol as DebugSymbol, SymbolKind as DebugKind};
 use turbonop_hash::{Map as HashMap, Set as HashSet};
 
-use super::{LITERAL, Symbol, SymbolKind, string_literal_length};
+use super::literals::LITERAL;
+use super::{Symbol, SymbolKind, string_literal_length};
 use crate::{Model, Size};
 
 /// A candidate symbol at one address, before folding is resolved.

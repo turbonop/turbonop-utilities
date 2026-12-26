@@ -10,7 +10,10 @@ use std::io::{self, Seek, Write};
 use std::path::Path;
 
 use serde::Serialize;
-use turbonop_image::ImageView as _;
+use turbonop_debuginfo::CompileOptions;
+use turbonop_image::{AnyImage, ImageView as _};
+use turbonop_program::Program;
+use turbonop_program_model::symbols::Symbol;
 use turbonop_program_model::table::{COLUMNS, SymbolTable};
 use turbonop_program_model::{Model, Size, Totals};
 use turbonop_query::{Kind, Table as _, Value};
@@ -73,6 +76,22 @@ enum Tables<W> {
     Xlsx(Workbook<W>),
 }
 
+/// An image's addresses, as the tables have them.
+#[derive(Clone, Copy)]
+struct Addresses<'a, 'i>(&'a AnyImage<'i>);
+
+impl Addresses<'_, '_> {
+    /// One as a number, to compare and to sort by.
+    fn number(self, address: u64) -> Cell<'static> {
+        Cell::Whole(self.0.shown_address(address))
+    }
+
+    /// One as text, as every tool shows it.
+    fn text(self, address: u64) -> Cell<'static> {
+        Address(self.0.shown_address(address)).into()
+    }
+}
+
 /// The tables being written, and those that were.
 struct Export<W> {
     to: Tables<W>,
@@ -111,6 +130,230 @@ impl<W: Write + Seek> Export<W> {
             cells.extend(rows[i].iter().cloned());
         })
     }
+
+    /// What is true of the whole image.
+    fn about(
+        &mut self,
+        program: &Program<'_>,
+        model: &Model,
+        notes: &[String],
+    ) -> Result<(), Error> {
+        let mut about: Vec<Vec<Cell<'_>>> = Vec::new();
+        let mut say =
+            |name: &'static str, value: Cell<'static>| about.push(vec![name.into(), value]);
+        let all = |sizes: fn(&Size) -> u64| {
+            // (A damaged image's can be any.)
+            let each = model.sections.iter().map(|s| sizes(&s.size));
+            each.fold(0, u64::saturating_add)
+        };
+        say("path", program.path.display().to_string().into());
+        say("format", program.image.format().name().into());
+        say("architecture", program.image.arch().to_string().into());
+        say("sections_file", all(|s| s.file).into());
+        say("sections_vm", all(|s| s.vm).into());
+        if notes.is_empty() {
+            let debug = program.debug_path.display().to_string();
+            say("debug_information", debug.into());
+        }
+        say("note", notes.first().cloned().into());
+        self.rows(
+            "image",
+            &[("name", Kind::Str), ("value", Kind::Str)],
+            &about,
+        )
+    }
+
+    /// The sections.
+    fn sections(&mut self, model: &Model, at: Addresses<'_, '_>) -> Result<(), Error> {
+        let rows: Vec<Vec<Cell<'_>>> = (model.sections.iter())
+            .map(|s| {
+                let mut row = vec![named(&s.name), at.text(s.addr), at.number(s.addr)];
+                row.extend(sizes(s.size));
+                row.extend([s.executable().into(), s.writable().into()]);
+                row
+            })
+            .collect();
+        let columns: [Column; 7] = [
+            ("name", Kind::Str),
+            ("address", Kind::Str),
+            ("address_number", Kind::Int),
+            FILE,
+            VM,
+            ("executable", Kind::Bool),
+            ("writable", Kind::Bool),
+        ];
+        self.rows("sections", &columns, &rows)
+    }
+
+    /// The COFF groups.
+    fn coff_groups(&mut self, model: &Model, at: Addresses<'_, '_>) -> Result<(), Error> {
+        let rows: Vec<Vec<Cell<'_>>> = (model.groups.iter())
+            .map(|g| {
+                let section = model.sections.get(g.section as usize);
+                let section = section.map(|s| s.name.as_str());
+                let mut row = vec![
+                    named(&g.name),
+                    section.into(),
+                    at.text(g.addr),
+                    at.number(g.addr),
+                ];
+                row.extend(sizes(g.size));
+                row
+            })
+            .collect();
+        let columns: [Column; 6] = [
+            ("name", Kind::Str),
+            ("section", Kind::Str),
+            ("address", Kind::Str),
+            ("address_number", Kind::Int),
+            FILE,
+            VM,
+        ];
+        self.rows("coff_groups", &columns, &rows)
+    }
+
+    /// The libraries `objects` are from.
+    fn libraries(&mut self, objects: &[Object<'_>]) -> Result<(), Error> {
+        let mut libraries: BTreeMap<&str, (Size, u64)> = BTreeMap::new();
+        for o in objects {
+            if let Some(library) = o.library {
+                let of = libraries.entry(library).or_default();
+                of.0 += o.size;
+                of.1 += 1;
+            }
+        }
+        let rows: Vec<Vec<Cell<'_>>> = libraries
+            .iter()
+            .map(|(name, (size, count))| {
+                let mut row = vec![Cell::from(*name)];
+                row.extend(sizes(*size));
+                row.push((*count).into());
+                row
+            })
+            .collect();
+        let columns: [Column; 4] = [("name", Kind::Str), FILE, VM, ("objects", Kind::Int)];
+        self.rows("libraries", &columns, &rows)
+    }
+
+    /// The objects, and how each was built.
+    fn objects(&mut self, objects: &[Object<'_>], options: &[CompileOptions]) -> Result<(), Error> {
+        let rows: Vec<Vec<Cell<'_>>> = objects
+            .iter()
+            .map(|o| {
+                let built = o.module.and_then(|m| options.get(m));
+                let said = |of: fn(&CompileOptions) -> &String| {
+                    Cell::from(built.map(|b| of(b).trim()).filter(|s| !s.is_empty()))
+                };
+                let mut row = vec![o.name.into(), o.library.into()];
+                row.extend(sizes(o.size));
+                row.extend([
+                    said(|b| &b.compiler),
+                    said(|b| &b.language),
+                    said(|b| &b.source),
+                    said(|b| &b.directory),
+                ]);
+                row
+            })
+            .collect();
+        let columns: [Column; 8] = [
+            ("name", Kind::Str),
+            ("library", Kind::Str),
+            FILE,
+            VM,
+            ("compiler", Kind::Str),
+            ("language", Kind::Str),
+            ("source", Kind::Str),
+            ("directory", Kind::Str),
+        ];
+        self.rows("objects", &columns, &rows)
+    }
+
+    /// The symbols: what `symbols` has of each, after its address.
+    fn symbols(
+        &mut self,
+        table: &SymbolTable<'_>,
+        symbols: &[Symbol],
+        at: Addresses<'_, '_>,
+    ) -> Result<(), Error> {
+        let kept: Vec<usize> = (0..COLUMNS.len())
+            .filter(|&c| COLUMNS[c].name != "address")
+            .collect();
+        let columns: Vec<Column> = [("address", Kind::Str)]
+            .into_iter()
+            .chain(kept.iter().map(|&c| match COLUMNS[c].name {
+                // (As the other tables have them; and a word of SQL's.)
+                "group" => ("coff_group", COLUMNS[c].kind),
+                "compiland" => ("object", COLUMNS[c].kind),
+                "rva" => ("address_number", Kind::Int),
+                name => (name, COLUMNS[c].kind),
+            }))
+            .collect();
+        self.table("symbols", &columns, symbols.len(), |i, cells| {
+            cells.push(at.text(symbols[i].addr));
+            cells.extend(kept.iter().map(|&c| match table.cell(i, c) {
+                Value::Null => Cell::Empty,
+                Value::Int(n) => Cell::Whole(n),
+                Value::Address(a) => at.number(a),
+                Value::Bool(b) => Cell::Flag(b),
+                Value::Str(s) => Cell::Text(s),
+            }));
+        })
+    }
+
+    /// The inlined copies of functions.
+    fn inline_sites(
+        &mut self,
+        found: &Inlined,
+        symbols: &[Symbol],
+        at: Addresses<'_, '_>,
+    ) -> Result<(), Error> {
+        let sites = found.copies();
+        let names = function_names(symbols, |_| true);
+        let around = Around::new(sites.iter().copied());
+        let inlinee = |i: u32| found.found().inlinees.get(i as usize).map(String::as_str);
+        let columns: [Column; 9] = [
+            ("inlinee", Kind::Str),
+            ("function", Kind::Str),
+            ("function_address", Kind::Str),
+            ("through", Kind::Str),
+            ("depth", Kind::Int),
+            ("address", Kind::Str),
+            ("bytes", Kind::Int),
+            ("whole", Kind::Int),
+            ("ranges", Kind::Int),
+        ];
+        self.table("inline_sites", &columns, sites.len(), |i, cells| {
+            let (site, own) = sites[i];
+            cells.extend([
+                inlinee(site.inlinee).into(),
+                names.get(&site.function).copied().into(),
+                at.text(site.function),
+                around.inlinee(site).and_then(inlinee).into(),
+                u64::from(site.depth).into(),
+                site.ranges.first().map_or(Cell::Empty, |r| at.text(r.0)),
+                own.into(),
+                site.size().into(),
+                (site.ranges.len() as u64).into(),
+            ]);
+        })
+    }
+
+    /// Ends what is being written.
+    fn finish(self, notes: Vec<String>) -> Result<Response, Error> {
+        let (mut out, cut) = match self.to {
+            Tables::Sql(sql) => (sql.finish().map_err(Error::Write)?, 0),
+            Tables::Xlsx(book) => {
+                let done = book.finish().map_err(Error::Write)?;
+                (done.out, done.cut)
+            }
+        };
+        out.flush().map_err(Error::Write)?;
+        Ok(Response {
+            tables: self.written,
+            cut,
+            notes,
+        })
+    }
 }
 
 /// Writes the tables of an image to what `open` gives (which is asked for
@@ -143,10 +386,7 @@ pub fn write<W: Write + Seek>(
     };
     session.check()?;
     let notes = crate::session::notes(&opened);
-    // An address as text, as every tool shows it; and as a number, to
-    // compare and to sort by.
-    let number = |address: u64| Cell::Whole(program.image.shown_address(address));
-    let shown = |address: u64| Cell::from(Address(program.image.shown_address(address)));
+    let at = Addresses(&program.image);
 
     let out = open().map_err(Error::Write)?;
     let mut export = Export {
@@ -157,200 +397,24 @@ pub fn write<W: Write + Seek>(
         written: Vec::new(),
     };
 
-    let mut about: Vec<Vec<Cell<'_>>> = Vec::new();
-    let mut say = |name: &'static str, value: Cell<'static>| about.push(vec![name.into(), value]);
-    let all = |sizes: fn(&Size) -> u64| {
-        // (A damaged image's can be any.)
-        let each = model.sections.iter().map(|s| sizes(&s.size));
-        each.fold(0, u64::saturating_add)
-    };
-    say("path", request.image.display().to_string().into());
-    say("format", program.image.format().name().into());
-    say("architecture", program.image.arch().to_string().into());
-    say("sections_file", all(|s| s.file).into());
-    say("sections_vm", all(|s| s.vm).into());
-    if notes.is_empty() {
-        let debug = opened.debug_path().display().to_string();
-        say("debug_information", debug.into());
-    }
-    say("note", notes.first().cloned().into());
-    export.rows(
-        "image",
-        &[("name", Kind::Str), ("value", Kind::Str)],
-        &about,
-    )?;
-
-    let rows: Vec<Vec<Cell<'_>>> = (model.sections.iter())
-        .map(|s| {
-            let mut row = vec![named(&s.name), shown(s.addr), number(s.addr)];
-            row.extend(sizes(s.size));
-            row.extend([s.executable().into(), s.writable().into()]);
-            row
-        })
-        .collect();
-    let columns: [Column; 7] = [
-        ("name", Kind::Str),
-        ("address", Kind::Str),
-        ("address_number", Kind::Int),
-        FILE,
-        VM,
-        ("executable", Kind::Bool),
-        ("writable", Kind::Bool),
-    ];
-    export.rows("sections", &columns, &rows)?;
-
+    export.about(&program, model, &notes)?;
+    export.sections(model, at)?;
     // (A PE image's alone.)
     if program.image.pe().is_some() {
-        let rows: Vec<Vec<Cell<'_>>> = (model.groups.iter())
-            .map(|g| {
-                let section = model.sections.get(g.section as usize);
-                let section = section.map(|s| s.name.as_str());
-                let mut row = vec![
-                    named(&g.name),
-                    section.into(),
-                    shown(g.addr),
-                    number(g.addr),
-                ];
-                row.extend(sizes(g.size));
-                row
-            })
-            .collect();
-        let columns: [Column; 6] = [
-            ("name", Kind::Str),
-            ("section", Kind::Str),
-            ("address", Kind::Str),
-            ("address_number", Kind::Int),
-            FILE,
-            VM,
-        ];
-        export.rows("coff_groups", &columns, &rows)?;
+        export.coff_groups(model, at)?;
     }
-
     let objects = objects(model, &modules);
-    let mut libraries: BTreeMap<&str, (Size, u64)> = BTreeMap::new();
-    for o in &objects {
-        if let Some(library) = o.library {
-            let of = libraries.entry(library).or_default();
-            of.0 += o.size;
-            of.1 += 1;
-        }
-    }
-    let rows: Vec<Vec<Cell<'_>>> = libraries
-        .iter()
-        .map(|(name, (size, count))| {
-            let mut row = vec![Cell::from(*name)];
-            row.extend(sizes(*size));
-            row.push((*count).into());
-            row
-        })
-        .collect();
-    let columns: [Column; 4] = [("name", Kind::Str), FILE, VM, ("objects", Kind::Int)];
-    export.rows("libraries", &columns, &rows)?;
-
+    export.libraries(&objects)?;
     let options = program.debug.compile_options().unwrap_or_default();
-    let rows: Vec<Vec<Cell<'_>>> = objects
-        .iter()
-        .map(|o| {
-            let built = o.module.and_then(|m| options.get(m));
-            let said = |of: fn(&turbonop_debuginfo::CompileOptions) -> &String| {
-                Cell::from(built.map(|b| of(b).trim()).filter(|s| !s.is_empty()))
-            };
-            let mut row = vec![o.name.into(), o.library.into()];
-            row.extend(sizes(o.size));
-            row.extend([
-                said(|b| &b.compiler),
-                said(|b| &b.language),
-                said(|b| &b.source),
-                said(|b| &b.directory),
-            ]);
-            row
-        })
-        .collect();
-    let columns: [Column; 8] = [
-        ("name", Kind::Str),
-        ("library", Kind::Str),
-        FILE,
-        VM,
-        ("compiler", Kind::Str),
-        ("language", Kind::Str),
-        ("source", Kind::Str),
-        ("directory", Kind::Str),
-    ];
-    export.rows("objects", &columns, &rows)?;
+    export.objects(&objects, &options)?;
     session.check()?;
-
-    // The symbols: what `symbols` has of each, after its address.
-    let kept: Vec<usize> = (0..COLUMNS.len())
-        .filter(|&c| COLUMNS[c].name != "address")
-        .collect();
-    let columns: Vec<Column> = [("address", Kind::Str)]
-        .into_iter()
-        .chain(kept.iter().map(|&c| match COLUMNS[c].name {
-            // (As the other tables have them; and a word of SQL's.)
-            "group" => ("coff_group", COLUMNS[c].kind),
-            "compiland" => ("object", COLUMNS[c].kind),
-            "rva" => ("address_number", Kind::Int),
-            name => (name, COLUMNS[c].kind),
-        }))
-        .collect();
     let table = SymbolTable::new(model, symbols, &modules).with_lines(&lines);
-    export.table("symbols", &columns, symbols.len(), |i, cells| {
-        cells.push(shown(symbols[i].addr));
-        cells.extend(kept.iter().map(|&c| match table.cell(i, c) {
-            Value::Null => Cell::Empty,
-            Value::Int(n) => Cell::Whole(n),
-            Value::Address(a) => number(a),
-            Value::Bool(b) => Cell::Flag(b),
-            Value::Str(s) => Cell::Text(s),
-        }));
-    })?;
+    export.symbols(&table, symbols, at)?;
     session.check()?;
-
     if let Some(found) = &inlined {
-        let sites = found.copies();
-        let names = function_names(symbols, |_| true);
-        let around = Around::new(sites.iter().copied());
-        let inlinee = |i: u32| found.found().inlinees.get(i as usize).map(String::as_str);
-        let columns: [Column; 9] = [
-            ("inlinee", Kind::Str),
-            ("function", Kind::Str),
-            ("function_address", Kind::Str),
-            ("through", Kind::Str),
-            ("depth", Kind::Int),
-            ("address", Kind::Str),
-            ("bytes", Kind::Int),
-            ("whole", Kind::Int),
-            ("ranges", Kind::Int),
-        ];
-        export.table("inline_sites", &columns, sites.len(), |i, cells| {
-            let (site, own) = sites[i];
-            cells.extend([
-                inlinee(site.inlinee).into(),
-                names.get(&site.function).copied().into(),
-                shown(site.function),
-                around.inlinee(site).and_then(inlinee).into(),
-                u64::from(site.depth).into(),
-                site.ranges.first().map_or(Cell::Empty, |r| shown(r.0)),
-                own.into(),
-                site.size().into(),
-                (site.ranges.len() as u64).into(),
-            ]);
-        })?;
+        export.inline_sites(found, symbols, at)?;
     }
-
-    let (mut out, cut) = match export.to {
-        Tables::Sql(sql) => (sql.finish().map_err(Error::Write)?, 0),
-        Tables::Xlsx(book) => {
-            let done = book.finish().map_err(Error::Write)?;
-            (done.out, done.cut)
-        }
-    };
-    out.flush().map_err(Error::Write)?;
-    Ok(Response {
-        tables: export.written,
-        cut,
-        notes,
-    })
+    export.finish(notes)
 }
 
 const FILE: Column = ("file", Kind::Int);

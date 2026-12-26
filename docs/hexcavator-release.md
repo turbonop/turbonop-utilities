@@ -341,8 +341,10 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   a WebAssembly module's data (it has no names), code the linker shortened
   (RISC-V's, by its global names only), and constants with no names in an image
   whose sections were taken apart.
-- ELF: a `pub static` table of a unit built with line tables only isn't
-  charged to its unit, whose debug information doesn't name it.
+- ELF: a `pub static` table of a Rust crate built with line tables only isn't
+  charged to its unit where the crate has several units: nothing in the file
+  says which of them it is of (one of statics alone has no debug information).
+  Nor is one in an `impl`, whose mangled name isn't read for its crate.
 - `cargo hexcavator`'s release has no symbols apart, as `hexcavator`'s does.
 
 ## Code and tests
@@ -357,7 +359,12 @@ last three took 3, 8, and 1 s). What doesn't: all the symbols as JSON (6 s,
   which Hexcavator, Procupine, Dump Analyzer, and Stackrabbit share. Each
   stays an executable of its own, with its own commands; Stackrabbit's
   `serve` stays binary, and shares only MCP's part.
-- Files over 1,000 lines and functions over 150 split as they are touched.
+- Files over 1,000 lines and functions over 150 split as they are touched:
+  done for the demanglers, the hardening checks, the dumps, CodeView, DWARF,
+  the PDB's types, the symbol list, and the readers of Java, objects, Apple
+  signatures, and .NET metadata. (What is one flat match or table stays
+  whole.) Next, the largest left: `turbonop-llvm-module`, `turbonop-archive`,
+  `turbonop-zip`, `turbonop-debuginfo`.
 - Negative tests for signatures (done); the extension tested in VS Code
   itself (done: `test/integration`, every page of a program in each format).
 - CI: `cargo-deny`, Miri, rustdoc, and the oldest Rust we say we support

@@ -753,6 +753,7 @@ fn compile_units_have_all_their_strings() {
         first_section: 0,
         thread_storage: None,
         data_at: Vec::new(),
+        elf: None,
     };
     let mut labels = crate::rangemap::Labels::default();
     let (mut map, mut base) = (DualMap::default(), DualMap::default());
@@ -823,6 +824,7 @@ fn compile_units_have_the_lists_of_discarded_functions() {
         first_section: 0,
         thread_storage: None,
         data_at: Vec::new(),
+        elf: None,
     };
     let mut labels = crate::rangemap::Labels::default();
     let (mut map, mut base) = (DualMap::default(), DualMap::default());
@@ -876,6 +878,7 @@ fn units_read_at_once_are_charged_in_order() {
             first_section: 0,
             thread_storage: None,
             data_at: Vec::new(),
+            elf: None,
         };
         let read = |limit| {
             turbonop_par::set_limit(limit);

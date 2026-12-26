@@ -331,113 +331,20 @@ impl<'data> Object<'data> {
         let mut placements = Vec::with_capacity(count);
         let mut lines = Vec::new();
         for (index, section_header) in raw.iter().enumerate() {
-            let (size, at_data) = (
-                section_header.size_of_raw_data.get(),
-                section_header.pointer_to_raw_data.get(),
-            );
-            let characteristics = section_header.characteristics.get();
-            let (line_numbers, line_count) = (
-                section_header.pointer_to_linenumbers.get(),
-                section_header.number_of_linenumbers.get(),
-            );
-            let relocations_at = section_header.pointer_to_relocations.get();
-            let name = match section_name(&section_header.name, strings) {
-                Some(long) => {
-                    if let Some(offset) = strings::section_name_offset(&section_header.name) {
-                        style.sections.push((offset, long.len()));
-                    }
-                    Name::stored(long, section_header.name)
-                }
-                None => {
-                    let at = header.section_table + index * SECTION_HEADER_SIZE;
-                    Name::stored(
-                        name_field_text(&data[at..at + NAME_SIZE]),
-                        section_header.name,
-                    )
-                }
-            };
-            let uninitialized = size > 0 && at_data == 0;
-            let section_data = if uninitialized {
-                SectionData::Uninitialized(size)
-            } else if size == 0 {
-                if at_data != 0 && characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
-                    style.llvm = true;
-                }
-                SectionData::Bytes(Cow::Borrowed(&[]))
-            } else {
-                let at = range(data, u64::from(at_data), u64::from(size), "section data")?;
-                SectionData::Bytes(Cow::Borrowed(&data[at]))
-            };
-            if line_count > 0 {
-                range(
-                    data,
-                    u64::from(line_numbers),
-                    u64::from(line_count) * LINE_NUMBER_SIZE as u64,
-                    "line numbers",
-                )?;
-                lines.push((line_numbers, u32::from(line_count), index as u32));
+            let name_at = header.section_table + index * SECTION_HEADER_SIZE;
+            let (section, placement) =
+                read_section(data, section_header, name_at, strings, &mut style)?;
+            if placement.line_count > 0 {
+                lines.push((placement.line_numbers, placement.line_count, index as u32));
             }
-            let extended = characteristics & scn::LNK_NRELOC_OVFL != 0
-                && section_header.number_of_relocations.get() == EXTENDED_RELOCATION_COUNT;
-            let (relocation_count, extended) = if extended {
-                let first: &raw::Relocation =
-                    record(data, u64::from(relocations_at), "relocations")?;
-                let total = first.virtual_address.get();
-                let count = total.checked_sub(1).ok_or(Error::new(
-                    ErrorKind::Malformed,
-                    u64::from(relocations_at),
-                    "extended relocation count",
-                ))?;
-                (
-                    count,
-                    Some((first.symbol_table_index.get(), first.kind.get())),
-                )
-            } else {
-                (u32::from(section_header.number_of_relocations.get()), None)
-            };
-            placements.push(Placement {
-                data: at_data,
-                relocations: relocations_at,
-                line_numbers,
-                size,
-                uninitialized,
-                relocation_count,
-                line_count: u32::from(line_count),
-                extended,
-            });
-            sections.push(Section {
-                name,
-                virtual_size: section_header.virtual_size.get(),
-                virtual_address: section_header.virtual_address.get(),
-                characteristics,
-                data: section_data,
-                relocations: Vec::new(),
-                line_numbers: Vec::with_capacity(usize::from(line_count)),
-            });
+            placements.push(placement);
+            sections.push(section);
         }
         lines.sort_unstable();
 
         // The symbols' primary records, and which record is whose.
-        let total = header.symbols as usize;
-        let mut ids = alloc::vec![u32::MAX; total];
-        let mut primaries: Vec<(usize, u8)> = Vec::new();
-        let mut table_index = 0;
-        while table_index < total {
-            let start = table_index * stride;
-            let entry = &symbol_records[start..start + stride];
-            let aux_count = entry[stride - 1];
-            let aux = usize::from(aux_count);
-            if table_index + aux >= total {
-                return Err(Error::new(
-                    ErrorKind::Malformed,
-                    (symbol_range.start + start) as u64,
-                    "auxiliary records past the symbol table",
-                ));
-            }
-            ids[table_index] = primaries.len() as u32;
-            primaries.push((table_index, aux_count));
-            table_index += 1 + aux;
-        }
+        let SymbolRecords { ids, primaries } =
+            index_symbols(symbol_records, symbol_range.start, stride)?;
         let resolver = Resolver {
             ids: &ids,
             sections: header.sections,
@@ -446,54 +353,9 @@ impl<'data> Object<'data> {
         let mut symbols = Vec::with_capacity(primaries.len());
         for &(index, aux_count) in &primaries {
             let at = symbol_range.start + index * stride;
-            let record = PrimaryRecord::read(&data[at..at + stride], format).ok_or(Error::new(
-                ErrorKind::Truncated,
-                at as u64,
-                "symbol",
-            ))?;
-            let field = record.name;
-            let name = if let Some(offset) = symbol_name_offset(&field) {
-                let name = strings
-                    .and_then(|t| strings::get(t, offset))
-                    .or_else(|| (offset == 0).then_some(&[][..]))
-                    .ok_or(Error::new(
-                        ErrorKind::Malformed,
-                        at as u64,
-                        "symbol name offset",
-                    ))?;
-                if offset != 0 {
-                    style.symbols.push((offset, name.len()));
-                }
-                name
-            } else {
-                name_field_text(&data[at..at + NAME_SIZE])
-            };
-            let section = match record.section_number {
-                section_number::UNDEFINED => SectionNumber::Undefined,
-                section_number::ABSOLUTE => SectionNumber::Absolute,
-                section_number::DEBUG => SectionNumber::Debug,
-                n if n > 0 && n as u32 <= header.sections => {
-                    SectionNumber::Section(SectionId(n as u32 - 1))
-                }
-                n => SectionNumber::Other(n),
-            };
-            let primary = Primary {
-                value: record.value,
-                section,
-                kind: record.kind,
-                storage_class: record.storage_class,
-            };
-            let aux_count = usize::from(aux_count);
-            let aux_bytes = &data[at + stride..at + stride * (1 + aux_count)];
-            let aux = auxiliary::decode(&primary, aux_bytes, aux_count, format, &resolver);
-            symbols.push(Symbol {
-                name: Name::stored(name, field),
-                value: primary.value,
-                section: primary.section,
-                kind: primary.kind,
-                storage_class: primary.storage_class,
-                aux,
-            });
+            symbols.push(read_symbol(
+                data, at, aux_count, format, strings, &resolver, &mut style,
+            )?);
         }
 
         // Relocations and line numbers, which name symbols.
@@ -522,24 +384,7 @@ impl<'data> Object<'data> {
                 read_line_numbers(section, section_header, data, &resolver)?;
                 continue;
             }
-            section
-                .relocations
-                .reserve_exact(placement.relocation_count as usize);
-            for (index_in_section, relocation) in relocation_records.iter().enumerate() {
-                let symbol =
-                    resolver
-                        .symbol(relocation.symbol_table_index.get())
-                        .ok_or(Error::new(
-                            ErrorKind::Malformed,
-                            first + (index_in_section * RELOCATION_SIZE) as u64,
-                            "relocation's symbol index",
-                        ))?;
-                section.relocations.push(Relocation {
-                    offset: relocation.virtual_address.get(),
-                    symbol,
-                    kind: relocation.kind.get(),
-                });
-            }
+            read_relocations(section, relocation_records, first, &resolver)?;
             read_line_numbers(section, section_header, data, &resolver)?;
         }
 
@@ -583,6 +428,228 @@ impl<'data> Object<'data> {
             layout,
         })
     }
+}
+
+/// Reads a section, whose name is at `name_at`: all of it but its
+/// relocations and line numbers, which name symbols.
+fn read_section<'data>(
+    data: &'data [u8],
+    section_header: &SectionHeader,
+    name_at: usize,
+    strings: Option<&'data [u8]>,
+    style: &mut StyleDetector,
+) -> Result<(Section<'data>, Placement)> {
+    let (size, at_data) = (
+        section_header.size_of_raw_data.get(),
+        section_header.pointer_to_raw_data.get(),
+    );
+    let characteristics = section_header.characteristics.get();
+    let (line_numbers, line_count) = (
+        section_header.pointer_to_linenumbers.get(),
+        section_header.number_of_linenumbers.get(),
+    );
+    let relocations_at = section_header.pointer_to_relocations.get();
+    let name = match section_name(&section_header.name, strings) {
+        Some(long) => {
+            if let Some(offset) = strings::section_name_offset(&section_header.name) {
+                style.sections.push((offset, long.len()));
+            }
+            Name::stored(long, section_header.name)
+        }
+        None => Name::stored(
+            name_field_text(&data[name_at..name_at + NAME_SIZE]),
+            section_header.name,
+        ),
+    };
+    let uninitialized = size > 0 && at_data == 0;
+    let section_data = if uninitialized {
+        SectionData::Uninitialized(size)
+    } else if size == 0 {
+        if at_data != 0 && characteristics & scn::CNT_UNINITIALIZED_DATA == 0 {
+            style.llvm = true;
+        }
+        SectionData::Bytes(Cow::Borrowed(&[]))
+    } else {
+        let at = range(data, u64::from(at_data), u64::from(size), "section data")?;
+        SectionData::Bytes(Cow::Borrowed(&data[at]))
+    };
+    if line_count > 0 {
+        range(
+            data,
+            u64::from(line_numbers),
+            u64::from(line_count) * LINE_NUMBER_SIZE as u64,
+            "line numbers",
+        )?;
+    }
+    let (relocation_count, extended) = relocation_count(data, section_header)?;
+    let placement = Placement {
+        data: at_data,
+        relocations: relocations_at,
+        line_numbers,
+        size,
+        uninitialized,
+        relocation_count,
+        line_count: u32::from(line_count),
+        extended,
+    };
+    let section = Section {
+        name,
+        virtual_size: section_header.virtual_size.get(),
+        virtual_address: section_header.virtual_address.get(),
+        characteristics,
+        data: section_data,
+        relocations: Vec::new(),
+        line_numbers: Vec::with_capacity(usize::from(line_count)),
+    };
+    Ok((section, placement))
+}
+
+/// How many relocations a section has, and if the count is in the first
+/// one (there are too many for the header), that one's other fields.
+fn relocation_count(
+    data: &[u8],
+    section_header: &SectionHeader,
+) -> Result<(u32, Option<(u32, u16)>)> {
+    let characteristics = section_header.characteristics.get();
+    let relocations_at = section_header.pointer_to_relocations.get();
+    let extended = characteristics & scn::LNK_NRELOC_OVFL != 0
+        && section_header.number_of_relocations.get() == EXTENDED_RELOCATION_COUNT;
+    if extended {
+        let first: &raw::Relocation = record(data, u64::from(relocations_at), "relocations")?;
+        let total = first.virtual_address.get();
+        let count = total.checked_sub(1).ok_or(Error::new(
+            ErrorKind::Malformed,
+            u64::from(relocations_at),
+            "extended relocation count",
+        ))?;
+        Ok((
+            count,
+            Some((first.symbol_table_index.get(), first.kind.get())),
+        ))
+    } else {
+        Ok((u32::from(section_header.number_of_relocations.get()), None))
+    }
+}
+
+/// Which records of the symbol table are whose.
+struct SymbolRecords {
+    /// Which symbol each is the primary record of (`u32::MAX`: an
+    /// auxiliary one).
+    ids: Vec<u32>,
+    /// Each symbol's primary record, and how many auxiliary ones follow it.
+    primaries: Vec<(usize, u8)>,
+}
+
+/// Finds each symbol's records in the symbol table, which is at `table_at`
+/// in the file.
+fn index_symbols(symbol_records: &[u8], table_at: usize, stride: usize) -> Result<SymbolRecords> {
+    let total = symbol_records.len() / stride;
+    let mut ids = alloc::vec![u32::MAX; total];
+    let mut primaries: Vec<(usize, u8)> = Vec::new();
+    let mut table_index = 0;
+    while table_index < total {
+        let start = table_index * stride;
+        let entry = &symbol_records[start..start + stride];
+        let aux_count = entry[stride - 1];
+        let aux = usize::from(aux_count);
+        if table_index + aux >= total {
+            return Err(Error::new(
+                ErrorKind::Malformed,
+                (table_at + start) as u64,
+                "auxiliary records past the symbol table",
+            ));
+        }
+        ids[table_index] = primaries.len() as u32;
+        primaries.push((table_index, aux_count));
+        table_index += 1 + aux;
+    }
+    Ok(SymbolRecords { ids, primaries })
+}
+
+/// Reads the symbol whose primary record is at `at`.
+fn read_symbol<'data>(
+    data: &'data [u8],
+    at: usize,
+    aux_count: u8,
+    format: Format,
+    strings: Option<&'data [u8]>,
+    resolver: &Resolver<'_>,
+    style: &mut StyleDetector,
+) -> Result<Symbol<'data>> {
+    let stride = format.record_size();
+    let record = PrimaryRecord::read(&data[at..at + stride], format).ok_or(Error::new(
+        ErrorKind::Truncated,
+        at as u64,
+        "symbol",
+    ))?;
+    let field = record.name;
+    let name = if let Some(offset) = symbol_name_offset(&field) {
+        let name = strings
+            .and_then(|t| strings::get(t, offset))
+            .or_else(|| (offset == 0).then_some(&[][..]))
+            .ok_or(Error::new(
+                ErrorKind::Malformed,
+                at as u64,
+                "symbol name offset",
+            ))?;
+        if offset != 0 {
+            style.symbols.push((offset, name.len()));
+        }
+        name
+    } else {
+        name_field_text(&data[at..at + NAME_SIZE])
+    };
+    let section = match record.section_number {
+        section_number::UNDEFINED => SectionNumber::Undefined,
+        section_number::ABSOLUTE => SectionNumber::Absolute,
+        section_number::DEBUG => SectionNumber::Debug,
+        n if n > 0 && n as u32 <= resolver.sections => {
+            SectionNumber::Section(SectionId(n as u32 - 1))
+        }
+        n => SectionNumber::Other(n),
+    };
+    let primary = Primary {
+        value: record.value,
+        section,
+        kind: record.kind,
+        storage_class: record.storage_class,
+    };
+    let aux_count = usize::from(aux_count);
+    let aux_bytes = &data[at + stride..at + stride * (1 + aux_count)];
+    let aux = auxiliary::decode(&primary, aux_bytes, aux_count, format, resolver);
+    Ok(Symbol {
+        name: Name::stored(name, field),
+        value: primary.value,
+        section: primary.section,
+        kind: primary.kind,
+        storage_class: primary.storage_class,
+        aux,
+    })
+}
+
+/// Reads a section's relocations, which are at `first` in the file.
+fn read_relocations(
+    section: &mut Section<'_>,
+    records: &[raw::Relocation],
+    first: u64,
+    resolver: &Resolver<'_>,
+) -> Result<()> {
+    section.relocations.reserve_exact(records.len());
+    for (index_in_section, relocation) in records.iter().enumerate() {
+        let symbol = resolver
+            .symbol(relocation.symbol_table_index.get())
+            .ok_or(Error::new(
+                ErrorKind::Malformed,
+                first + (index_in_section * RELOCATION_SIZE) as u64,
+                "relocation's symbol index",
+            ))?;
+        section.relocations.push(Relocation {
+            offset: relocation.virtual_address.get(),
+            symbol,
+            kind: relocation.kind.get(),
+        });
+    }
+    Ok(())
 }
 
 /// Reads the line numbers of the section whose header is `header` (whose

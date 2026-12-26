@@ -2,6 +2,7 @@
 //! is its.
 
 use super::*;
+use turbonop_elf::Elf;
 
 impl<'data> DwarfInfo<'data> {
     /// The compilands: compile, partial, and skeleton units, in order (see [`crate::DebugInfo::compilands`]).
@@ -231,6 +232,37 @@ impl<'data> DwarfInfo<'data> {
         data.dedup_by_key(|c| c.addr);
         out.extend(data);
         out.sort_unstable_by_key(|c| (c.addr, c.size, c.compiland));
+        let statics = self.statics_named(&out)?;
+        if !statics.is_empty() {
+            out.extend(statics);
+            out.sort_unstable_by_key(|c| (c.addr, c.size, c.compiland));
+        }
+        Ok(out)
+    }
+
+    /// The Rust statics that no unit says are its, and the symbol table
+    /// does (see [`crate::rust_statics`]), where `others`, by address, have
+    /// nothing.
+    fn statics_named(&self, others: &[Contribution]) -> Result<Vec<Contribution>> {
+        let names: Vec<String> = self.compilands()?.into_iter().map(|c| c.name).collect();
+        let elf = match Elf::parse(self.data) {
+            Ok(elf) if self.linked && names.iter().any(|n| n.contains('@')) => elf,
+            _ => return Ok(Vec::new()),
+        };
+        // (How far they go, up to each.)
+        let ends: Vec<u64> = others
+            .iter()
+            .scan(0u64, |end, c| {
+                *end = (*end).max(c.addr.saturating_add(c.size));
+                Some(*end)
+            })
+            .collect();
+        let mut out = crate::rust_statics::statics(&elf, names.iter().map(String::as_str));
+        out.retain(|c| {
+            let before = others.partition_point(|o| o.addr < c.addr.saturating_add(c.size));
+            let end = before.checked_sub(1).and_then(|i| ends.get(i));
+            end.is_none_or(|&end| end <= c.addr)
+        });
         Ok(out)
     }
 }

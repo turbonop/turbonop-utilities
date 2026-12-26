@@ -410,6 +410,7 @@ impl<'d> Image<'d> for MachFile<'d> {
                 first_section: first_section(&self.m),
                 thread_storage: Some(0),
                 data_at: Vec::new(),
+                elf: None,
             })
             .collect()
     }

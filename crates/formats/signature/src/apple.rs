@@ -126,42 +126,15 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     if u32_be_at(sig, 0) != Some(CSMAGIC_EMBEDDED_SIGNATURE) {
         return Some(broken(arch, "not an embedded signature (its magic)"));
     }
-    // The blobs, by slot: each once, inside the signature, and apart from
-    // the others. (A signature's length is the superblob's; what follows
-    // pads it.)
+    // (A signature's length is the superblob's; what follows pads it.)
     let sig = match u32_be_at(sig, 4).map(|n| n as usize) {
         Some(n) if n >= 12 && n <= sig.len() => &sig[..n],
         _ => return Some(broken(arch, "it is longer than the space it has")),
     };
-    let count = u32_be_at(sig, 8).unwrap_or(0) as usize;
-    if count > MAX_BLOBS {
-        return Some(broken(arch, "it has more parts than any signature"));
-    }
-    let mut blobs: Vec<(u32, &[u8])> = Vec::new();
-    let mut taken: Vec<(usize, usize)> = vec![(0, 12 + count * 8)];
-    for i in 0..count {
-        let blob = || {
-            let slot = u32_be_at(sig, 12 + i * 8)?;
-            let at = u32_be_at(sig, 16 + i * 8)? as usize;
-            let len = u32_be_at(sig, at.checked_add(4)?)? as usize;
-            let b = sig.get(at..at.checked_add(len)?)?;
-            (b.len() >= 8).then_some((slot, at, b))
-        };
-        let Some((slot, at, b)) = blob() else {
-            return Some(broken(arch, "a part of it lies outside it"));
-        };
-        if taken
-            .iter()
-            .any(|&(from, to)| at < to && from < at + b.len())
-        {
-            return Some(broken(arch, "two parts of it overlap"));
-        }
-        if blobs.iter().any(|(s, _)| *s == slot) {
-            return Some(broken(arch, "two parts of it are of one kind"));
-        }
-        taken.push((at, at + b.len()));
-        blobs.push((slot, b));
-    }
+    let blobs = match blobs(sig) {
+        Ok(b) => b,
+        Err(why) => return Some(broken(arch, why)),
+    };
     let blob = |slot: u32| blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
     let directories: Vec<&[u8]> = blobs
         .iter()
@@ -174,66 +147,8 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     let Some(&primary) = directories.first() else {
         return Some(broken(arch, "no code directory"));
     };
-    let mut out = CodeSignature {
-        arch,
-        identifier: String::new(),
-        team: None,
-        flags: 0,
-        flag_names: Vec::new(),
-        version: 0,
-        platform: 0,
-        runtime: None,
-        exec_segment: Vec::new(),
-        directories: Vec::new(),
-        adhoc: false,
-        linker_signed: false,
-        requirements: Vec::new(),
-        entitlements: None,
-        checks: Vec::new(),
-        signature: None,
-        status: Status::Unknown,
-        summary: String::new(),
-    };
-    let string = |cd: &[u8], at: u32| -> Option<String> {
-        let s = cd.get(at as usize..)?;
-        let s = &s[..s.iter().position(|&c| c == 0)?];
-        Some(String::from_utf8_lossy(s).into_owned())
-    };
-    // The primary directory: who and how.
-    let cd = primary;
-    out.version = u32_be_at(cd, 8).unwrap_or(0);
-    out.flags = u32_be_at(cd, 12).unwrap_or(0);
-    out.flag_names = FLAGS
-        .iter()
-        .filter(|(b, _)| out.flags & b != 0)
-        .map(|(_, n)| *n)
-        .collect();
-    out.identifier = u32_be_at(cd, 20)
-        .and_then(|o| string(cd, o))
-        .unwrap_or_default();
-    out.platform = cd.get(38).copied().unwrap_or(0);
-    if out.version >= 0x20200 {
-        out.team = u32_be_at(cd, 48)
-            .filter(|&o| o != 0)
-            .and_then(|o| string(cd, o));
-    }
-    if out.version >= 0x20400
-        && let Some(f) = u64_be_at(cd, 80)
-    {
-        out.exec_segment = EXEC_FLAGS
-            .iter()
-            .filter(|(b, _)| f & b != 0)
-            .map(|(_, n)| *n)
-            .collect();
-    }
-    if out.version >= 0x20500
-        && out.flags & 0x10000 != 0
-        && let Some(r) = u32_be_at(cd, 88)
-    {
-        out.runtime = Some(format!("{}.{}.{}", r >> 16, (r >> 8) & 0xFF, r & 0xFF));
-    }
-    out.adhoc = out.flags & 0x2 != 0;
-    out.linker_signed = out.flags & 0x20000 != 0;
+    let mut out = CodeSignature::empty(arch);
+    primary_directory(&mut out, primary);
     // Each directory: its pages and special slots, checked.
     for &cd in &directories {
         match directory(cd, image, off as usize, &blobs, &mut out.checks) {
@@ -286,31 +201,121 @@ pub fn macho(m: &MachO<'_>, arch: String, roots: &Roots) -> Option<CodeSignature
     Some(out)
 }
 
+impl CodeSignature {
+    /// One nothing is known of yet.
+    fn empty(arch: String) -> Self {
+        Self {
+            arch,
+            identifier: String::new(),
+            team: None,
+            flags: 0,
+            flag_names: Vec::new(),
+            version: 0,
+            platform: 0,
+            runtime: None,
+            exec_segment: Vec::new(),
+            directories: Vec::new(),
+            adhoc: false,
+            linker_signed: false,
+            requirements: Vec::new(),
+            entitlements: None,
+            checks: Vec::new(),
+            signature: None,
+            status: Status::Unknown,
+            summary: String::new(),
+        }
+    }
+}
+
+/// One that can't be read, and why.
 fn broken(arch: String, why: &str) -> CodeSignature {
     CodeSignature {
-        arch,
-        identifier: String::new(),
-        team: None,
-        flags: 0,
-        flag_names: Vec::new(),
-        version: 0,
-        platform: 0,
-        runtime: None,
-        exec_segment: Vec::new(),
-        directories: Vec::new(),
-        adhoc: false,
-        linker_signed: false,
-        requirements: Vec::new(),
-        entitlements: None,
         checks: vec![Check {
             name: "Format",
             status: Status::Fail,
             detail: why.into(),
         }],
-        signature: None,
         status: Status::Fail,
         summary: format!("unreadable: {why}"),
+        ..CodeSignature::empty(arch)
     }
+}
+
+/// The blobs of the signature `sig`, by slot: each once, inside the
+/// signature, and apart from the others; or what is wrong with them.
+fn blobs(sig: &[u8]) -> Result<Vec<(u32, &[u8])>, &'static str> {
+    let count = u32_be_at(sig, 8).unwrap_or(0) as usize;
+    if count > MAX_BLOBS {
+        return Err("it has more parts than any signature");
+    }
+    let mut blobs: Vec<(u32, &[u8])> = Vec::new();
+    let mut taken: Vec<(usize, usize)> = vec![(0, 12 + count * 8)];
+    for i in 0..count {
+        let blob = || {
+            let slot = u32_be_at(sig, 12 + i * 8)?;
+            let at = u32_be_at(sig, 16 + i * 8)? as usize;
+            let len = u32_be_at(sig, at.checked_add(4)?)? as usize;
+            let b = sig.get(at..at.checked_add(len)?)?;
+            (b.len() >= 8).then_some((slot, at, b))
+        };
+        let Some((slot, at, b)) = blob() else {
+            return Err("a part of it lies outside it");
+        };
+        if taken
+            .iter()
+            .any(|&(from, to)| at < to && from < at + b.len())
+        {
+            return Err("two parts of it overlap");
+        }
+        if blobs.iter().any(|(s, _)| *s == slot) {
+            return Err("two parts of it are of one kind");
+        }
+        taken.push((at, at + b.len()));
+        blobs.push((slot, b));
+    }
+    Ok(blobs)
+}
+
+/// What the primary directory `cd` says of who signed what, and how.
+fn primary_directory(out: &mut CodeSignature, cd: &[u8]) {
+    let string = |cd: &[u8], at: u32| -> Option<String> {
+        let s = cd.get(at as usize..)?;
+        let s = &s[..s.iter().position(|&c| c == 0)?];
+        Some(String::from_utf8_lossy(s).into_owned())
+    };
+    out.version = u32_be_at(cd, 8).unwrap_or(0);
+    out.flags = u32_be_at(cd, 12).unwrap_or(0);
+    out.flag_names = FLAGS
+        .iter()
+        .filter(|(b, _)| out.flags & b != 0)
+        .map(|(_, n)| *n)
+        .collect();
+    out.identifier = u32_be_at(cd, 20)
+        .and_then(|o| string(cd, o))
+        .unwrap_or_default();
+    out.platform = cd.get(38).copied().unwrap_or(0);
+    if out.version >= 0x20200 {
+        out.team = u32_be_at(cd, 48)
+            .filter(|&o| o != 0)
+            .and_then(|o| string(cd, o));
+    }
+    if out.version >= 0x20400
+        && let Some(f) = u64_be_at(cd, 80)
+    {
+        out.exec_segment = EXEC_FLAGS
+            .iter()
+            .filter(|(b, _)| f & b != 0)
+            .map(|(_, n)| *n)
+            .collect();
+    }
+    if out.version >= 0x20500
+        && out.flags & 0x10000 != 0
+        && let Some(r) = u32_be_at(cd, 88)
+    {
+        out.runtime = Some(format!("{}.{}.{}", r >> 16, (r >> 8) & 0xFF, r & 0xFF));
+    }
+    out.adhoc = out.flags & 0x2 != 0;
+    out.linker_signed = out.flags & 0x20000 != 0;
 }
 
 /// A code directory, its hashes checked against the image (whose signature
@@ -375,136 +380,199 @@ fn directory(
         code_limit,
         cdhash: hex(&cdhash[..20.min(cdhash.len())]),
     };
-    // A code slot's hash (page `n`'s), or (`special`) special slot `n`'s,
-    // which lie before the code slots.
-    let slot_hash = |special: bool, n: usize| -> Option<&[u8]> {
-        let step = n.checked_mul(hash_size)?;
-        let at = if special {
-            hash_offset.checked_sub(step)?
-        } else {
-            hash_offset.checked_add(step)?
-        };
-        cd.get(at..at.checked_add(hash_size)?)
+    let slots = Slots {
+        cd,
+        offset: hash_offset,
+        hash,
+        hash_size,
+        name,
     };
-    // The pages of code.
-    let wanted = usize::try_from(code_limit).unwrap_or(usize::MAX);
-    let limit = wanted.min(image.len());
-    let page = usize::try_from(page_size).unwrap_or(usize::MAX);
-    let mut bad = Vec::new();
-    let pages = if page == 0 { 1 } else { limit.div_ceil(page) };
-    if u32::try_from(pages).ok() != Some(code_slots) || limit < wanted {
-        checks.push(Check {
-            name: "Code pages",
-            status: Status::Fail,
-            detail: format!("{name}: {code_slots} pages signed, but the file holds {pages}"),
-        });
-    } else {
-        for j in 0..pages.min(1 << 24) {
-            let start = j.saturating_mul(page).min(limit);
-            let end = if page == 0 {
-                limit
-            } else {
-                start.saturating_add(page).min(limit)
-            };
-            let h = hash.digest(&image[start..end]);
-            if slot_hash(false, j).is_none_or(|s| s != &h[..hash_size.min(h.len())]) {
-                bad.push(j);
-            }
-        }
-        checks.push(if bad.is_empty() {
-            Check {
-                name: "Code pages",
-                status: Status::Pass,
-                detail: format!("{name}: all {pages} pages match (the first {code_limit} bytes)"),
-            }
+    slots.pages(&d, image, checks);
+    slots.limit(&d, image, signature, checks);
+    slots.special(&d, blobs, checks);
+    Ok(d)
+}
+
+/// A code directory's hashes: the code's, and before them those of the
+/// special slots.
+struct Slots<'d> {
+    cd: &'d [u8],
+    /// Where in the directory the first code slot is.
+    offset: usize,
+    hash: Hash,
+    hash_size: usize,
+    /// The hash's name.
+    name: &'static str,
+}
+
+impl<'d> Slots<'d> {
+    /// A code slot's hash (page `n`'s), or (`special`) special slot `n`'s,
+    /// which lie before the code slots.
+    fn slot_hash(&self, special: bool, n: usize) -> Option<&'d [u8]> {
+        let step = n.checked_mul(self.hash_size)?;
+        let at = if special {
+            self.offset.checked_sub(step)?
         } else {
-            Check {
+            self.offset.checked_add(step)?
+        };
+        self.cd.get(at..at.checked_add(self.hash_size)?)
+    }
+
+    /// Checks the pages of code.
+    fn pages(&self, d: &Directory, image: &[u8], checks: &mut Vec<Check>) {
+        let Self {
+            hash,
+            hash_size,
+            name,
+            ..
+        } = *self;
+        let Directory {
+            page_size,
+            code_slots,
+            code_limit,
+            ..
+        } = *d;
+        let wanted = usize::try_from(code_limit).unwrap_or(usize::MAX);
+        let limit = wanted.min(image.len());
+        let page = usize::try_from(page_size).unwrap_or(usize::MAX);
+        let mut bad = Vec::new();
+        let pages = if page == 0 { 1 } else { limit.div_ceil(page) };
+        if u32::try_from(pages).ok() != Some(code_slots) || limit < wanted {
+            checks.push(Check {
                 name: "Code pages",
                 status: Status::Fail,
-                detail: format!(
-                    "{name}: {} of {pages} pages changed (the first at {:#x})",
-                    bad.len(),
-                    bad[0].saturating_mul(page.max(1))
-                ),
+                detail: format!("{name}: {code_slots} pages signed, but the file holds {pages}"),
+            });
+        } else {
+            for j in 0..pages.min(1 << 24) {
+                let start = j.saturating_mul(page).min(limit);
+                let end = if page == 0 {
+                    limit
+                } else {
+                    start.saturating_add(page).min(limit)
+                };
+                let h = hash.digest(&image[start..end]);
+                if self
+                    .slot_hash(false, j)
+                    .is_none_or(|s| s != &h[..hash_size.min(h.len())])
+                {
+                    bad.push(j);
+                }
             }
-        });
+            checks.push(if bad.is_empty() {
+                Check {
+                    name: "Code pages",
+                    status: Status::Pass,
+                    detail: format!(
+                        "{name}: all {pages} pages match (the first {code_limit} bytes)"
+                    ),
+                }
+            } else {
+                Check {
+                    name: "Code pages",
+                    status: Status::Fail,
+                    detail: format!(
+                        "{name}: {} of {pages} pages changed (the first at {:#x})",
+                        bad.len(),
+                        bad[0].saturating_mul(page.max(1))
+                    ),
+                }
+            });
+        }
     }
-    // (All of the file before its signature is signed, but for what pads
-    // the signature to its alignment.)
-    let unsigned = image.get(limit..signature).unwrap_or_default();
-    if limit < wanted || code_limit > signature as u64 {
-        // (Said above, or its own signature is among what it signs.)
-        if limit == wanted {
+
+    /// Checks that all of the file before its signature is signed, but for
+    /// what pads the signature to its alignment.
+    fn limit(&self, d: &Directory, image: &[u8], signature: usize, checks: &mut Vec<Check>) {
+        let (name, code_limit) = (self.name, d.code_limit);
+        let wanted = usize::try_from(code_limit).unwrap_or(usize::MAX);
+        let limit = wanted.min(image.len());
+        let unsigned = image.get(limit..signature).unwrap_or_default();
+        if limit < wanted || code_limit > signature as u64 {
+            // (Said above, or its own signature is among what it signs.)
+            if limit == wanted {
+                checks.push(Check {
+                    name: "Code limit",
+                    status: Status::Fail,
+                    detail: format!(
+                        "{name}: it signs {code_limit} bytes, which its signature is in"
+                    ),
+                });
+            }
+        } else if unsigned.len() >= SIGNATURE_ALIGNMENT || unsigned.iter().any(|&b| b != 0) {
             checks.push(Check {
                 name: "Code limit",
                 status: Status::Fail,
-                detail: format!("{name}: it signs {code_limit} bytes, which its signature is in"),
+                detail: format!(
+                    "{name}: the {} bytes before the signature aren't signed",
+                    unsigned.len()
+                ),
             });
         }
-    } else if unsigned.len() >= SIGNATURE_ALIGNMENT || unsigned.iter().any(|&b| b != 0) {
-        checks.push(Check {
-            name: "Code limit",
-            status: Status::Fail,
-            detail: format!(
-                "{name}: the {} bytes before the signature aren't signed",
-                unsigned.len()
-            ),
-        });
     }
-    // The special slots: the blobs that are here (requirements,
-    // entitlements, DER entitlements), each hashed.
-    for (slot, what) in [
-        (2u32, "requirements"),
-        (5, "entitlements"),
-        (7, "DER entitlements"),
-    ] {
-        let present = blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
-        let expected = (slot <= special_slots).then(|| slot_hash(true, slot as usize));
-        let Some(expected) = expected else {
-            if present.is_some() {
+
+    /// Checks the special slots: the blobs that are here (requirements,
+    /// entitlements, DER entitlements), each hashed.
+    fn special(&self, d: &Directory, blobs: &[(u32, &[u8])], checks: &mut Vec<Check>) {
+        let Self {
+            hash,
+            hash_size,
+            name,
+            ..
+        } = *self;
+        let special_slots = d.special_slots;
+        for (slot, what) in [
+            (2u32, "requirements"),
+            (5, "entitlements"),
+            (7, "DER entitlements"),
+        ] {
+            let present = blobs.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
+            let expected = (slot <= special_slots).then(|| self.slot_hash(true, slot as usize));
+            let Some(expected) = expected else {
+                if present.is_some() {
+                    checks.push(Check {
+                        name: "Special slots",
+                        status: Status::Fail,
+                        detail: format!("{name}: the {what} aren't signed"),
+                    });
+                }
+                continue;
+            };
+            let Some(expected) = expected else {
                 checks.push(Check {
                     name: "Special slots",
                     status: Status::Fail,
-                    detail: format!("{name}: the {what} aren't signed"),
+                    detail: format!("{name}: the hash of the {what} lies outside the directory"),
                 });
+                continue;
+            };
+            let zero = expected.iter().all(|&b| b == 0);
+            match (present, zero) {
+                (Some(b), _) => {
+                    let h = hash.digest(b);
+                    checks.push(if h[..hash_size.min(h.len())] == *expected {
+                        Check {
+                            name: "Special slots",
+                            status: Status::Pass,
+                            detail: format!("{name}: the {what} match"),
+                        }
+                    } else {
+                        Check {
+                            name: "Special slots",
+                            status: Status::Fail,
+                            detail: format!("{name}: the {what} changed after signing"),
+                        }
+                    });
+                }
+                (None, false) => checks.push(Check {
+                    name: "Special slots",
+                    status: Status::Fail,
+                    detail: format!("{name}: the {what} were signed but are missing"),
+                }),
+                (None, true) => {}
             }
-            continue;
-        };
-        let Some(expected) = expected else {
-            checks.push(Check {
-                name: "Special slots",
-                status: Status::Fail,
-                detail: format!("{name}: the hash of the {what} lies outside the directory"),
-            });
-            continue;
-        };
-        let zero = expected.iter().all(|&b| b == 0);
-        match (present, zero) {
-            (Some(b), _) => {
-                let h = hash.digest(b);
-                checks.push(if h[..hash_size.min(h.len())] == *expected {
-                    Check {
-                        name: "Special slots",
-                        status: Status::Pass,
-                        detail: format!("{name}: the {what} match"),
-                    }
-                } else {
-                    Check {
-                        name: "Special slots",
-                        status: Status::Fail,
-                        detail: format!("{name}: the {what} changed after signing"),
-                    }
-                });
-            }
-            (None, false) => checks.push(Check {
-                name: "Special slots",
-                status: Status::Fail,
-                detail: format!("{name}: the {what} were signed but are missing"),
-            }),
-            (None, true) => {}
         }
     }
-    Ok(d)
 }
 
 /// The CMS signature of a code signature: it signs the primary code

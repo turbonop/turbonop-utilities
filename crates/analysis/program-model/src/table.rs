@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use turbonop_query::{Column, Kind, Table, Value};
 
 use crate::Model;
+use crate::range::{Lookup, Range};
 use crate::symbols::Symbol;
 
 /// The columns, in order.
@@ -112,6 +113,8 @@ pub struct SymbolTable<'a> {
     modules: &'a [turbonop_debuginfo::Compiland],
     /// Each symbol's address as the format's own tools show it, if given.
     shown: &'a [u64],
+    /// The model's pieces' ranges, and which hold an address.
+    pieces: (Vec<Range>, Lookup),
     /// The line tables, if given.
     lines: Option<&'a turbonop_debuginfo::SourceLines>,
 }
@@ -122,8 +125,11 @@ impl<'a> SymbolTable<'a> {
         symbols: &'a [Symbol],
         modules: &'a [turbonop_debuginfo::Compiland],
     ) -> Self {
+        let ranges: Vec<Range> = model.pieces.iter().map(|p| p.range).collect();
+        let lookup = Lookup::new(&ranges);
         SymbolTable {
             model,
+            pieces: (ranges, lookup),
             symbols,
             modules,
             shown: &[],
@@ -162,13 +168,35 @@ impl<'a> SymbolTable<'a> {
         (addr < end).then_some(Cow::Borrowed(&g.name))
     }
 
-    /// The line span at `addr`.
-    fn line_at(&self, addr: u64) -> Option<&'a turbonop_debuginfo::LineSpan> {
+    /// The line span `s` starts in: the first of its code with a line, if
+    /// any has one. (What a compiler makes of a variable's initializer
+    /// starts with line 0, of no file in particular: each unit that has a
+    /// copy says its own.)
+    fn line_of(&self, s: &Symbol) -> Option<&'a turbonop_debuginfo::LineSpan> {
         let spans = &self.lines?.spans;
-        let i = spans.partition_point(|s| s.addr <= addr);
-        spans[..i]
+        let past = spans.partition_point(|l| l.addr <= s.addr);
+        let first = spans[..past]
             .last()
-            .filter(|s| addr < s.addr.saturating_add(s.size))
+            .filter(|l| s.addr < l.addr.saturating_add(l.size))?;
+        if first.line > 0 {
+            return Some(first);
+        }
+        let end = s.addr.saturating_add(s.size.vm);
+        let rest = spans[past..].iter().take_while(|l| l.addr < end);
+        rest.into_iter().find(|l| l.line > 0).or(Some(first))
+    }
+
+    /// The compiland of the model whose contribution `addr` is in: the
+    /// first linked, of several that say so. (A linker keeps the first copy
+    /// of an inline function or variable, and GNU ld has the debug
+    /// information of the others say it is theirs.)
+    fn contributor(&self, addr: u64) -> Option<&'a crate::Compiland> {
+        let (ranges, lookup) = &self.pieces;
+        let of = lookup
+            .all_containing(ranges, addr)
+            .filter_map(|i| Some(self.model.pieces.get(i)?.compiland))
+            .min()?;
+        self.model.compilands.get(of as usize)
     }
 }
 
@@ -187,14 +215,7 @@ impl Table for SymbolTable<'_> {
         // (A PDB's global variables are in no module's symbols, and without
         // debug information a Mach-O image's debug map may say: whose
         // contribution it is in.)
-        let mapped = || {
-            let i = self
-                .model
-                .pieces
-                .partition_point(|p| p.range.addr <= s.addr);
-            let p = self.model.pieces.get(i.checked_sub(1)?)?;
-            (s.addr < p.range.end()).then_some(p.compiland)
-        };
+        let mapped = || self.contributor(s.addr);
         match column {
             0 => Value::Str(Cow::Borrowed(&s.name)),
             1 => Value::Str(Cow::Borrowed(s.kind.label())),
@@ -209,26 +230,23 @@ impl Table for SymbolTable<'_> {
             7 => self.group_at(s.addr).map_or(Value::Null, Value::Str),
             8 => text(match compiland {
                 Some(c) => Some(c.name.as_str()),
-                None => mapped()
-                    .and_then(|c| self.model.compilands.get(c as usize))
-                    .map(|c| c.name.as_str()),
+                None => mapped().map(|c| c.name.as_str()),
             }),
             9 => text(match compiland {
                 Some(c) => Some(c.library.as_str()),
                 None => mapped()
-                    .and_then(|c| self.model.compilands.get(c as usize))
                     .and_then(|c| self.model.libraries.get(c.library as usize))
                     .map(|l| l.name.as_str()),
             }),
             10 => Value::Bool(s.folded),
             11 => Value::Bool(s.file_static),
             12 => text(
-                self.line_at(s.addr)
+                self.line_of(s)
                     .and_then(|l| self.lines?.files.get(l.file as usize))
                     .map(String::as_str),
             ),
             _ => self
-                .line_at(s.addr)
+                .line_of(s)
                 .map_or(Value::Null, |l| Value::Int(u64::from(l.line))),
         }
     }

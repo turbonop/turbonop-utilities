@@ -365,7 +365,11 @@ impl Symbolizer<'_> {
             .map(|l| l.frames(look))
             .unwrap_or_default();
         if frames.is_empty() && !(m.locator.is_some() && m.image.coff().is_some()) {
-            frames.extend(image_symbol(m, look));
+            // (Its line may be known, if not what function it is.)
+            let line = m.locator.as_mut().and_then(|l| l.line(look));
+            let (file, line) = line.map_or((None, 0), |(f, l)| (Some(f), l));
+            let named = image_symbol(m, look);
+            frames.extend(named.map(|f| turbonop_debuginfo::Frame { file, line, ..f }));
         }
         if frames.is_empty()
             && let Some(f) = inferred_function(m, look)

@@ -2,17 +2,24 @@
 //! tables alone name them (testdata/elf/pieces-*.so, tools/elf/pieces).
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
-fn hexcavator(image: &str, args: &[&str]) -> String {
+/// What `hexcavator command image args` does.
+fn run(command: &str, image: &str, args: &[&str]) -> Output {
     let image = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../testdata/elf")
         .join(image);
-    let out = Command::new(env!("CARGO_BIN_EXE_hexcavator"))
-        .args(args)
+    Command::new(env!("CARGO_BIN_EXE_hexcavator"))
+        .arg(command)
         .arg(image)
+        .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+/// What it writes: `args` are the command and its options.
+fn hexcavator(image: &str, args: &[&str]) -> String {
+    let out = run(args[0], image, &args[1..]);
     assert!(
         out.status.success(),
         "{args:?}: {}",
@@ -102,8 +109,59 @@ fn what_the_loader_and_unwinder_use_is_reached() {
 #[test]
 fn inlined_into_two_units() {
     let out = hexcavator("pieces-gcc.so", &["inlines"]);
-    assert!(out.starts_with("2 inline sites of 1 function"), "{out}");
+    let sum = out
+        .lines()
+        .find(|l| l.ends_with("  pieces::Table<int>::sum"));
+    let counts: Vec<&str> = sum.unwrap().split_whitespace().collect();
+    assert_eq!(counts[1..3], ["2", "2"], "{out}");
     // (With its name alone, which another's can be too, it has its file.)
     let out = hexcavator("pieces-lines.so", &["inlines"]);
     assert!(out.contains("  sum (/build/pieces.cpp)"), "{out}");
+}
+
+/// What makes a header's variable, of which each unit has a copy, is the unit's
+/// whose copy was kept, and starts where the header says.
+#[test]
+fn a_headers_variable() {
+    let out = hexcavator("pieces-lines.so", &["init"]);
+    let made = "__cxx_global_var_init  /build/pieces.cpp:46\n";
+    assert!(out.contains(made), "{out}");
+    assert!(!out.contains("pieces.cpp:0"), "{out}");
+    let args = ["symbols", "--csv", "-n", "0", "--filter", "global_var_init"];
+    let out = hexcavator("pieces-lines.so", &args);
+    let row = out.lines().find(|l| l.starts_with("__cxx")).unwrap();
+    assert!(row.ends_with("/build/pieces.cpp,46"), "{out}");
+}
+
+/// Clang's line tables only don't describe a function with nothing inlined
+/// into it: its code's lines are found all the same.
+#[test]
+fn lines_of_functions_not_described() {
+    let out = hexcavator("pieces-lines.so", &["symbols", "--csv", "-n", "0"]);
+    let row = out
+        .lines()
+        .find(|l| l.starts_with("pieces::first("))
+        .unwrap();
+    let address = row.split(',').find(|c| c.starts_with("0x")).unwrap();
+    let out = hexcavator("pieces-lines.so", &["symbolize", address]);
+    assert!(out.contains("  pieces::first"), "{out}");
+    assert!(out.contains("  /build/pieces.cpp:"), "{out}");
+}
+
+/// The parts of functions aren't names like another.
+#[test]
+fn names_like_it() {
+    let out = run("about", "pieces-gcc.so", &["pieces::ru"]);
+    let out = String::from_utf8(out.stdout).unwrap();
+    assert!(out.contains("pieces::run("), "{out}");
+    assert!(!out.contains("Block of code"), "{out}");
+}
+
+/// DWARF 5 has no later version of C++ than 14 to say: the compiler's name does.
+#[test]
+fn language_of_a_unit() {
+    let out = hexcavator("pieces-gcc.so", &["security", "--audit", "--json"]);
+    assert!(out.contains("\"language\": \"C++17\""), "{out}");
+    let out = hexcavator("pieces-lines.so", &["security", "--audit", "--json"]);
+    assert!(out.contains("\"language\": \"C++14 or later\""), "{out}");
 }

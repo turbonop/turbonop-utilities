@@ -40,7 +40,7 @@ fn dwarf_producer() {
     // The unit's language, directory, and source.
     assert_eq!(
         (o.language.as_str(), o.directory.as_str(), o.source.as_str()),
-        ("C11", ".", "funcs.c")
+        ("C11 or later", ".", "funcs.c")
     );
     // Not recorded (and -fno-ident: an empty producer).
     let o = options(&testdata("linkopts/funcs-plain"));

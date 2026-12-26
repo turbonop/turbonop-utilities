@@ -129,7 +129,13 @@ impl<'data> DwarfInfo<'data> {
                 }
             }
         }
-        Ok(out.into_iter().map(|o| o.0).collect())
+        let mut out: Vec<_> = out.into_iter().map(|o| o.0).collect();
+        for o in &mut out {
+            if let Some(language) = options::dialect(o) {
+                o.language = language;
+            }
+        }
+        Ok(out)
     }
 
     /// The command lines in the file's `.GCC.command.line` (clang's

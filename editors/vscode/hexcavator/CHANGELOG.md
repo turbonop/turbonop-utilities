@@ -306,6 +306,14 @@ the command line; 3, it couldn't be done).
   and a function inlined in many units is one, with the saving that makes.
 - What only the loader or the unwinder uses (`_DYNAMIC`, the global offset table,
   what `catch` names, code reached by exceptions alone) isn't unreachable.
+- Code of a program built with Clang's `-gline-tables-only` has its source lines
+  in `hexcavator symbolize` and the debugger's stacks also where nothing is
+  inlined into its function, which such line tables don't describe.
+- What makes a C++ header's variable (`__cxx_global_var_init`) is of the compile
+  unit whose copy the linker kept, and starts at the variable's line, not at
+  line 0 of any unit that has a copy; `hexcavator init` says where each is.
+- A unit's language is C++17, C++20, or C17 where its compiler says so: DWARF 5
+  has nothing past C++14 and C11, and `hexcavator` says "or later" of those.
 - A Rust `static` of a Linux program built with line tables only
   (`debug = "line-tables-only"`, the standard library's too) is its compile
   unit's, where the symbol table proves it: its crate has only one unit, or

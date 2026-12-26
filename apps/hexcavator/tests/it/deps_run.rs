@@ -11,6 +11,19 @@ use serde_json::Value;
 use crate::deps::id;
 use crate::deps::{hexcavator, testdata};
 
+/// Copies a file. On Linux, by another process: what another test starts
+/// meanwhile would have this one's open file, and Linux runs no program that
+/// is open to write.
+#[cfg(any(windows, target_os = "linux"))]
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    if cfg!(unix) {
+        let status = Command::new("cp").arg(from).arg(to).status().unwrap();
+        assert!(status.success());
+    } else {
+        std::fs::copy(from, to).unwrap();
+    }
+}
+
 /// The program for this machine, if there is one: a copy, which can be run
 /// whatever the checkout kept of its mode.
 #[cfg(any(windows, target_os = "linux"))]
@@ -35,7 +48,7 @@ impl Program {
         std::fs::create_dir_all(&directory).unwrap();
         for f in std::fs::read_dir(from).unwrap() {
             let f = f.unwrap();
-            std::fs::copy(f.path(), directory.join(f.file_name())).unwrap();
+            copy(&f.path(), &directory.join(f.file_name()));
         }
         let path = directory.join(if cfg!(windows) { "run.exe" } else { "run" });
         #[cfg(unix)]

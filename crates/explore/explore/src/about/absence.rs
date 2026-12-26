@@ -493,6 +493,8 @@ fn similar(
         let mut out: Vec<Match> = symbols
             .iter()
             .filter(|s| is_code(s.kind) || matches!(s.kind, SymbolKind::Data | SymbolKind::Public))
+            // (A part of a function is not another of like name.)
+            .filter(|s| s.kind != SymbolKind::SeparatedBlock)
             .filter(|s| has(&s.name))
             .map(|s| Match::symbol(program, s))
             .collect();

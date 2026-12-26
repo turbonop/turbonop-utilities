@@ -171,7 +171,7 @@ fn lines_in(
 /// A source file's path without what every one of its library's has: the
 /// standard library's from its crate, a package's from the package.
 fn short(path: &str) -> String {
-    let path = path.replace('\\', "/");
+    let path = without_parents(&path.replace('\\', "/"));
     let after = |marker: &str| path.find(marker).map(|i| &path[i + marker.len()..]);
     let standard = (path.starts_with("/rustc/"))
         .then(|| after("/library/"))
@@ -186,6 +186,21 @@ fn short(path: &str) -> String {
         return rest.to_string();
     }
     path
+}
+
+/// `path` with each `directory/..` in it taken out, as it is written (no
+/// link followed).
+fn without_parents(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match (part, out.last()) {
+            ("..", Some(&last)) if !matches!(last, "" | "." | "..") && !last.ends_with(':') => {
+                out.pop();
+            }
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
 }
 
 #[cfg(test)]
@@ -270,6 +285,10 @@ mod tests {
                 "gimli-0.34.0/src/a.rs",
             ),
             ("/w/library/src/a.rs", "/w/library/src/a.rs"),
+            ("/w/build/a/../../src/a.h", "/w/src/a.h"),
+            ("../../src/a.h", "../../src/a.h"),
+            ("/../a.h", "/../a.h"),
+            (r"C:\..\w\b\..\a.h", "C:/../w/a.h"),
         ] {
             assert_eq!(short(path), is);
         }

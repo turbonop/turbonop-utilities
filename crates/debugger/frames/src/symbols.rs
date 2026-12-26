@@ -119,15 +119,22 @@ impl<'a> Modules<'a> {
         // The debug information's frames at the address (the function, and
         // the calls inlined there), if it has the function: no table of
         // every function to build.
-        let mut frames = match &module.debug {
+        let (mut frames, line) = match &module.debug {
             Some(debug) => {
                 let _guard = module
                     .lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                debug.locator().frames(at)
+                let mut locator = debug.locator();
+                let frames = locator.frames(at);
+                // (It may be known, if not what function it is of.)
+                let line = match frames.is_empty() {
+                    true => locator.line(at),
+                    false => None,
+                };
+                (frames, line)
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
         let outer = frames
             .last()
@@ -157,6 +164,10 @@ impl<'a> Modules<'a> {
             file: None,
             line: 0,
         };
+        if let Some((file, line)) = line {
+            symbol.file = Some(file);
+            symbol.line = line;
+        }
         if let Some(innermost) = frames.first() {
             symbol.file.clone_from(&innermost.file);
             symbol.line = innermost.line;

@@ -99,6 +99,67 @@ fn implementor(name: &str) -> Option<&str> {
     None
 }
 
+/// The type that `name`, a method a trait has for every type, is of: a
+/// PDB's `a::Trait::method<T, ...>()`, whose first argument is the type.
+/// (An implementation's own, `a::{impl#0}::method<U>`, gives those of the
+/// `impl`; a free function's path has no type's or trait's name in it.)
+fn provided(name: &str) -> Option<&str> {
+    let (path, rest) = name.split_once('<')?;
+    let mut parts = path.rsplit("::");
+    let (_method, of, _module) = (parts.next()?, parts.next()?, parts.next()?);
+    if path.contains('{') || !of.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (i, c) in rest.char_indices() {
+        match c {
+            '<' | '(' | '[' => depth += 1,
+            '>' if previous == '-' => {}
+            '>' | ',' if depth == 0 => return Some(&rest[..i]).filter(|t| t.contains("::")),
+            '>' | ')' | ']' => depth = depth.checked_sub(1)?,
+            _ => {}
+        }
+        previous = c;
+    }
+    None
+}
+
+/// The type a table is for: `dropped`, whose drop function it has, unless
+/// its methods (`names`: those that are one function's) are better said to be
+/// another's. The linker folds the functions that drop a `String` and a
+/// `Vec<u8>` into one, with one's name; a method that names its type settles
+/// it, and one in an `impl` of the type's module is a sign of it.
+fn told_by_methods(dropped: String, names: &[&str]) -> String {
+    let exact = |name: &str| {
+        implementor(name)
+            .or_else(|| provided(name))
+            .map(str::to_string)
+    };
+    let module = |ty: &str| {
+        let path = ty.split('<').next().unwrap_or(ty);
+        path.rsplit_once("::").map(|(m, _)| format!("{m}::{{impl#"))
+    };
+    let said: Vec<String> = names.iter().filter_map(|n| exact(n)).collect();
+    let score = |ty: &String| {
+        let of_module = module(ty);
+        let near = names.iter().filter(|n| {
+            of_module
+                .as_ref()
+                .is_some_and(|m| n.starts_with(m.as_str()))
+        });
+        2 * said.iter().filter(|t| *t == ty).count() + near.count()
+    };
+    let mut best = (score(&dropped) + 1, &dropped);
+    for ty in &said {
+        let of = score(ty);
+        if of > best.0 {
+            best = (of, ty);
+        }
+    }
+    best.1.clone()
+}
+
 /// What the second and third words of a table at `start` say of its
 /// object, if they are a size and an alignment.
 fn object(
@@ -247,20 +308,33 @@ pub(super) fn unnamed(
     let mut out = Vec::with_capacity(starts.len());
     for (k, (start, ty, object)) in starts.iter().enumerate() {
         let end = starts.get(k + 1).map_or(u64::MAX, |s| s.0);
-        let mut slots = Vec::new();
-        if let Some(drop) = word(*start, 0).filter(|_| object.drops) {
-            slots.push(slot(0, &drop, at, ty));
-        }
+        let mut words_of = Vec::new();
         for i in 3.. {
             let offset = i * width;
             if start.saturating_add(offset) >= end {
                 break;
             }
             match word(*start, i) {
-                Some(w @ (Word::Code(_) | Word::Import(_))) => slots.push(slot(offset, &w, at, ty)),
+                Some(w @ (Word::Code(_) | Word::Import(_))) => words_of.push((offset, w)),
                 _ => break,
             }
         }
+        let methods: Vec<&str> = words_of
+            .iter()
+            .filter_map(|(_, w)| {
+                let Word::Code(target) = w else { return None };
+                let mut names = at.symbols(*target).map(|s| s.name.as_str());
+                let first = names.next()?;
+                names.all(|n| n == first).then_some(first)
+            })
+            .collect();
+        let ty = &match object.drops {
+            true => told_by_methods(ty.clone(), &methods),
+            false => ty.clone(),
+        };
+        let drop = word(*start, 0).filter(|_| object.drops).map(|w| (0, w));
+        let slots = drop.iter().chain(&words_of);
+        let slots = slots.map(|(o, w)| slot(*o, w, at, ty)).collect();
         out.push(Vtable {
             name: format!("<{ty} as _>::{{vtable}}"),
             aliases: Vec::new(),
@@ -307,6 +381,32 @@ mod tests {
         ] {
             assert_eq!(of(other), None, "{other}");
         }
+    }
+
+    /// Dropped by a function that is several types', folded together: the
+    /// one its methods are of.
+    #[test]
+    fn a_type_by_its_methods() {
+        let told = |dropped: &str, names: &[&str]| told_by_methods(dropped.to_string(), names);
+        let string = [
+            "alloc::string::{impl#63}::write_str()",
+            "alloc::string::{impl#63}::write_char()",
+            "core::fmt::Write::write_fmt<alloc::string::String>()",
+        ];
+        let vec = "alloc::vec::Vec<u8, alloc::alloc::Global>";
+        assert_eq!(told(vec, &string), "alloc::string::String");
+        // (Of generic types: whole.)
+        let adapter = [
+            "a::write_fmt::{impl#0}::write_str<b::Err>()",
+            "core::fmt::Write::write_char<a::write_fmt::Adapter<b::Err>>()",
+            "core::fmt::Write::write_fmt<a::write_fmt::Adapter<b::Err>>()",
+        ];
+        let cursor = "a::write_fmt::Adapter<c::Cursor<&mut [u8]>>";
+        assert_eq!(told(cursor, &adapter), "a::write_fmt::Adapter<b::Err>");
+        // Nothing says another; or a type's own method, folded with one.
+        assert_eq!(told("a::T", &["a::{impl#1}::fmt()"]), "a::T");
+        assert_eq!(told("a::T", &["b::Vec::len<u8>()", "c::f<d::U>()"]), "a::T");
+        assert_eq!(told("a::T", &[]), "a::T");
     }
 
     #[test]

@@ -73,7 +73,11 @@ pub(crate) fn run(args: &Arguments, session: &Session) -> Outcome {
         let tables = crate::out::counted(found.table_count, "table", "tables");
         match found.table_count - found.tables.len() {
             0 => writeln!(out, "({tables})"),
-            more => writeln!(out, "({tables}: {more} more; --limit 0 lists all)"),
+            more => writeln!(
+                out,
+                "({tables}: {} more; --limit 0 lists all)",
+                crate::out::num(more)
+            ),
         }
         .unwrap_or_default();
         out

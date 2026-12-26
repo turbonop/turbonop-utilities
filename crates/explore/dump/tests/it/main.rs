@@ -80,6 +80,63 @@ fn a_pdb_that_is_not_there() {
     says(&e, &file, "0xffff0000 is in none of the image's sections");
 }
 
+/// Offsets no file has: past the end, and as low as there are. They name
+/// nothing, and what follows is dumped.
+#[test]
+fn a_pdb_of_impossible_offsets() {
+    let file = testdata("four-formats/shop.pdb");
+    let mut data = std::fs::read(&file).unwrap();
+    let (global, lines) = {
+        let pdb = turbonop_pdb::Pdb::parse(&data).unwrap();
+        let globals = pdb.globals().unwrap();
+        // (A record of its hash: its offset, and how many refer to it.)
+        let first = globals.records().first().unwrap();
+        let mut global = first.offset.get().to_le_bytes().to_vec();
+        global.extend(1u32.to_le_bytes());
+        // (A module's lines: where they are, and in which section.)
+        let dbi = pdb.dbi().unwrap();
+        let lines = dbi.modules().iter().find_map(|m| {
+            let stream = pdb.module_stream(m).unwrap()?;
+            let blocks = stream.line_blocks();
+            let block = blocks
+                .iter()
+                .find(|b| b.lines.iter().any(|l| l.offset.get() > 0))?;
+            let mut at = block.offset.to_le_bytes().to_vec();
+            at.extend(block.segment.to_le_bytes());
+            at.extend(0u16.to_le_bytes());
+            at.extend(block.code_size.to_le_bytes());
+            Some(at)
+        });
+        (global, lines.unwrap())
+    };
+    let mut put = |what: &[u8], offset: [u8; 4]| {
+        let places: Vec<usize> = (0..data.len() - what.len())
+            .filter(|&i| data[i..].starts_with(what))
+            .collect();
+        assert!(!places.is_empty());
+        for at in places {
+            data[at..at + 4].copy_from_slice(&offset);
+        }
+    };
+    put(&global, i32::MIN.to_le_bytes());
+    put(&lines, u32::MAX.to_le_bytes());
+    let path = std::env::temp_dir().join(format!("turbonop-dump-{}.pdb", std::process::id()));
+    std::fs::write(&path, &data).unwrap();
+    let dia = pdb::Options {
+        dia: true,
+        ..pdb::Options::default()
+    };
+    let dumped = [pdb::Options::all(), dia].map(|options| {
+        let mut out = Vec::new();
+        let done = pdb::dump(&mut out, &path, None, &options, SliceChoice::Host);
+        done.unwrap().map(|()| out.len())
+    });
+    let _ = std::fs::remove_file(&path);
+    for size in dumped {
+        assert!(size.unwrap() > 0);
+    }
+}
+
 #[test]
 fn an_object_that_is_not_ltcg() {
     let file = testdata("four-formats/shop.exe");

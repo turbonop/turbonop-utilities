@@ -183,7 +183,12 @@ fn shown(r: &Response) -> String {
         }
         let more = r.example_count - r.examples.len();
         if more > 0 {
-            let _ = writeln!(out, "  {:>11}    ({more} more; --limit 0 lists all)", "");
+            let _ = writeln!(
+                out,
+                "  {:>11}    ({} more; --limit 0 lists all)",
+                "",
+                num(more)
+            );
         }
     }
     out

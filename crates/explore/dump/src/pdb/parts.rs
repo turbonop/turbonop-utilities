@@ -172,7 +172,9 @@ fn globals(out: &mut dyn Write, pdb: &Pdb<'_>, tf: &TypeFormatter<'_>) -> io::Re
     let records = pdb.symbol_records();
     writeln!(out, "Global symbols")?;
     for h in pdb.globals().map_err(err)?.records() {
-        if let Some(rec) = turbonop_pdb::gsi::symbol_at(records, (h.offset.get() - 1) as u32) {
+        if let Some(rec) =
+            turbonop_pdb::gsi::symbol_at(records, h.offset.get().wrapping_sub(1) as u32)
+        {
             writeln!(out, "  {}", describe(&rec, tf))?;
         }
     }

@@ -6,6 +6,8 @@ use std::io::{self, Write};
 use turbonop_core::Rva;
 use turbonop_pe_image::ImageFile;
 
+use crate::image::entry_rva;
+
 /// The most rows of an EH table printed: a hostile count (an unreadable
 /// table prints a row for each, as dumpbin does) can't print billions.
 const MAX_ROWS: u32 = 0x1_0000;
@@ -65,7 +67,7 @@ pub(super) fn handler_data(
     let mut gs = false;
     if (w as i32) < 0 {
         writeln!(out, "   --> GS Cookie Offset = {}", w as i32)?;
-        at += 4;
+        at = at.wrapping_add(4);
         w = r.word(out, at)?;
         gs = true;
     }
@@ -103,11 +105,11 @@ fn seh_scopes(
     writeln!(out, "   --> SEH Scopes={count}")?;
     rows_left_out(out, count)?;
     for i in 0..count.min(MAX_ROWS) {
-        let s = at + 4 + 16 * i;
+        let s = entry_rva(at.wrapping_add(4), i, 16);
         let begin = r.word(out, s)?;
-        let end = r.word(out, s + 4)?;
-        let handler = r.word(out, s + 8)?;
-        let jump = r.word(out, s + 12)?;
+        let end = r.word(out, s.wrapping_add(4))?;
+        let handler = r.word(out, s.wrapping_add(8))?;
+        let jump = r.word(out, s.wrapping_add(12))?;
         writeln!(
             out,
             "          Scope{i:3}: {:08X}-{:08X}      Handler={}      Jump={}",
@@ -133,7 +135,7 @@ fn cxx_eh(
     }
     let mut f = [0u32; 10];
     for (i, v) in (0u32..).zip(f.iter_mut()).skip(1) {
-        *v = r.word(out, rva + 4 * i)?;
+        *v = r.word(out, entry_rva(rva, i, 4))?;
     }
     let [
         _,
@@ -155,8 +157,9 @@ fn cxx_eh(
     writeln!(out, "       IPEntries={ip_entries}:")?;
     rows_left_out(out, ip_entries)?;
     for i in 0..ip_entries.min(MAX_ROWS) {
-        let ip = r.word(out, ip_map + 8 * i)?;
-        let state = r.word(out, ip_map + 8 * i + 4)?;
+        let e = entry_rva(ip_map, i, 8);
+        let ip = r.word(out, e)?;
+        let state = r.word(out, e.wrapping_add(4))?;
         writeln!(
             out,
             "          IPMap{i:3}: {:08X} State={}",
@@ -167,8 +170,9 @@ fn cxx_eh(
     writeln!(out, "       MaxState={}:", max_state as i32)?;
     rows_left_out(out, max_state)?;
     for i in 0..max_state.min(MAX_ROWS) {
-        let to_state = r.word(out, unwind_map + 8 * i)?;
-        let action = r.word(out, unwind_map + 8 * i + 4)?;
+        let e = entry_rva(unwind_map, i, 8);
+        let to_state = r.word(out, e)?;
+        let action = r.word(out, e.wrapping_add(4))?;
         writeln!(
             out,
             "          UnwindMap{i:3}: ToState={:2} Action={}",
@@ -180,10 +184,10 @@ fn cxx_eh(
         writeln!(out, "       TryBlocks={tries}:")?;
         rows_left_out(out, tries)?;
         for i in 0..tries.min(MAX_ROWS) {
-            let e = try_map + 20 * i;
+            let e = entry_rva(try_map, i, 20);
             let mut t = [0u32; 5];
             for (k, v) in (0u32..).zip(t.iter_mut()) {
-                *v = r.word(out, e + 4 * k)?;
+                *v = r.word(out, entry_rva(e, k, 4))?;
             }
             let [low, high, catch_high, catches, handlers] = t;
             writeln!(
@@ -196,7 +200,7 @@ fn cxx_eh(
                 // dumpbin steps through the handler array a word at a
                 // time, rather than a HandlerType (20 bytes) at a time.
                 write!(out, "             Catch{j:3}: ")?;
-                let h = r.word(out, handlers + 4 * j)?;
+                let h = r.word(out, entry_rva(handlers, j, 4))?;
                 writeln!(out, "Handler={}", va_or_null(va, h))?;
             }
         }
@@ -205,14 +209,14 @@ fn cxx_eh(
         let count = r.word(out, es_types)?;
         if count != 0 {
             writeln!(out, "       TypeList.Count={count}:")?;
-            let array = r.word(out, es_types + 4)?;
+            let array = r.word(out, es_types.wrapping_add(4))?;
             rows_left_out(out, count)?;
             for i in 0..count.min(MAX_ROWS) {
-                let e = array + 16 * i;
+                let e = entry_rva(array, i, 16);
                 let adjectives = r.word(out, e)?;
-                let type_addr = r.word(out, e + 4)?;
-                let catch_addr = r.word(out, e + 8)?;
-                let handler = r.word(out, e + 12)?;
+                let type_addr = r.word(out, e.wrapping_add(4))?;
+                let catch_addr = r.word(out, e.wrapping_add(8))?;
+                let handler = r.word(out, e.wrapping_add(12))?;
                 writeln!(
                     out,
                     "             Type{i:3}: Adjectives={adjectives:08X} TypeAddr={type_addr:08X} CatchAddr={catch_addr:08X} Handler={}",
@@ -222,4 +226,43 @@ fn cxx_eh(
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::testutil::image;
+
+    /// Tables at the end of the address space, whose entries would be past
+    /// it: they are shown as outside the image, and nothing overflows.
+    #[test]
+    fn tables_past_the_address_space() {
+        const LAST: u32 = 0xFFFF_FFFC;
+        let info = [
+            turbonop_pe_image::eh::magic::VC8,
+            2,
+            LAST,
+            2,
+            LAST,
+            2,
+            LAST,
+            0,
+            0x102C,
+            0,
+        ];
+        // (At 0x1000 the function information's address, then it; and at
+        // 0x102C the exception types' count and array.)
+        let mut words = vec![0x1004];
+        words.extend(info);
+        words.extend([2, LAST]);
+        let data = image(&words);
+        let file = ImageFile::parse(&data).unwrap();
+        let mut out = Vec::new();
+        handler_data(&mut out, &file, Rva(0x1000), &u64::from).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        for row in ["IPMap  1:", "UnwindMap  1:", "Try  1:", "Type  1:"] {
+            assert!(text.contains(row), "{text}");
+        }
+        assert!(text.contains("Invalid RVA for EH Data"), "{text}");
+    }
 }

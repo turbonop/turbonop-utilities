@@ -701,7 +701,7 @@ impl<'d> Dumper<'d, '_> {
             // (The value written straight to the output, which is lent out
             // for it.)
             let mut out = std::mem::take(&mut self.out);
-            self.value_into(ui, u, types, die, a, low_pc, indent, &mut out);
+            self.value_into(ui, u, types, a, low_pc, indent, &mut out);
             self.out = out;
             self.out.push_str(")\n");
         }

@@ -1,171 +1,256 @@
 //! A Mach-O image's.
 
 use turbonop_image::AnyImage;
+use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
+use turbonop_macho_image::info::code_flags;
 
 use super::evidence::{self, Fortify, Guard, Names};
 use super::{Check, State, c, on_off};
 
+/// A Mach-O file, and what its checks read of it.
+struct MachO<'f, 'a> {
+    file: &'f AnyImage<'a>,
+    macho: &'f turbonop_macho::MachO<'a>,
+    /// None for an object.
+    image: Option<&'f turbonop_macho_image::ImageFile<'a>>,
+}
+
+/// A Mach-O file's checks: an image's (`image`), or an object's (`None`).
 pub(super) fn macho_checks<'a>(
     file: &AnyImage<'a>,
-    m: &turbonop_macho::MachO<'a>,
+    macho: &turbonop_macho::MachO<'a>,
     image: Option<&turbonop_macho_image::ImageFile<'a>>,
 ) -> Vec<Check> {
-    use turbonop_macho::{CpuSubtype, CpuType, FileType, LoadCommandType, header_flags};
-    use turbonop_macho_image::info::code_flags;
-    let mut out = Vec::new();
-    let h = m.header();
-    let exec = h.filetype == FileType::EXECUTE;
-    out.push(if exec {
-        c(
-            "PIE",
-            on_off(h.flags & header_flags::MH_PIE != 0),
-            if h.flags & header_flags::MH_PIE != 0 {
-                "MH_PIE"
-            } else {
-                "not MH_PIE: loaded at a fixed address"
-            },
-        )
-    } else {
-        c("PIE", State::NotApplicable, "not an executable")
-    });
-    out.push(if exec {
-        c(
-            "NX stack",
-            on_off(h.flags & header_flags::MH_ALLOW_STACK_EXECUTION == 0),
-            if h.flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0 {
-                "MH_ALLOW_STACK_EXECUTION"
-            } else {
-                "the stack is not executable"
-            },
-        )
-    } else {
-        c("NX stack", State::NotApplicable, "not an executable")
-    });
-    if exec && h.flags & header_flags::MH_NO_HEAP_EXECUTION != 0 {
+    let of = MachO { file, macho, image };
+    let mut out = vec![of.pie(), of.stack()];
+    if of.exec() && of.header().flags & header_flags::MH_NO_HEAP_EXECUTION != 0 {
         out.push(c("NX heap", State::On, "MH_NO_HEAP_EXECUTION"));
     }
-    let names = names(file, m, image);
+    let names = names(file, macho, image);
     out.push(evidence::canaries(&names, &GUARD, 0));
-    out.push(evidence::fortify(
-        &names,
-        &Fortify {
-            prefix: "_",
-            functions: FORTIFIABLE,
-            rust: evidence::is_rust(file),
-            none: false,
-        },
-    ));
+    out.push(of.fortify(&names));
     let classes = image.map(|i| i.objc().classes).unwrap_or_default();
     let own = classes.iter().filter(|c| !c.swift);
     out.extend(arc(&own.map(|c| c.flags).collect::<Vec<u32>>(), &names));
-    let arm64 = h.cputype == CpuType::ARM64;
-    out.push(if arm64 {
-        let e = h.cpusubtype.without_capabilities() == CpuSubtype::ARM64E;
-        c(
-            "Pointer authentication",
-            on_off(e),
-            if e { "arm64e" } else { "arm64, not arm64e" },
-        )
-    } else {
-        c("Pointer authentication", State::NotApplicable, "not ARM64")
-    });
-    // (An object has no code signature.)
-    match image.and_then(turbonop_macho_image::ImageFile::code_signature) {
-        Some(sig) => {
-            let flags = sig.directory.as_ref().map_or(0, |d| d.flags);
-            let adhoc = flags & code_flags::ADHOC != 0;
-            out.push(c(
-                "Code signature",
-                if adhoc { State::Partial } else { State::On },
-                if adhoc {
-                    "ad hoc (no identity)".to_string()
+    out.push(of.pointer_authentication());
+    out.extend(of.code_signing());
+    out.extend(of.encrypted());
+    if of.exec() {
+        out.push(of.page_zero());
+    }
+    if of.macho.segments().iter().any(|s| s.name == b"__RESTRICT") {
+        out.push(c(
+            "__RESTRICT",
+            State::Info,
+            "restricted: DYLD_ environment variables ignored",
+        ));
+    }
+    if let Some(image) = image {
+        out.push(of.no_writable_code());
+        out.push(of.read_only_pointers());
+        out.extend(relative_rpaths(image));
+        out.push(of.chained_fixups());
+    }
+    out
+}
+
+impl MachO<'_, '_> {
+    /// Its header.
+    fn header(&self) -> &turbonop_macho::Header {
+        self.macho.header()
+    }
+
+    /// Whether it is an executable.
+    fn exec(&self) -> bool {
+        self.header().filetype == FileType::EXECUTE
+    }
+
+    /// Whether it is loaded anywhere.
+    fn pie(&self) -> Check {
+        if self.exec() {
+            c(
+                "PIE",
+                on_off(self.header().flags & header_flags::MH_PIE != 0),
+                if self.header().flags & header_flags::MH_PIE != 0 {
+                    "MH_PIE"
                 } else {
-                    format!(
-                        "signed{}",
-                        sig.directory
-                            .as_ref()
-                            .and_then(|d| d.team)
-                            .map(|t| format!(", team {}", String::from_utf8_lossy(t)))
-                            .unwrap_or_default()
-                    )
+                    "not MH_PIE: loaded at a fixed address"
                 },
-            ));
-            out.push(c(
-                "Hardened runtime",
-                if exec {
-                    on_off(flags & code_flags::RUNTIME != 0)
-                } else {
-                    State::NotApplicable
-                },
-                if !exec {
-                    "the program that loads it decides"
-                } else if flags & code_flags::RUNTIME != 0 {
-                    "CS_RUNTIME"
-                } else {
-                    "no CS_RUNTIME"
-                },
-            ));
-            if flags & code_flags::REQUIRE_LV != 0 {
-                out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
-            }
-            let ents = image
-                .and_then(turbonop_macho_image::ImageFile::entitlements)
-                .map(String::from_utf8_lossy)
-                .unwrap_or_default();
-            if entitled(&ents, "com.apple.security.get-task-allow") {
-                out.push(c(
-                    "No get-task-allow",
-                    State::Off,
-                    "com.apple.security.get-task-allow: debuggers may attach",
-                ));
-            }
-            // (macOS 26's hardened processes: a hardened heap, and more.)
-            for on in entitlements(&ents) {
-                if let Some(what) = on.strip_prefix("com.apple.security.hardened-process") {
-                    let what = what.trim_start_matches('.');
-                    out.push(c(
-                        "Hardened process",
-                        State::On,
-                        if what.is_empty() {
-                            on.to_string()
-                        } else {
-                            what.to_string()
-                        },
-                    ));
-                }
-            }
-            for risky in [
-                "com.apple.security.cs.disable-library-validation",
-                "com.apple.security.cs.allow-unsigned-executable-memory",
-                "com.apple.security.cs.allow-dyld-environment-variables",
-                "com.apple.security.cs.disable-executable-page-protection",
-            ] {
-                if entitled(&ents, risky) {
-                    out.push(c("Entitlement", State::Off, risky));
-                }
-            }
-        }
-        None if image.is_none() => out.push(c(
-            "Code signature",
-            State::NotApplicable,
-            "an object: what is linked is signed",
-        )),
-        None => {
-            out.push(c("Code signature", State::Off, "unsigned"));
-            if exec {
-                out.push(c("Hardened runtime", State::Off, "unsigned"));
-            }
+            )
+        } else {
+            c("PIE", State::NotApplicable, "not an executable")
         }
     }
-    let lcs = m.load_commands();
-    if let Some(enc) = lcs.iter().find(|l| {
-        l.cmd == LoadCommandType::ENCRYPTION_INFO || l.cmd == LoadCommandType::ENCRYPTION_INFO_64
-    }) {
+
+    /// Whether its stack is executable.
+    fn stack(&self) -> Check {
+        if self.exec() {
+            c(
+                "NX stack",
+                on_off(self.header().flags & header_flags::MH_ALLOW_STACK_EXECUTION == 0),
+                if self.header().flags & header_flags::MH_ALLOW_STACK_EXECUTION != 0 {
+                    "MH_ALLOW_STACK_EXECUTION"
+                } else {
+                    "the stack is not executable"
+                },
+            )
+        } else {
+            c("NX stack", State::NotApplicable, "not an executable")
+        }
+    }
+
+    /// Whether it calls the C library's checked functions.
+    fn fortify(&self, names: &Names<'_>) -> Check {
+        evidence::fortify(
+            names,
+            &Fortify {
+                prefix: "_",
+                functions: FORTIFIABLE,
+                rust: evidence::is_rust(self.file),
+                none: false,
+            },
+        )
+    }
+
+    /// Whether its pointers are signed.
+    fn pointer_authentication(&self) -> Check {
+        let arm64 = self.header().cputype == CpuType::ARM64;
+        if arm64 {
+            let e = self.header().cpusubtype.without_capabilities() == CpuSubtype::ARM64E;
+            c(
+                "Pointer authentication",
+                on_off(e),
+                if e { "arm64e" } else { "arm64, not arm64e" },
+            )
+        } else {
+            c("Pointer authentication", State::NotApplicable, "not ARM64")
+        }
+    }
+
+    /// Its code signature, and what that asks of the system.
+    fn code_signing(&self) -> Vec<Check> {
+        let mut out = Vec::new();
+        // (An object has no code signature.)
+        match self
+            .image
+            .and_then(turbonop_macho_image::ImageFile::code_signature)
+        {
+            Some(signature) => {
+                out.extend(self.signature(&signature));
+                out.extend(self.entitlements());
+            }
+            None if self.image.is_none() => out.push(c(
+                "Code signature",
+                State::NotApplicable,
+                "an object: what is linked is signed",
+            )),
+            None => {
+                out.push(c("Code signature", State::Off, "unsigned"));
+                if self.exec() {
+                    out.push(c("Hardened runtime", State::Off, "unsigned"));
+                }
+            }
+        }
+        out
+    }
+
+    /// What its code signature says, but its entitlements.
+    fn signature(&self, signature: &turbonop_macho_image::info::CodeSignature<'_>) -> Vec<Check> {
+        let mut out = Vec::new();
+        let flags = signature.directory.as_ref().map_or(0, |d| d.flags);
+        let adhoc = flags & code_flags::ADHOC != 0;
+        out.push(c(
+            "Code signature",
+            if adhoc { State::Partial } else { State::On },
+            if adhoc {
+                "ad hoc (no identity)".to_string()
+            } else {
+                format!(
+                    "signed{}",
+                    signature
+                        .directory
+                        .as_ref()
+                        .and_then(|d| d.team)
+                        .map(|t| format!(", team {}", String::from_utf8_lossy(t)))
+                        .unwrap_or_default()
+                )
+            },
+        ));
+        out.push(c(
+            "Hardened runtime",
+            if self.exec() {
+                on_off(flags & code_flags::RUNTIME != 0)
+            } else {
+                State::NotApplicable
+            },
+            if !self.exec() {
+                "the program that loads it decides"
+            } else if flags & code_flags::RUNTIME != 0 {
+                "CS_RUNTIME"
+            } else {
+                "no CS_RUNTIME"
+            },
+        ));
+        if flags & code_flags::REQUIRE_LV != 0 {
+            out.push(c("Library validation", State::On, "CS_REQUIRE_LV"));
+        }
+        out
+    }
+
+    /// The entitlements that harden it, or that weaken it.
+    fn entitlements(&self) -> Vec<Check> {
+        let mut out = Vec::new();
+        let ents = self
+            .image
+            .and_then(turbonop_macho_image::ImageFile::entitlements)
+            .map(String::from_utf8_lossy)
+            .unwrap_or_default();
+        if entitled(&ents, "com.apple.security.get-task-allow") {
+            out.push(c(
+                "No get-task-allow",
+                State::Off,
+                "com.apple.security.get-task-allow: debuggers may attach",
+            ));
+        }
+        // (macOS 26's hardened processes: a hardened heap, and more.)
+        for on in entitlements(&ents) {
+            if let Some(what) = on.strip_prefix("com.apple.security.hardened-process") {
+                let what = what.trim_start_matches('.');
+                out.push(c(
+                    "Hardened process",
+                    State::On,
+                    if what.is_empty() {
+                        on.to_string()
+                    } else {
+                        what.to_string()
+                    },
+                ));
+            }
+        }
+        for risky in [
+            "com.apple.security.cs.disable-library-validation",
+            "com.apple.security.cs.allow-unsigned-executable-memory",
+            "com.apple.security.cs.allow-dyld-environment-variables",
+            "com.apple.security.cs.disable-executable-page-protection",
+        ] {
+            if entitled(&ents, risky) {
+                out.push(c("Entitlement", State::Off, risky));
+            }
+        }
+        out
+    }
+
+    /// Whether its code is encrypted (as the App Store's is).
+    fn encrypted(&self) -> Option<Check> {
+        let enc = self.macho.load_commands().iter().find(|l| {
+            l.cmd == LoadCommandType::ENCRYPTION_INFO
+                || l.cmd == LoadCommandType::ENCRYPTION_INFO_64
+        })?;
         let id = enc
             .data
             .get(16..20)
             .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
-        out.push(c(
+        Some(c(
             "Encrypted",
             State::Info,
             if id != 0 {
@@ -173,12 +258,17 @@ pub(super) fn macho_checks<'a>(
             } else {
                 "no (cryptid 0)"
             },
-        ));
+        ))
     }
-    let segs = m.segments();
-    if exec {
-        let zero = segs.iter().any(|s| s.name == b"__PAGEZERO");
-        out.push(c(
+
+    /// Whether its first page is kept from being used.
+    fn page_zero(&self) -> Check {
+        let zero = self
+            .macho
+            .segments()
+            .iter()
+            .any(|s| s.name == b"__PAGEZERO");
+        c(
             "__PAGEZERO",
             on_off(zero),
             if zero {
@@ -186,26 +276,23 @@ pub(super) fn macho_checks<'a>(
             } else {
                 "no __PAGEZERO"
             },
-        ));
+        )
     }
-    if segs.iter().any(|s| s.name == b"__RESTRICT") {
-        out.push(c(
-            "__RESTRICT",
-            State::Info,
-            "restricted: DYLD_ environment variables ignored",
-        ));
-    }
-    let writable = |s: &&turbonop_macho::Segment<'_>| {
-        use turbonop_macho::vm_protection::{VM_PROT_EXECUTE, VM_PROT_WRITE};
-        s.initprot & VM_PROT_WRITE != 0 && s.initprot & VM_PROT_EXECUTE != 0
-    };
-    if let Some(i) = image {
-        let wx: Vec<String> = segs
+
+    /// Whether a segment is both writable and executable.
+    fn no_writable_code(&self) -> Check {
+        let writable = |s: &&turbonop_macho::Segment<'_>| {
+            use turbonop_macho::vm_protection::{VM_PROT_EXECUTE, VM_PROT_WRITE};
+            s.initprot & VM_PROT_WRITE != 0 && s.initprot & VM_PROT_EXECUTE != 0
+        };
+        let wx: Vec<String> = self
+            .macho
+            .segments()
             .iter()
             .filter(writable)
             .map(|s| String::from_utf8_lossy(s.name).into_owned())
             .collect();
-        out.push(if wx.is_empty() {
+        if wx.is_empty() {
             c(
                 "No W+X segments",
                 State::On,
@@ -217,9 +304,18 @@ pub(super) fn macho_checks<'a>(
                 State::Off,
                 format!("writable and executable: {}", wx.join(", ")),
             )
-        });
-        let named = |name: &[u8]| segs.iter().any(|s| s.name == name && s.vmsize > 0);
-        out.push(if named(b"__DATA_CONST") {
+        }
+    }
+
+    /// Whether the pointers that dyld fills are read-only after.
+    fn read_only_pointers(&self) -> Check {
+        let named = |name: &[u8]| {
+            self.macho
+                .segments()
+                .iter()
+                .any(|s| s.name == name && s.vmsize > 0)
+        };
+        if named(b"__DATA_CONST") {
             c(
                 "Read-only pointers",
                 State::On,
@@ -233,23 +329,17 @@ pub(super) fn macho_checks<'a>(
             )
         } else {
             c("Read-only pointers", State::NotApplicable, "no data")
-        });
-        for path in i.rpaths() {
-            let path = String::from_utf8_lossy(path);
-            if !path.starts_with(['/', '@']) {
-                out.push(c(
-                    "RPATH",
-                    State::Off,
-                    format!("{path} (relative: found from the current directory)"),
-                ));
-            }
         }
     }
-    let chained = lcs
-        .iter()
-        .any(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS);
-    if image.is_some() {
-        out.push(c(
+
+    /// How dyld is told what to fill.
+    fn chained_fixups(&self) -> Check {
+        let chained = self
+            .macho
+            .load_commands()
+            .iter()
+            .any(|l| l.cmd == LoadCommandType::DYLD_CHAINED_FIXUPS);
+        c(
             "Chained fixups",
             State::Info,
             if chained {
@@ -257,7 +347,22 @@ pub(super) fn macho_checks<'a>(
             } else {
                 "no: dyld opcodes, if any"
             },
-        ));
+        )
+    }
+}
+
+/// Its paths to libraries that are found from the current directory.
+fn relative_rpaths(image: &turbonop_macho_image::ImageFile<'_>) -> Vec<Check> {
+    let mut out = Vec::new();
+    for path in image.rpaths() {
+        let path = String::from_utf8_lossy(path);
+        if !path.starts_with(['/', '@']) {
+            out.push(c(
+                "RPATH",
+                State::Off,
+                format!("{path} (relative: found from the current directory)"),
+            ));
+        }
     }
     out
 }
